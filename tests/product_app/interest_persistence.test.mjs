@@ -47,3 +47,35 @@ test("a day change during an old request schedules the new context instead of le
   assert.equal(state.interestRegions.error, null);
   assert.equal(refreshes, 1);
 });
+test("a setting changed during a running request replaces it with the latest settings", async () => {
+  const body = section("async function fetchInterestRegions(", "async function loadInterestRegions(");
+  let aborted = 0;
+  const state = {route: "/app/map", session: {session_id: "saved", revision: 1},
+    interestRegions: {enabled: true, status: "idle", radiusKm: 5, generation: 0, controller: {abort() {aborted++;}}}};
+  const loads = [], finishers = [], scheduled = [];
+  const explore = new Function("state", "loadInterestRegions", "scheduleInterestRefresh", "renderMap",
+    "let interestRefreshRunning=false, interestRefreshTimer=null;" + body + ";return fetchInterestRegions;")(
+      state, (options) => {
+        const generation = ++state.interestRegions.generation;
+        loads.push({radiusKm: state.interestRegions.radiusKm, refreshPlaces: options.refreshPlaces});
+        state.interestRegions.status = "loading";
+        return new Promise(resolve => finishers.push(() => {
+          if (generation !== state.interestRegions.generation) return resolve(false);
+          state.interestRegions.status = "ready";
+          resolve(true);
+        }));
+      }, () => scheduled.push(loads.length), () => {});
+  const first = explore();
+  state.interestRegions.radiusKm = 2;
+  assert.equal(await explore({refreshPlaces: true}), false);
+  assert.equal(aborted, 1);
+  finishers[0]();
+  assert.equal(await first, false);
+  assert.equal(state.interestRegions.error, undefined);
+  assert.deepEqual(loads, [{radiusKm: 5, refreshPlaces: false}, {radiusKm: 2, refreshPlaces: true}]);
+  finishers[1]();
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.equal(state.interestRegions.status, "ready");
+  assert.equal(state.interestRegions.queuedRefresh, null);
+  assert.deepEqual(scheduled, [2], "the idle refresh runs only after the queued request");
+});

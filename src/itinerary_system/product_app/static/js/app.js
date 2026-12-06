@@ -63,7 +63,7 @@ const state = {
   },
   interestRegions: {
     enabled: false, status: "idle", response: null, error: null,
-    naturePreference: 0, massLevel: 0.8, selectedId: null, generation: 0, controller: null,
+    naturePreference: 0, massLevel: 0.8, selectedId: null, generation: 0, controller: null, queuedRefresh: null,
     placeSearch: "", placeScope: "all", radiusKm: 5, focusStopId: null, searchArea: "visitor_area",
   },
   typedImpact: {
@@ -5815,7 +5815,7 @@ function renderMap() {
     ${interestMapSummaryHtml(interest)}
     <div class="draft-bar${draftCount || state.previewRuntime.status === "PREVIEW_RUNNING" ? "" : " is-idle"}">
       <strong>${draftCount} draft ${draftCount === 1 ? "change" : "changes"}</strong>
-      <span>${state.previewRuntime.status === "PREVIEW_RUNNING" ? "Checking the change on real roads and the weather. Your current trip stays on the map until the check finishes." : routeCheckedOnly ? "Route-checked draft; evaluated repair is not enabled for arbitrary waypoints yet." : proposalEligible ? (inlineAcceptReady ? "The change passed every check and is shown on the map. Accept it to update your trip." : "The change passed every check and is shown on the map.") : draftCount && impactCurrent ? impactBlockerLabel ? escapeHtml(impactBlockerLabel) : `${impactSummary.evaluated_executable_count} evaluated-preview capable · ${impactSummary.draft_only_count} draft only · not certified.` : draftCount ? "Checking what this change affects…" : state.mapInteraction.mode === "edit" ? "Map clicks remain exploratory until road checking and explicit confirmation." : "Pick a stop or route on the map, or ask the Copilot for a change."}</span>
+      <span>${state.previewRuntime.status === "PREVIEW_RUNNING" ? "Checking the change on real roads and the weather. Your current trip stays on the map until the check finishes." : routeCheckedOnly ? "Route-checked draft; evaluated repair is not enabled for arbitrary waypoints yet." : proposalEligible ? `<span data-preview-claim>${escapeHtml(previewClaimText())}</span>` : draftCount && impactCurrent ? impactBlockerLabel ? escapeHtml(impactBlockerLabel) : `${impactSummary.evaluated_executable_count} evaluated-preview capable · ${impactSummary.draft_only_count} draft only · not certified.` : draftCount ? "Checking what this change affects…" : state.mapInteraction.mode === "edit" ? "Map clicks remain exploratory until road checking and explicit confirmation." : "Pick a stop or route on the map, or ask the Copilot for a change."}</span>
       <button type="button" id="inline-undo" ${draftCount && !state.undoPending ? "" : "disabled"}>Undo latest draft</button>
       <button type="button" id="inline-preview" class="${inlineAcceptReady ? "" : "primary"}" ${draftCount && evaluatedPreviewReady && state.previewRuntime.status !== "PREVIEW_RUNNING" ? "" : `disabled title="${state.previewRuntime.status === "PREVIEW_RUNNING" ? "Preview request in progress" : draftCount ? escapeHtml(impactBlockerLabel || "This draft includes non-executable or not-yet-classified operations") : "Add a draft before preview"}"`}>${state.previewRuntime.status === "PREVIEW_RUNNING" ? "Preview running…" : "Preview repair"}</button>
       ${inlineAcceptReady ? `<button type="button" id="inline-accept" class="primary" ${previewCanBeAccepted() ? "" : 'disabled title="Waiting for the map to show this change"'}>Accept change…</button>` : ""}
@@ -6479,9 +6479,37 @@ function previewCanBeAccepted() {
     && state.acknowledgedPreviewPlanId === proposal.child_plan_id;
 }
 
+// The draft bar says the change is on the map only after the map confirmed
+// that it drew this exact preview, the same check that enables Accept.
+function previewClaimText() {
+  const proposal = state.session?.proposal;
+  const status = state.previewRuntime.status;
+  if (status === "PREVIEW_RENDERED" && state.acknowledgedPreviewPlanId === proposal?.child_plan_id) {
+    return proposal?.acceptance_eligible === true
+      ? "The change passed every check and is shown on the map. Accept it to update your trip."
+      : "The change passed every check and is shown on the map.";
+  }
+  if (["MAP_RENDER_FAILED", "MAP_IDENTITY_FAILED"].includes(status)) {
+    return "The change passed every check, but the map could not show it. Review it in the text route description.";
+  }
+  return "The change passed every check. Drawing it on the map…";
+}
+
+// The draft-bar Accept follows the same readiness as the panel's Accept: it
+// is enabled only while the map shows this exact eligible preview.
+function syncInlineAccept() {
+  const inlineAccept = $("#inline-accept");
+  if (!inlineAccept) return;
+  inlineAccept.disabled = !previewCanBeAccepted();
+  inlineAccept.title = inlineAccept.disabled ? "Waiting for the map to show this change" : "";
+}
+
 function updateAcceptanceControl() {
   const control = $("#accept-repair");
   if (control) control.disabled = !previewCanBeAccepted();
+  const claim = $("[data-preview-claim]");
+  if (claim) claim.textContent = previewClaimText();
+  syncInlineAccept();
 }
 
 async function submitAcceptance(decisionType, { targetDecisionId = null, undo = false } = {}) {
@@ -6702,15 +6730,6 @@ function renderRepair() {
   $("#accept-repair").addEventListener("click", () => submitAcceptance("accept_repair"));
   $("#keep-original").addEventListener("click", () => submitAcceptance("keep_original"));
   $("#undo-accepted")?.addEventListener("click", () => { void undoLastAcceptedChange(); });
-}
-
-// The draft-bar Accept follows the same readiness as the panel's Accept: it
-// is enabled only while the map shows this exact eligible preview.
-function syncInlineAccept() {
-  const inlineAccept = $("#inline-accept");
-  if (!inlineAccept) return;
-  inlineAccept.disabled = !previewCanBeAccepted();
-  inlineAccept.title = inlineAccept.disabled ? "Waiting for the map to show this change" : "";
 }
 
 function renderContextPanel() {
@@ -7860,15 +7879,26 @@ function resetInterestRegions({hide = false} = {}) {
 }
 
 async function fetchInterestRegions(options = {}) {
-  if (interestRefreshRunning) return false;
+  const refreshPlaces = options?.refreshPlaces === true;
+  if (interestRefreshRunning) {
+    // Newer settings replace the running request: cancel it quietly, then
+    // load again with the latest settings when it ends.
+    const view = state.interestRegions;
+    view.queuedRefresh = {refreshPlaces: refreshPlaces || view.queuedRefresh?.refreshPlaces === true};
+    view.generation += 1;
+    view.controller?.abort();
+    return false;
+  }
   interestRefreshRunning = true;
   state.interestRegions.enabled = true;
+  state.interestRegions.queuedRefresh = null;
   const originSession = state.session.session_id;
   const originRevision = state.session.revision;
   clearTimeout(interestRefreshTimer);
   try {
-    const loaded = await loadInterestRegions({refreshPlaces: options?.refreshPlaces === true});
-    if (!loaded && state.interestRegions.enabled && ["idle", "loading"].includes(state.interestRegions.status)) {
+    const loaded = await loadInterestRegions({refreshPlaces});
+    if (!loaded && !state.interestRegions.queuedRefresh && state.interestRegions.enabled
+        && ["idle", "loading"].includes(state.interestRegions.status)) {
       const changed = state.session.session_id !== originSession || state.session.revision !== originRevision;
       state.interestRegions.status = changed ? "idle" : "failed";
       state.interestRegions.error = changed ? null : "Choose an available day or retry the interest region.";
@@ -7876,7 +7906,13 @@ async function fetchInterestRegions(options = {}) {
     }
     return loaded;
   }
-  finally { interestRefreshRunning = false; scheduleInterestRefresh(); }
+  finally {
+    interestRefreshRunning = false;
+    const queued = state.interestRegions.queuedRefresh;
+    state.interestRegions.queuedRefresh = null;
+    if (queued && state.interestRegions.enabled && state.route === "/app/map") void fetchInterestRegions(queued);
+    else scheduleInterestRefresh();
+  }
 }
 
 async function loadInterestRegions({refreshPlaces = false} = {}) {
