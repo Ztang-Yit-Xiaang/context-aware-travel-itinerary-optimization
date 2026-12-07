@@ -139,13 +139,14 @@ function lifecycleHarness(parent = false) {
   } };
   const element = { dataset: {}, classList: { add() {}, remove() {} }, closest: () => stage };
   const acceptControl = { disabled: true };
+  const previewClaim = { textContent: "" };
   const observed = { notifications: [], contexts: 0, toasts: [] };
   const source = "let pendingSelection = null;\n" + sourceSection(appSource, "function updateGeographicMapStatus(", "\nfunction timeWindowLabel(")
     + sourceSection(appSource, "function previewCanBeAccepted()", "\nasync function submitAcceptance(")
     + sourceSection(appSource, "function copilotPreviewState()", "\nfunction activeGeography()");
   const functions = loadFunction(source + "\nconst exports = { updateGeographicMapStatus, previewCanBeAccepted, copilotPreviewState, setSelectionPending(value) { pendingSelection = value; updateAcceptanceControl(); } };", "exports", {
     state,
-    $: selector => selector === "#accept-repair" ? acceptControl : element,
+    $: selector => selector === "#accept-repair" ? acceptControl : selector === "[data-preview-claim]" ? previewClaim : element,
     activeRenderPlan: () => plan,
     activeProposalPlan: () => state.session.proposal?.state === "eligible" ? plan : null,
     copilot: { previewStateChanged() { observed.notifications.push(functions.copilotPreviewState()); } },
@@ -153,7 +154,7 @@ function lifecycleHarness(parent = false) {
     renderContextPanel() { observed.contexts += 1; },
   });
   const ready = () => functions.updateGeographicMapStatus({ state: "ready", activePlanId: plan.plan_id, activePlanContentHash: plan.content_hash, activeGeometryHash: "a".repeat(64), activeMarkerIds: ["pfeiffer"], visiblePlanCount: 2, gapCount: 0 });
-  return { ...functions, state, stage, ready, element, observed, acceptControl, textRoute, recovery };
+  return { ...functions, state, stage, ready, element, observed, acceptControl, previewClaim, textRoute, recovery };
 }
 
 test("a child without a map acknowledgement can be reviewed and retried", () => {
@@ -164,13 +165,16 @@ test("a child without a map acknowledgement can be reviewed and retried", () => 
   assert.equal(h.textRoute.open, true);
   assert.equal(h.recovery.hidden, false);
   assert.equal(h.acceptControl.disabled, true);
+  assert.match(h.previewClaim.textContent, /map could not show it/);
   h.updateGeographicMapStatus({ state: "loading", code: "map_render_revalidation_pending" });
   assert.equal(h.textRoute.open, true);
   assert.equal(h.acceptControl.disabled, true);
+  assert.match(h.previewClaim.textContent, /Drawing it on the map/);
   h.ready();
   assert.equal(h.stage.dataset.previewState, "PREVIEW_RENDERED");
   assert.equal(h.recovery.hidden, true);
   assert.equal(h.acceptControl.disabled, false);
+  assert.match(h.previewClaim.textContent, /shown on the map\. Accept it/);
 });
 
 test("an earlier map cannot advance a solver request that is still in flight", () => {
