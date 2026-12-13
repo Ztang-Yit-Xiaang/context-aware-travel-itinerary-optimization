@@ -7,12 +7,12 @@
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
     <meta name="color-scheme" content="light">
     <meta name="theme-color" content="#f4f7f5">
-    <meta name="product-build-id" content="47d29dc632d28c5a">
+    <meta name="product-build-id" content="c1d033a5dfa70385">
     <link rel="icon" href="data:,">
     <title>Itinerary Repair Copilot</title>
-    <link rel="stylesheet" href="./static/css/app.css?v=47d29dc632d28c5a">
-    <script src="./static/js/deployment.js?v=47d29dc632d28c5a"></script>
-    <script type="module" src="./static/js/app.js?v=47d29dc632d28c5a"></script>
+    <link rel="stylesheet" href="./static/css/app.css?v=c1d033a5dfa70385">
+    <script src="./static/js/deployment.js?v=c1d033a5dfa70385"></script>
+    <script type="module" src="./static/js/app.js?v=c1d033a5dfa70385"></script>
   </head>
   <body>
     <a class="skip-link" href="#main-workspace">Skip to workspace</a>
@@ -121,12 +121,12 @@
           <button type="button" data-prompt="Review the safer weather repair" data-icon="risk">Review risk repair</button>
           <button type="button" data-prompt="Which day has the most driving?">Most driving?</button>
           <button type="button" data-prompt="Roughly how much will this trip cost?">Budget estimate</button>
-          <button type="button" data-prompt="What should I know about the stops on the selected day?">About this day</button>
+          <button type="button" id="ask-trip-context" data-prompt="What should I know about the stops on the selected day?">About this day</button>
           <button type="button" data-prompt="Keep the original plan" data-icon="keep">Keep original</button>
         </div>
         <form id="copilot-form" class="composer">
           <label class="sr-only" for="copilot-input">Ask about the trip</label>
-          <textarea id="copilot-input" rows="2" maxlength="2000" aria-describedby="copilot-disclosure copilot-lifecycle" placeholder="Ask about the trip, or describe a change…"></textarea>
+          <textarea id="copilot-input" rows="2" maxlength="2000" aria-describedby="copilot-disclosure copilot-lifecycle" placeholder="Ask a question, explore an idea or change a stop…"></textarea>
           <button class="send-button" id="copilot-submit" type="submit" data-mode="send" aria-label="Send message"></button>
         </form>
       </aside>

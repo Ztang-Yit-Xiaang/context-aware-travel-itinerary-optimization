@@ -8,7 +8,7 @@ export function copilotDisclosure(provider, browser) {
     ? "Before you send, visible trip context, your message, and a bounded recent conversation window are sent to OpenAI."
     : local ? "Demo chat requests stay on this computer." : "Demo chat goes to the trip server. No external language model is used.";
   return destination + " " + storage + " expire after 30 days without a new turn."
-    + (provider === "openai" ? " Relevant saved preferences may also be sent." : "");
+    + (provider === "openai" ? " Travel tastes you share can guide future chats. Review or clear them in Travel preferences. Relevant saved preferences may also be sent." : "");
 }
 
 export function copilotCapacityBlock(error) {
@@ -525,7 +525,9 @@ export function createCopilotController({
           if (lastConversation?.turns?.at(-1)?.turn_id === turn.turn_id) void startMessage(text);
         };
         if (event.visit) {
-          actions.append(button("map", zh ? "在地圖檢查路線" : "Review route on map", () => reviewVisit(event.visit),
+          const mapLabel = event.visit.manual_name ? (zh ? "在地圖選擇位置" : "Choose location on map")
+            : (zh ? "在地圖檢查路線" : "Review route on map");
+          actions.append(button("map", mapLabel, () => reviewVisit(event.visit),
             event.visit.plan_id !== getState().session?.accepted_plan_id));
         } else if (event.offer) {
           if (showNearbyPick) actions.append(button("map", zh ? "地圖定位" : "Find on map", () => showNearbyPick(event.offer)));
@@ -586,6 +588,10 @@ export function createCopilotController({
         if (selected.length) parts.push(`${sign === 1 ? positive : negative} ${selected.join(", ")}.`);
       }
     }
+    for (const sign of [1, -1]) {
+      const labels = Object.keys(profile?.interests || {}).filter(key => profile.interests[key] === sign);
+      if (labels.length) parts.push(`${sign === 1 ? "You like" : "You avoid"} ${labels.join(", ")}.`);
+    }
     if (count && !parts.length) {
       const recent = profile.recent_ratings?.at(-1);
       if (recent) parts.push(`You ${recent.reward === 1 ? "liked" : "disliked"} ${recent.place}.`);
@@ -602,7 +608,9 @@ export function createCopilotController({
 
   function renderEmptyConversation() {
     const provider = providerName();
-    const message = 'Ask about your California trip or try “Move Griffith Observatory to day 6”. Chats and drafts are saved separately. Your itinerary changes only after you accept.';
+    const message = provider === "OpenAI Copilot"
+      ? "What are you thinking about for this trip? Try “Would a castle tour leave time for sunset on Day 6?” We can compare ideas before you decide. Your itinerary changes only after you accept."
+      : "Ask about your California trip or try “Move Griffith Observatory to day 6”. Your itinerary changes only after you accept.";
     appendMessage("assistant", message, provider);
   }
 
@@ -794,7 +802,7 @@ export function createCopilotController({
       card.dataset.copilotIntentType = intent.type;
       const eyebrow = document.createElement("span");
       eyebrow.className = "copilot-card-eyebrow";
-      eyebrow.textContent = "Typed suggestion";
+      eyebrow.textContent = "Proposed change";
       const description = document.createElement("p");
       description.textContent = intentDescription(intent);
       const status = document.createElement("small");
@@ -1286,10 +1294,19 @@ export function createCopilotController({
     const values = [
       state.session.selected_day ? `Day ${state.session.selected_day}` : "No day selected",
       selected?.name || "No stop selected",
+      ...(state.session.draft?.length ? [`Draft · ${state.session.draft.length}`] : []),
       ...(state.session.selected_segment_id ? [`Segment: ${state.session.selected_segment_id}`] : []),
       ...(state.session.selected_candidate_id ? [`Candidate: ${selectedCandidate?.label || selectedCandidate?.name || state.session.selected_candidate_id}`] : []),
       ...(state.session.selected_alternative_id ? [`Alternative: ${selectedAlternative?.method_label || selectedAlternative?.label || selectedAlternative?.name || "Selected repair"}`] : []),
     ];
+    const contextPrompt = $("#ask-trip-context");
+    if (contextPrompt) {
+      const draft = state.session.draft?.length > 0 && providerName() === "OpenAI Copilot";
+      contextPrompt.textContent = draft ? "Compare draft" : "About this day";
+      contextPrompt.dataset.prompt = draft
+        ? "Compare my draft with my saved trip. What changes for driving, visit time, hotels and weather risk? Separate preview results from anything still unchecked."
+        : "What should I know about the stops on the selected day?";
+    }
     const chips = $("#context-chips");
     chips.title = `Run: ${state.registry.label} · Revision ${state.session.revision}`;
     chips.replaceChildren(...values.map((value) => {

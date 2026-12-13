@@ -3,24 +3,24 @@ import {
   normalizePoiCandidateResponse,
   reduceConfirmedMapDraftOperations,
   renderGeographicMap,
-} from "./map.js?v=47d29dc632d28c5a";
+} from "./map.js?v=c1d033a5dfa70385";
 import {
   copilotOperationForIntent,
   createCopilotController,
   sameCopilotDraftOperation,
-} from "./copilot.js?v=47d29dc632d28c5a";
+} from "./copilot.js?v=c1d033a5dfa70385";
 import {
   disposeCompareWorkspace,
   renderCompareWorkspace,
   resolveCompareSelection,
-} from "./compare.js?v=47d29dc632d28c5a";
+} from "./compare.js?v=c1d033a5dfa70385";
 
-import { dayDriving, durationLabel, tripDifference, weatherReplacement } from "./trip-summary.js?v=47d29dc632d28c5a";
-import { createMutationRecovery } from "./mutation-recovery.js?v=47d29dc632d28c5a";
-import { interestPlacesInRegion, normalizeInterestResponse } from "./interest-regions.js?v=47d29dc632d28c5a";
+import { dayDriving, durationLabel, tripDifference, weatherReplacement } from "./trip-summary.js?v=c1d033a5dfa70385";
+import { createMutationRecovery } from "./mutation-recovery.js?v=c1d033a5dfa70385";
+import { interestPlacesInRegion, normalizeInterestResponse } from "./interest-regions.js?v=c1d033a5dfa70385";
 
-import { createWorkspaceStorage, restoreInterestPreferences } from "./workspace-storage.js?v=47d29dc632d28c5a";
-import { productFetch as fetch, currentAppPath, appRouteUrl, ensureHostedLogin, signOutHosted, workspaceAccountScope, accountName } from "./deployment-client.js?v=47d29dc632d28c5a";
+import { createWorkspaceStorage, restoreInterestPreferences } from "./workspace-storage.js?v=c1d033a5dfa70385";
+import { productFetch as fetch, currentAppPath, appRouteUrl, ensureHostedLogin, signOutHosted, workspaceAccountScope, accountName } from "./deployment-client.js?v=c1d033a5dfa70385";
 
 const state = {
   clientBuildId: document.querySelector('meta[name="product-build-id"]')?.content || "",
@@ -6099,6 +6099,7 @@ function renderMap() {
     editor.innerHTML = `<header class="edit-header"><h2 id="repair-heading">Day ${escapeHtml(state.session.selected_day)} · Map editor</h2>
       <button type="button" id="finish-map-edit">Done</button></header>
       ${!state.mapInteraction.exploratoryPin && state.mapConfig?.coast_visits ? `<div class="map-context-card">
+        ${pendingVisit() ? `<p role="status"><strong>${escapeHtml(pendingVisit().manual_name)}</strong> · ${pendingVisit().minutes} min<br>Click the entrance on the map to check road access.</p>` : ""}
         <label for="coast-visit">Add or replace a visit</label>
         <select id="coast-visit">
           <option value="">Choose a coastal stop…</option>
@@ -8743,6 +8744,7 @@ async function closePoiDiscovery() {
 function setMapInteractionMode(mode) {
   if (!["select", "edit"].includes(mode)) return;
   state.mapInteraction.mode = mode;
+  if (mode !== "edit") state.mapInteraction.pendingVisit = null;
   if (mode === "edit") {
     if (!$("#copilot-dock").hidden) copilot.close();
     const textRoute = $(".textual-map-alternative");
@@ -8862,8 +8864,8 @@ function beginCustomWaypointDragPreview(raw) {
 }
 
 async function reviewVisit(offer) {
-  const point = state.mapConfig?.coast_visits?.[offer.place_id];
-  if (!point || offer.plan_id !== state.session.accepted_plan_id) {
+  const point = state.mapConfig?.coast_visits?.[offer.place_id] ?? offer.pin;
+  if ((!point && !offer.manual_name) || offer.plan_id !== state.session.accepted_plan_id) {
     return toast("That suggestion is out of date. Request it again on the current trip.", true);
   }
   if (draftCombinationBlocker([...state.session.draft, {type: "add_custom_waypoint"}])) {
@@ -8874,9 +8876,20 @@ async function reviewVisit(offer) {
   }
   if (state.session.accepted_plan_id !== offer.plan_id || state.session.selected_day !== offer.day) return;
   if (state.interestRegions.enabled) state.interestRegions.enabled = false;
+  state.mapInteraction.pendingVisit = offer.manual_name ? {...offer, revision: state.session.revision} : null;
+  if (offer.manual_name) {
+    state.mapInteraction.exploratoryPin = null;
+    state.mapInteraction.selectionKind = null;
+  }
   setMapInteractionMode("edit");
-  createExploratoryPin({...point, ...offer}, point.name);
+  if (point) createExploratoryPin({...point, ...offer}, point.name);
   $("#workspace-content").scrollTop = 0;
+}
+
+function pendingVisit() {
+  const visit = state.mapInteraction.pendingVisit;
+  return visit && visit.plan_id === state.session.accepted_plan_id && visit.day === state.session.selected_day
+    && visit.revision === state.session.revision ? visit : null;
 }
 
 function createExploratoryPin(raw, placeName = null) {
@@ -8894,6 +8907,12 @@ function createExploratoryPin(raw, placeName = null) {
     beginCustomWaypointDragPreview({ longitude, latitude, waypoint_id: state.mapInteraction.selectedWaypointId });
     return;
   }
+  const visit = pendingVisit();
+  if (visit && !placeName) {
+    placeName = visit.manual_name;
+    raw = {...raw, minutes: visit.minutes, replace_id: visit.replace_id};
+  }
+  state.mapInteraction.pendingVisit = null;
   state.mapInteraction.selectionKind = "exploratory";
   state.mapInteraction.selectedStopPlanId = null;
   state.mapInteraction.selectedRouteLeg = null;
