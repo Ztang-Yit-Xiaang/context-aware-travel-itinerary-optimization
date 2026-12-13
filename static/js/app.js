@@ -3,24 +3,24 @@ import {
   normalizePoiCandidateResponse,
   reduceConfirmedMapDraftOperations,
   renderGeographicMap,
-} from "./map.js?v=c1d033a5dfa70385";
+} from "./map.js?v=22016f470643ecdf";
 import {
   copilotOperationForIntent,
   createCopilotController,
   sameCopilotDraftOperation,
-} from "./copilot.js?v=c1d033a5dfa70385";
+} from "./copilot.js?v=22016f470643ecdf";
 import {
   disposeCompareWorkspace,
   renderCompareWorkspace,
   resolveCompareSelection,
-} from "./compare.js?v=c1d033a5dfa70385";
+} from "./compare.js?v=22016f470643ecdf";
 
-import { dayDriving, durationLabel, tripDifference, weatherReplacement } from "./trip-summary.js?v=c1d033a5dfa70385";
-import { createMutationRecovery } from "./mutation-recovery.js?v=c1d033a5dfa70385";
-import { interestPlacesInRegion, normalizeInterestResponse } from "./interest-regions.js?v=c1d033a5dfa70385";
+import { dayDriving, durationLabel, tripDifference, weatherReplacement } from "./trip-summary.js?v=22016f470643ecdf";
+import { createMutationRecovery } from "./mutation-recovery.js?v=22016f470643ecdf";
+import { interestPlacesInRegion, normalizeInterestResponse } from "./interest-regions.js?v=22016f470643ecdf";
 
-import { createWorkspaceStorage, restoreInterestPreferences } from "./workspace-storage.js?v=c1d033a5dfa70385";
-import { productFetch as fetch, currentAppPath, appRouteUrl, ensureHostedLogin, signOutHosted, workspaceAccountScope, accountName } from "./deployment-client.js?v=c1d033a5dfa70385";
+import { createWorkspaceStorage, restoreInterestPreferences } from "./workspace-storage.js?v=22016f470643ecdf";
+import { productFetch as fetch, currentAppPath, appRouteUrl, ensureHostedLogin, signOutHosted, workspaceAccountScope, accountName } from "./deployment-client.js?v=22016f470643ecdf";
 
 const state = {
   clientBuildId: document.querySelector('meta[name="product-build-id"]')?.content || "",
@@ -7731,6 +7731,13 @@ function renderEvidence() {
   const assessmentMetrics = assessment ? (() => {
     const weather = assessment.weather, retained = assessment.preservation, cost = assessment.edit_cost;
     const exposure = value => Number(value.toFixed(4)).toString();
+    const edits = selectedEvidence.diff;
+    const durationRows = (edits.duration_changes || []).map(row => {
+      const before = row.from_minutes ?? row.accounting_from_minutes;
+      const previous = before == null ? "Unrecorded" : `${formatMetric(before)} min`;
+      return `<dt>${escapeHtml(stopNameForId(row.stop_id, selectedPlan))} · visit</dt>
+        <dd>${escapeHtml(previous)} → ${escapeHtml(formatMetric(row.to_minutes))} min</dd>`;
+    }).join("");
     const change = weather.comparable
       ? `${weather.mean_change > 0 ? "+" : ""}${exposure(weather.mean_change)} vs parent mean ${exposure(weather.reference_mean)}`
       : "Unavailable; coverage or reference evidence is not comparable";
@@ -7738,6 +7745,8 @@ function renderEvidence() {
       <dt>Exposure mean change</dt><dd>${escapeHtml(change)}</dd>
       <dt>Stop preservation</dt><dd>${retained.preserved_stop_count}/${retained.reference_stop_count} parent stops${retained.rate === null ? "" : ` · ${Math.round(retained.rate * 100)}%`}</dd>
       <dt>Unchanged days</dt><dd>${retained.unchanged_day_count}/${retained.reference_day_count} parent days</dd>
+      ${durationRows}
+      <dt>Hotel changes</dt><dd>${edits.lodging_changes?.length ?? "Unavailable"}</dd>
       <dt>Weighted edit cost</dt><dd>${escapeHtml(formatMetric(cost.weighted))} points · ${cost.change_count} recorded changes</dd></dl>
       <p>Exposure is the arithmetic mean of per-stop saved scores; it is not duration-weighted. This saved model index is not a probability or current forecast. Incomplete weather coverage has no mean; missing data is not zero. Stop retention allows attribute edits. Cost points are not money.</p>
       <details><summary>Assessment source and change costs</summary><p>Saved plan context; ${assessment.parent_plan_id === assessment.plan_id ? "this plan is its own baseline" : "comparison uses its saved parent at evaluation, including after acceptance"}.</p>
@@ -8912,7 +8921,7 @@ function createExploratoryPin(raw, placeName = null) {
     placeName = visit.manual_name;
     raw = {...raw, minutes: visit.minutes, replace_id: visit.replace_id};
   }
-  state.mapInteraction.pendingVisit = null;
+  if (!visit || placeName !== visit.manual_name) state.mapInteraction.pendingVisit = null;
   state.mapInteraction.selectionKind = "exploratory";
   state.mapInteraction.selectedStopPlanId = null;
   state.mapInteraction.selectedRouteLeg = null;
@@ -8941,6 +8950,7 @@ function createExploratoryPin(raw, placeName = null) {
 }
 
 function cancelExploratoryPin(render = true) {
+  state.mapInteraction.pendingVisit = null;
   const targetWaypointId = state.mapInteraction.exploratoryPin?.targetWaypointId || null;
   state.mapInteraction.exploratoryPin = null;
   state.mapInteraction.snapPreview = null;
