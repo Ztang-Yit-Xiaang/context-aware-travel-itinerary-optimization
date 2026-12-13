@@ -295,6 +295,7 @@ export function createCopilotController({
   onIdle = () => {},
   onPreferenceChange = () => {},
   showNearbyPick,
+  reviewVisit,
 }) {
   let requestActive = false;
   let dockOpener = null;
@@ -513,7 +514,7 @@ export function createCopilotController({
     }
     if (role === "assistant" && turn?.interpretation?.state === "answered") {
       article.classList.add("message-answer");
-      const answerActions = turn.preference_event?.offer && showNearbyPick
+      const answerActions = turn.preference_event?.visit || (turn.preference_event?.offer && showNearbyPick)
         ? null : buildAnswerActions(turn.interpretation);
       const event = turn.preference_event;
       if (event && !event.reset && lastConversation?.turns?.at(-1)?.turn_id === turn.turn_id) {
@@ -523,7 +524,10 @@ export function createCopilotController({
         const send = text => () => {
           if (lastConversation?.turns?.at(-1)?.turn_id === turn.turn_id) void startMessage(text);
         };
-        if (event.offer) {
+        if (event.visit) {
+          actions.append(button("map", zh ? "在地圖檢查路線" : "Review route on map", () => reviewVisit(event.visit),
+            event.visit.plan_id !== getState().session?.accepted_plan_id));
+        } else if (event.offer) {
           if (showNearbyPick) actions.append(button("map", zh ? "地圖定位" : "Find on map", () => showNearbyPick(event.offer)));
           actions.append(
             button("done", zh ? "喜歡" : "Like", send((zh ? "我喜歡這個推薦。" : "I like this recommendation.") + " · " + event.offer.name)),
@@ -575,6 +579,7 @@ export function createCopilotController({
     const parts = [];
     const count = profile?.feedback_count || 0;
     for (const [values, positive, negative] of [[profile?.topics, "You like", "You avoid"],
+      [profile?.chat_topics, "Your stories suggest you may enjoy", "Your stories suggest you may skip"],
       [profile?.inferred_topics, "Ratings suggest you like", "Ratings suggest you dislike"]]) {
       for (const sign of [1, -1]) {
         const selected = Object.keys(names).filter(key => values?.[key] === sign).map(key => names[key]);
