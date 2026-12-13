@@ -7,6 +7,7 @@ from itertools import permutations, product
 from math import factorial, prod
 from typing import Any
 
+from ..daily_limits import anchors_at_own_hotels
 from ..plans import OwnershipPolicy, compute_plan_diff
 from ..research_artifacts import PlanArtifactV2, PlannerRun, stable_content_hash
 from ..routing import RouteMatrix
@@ -207,12 +208,7 @@ def _plan_exact_baseline(
                     lodging_assignments = {
                         str(day): str(value) for day, value in zip(lodging_days, lodging_values, strict=True)
                     }
-                    route_ids = _route_ids_for_sequences(
-                        model,
-                        route_matrix,
-                        day_sequences,
-                        closed_route_ids=set(model.metadata.get("context_closed_route_ids", ())),
-                    )
+                    route_ids = _route_ids_for_sequences(model, route_matrix, day_sequences)
                     ordered_ids = tuple(stop_id for day in days for stop_id in day_sequences[str(day)])
                     solution = RepairSolution(
                         selected_stop_ids=ordered_ids,
@@ -226,13 +222,14 @@ def _plan_exact_baseline(
                     )
                     violations = list(model.validate_solution(solution))
                     travel_minutes = 0.0
+                    day_config = anchors_at_own_hotels(config, lodging_assignments)
                     for day in days:
                         route_evaluation = evaluate_route_sequence(
                             route_matrix,
                             day=day,
                             stop_sequence=day_sequences[str(day)],
                             stop_records=stop_records,
-                            config=config,
+                            config=day_config,
                         )
                         travel_minutes += route_evaluation.travel_minutes
                         violations.extend(route_evaluation.violations)
@@ -369,8 +366,6 @@ def _route_ids_for_sequences(
     model: RepairModel,
     route_matrix: RouteMatrix,
     day_sequences: dict[str, tuple[str, ...]],
-    *,
-    closed_route_ids: set[str],
 ) -> dict[int, str]:
     parent = model.metadata["parent_plan"]
     parent_day_by_stop = model.metadata.get("parent_day_by_stop", {})
@@ -381,7 +376,10 @@ def _route_ids_for_sequences(
             str(stop_id) for stop_id in parent.sequence if int(parent_day_by_stop.get(str(stop_id), -1)) == day
         )
         parent_route = str(parent.route_ids_by_day.get(day) or "")
-        if sequence == parent_sequence and parent_route not in closed_route_ids:
+        # The parent's sequence drives the parent's legs. A closure leaves the route matrix as it
+        # is, so a new route id on the same sequence would rename the closed route, not avoid it:
+        # the day keeps the closed id and fails, as in progressive repair (day_route_solver).
+        if sequence == parent_sequence:
             route_ids[day] = parent_route
         else:
             route_ids[day] = f"route_matrix:{route_matrix.matrix_id}:day:{day}:{stable_content_hash(sequence)}"

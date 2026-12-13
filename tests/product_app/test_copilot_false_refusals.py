@@ -84,7 +84,7 @@ def test_single_removal_becomes_one_remove_stop_intent(context, message):
     assert [(intent.type, intent.target_stop_id) for intent in guarded.intents] == [
         ("remove_stop", "stanford_university_main_quad")
     ]
-    assert "nothing is saved until you accept" in guarded.assistant_message
+    assert "Your trip changes only after you accept" in guarded.assistant_message
 
 
 @pytest.mark.parametrize(

@@ -88,7 +88,7 @@ def test_conversation_auth_empty_record_and_deterministic_send_are_separate_from
         "enabled": True,
         "provider": "deterministic",
         "state": "deterministic_demo",
-        "message": "Deterministic demo. Requests stay local and no external provider is called.",
+        "message": "Demo mode processes messages in the trip service without an external language model.",
     }
 
     assert client.get(path).status_code == 403
@@ -179,6 +179,20 @@ def test_capacity_block_is_explicit_before_dispatch_in_json_and_stream(api, limi
     )
 
 
+def test_session_compression_preserves_geography_when_requested(api) -> None:
+    client, _ = api
+    session, headers = _session(client)
+    url = f"/api/sessions/{session['session_id']}"
+    plain = client.get(url, headers={**headers, "Accept-Encoding": "identity"})
+    compressed = client.get(url, headers={**headers, "Accept-Encoding": "gzip"})
+    assert plain.status_code == compressed.status_code == 200
+    assert "content-encoding" not in plain.headers
+    assert compressed.headers["content-encoding"] == "gzip"
+    assert "accept-encoding" in compressed.headers["vary"].lower()
+    assert int(compressed.headers["content-length"]) < len(plain.content) / 2
+    assert compressed.json()["workspace"]["geography"] == plain.json()["workspace"]["geography"]
+
+
 def test_event_stream_is_versioned_ordered_and_returns_the_canonical_turn(api) -> None:
     client, _ = api
     session, headers = _session(client)
@@ -192,6 +206,7 @@ def test_event_stream_is_versioned_ordered_and_returns_the_canonical_turn(api) -
 
     assert streamed.status_code == 200
     assert streamed.headers["content-type"].startswith("text/event-stream")
+    assert "content-encoding" not in streamed.headers
     # The global security middleware deliberately strengthens the route's
     # no-cache directive to no-store so conversation events cannot be cached.
     assert streamed.headers["cache-control"] == "no-store"

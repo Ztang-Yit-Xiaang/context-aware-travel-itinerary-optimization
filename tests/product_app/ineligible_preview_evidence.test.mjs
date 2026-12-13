@@ -3,12 +3,13 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 
 const source = readFileSync(new URL("../../src/itinerary_system/product_app/static/js/app.js", import.meta.url), "utf8");
-const functions = [
+const mapOperations = source.slice(source.indexOf("const MAP_DRAFT_OPERATION_TYPES ="), source.indexOf("]);", source.indexOf("const MAP_DRAFT_OPERATION_TYPES =")) + 3);
+const functions = mapOperations + "\n" + [
   "escapeHtml", "unavailable", "exactStringArray", "canonicalJson", "sameJson",
   "draftHashRecords", "proposalCertificate", "acceptedPlan", "stopNameForId",
   "operationDisplayName", "humanLabel", "formatMetric", "timeWindowLabel", "scheduleClockLabel",
   "ineligiblePreviewEvidence", "ineligiblePreviewResultHtml", "evaluatedEditEvidenceHtml",
-  "renderEvidence", "renderEvidenceContextPanel",
+  "visitChecksHtml", "readableRouteAnchor", "renderEvidence", "renderEvidenceContextPanel",
 ].map(name => {
   const start = source.indexOf(`function ${name}(`);
   assert.ok(start >= 0, name);

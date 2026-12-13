@@ -7,6 +7,7 @@ does not persist sessions, drafts, conversations, plans, or decisions.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import math
 import os
@@ -43,6 +44,27 @@ LAYOUT_DIRECTORIES = (
 SESSION_SNAPSHOT_SCHEMA_VERSION = "product-session-snapshot-v1"
 MUTATION_SNAPSHOT_SCHEMA_VERSION = "product-session-snapshot-v2"
 TOKEN_VERIFIER_ALGORITHM = "sha256-salted-v1"
+
+
+async def run_blocking_to_completion(func: Callable[..., Any], /, *args: Any, **kwargs: Any) -> Any:
+    """Run blocking state work in a worker thread, off the event loop.
+
+    asyncio.to_thread cannot stop its thread, so a plain cancellation would let the caller go
+    on (release a lock, roll back a transaction, delete a directory) while the thread is still
+    writing. Here a cancellation waits for the thread to finish and only then propagates.
+    """
+    worker = asyncio.ensure_future(asyncio.to_thread(func, *args, **kwargs))
+    cancelled = False
+    while not worker.done():
+        try:
+            await asyncio.wait({worker})
+        except asyncio.CancelledError:
+            cancelled = True
+    if cancelled:
+        if not worker.cancelled():
+            worker.exception()  # Retrieved: the cancellation below is the outcome.
+        raise asyncio.CancelledError
+    return worker.result()
 
 
 class StateLockTimeoutError(TimeoutError):
@@ -236,7 +258,10 @@ class LocalStateLayout:
             return LegacyStateReport(workspace_pointer_count=0, decision_file_count=0)
 
     def _initialize_metadata(self) -> None:
-        now = utc_now()
+        # Startup must be idempotent: valid metadata is left byte-for-byte unchanged, so a
+        # restart over restored state commits nothing (a fresh timestamp on every boot would
+        # bump the hosted revision and make an overlapping old instance fail as stale).
+        # Invalid metadata is refused, never rewritten.
         if self.state_path.exists():
             try:
                 payload = json.loads(self.state_path.read_text(encoding="utf-8"))
@@ -251,14 +276,14 @@ class LocalStateLayout:
             created_at = payload.get("created_at")
             if not isinstance(created_at, str) or not created_at:
                 raise _StateMetadataError
-        else:
-            created_at = now
+            return
+        now = utc_now()
         self._atomic_json_write(
             self.state_path,
             {
                 "schema_version": STATE_SCHEMA_VERSION,
                 "layout_version": LAYOUT_VERSION,
-                "created_at": created_at,
+                "created_at": now,
                 "updated_at": now,
             },
         )
@@ -382,8 +407,11 @@ class ConversationFileStore:
         *,
         lock_timeout_seconds: float = 2.0,
         max_file_bytes: int = 1024 * 1024,
+        directory: str = "conversations",
     ) -> None:
-        self.root = Path(state_root) / "conversations"
+        if directory not in {"conversations", "preferences"}:
+            raise ValueError("invalid store directory")
+        self.root = Path(state_root) / directory
         self.lock_path = Path(state_root) / "locks" / "layout.lock"
         self.lock_timeout_seconds = float(lock_timeout_seconds)
         self.max_file_bytes = int(max_file_bytes)
@@ -407,8 +435,29 @@ class ConversationFileStore:
             metadata = path.lstat()
             if stat.S_ISLNK(metadata.st_mode) or not stat.S_ISREG(metadata.st_mode):
                 raise OSError("invalid conversation store entry")
+            if self._is_temporary(path):
+                # A write in progress or one left by a crash; never a conversation.
+                continue
             paths.append(path)
         return tuple(sorted(paths, key=lambda item: item.name))
+
+    def remove_stale_temporaries(self) -> None:
+        """Delete temporary files a crashed or failed write left behind.
+
+        Call only while holding locked(): every write runs under that lock, so no
+        temporary file can belong to a write in progress.
+        """
+        self.ensure_directory()
+        for path in self.root.iterdir():
+            if self._is_temporary(path) and stat.S_ISREG(path.lstat().st_mode):
+                try:
+                    path.unlink(missing_ok=True)
+                except OSError:
+                    pass
+
+    @staticmethod
+    def _is_temporary(path: Path) -> bool:
+        return path.name.startswith(".tmp-") and path.suffix == ".json"
 
     def read(self, path: Path) -> Any:
         self._require_child(path)

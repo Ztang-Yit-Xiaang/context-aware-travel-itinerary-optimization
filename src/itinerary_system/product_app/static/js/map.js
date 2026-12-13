@@ -480,10 +480,13 @@ function validateConfirmedOperation(operation, dayCount) {
       || outgoing.origin_id !== parameters.waypoint_id
       || outgoing.destination_id !== insertion.successor_id) return null;
   const accessPoint = [snapped.longitude, snapped.latitude];
-  const incomingEnd = incoming.geometry.coordinates.at(-1);
-  const outgoingStart = outgoing.geometry.coordinates[0];
-  if (incomingEnd[0] !== accessPoint[0] || incomingEnd[1] !== accessPoint[1]
-      || outgoingStart[0] !== accessPoint[0] || outgoingStart[1] !== accessPoint[1]) return null;
+  // Match route_endpoint_matches_snap on the server. ORS Snap and Directions
+  // can round a shared endpoint one unit apart at six decimal places.
+  const matchesAccess = (leg, index) => leg.geometry.coordinates.at(index).every((value, axis) =>
+    leg.provider === "openrouteservice"
+      ? Number(Math.abs(value - accessPoint[axis]).toFixed(12)) <= 1e-6
+      : value === accessPoint[axis]);
+  if (!matchesAccess(incoming, -1) || !matchesAccess(outgoing, 0)) return null;
   const expectedEvidence = legs.map((leg) => `route_query:${leg.query_hash}`);
   if (operation.evidence_refs.length !== 2
       || operation.evidence_refs.some((value, index) => value !== expectedEvidence[index])

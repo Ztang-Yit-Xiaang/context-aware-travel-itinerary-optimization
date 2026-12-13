@@ -43,6 +43,7 @@ where = ["src"]
 line-length = 120
 target-version = "py312"
 exclude = [
+  ".duck",
   ".git",
   ".venv",
   "__pycache__",

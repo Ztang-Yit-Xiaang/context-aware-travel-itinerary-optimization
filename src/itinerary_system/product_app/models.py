@@ -141,9 +141,13 @@ class CopilotTurnV1:
     created_at: str
     completed_at: str
     schema_version: str = "copilot-turn-v1"
+    preference_event: dict[str, Any] | None = None
 
     def as_dict(self) -> dict[str, Any]:
-        return asdict(self)
+        data = asdict(self)
+        if self.preference_event is None:
+            del data["preference_event"]
+        return data
 
 
 @dataclass(frozen=True)
@@ -160,7 +164,11 @@ class ConversationV1:
     schema_version: str = "product-conversation-v1"
 
     def as_dict(self) -> dict[str, Any]:
-        return asdict(self)
+        data = asdict(self)
+        for turn in data["turns"]:
+            if turn["preference_event"] is None:
+                del turn["preference_event"]
+        return data
 
 
 @dataclass

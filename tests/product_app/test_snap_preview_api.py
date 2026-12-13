@@ -176,7 +176,8 @@ def test_snap_preview_is_classified_and_never_mutates_the_draft(
     assert payload["session_revision"] == 0
     assert payload["operation_intent"] == "add_custom_waypoint"
     assert payload["selected_day"] == 3
-    assert payload["selected_route_segment_id"] is None
+    # No leg was picked, so the server inserts at the day's nearest road-checked leg.
+    assert payload["selected_route_segment_id"] == "leg_yosemite_national_park_yosemite_southgate_hotel"
     assert payload["travel_mode"] == "driving"
     assert payload["raw_coordinate"] == {"latitude": 34.0522, "longitude": -118.2437}
     assert payload["snapped_coordinate"] == {
@@ -185,16 +186,16 @@ def test_snap_preview_is_classified_and_never_mutates_the_draft(
     }
     assert payload["snap_distance_m"] == distance
     assert payload["persisted"] is False
-    assert payload["affected_route_legs"] == []
     if state == "rejected":
+        assert payload["affected_route_legs"] == []
         assert payload["validation_state"] == "rejected"
         assert payload["draft_append_allowed"] is False
         assert payload["selected_access_point"] is None
     else:
-        assert payload["validation_state"] == "snap_only"
-        assert payload["code"] == "snap_ready_route_context_required"
+        assert len(payload["affected_route_legs"]) == 2
+        assert payload["validation_state"] == "route_checked"
         assert payload["confirmation_required"] is confirmation_required
-        assert payload["draft_append_allowed"] is False
+        assert payload["draft_append_allowed"] is append_allowed
         assert payload["selected_access_point"]["road_validated"] is True
     assert restored.status_code == 200
     assert restored.json()["session"]["revision"] == 0

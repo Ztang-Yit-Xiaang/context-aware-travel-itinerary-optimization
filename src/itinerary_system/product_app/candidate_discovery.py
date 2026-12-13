@@ -387,10 +387,17 @@ def _route_matrix(
     context_snapshot_id = record.get("context_snapshot_id")
     source_bundle_id = record.get("source_bundle_id")
     source_content_sha256 = record.get("source_content_sha256")
-    composite_identity = isinstance(source_content_sha256, str) and (matrix_id, source_bundle_id) == (
-        f"route_matrix_delta_{source_content_sha256[:16]}",
-        f"route_bundle_composite_{source_content_sha256[:16]}",
-    )
+    composite_identity = isinstance(source_content_sha256, str) and (matrix_id, source_bundle_id) in {
+        (
+            f"route_matrix_delta_{source_content_sha256[:16]}",
+            f"route_bundle_composite_{source_content_sha256[:16]}",
+        ),
+        # An accepted edit (for example a stop added on the map) binds extra roads this way.
+        (
+            f"route_matrix_edit_{source_content_sha256[:16]}",
+            f"route_bundle_edit_{source_content_sha256[:16]}",
+        ),
+    }
     if (
         set(record) != _ROUTE_MATRIX_FIELDS
         or record.get("schema_version") != "route-matrix-v1"

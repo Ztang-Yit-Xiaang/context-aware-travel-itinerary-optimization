@@ -13,11 +13,12 @@ import json
 import threading
 import time
 from collections.abc import Callable
+from contextlib import nullcontext
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
-from .persistence import LocalStateLayout
+from .persistence import LocalStateLayout, run_blocking_to_completion
 
 SCHEMA_VERSION = "openai-spend-v1"
 WEEK_SECONDS = 7 * 24 * 3600
@@ -66,6 +67,7 @@ class WeeklySpendBudget:
         limit_usd: Decimal,
         window_seconds: int = WEEK_SECONDS,
         clock: Callable[[], float] = time.time,
+        transaction: Callable = nullcontext,
     ) -> None:
         if not isinstance(limit_usd, Decimal) or not limit_usd > 0:
             raise ValueError("spend_limit_invalid")
@@ -75,6 +77,7 @@ class WeeklySpendBudget:
         self.clock = clock
         self._lock = threading.Lock()
         self._reserved = Decimal(0)
+        self._transaction = transaction
 
     def _entries(self, now: float) -> list[list[Any]]:
         if not self.path.exists():
@@ -110,7 +113,7 @@ class WeeklySpendBudget:
         cost = usage_cost(usage)
         if cost <= 0:
             return cost
-        with self._lock:
+        with self._lock, self._transaction():
             now = self.clock()
             entries = [*self._entries(now), [now, str(cost)]]
             self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -136,7 +139,7 @@ class BudgetedClient:
             response = await self._client.responses.parse(**kwargs)
             usage = getattr(response, "usage", None)
             if usage is not None:
-                self._budget.record(usage)
+                await run_blocking_to_completion(self._budget.record, usage)
             return response
         finally:
             self._budget.release(held)

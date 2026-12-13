@@ -214,3 +214,26 @@ for (const provider of ["runtime_osrm", "openrouteservice"]) {
     assert.deepEqual(reduceConfirmedMapDraftOperations([candidate], 7), {waypoints: [], routeLegs: []});
   });
 }
+
+test("7th Avenue move renders the ORS snapped point and preserves the Directions geometry", () => {
+  const provider = "openrouteservice";
+  const access = [-122.463998, 37.761391];
+  const add = operation({provider});
+  const move = operation({provider, type: "relocate_custom_waypoint", access,
+    operationCharacter: "d", snapCharacter: "e", accessCharacter: "9", hashCharacters: ["3", "4"]});
+  const [incoming, outgoing] = move.parameters.affected_route_legs;
+  incoming.geometry.coordinates[1] = [-122.463999, 37.761391];
+  outgoing.geometry.coordinates[0] = [-122.463999, 37.761391];
+  const result = reduceConfirmedMapDraftOperations([add, move], 7);
+  assert.deepEqual(result.waypoints.map(w => w.coordinate), [access]);
+  assert.deepEqual(result.routeLegs[0].geometry.coordinates.at(-1), [-122.463999, 37.761391]);
+  assert.deepEqual(result.routeLegs[1].geometry.coordinates[0], [-122.463999, 37.761391]);
+  outgoing.geometry.coordinates[0] = [-122.464000, 37.761391];
+  assert.deepEqual(reduceConfirmedMapDraftOperations([add, move], 7), reduceConfirmedMapDraftOperations([add], 7));
+});
+
+test("OSRM still requires exact endpoints", () => {
+  const add = operation();
+  add.parameters.affected_route_legs[0].geometry.coordinates[1] = [-118.250001, 34.05];
+  assert.deepEqual(reduceConfirmedMapDraftOperations([add], 7), {waypoints: [], routeLegs: []});
+});

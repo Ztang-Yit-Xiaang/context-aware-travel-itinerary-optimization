@@ -61,7 +61,8 @@ test("additive edit matrices bind both IDs to the exact evidence digest and requ
 });
 
 test("actual evidence renderer shows requested and evaluated days without promoting ineligibility", () => {
-  const renderer = source.slice(source.indexOf("function evaluatedEditEvidenceHtml("), source.indexOf("function tripPlanningEvidenceHtml("));
+  const mapOperations = source.slice(source.indexOf("const MAP_DRAFT_OPERATION_TYPES ="), source.indexOf("]);", source.indexOf("const MAP_DRAFT_OPERATION_TYPES =")) + 3);
+  const renderer = mapOperations + "\n" + source.slice(source.indexOf("function evaluatedEditEvidenceHtml("), source.indexOf("function tripPlanningEvidenceHtml("));
   const textHelpers = source.slice(source.indexOf("function escapeHtml("), source.indexOf("const TYPED_EDIT_OPERATIONS"));
   const render = new Function("stopNameForId", "acceptedPlan", "activeGeography", "operationDisplayName", "humanLabel", "formatMetric",
     `${textHelpers}\n${renderer}\nreturn evaluatedEditEvidenceHtml;`)(

@@ -23,10 +23,33 @@ test("the draft bar claims the map shows the change only after the map drew that
   assert.doesNotMatch(claim("PREVIEW_RENDERED", "child", {child_plan_id: "child", acceptance_eligible: false}), /Accept/);
 });
 
+test("a whole-trip map edit asks for review and never promises every check passed", () => {
+  const withVisits = {...eligible, runtime_execution: {planning_bundle: {parameters: {map_visits: [{}]}}}};
+  assert.match(claim("PREVIEW_RENDERED", "child", withVisits), /stops and overnight stays/);
+  for (const status of ["PREVIEW_DATA_READY", "PREVIEW_RENDERED", "MAP_RENDER_FAILED", "PREVIEW_FAILED"]) {
+    assert.doesNotMatch(claim(status, "child", withVisits), /every check|overnight stays unchanged/);
+  }
+});
+
 test("a failed or unverified map render says so instead of claiming the change is shown", () => {
   for (const status of ["MAP_RENDER_FAILED", "MAP_IDENTITY_FAILED"]) {
     assert.match(claim(status, null), /map could not show it/);
   }
+});
+
+test("a failed preview never says the change is being drawn", () => {
+  const text = claimText({
+    session: {proposal: eligible}, acknowledgedPreviewPlanId: null,
+    previewRuntime: {status: "PREVIEW_FAILED", message: "The saved workspace needs to be checked before this preview can be used."},
+  })();
+  assert.doesNotMatch(text, /Drawing it on the map|shown on the map/);
+  assert.match(text, /saved workspace needs to be checked/);
+});
+
+test("the Trip changes panel uses the same map claim instead of a fixed sentence", () => {
+  assert.doesNotMatch(app, /The map shows it now\./);
+  assert.match(app, /<p data-panel-preview-claim>\$\{escapeHtml\(previewClaimText\(\)\)\}<\/p>/);
+  assert.match(section("function updateAcceptanceControl(", "async function submitAcceptance("), /\[data-panel-preview-claim\]/);
 });
 
 test("the claim is refreshed by the same control update the map status runs", () => {

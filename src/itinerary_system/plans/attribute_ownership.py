@@ -188,8 +188,13 @@ def ownership_change_evidence(
     delta_scale: float,
     before_value: dict[str, Any],
     after_value: dict[str, Any],
+    target_owner_strength: str | None = None,
 ) -> dict[str, Any]:
-    """Return one independently recomputable finite cost derivation."""
+    """Return one independently recomputable finite cost derivation.
+
+    ``target_owner_strength`` is the owner of a whole lodging target (a booked hotel). No
+    relation-specific row covers a night's hotel, so that owner prices the change instead.
+    """
 
     if not isfinite(delta_scale) or delta_scale <= 0:
         raise ValueError("attribute ownership delta scale must be finite and positive")
@@ -203,6 +208,10 @@ def ownership_change_evidence(
     }
     rows = resolution.rows_for(target_stop_id, attributes)
     owner_strength = resolution.strength_for(target_stop_id, attributes, policy)
+    if target_owner_strength:
+        if rows:
+            raise ValueError("a target owner cannot price a change that relation rows already own")
+        owner_strength = target_owner_strength
     strength_multiplier = policy.weight_for_strength(owner_strength)
     base_change_weight = policy.weight_for_change(change_kind)
     cost = float(base_change_weight * strength_multiplier * delta_scale)

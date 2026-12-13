@@ -19,7 +19,8 @@ function extract(name) {
 }
 
 function load(name, context) {
-  return new Function(...Object.keys(context), `${extract(name)};return ${name};`)(...Object.values(context));
+  const checks = name === "renderEvidence" ? extract("visitChecksHtml") : "";
+  return new Function(...Object.keys(context), `${checks}\n${extract(name)};return ${name};`)(...Object.values(context));
 }
 
 test("Sign out is initially hidden, hosted-only, and calls the auth helper before reload", () => {

@@ -124,14 +124,18 @@ test("an in-flight commit between unseen and refresh is recovered without anothe
   assert.equal((await r.check()).session.revision,8);assert.equal(workspaces,2);assert.equal(r.blocked,false);
 });
 
-test("deadline covers a response that never completes, retains journal and ignores its late completion",async()=>{
+for (const [action, body, deadline] of [
+  ["selection", bodyFor("selection"), 20000],
+  ["operations", bodyFor("operations"), 20000],
+  ["operations", {expected_revision:7, revise_trip_id:"op_one", operations:[{type:"replan_trip",target:"trip"}]}, 60000],
+]) test(`${action} deadline ${deadline} retains journal and ignores late completion`,async()=>{
   const originalSet=globalThis.setTimeout,originalClear=globalThis.clearTimeout,timers=new Map();let id=0;
   globalThis.setTimeout=(fn,delay)=>{timers.set(++id,{fn,delay});return id;};globalThis.clearTimeout=id=>timers.delete(id);
   try{
     const f=fixture(),r=f.create(),late=deferred();let signal;
     f.setFault({after:options=>{signal=options.signal;return late.promise;}});
-    const pending=r.submit("selection",bodyFor("selection"));await flush();
-    assert.equal(timers.size,1);const timer=[...timers.values()][0];assert.equal(timer.delay,20000);timer.fn();
+    const pending=r.submit(action,body);await flush();
+    assert.equal(timers.size,1);const timer=[...timers.values()][0];assert.equal(timer.delay,deadline);timer.fn();
     await assert.rejects(pending,/did not finish/);assert.equal(signal.aborted,true);assert.equal(r.blocked,true);assert.equal(timers.size,0);
     f.setFault(null);await r.retry();const after=copy(f.visible);
     late.resolve({unexpected:"late first reply"});await flush();
@@ -199,12 +203,14 @@ test("a status-read failure preserves the original request",async()=>{
   await assert.rejects(r.check(),/Offline/);assert.equal(r.blocked,true);assert.equal(f.values.get("pending"),record);
 });
 
-test("initial no-effect rejection clears the never-committed ID so chat is not blocked",async()=>{
-  const f=fixture(),r=f.create();
-  f.setFault({before:()=>{throw Object.assign(new Error("Already matches"),{status:409,code:"draft_no_effect"});}});
-  await assert.rejects(r.submit("operations",bodyFor("operations")),/Already matches/);
-  assert.equal(r.blocked,false);assert.equal(f.values.size,0);assert.equal(f.durable.size,0);
-});
+for (const code of ["draft_no_effect", "copilot_draft_changed"]) {
+  test(`initial ${code} clears the never-committed ID so chat is not blocked`,async()=>{
+    const f=fixture(),r=f.create();
+    f.setFault({before:()=>{throw Object.assign(new Error(code),{status:409,code});}});
+    await assert.rejects(r.submit("operations",bodyFor("operations")),{code});
+    assert.equal(r.blocked,false);assert.equal(f.values.size,0);assert.equal(f.durable.size,0);
+  });
+}
 
 test("a no-effect rejection on a retry does not clear an earlier uncertain attempt",async()=>{
   const f=fixture(),r=f.create();f.setFault({after:()=>{throw new TypeError("Reply lost");}});

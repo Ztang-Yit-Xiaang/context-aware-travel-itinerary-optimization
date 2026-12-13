@@ -10,6 +10,10 @@ stops lie within ``cluster_radius_km`` of the centre; the night-``d`` hotel sits
 centre. Travel minutes are straight-line kilometres times ``detour_factor`` over
 ``speed_kmh``. The cells are synthetic, not road-validated, so instances are for the
 non-publication gap experiment only.
+
+Every night is in a different cluster and the trip has no pace, so an instance holds no
+rest days; rest days are checked by the planner and the unit fixtures, not by the gap
+instances.
 """
 
 from __future__ import annotations
@@ -145,6 +149,9 @@ def generate_gap_instance(seed: int, spec: GapInstanceSpec | None = None) -> Gap
         strict_route_matrix=False,
         start_anchor_by_day=dict(starts),
         end_anchor_by_day=dict(ends),
+        # Each hotel sits at its night's end anchor. A backup hotel has no node of its own,
+        # so it keeps the anchors of the hotel it replaces (daily_limits.anchors_at_own_hotels).
+        lodging_anchor_ids={hotels[day]: ends[day] for day in days},
     )
     # Keep each parent day feasible: nearest-neighbour order, drop stops until it fits.
     sequences: dict[int, tuple[str, ...]] = {}

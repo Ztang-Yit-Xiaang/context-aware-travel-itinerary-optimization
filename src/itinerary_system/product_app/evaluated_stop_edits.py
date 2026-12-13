@@ -161,6 +161,7 @@ class EvaluatedStopOrderCompiler:
         end_anchor_by_day: dict[int, str],
         max_day_minutes: float,
         default_visit_minutes: float,
+        daily_limits: dict[str, Any] | None = None,
     ) -> None:
         self._parent = parent
         self._route_matrix = route_matrix
@@ -173,6 +174,8 @@ class EvaluatedStopOrderCompiler:
             start_anchor_by_day=dict(start_anchor_by_day),
             end_anchor_by_day=dict(end_anchor_by_day),
             require_lodging_assignments=bool(parent.lodging_assignments),
+            # The accepted plan's daily limits (daily_limits.py); none for a plan without them.
+            **(daily_limits or {}),
         )
 
     def compile(self, operations: tuple[dict[str, Any], ...]) -> EvaluatedStopEditArtifacts:
@@ -369,6 +372,7 @@ class EvaluatedStopDurationCompiler:
         end_anchor_by_day: dict[int, str],
         max_day_minutes: float,
         default_visit_minutes: float,
+        daily_limits: dict[str, Any] | None = None,
     ) -> None:
         if (
             isinstance(default_visit_minutes, bool)
@@ -389,6 +393,8 @@ class EvaluatedStopDurationCompiler:
             start_anchor_by_day=dict(start_anchor_by_day),
             end_anchor_by_day=dict(end_anchor_by_day),
             require_lodging_assignments=bool(parent.lodging_assignments),
+            # The accepted plan's daily limits (daily_limits.py); none for a plan without them.
+            **(daily_limits or {}),
             include_schedule_metrics=True,
         )
 
@@ -579,6 +585,7 @@ class EvaluatedStopRoleCompiler:
         max_day_minutes: float,
         default_visit_minutes: float,
         day_start_time: str | int | float,
+        daily_limits: dict[str, Any] | None = None,
     ) -> None:
         if (
             isinstance(default_visit_minutes, bool)
@@ -601,6 +608,8 @@ class EvaluatedStopRoleCompiler:
             start_anchor_by_day=dict(start_anchor_by_day),
             end_anchor_by_day=dict(end_anchor_by_day),
             require_lodging_assignments=bool(parent.lodging_assignments),
+            # The accepted plan's daily limits (daily_limits.py); none for a plan without them.
+            **(daily_limits or {}),
             include_schedule_metrics=True,
         )
 
@@ -821,6 +830,7 @@ class EvaluatedStopTimeWindowCompiler:
         max_day_minutes: float,
         default_visit_minutes: float,
         day_start_time: str | int | float,
+        daily_limits: dict[str, Any] | None = None,
     ) -> None:
         if (
             isinstance(default_visit_minutes, bool)
@@ -843,6 +853,8 @@ class EvaluatedStopTimeWindowCompiler:
             start_anchor_by_day=dict(start_anchor_by_day),
             end_anchor_by_day=dict(end_anchor_by_day),
             require_lodging_assignments=bool(parent.lodging_assignments),
+            # The accepted plan's daily limits (daily_limits.py); none for a plan without them.
+            **(daily_limits or {}),
             include_schedule_metrics=True,
         )
 
@@ -1274,9 +1286,18 @@ def _validate_parent_duration_record(stop: dict[str, Any]) -> None:
         "dwell_minutes",
     )
     scalar_values: list[int] = []
+    map_pass_through = (
+        stop.get("source_list") == "confirmed_map_interaction" and stop.get("visit_duration_rule") is None
+    )
     for key in scalar_keys:
         value = stop.get(key)
         if value is None:
+            continue
+        # Map stops accepted before 2026-12-07 were saved with whole-number floats such as 30.0.
+        if isinstance(value, float) and value.is_integer() and stop.get("source_list") == "confirmed_map_interaction":
+            value = int(value)
+        if map_pass_through and value == 0:
+            # A route-only map waypoint is driven through, not visited.
             continue
         if isinstance(value, bool) or not isinstance(value, int) or not 15 <= value <= 480:
             raise WorkspaceError("draft_parent_duration_invalid", 409)

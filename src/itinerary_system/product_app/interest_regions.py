@@ -248,6 +248,7 @@ def discover_interest_regions(
     search_area: str = "visitor_area",
     place_cache: NearbyPlaceCache | None = None,
     refresh_places: bool = False,
+    profile=None,
     **context,
 ) -> dict:
     discovered = discover_poi_candidates(
@@ -377,6 +378,12 @@ def discover_interest_regions(
                 "place_categories": row["place"]["place_categories"],
             }
         )
+    personalized = bool(profile and (profile.signals or profile.chat_scores or profile.ratings))
+    if personalized:
+        profile.personalize(predictions, prediction["draws"], manual_category=nature_preference != 0)
+        for point, draws in zip(predictions, prediction["draws"], strict=True):
+            point["interest_probability_mean"] = float(draws.mean())
+            point["interest_probability_interval"] = np.quantile(draws, [0.05, 0.95]).tolist()
     surface = {
         "status": "unavailable",
         "unavailable_reason": "no_optional_candidates",
@@ -409,6 +416,8 @@ def discover_interest_regions(
             surface["unavailable_reason"] = (
                 code if code.startswith("interest_") and len(code) < 100 else "interest_surface_invalid"
             )
+    if personalized:
+        predictions.sort(key=profile.ranking_key)
     return {
         "schema_version": "product-interest-regions-v1",
         "session_id": context["session_id"],
@@ -432,6 +441,7 @@ def discover_interest_regions(
         },
         "nature_preference": nature_preference,
         "model": model.metadata(),
+        **({"personalization": profile.summary()} if personalized else {}),
         "poi_predictions": predictions,
         "required_points": required,
         "surface": surface,

@@ -50,10 +50,19 @@ assert.deepEqual(typed.filter(day => day.states.includes("changed")).map(day => 
 assert.equal(typed.some(day => day.states.includes("affected")),false);
 input.session.proposal.child_plan_content_hash = "foreign";
 assert.equal(timeline(child).some(day => day.states.includes("changed")),false);
+// The preview can be shorter than the saved trip, including a final day with no visits.
+input.session.proposal.child_plan_content_hash = child.content_hash;
+input.session.draft = [{type:"replan_trip",parameters:{total_days:3}}];
+child.stops.features = child.stops.features.filter(row => row.properties.day < 3);
+child.validated_legs.features = child.validated_legs.features.filter(row => row.properties.day <= 3);
+const short = timeline(child);
+assert.deepEqual(short.map(day => day.day), [1, 2, 3]);
+assert.deepEqual(short.at(-1).stops, []);
+assert.equal(timeline(acceptedPlan).length, 7);
 input.session.proposal = null;
 assert.equal(timeline(acceptedPlan).some(day => day.states.includes("affected")),false);
 assert.ok(source.includes('hasRenderedRepair ? "Original repair context"'));
-assert.ok(source.includes('<span>Original issue days</span>'));
+assert.ok(source.includes('state.acceptedTimeline = accepted'), "Keep accepted edit days separate from the displayed preview");
 assert.ok(source.includes('<details class="evaluated-edit-evidence">'));
 assert.ok(!source.includes('<details class="evaluated-edit-evidence" open>'));
 
@@ -64,9 +73,9 @@ const proposal = {schema_version:"draft-preview-v1",state:"eligible",child_plan_
     permissions:{booked_change_count:0,locked_change_count:0},tradeoffs:{weather_risk_delta:null}}};
 let displayed = child;
 const render = new Function("state","acceptedPlan","activeRenderPlan","planPresentationEvidence",
-  "previewCanBeAccepted","escapeHtml","formatMetric","evaluatedEditEvidenceHtml","$",
+  "previewCanBeAccepted","escapeHtml","formatMetric","evaluatedEditEvidenceHtml","previewClaimText","$",
   `${repairCode};return renderRepair;`)({workspace:{issue:{summary:"Original Bixby disruption"}},session:{proposal}},
-    () => null,() => displayed,() => ({}),() => true,String,String,() => "",() => panel);
+    () => null,() => displayed,() => ({}),() => true,String,String,() => "",() => "",() => panel);
 render();
 assert.ok(panel.innerHTML.includes("Original repair context"));
 assert.ok(!panel.innerHTML.includes("Issue detected"));

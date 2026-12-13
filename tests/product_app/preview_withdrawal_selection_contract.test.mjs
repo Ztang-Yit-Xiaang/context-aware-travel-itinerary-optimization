@@ -97,13 +97,13 @@ function harness(action, { stop = "shared", segment = null, proposal = "eligible
     ? section("function installDraftMutationSession(", "async function addDraft(") : "";
   const code = section("function acceptedPlan(", "function selectedAcceptedRouteFeature(")
     + section("function selectedAcceptedRouteFeature(", "function ")
-    + section("function findRouteLeg(", "const MAP_DRAFT_OPERATION_TYPES")
+    + section("function findRouteLeg(", "function mapEditCapability(")
     + section("function findSelectedStop()", "function metricCell(") + helper
     + section("function draftImpactRequestIsCurrent(", "async function loadDraftImpactPreview(")
     + section("async function addDraft(", "async function addCopilotDraft(")
     + section("async function undoDraft()", "async function previewDraft(");
   const functions = new Function(...Object.keys(dependencies), `${code}\nreturn {addDraft, undoDraft, installDraftMutationSession, selectedAcceptedStopFeature, selectedAcceptedRouteFeature, findSelectedStop};`)(...Object.values(dependencies));
-  return { state, before, next, parent, errors, impact, functions, dependencies,
+  return { state, before, next, parent, errors, impact, renders, functions, dependencies,
     run: async () => {
       const renderedBefore = renders.length, refreshedBefore = refreshes.length;
       const result = await (action === "addDraft" ? functions.addDraft("keep_stop", {}, "shared") : functions.undoDraft());
@@ -131,10 +131,15 @@ for (const stop of ["shared", "child-only"]) {
       api: async () => ({ session: confirmed, operation: { target: "waypoint" } }),
       requestAnimationFrame: callback => callback(),
       $: () => ({ value: "Route waypoint", open: false, focus() {} }) };
-    const confirm = new Function(...Object.keys(dependencies), `${section("async function confirmMapWaypoint(", "function refreshMapEditDialog(")}\nreturn confirmMapWaypoint;`)(...Object.values(dependencies));
+    const confirm = new Function(...Object.keys(dependencies), `${section("function draftImpactRequestIsCurrent(", "async function loadDraftImpactPreview(")}${section("async function confirmMapWaypoint(", "function refreshMapEditDialog(")}\nreturn confirmMapWaypoint;`)(...Object.values(dependencies));
     let prevented = 0;
+    const impactBefore = h.impact.length, rendersBefore = h.renders.length;
     await confirm({ preventDefault() { prevented++; } });
     assert.equal(prevented, 1);
+    // The draft bar must learn at once whether the new map stop can be previewed.
+    assert.equal(h.impact.length - impactBefore, 1, "Confirming a map stop reloads the draft impact");
+    assert.equal(h.state.typedImpact.status, "ready");
+    assert.equal(h.renders.length - rendersBefore, 2, "Render the confirmed stop, then the fresh impact");
     assert.equal(h.state.session, confirmed);
     assert.equal(h.state.mapInteraction.selectionKind, "custom_waypoint");
     assert.equal(h.state.mapInteraction.selectedWaypointId, "waypoint");
@@ -189,3 +194,72 @@ for (const action of ["undoDraft", "addDraft"]) {
     assert.deepEqual(h.errors, ["synthetic mutation rejection"]);
   });
 }
+
+
+test("the pin editor offers draft confirmation only for a road-checked position", () => {
+  const pin = {intent: "possible_stop", longitude: -122.4, latitude: 37.75};
+  const state = {mapInteraction: {mode: "edit", selectionKind: "exploratory", exploratoryPin: pin}};
+  const render = new Function("state", "escapeHtml", "humanLabel", "insertionSlotLabel", "mapEditCapability",
+    section("function durationInputRows(", "function selectedPoiCandidate(")
+    + section("function snapOperationIntent(", "async function requestExploratorySnapPreview(")
+    + section("function mapInspectorHtml(", "const YOSEMITE_SOURCE_URLS") + "\nreturn mapInspectorHtml;")(
+      state, String, String, () => "between A and B", () => true);
+  assert.doesNotMatch(render(), /Add to draft/);
+  const preview = state.mapInteraction.snapPreview = {
+    schema_version: "map-snap-preview-v1", persisted: false, validation_state: "route_checked",
+    snap_preview_id: "preview", draft_append_allowed: true, snap_distance_m: 7, confirmation_required: true,
+    selected_access_point: {road_validated: true, source: "runtime_osrm"},
+    affected_route_legs: [{road_validated: true, validation_status: "road_validated", fallback_used: false,
+      provider: "runtime_osrm", query_hash: "a".repeat(64)}],
+  };
+  assert.doesNotMatch(render(), /Add to draft/, "missing snapped coordinates cannot be confirmed");
+  preview.snapped_coordinate = {longitude: -122.401, latitude: 37.75};
+  const html = render();
+  assert.match(html, /Road access checked · 7 m from pin/);
+  assert.match(html, /id="waypoint-name"/);
+  assert.match(html, /data-visit-minutes="30"/);
+  assert.match(html, /id="snap-warning-ack" type="checkbox" required/);
+  assert.match(html, /form="confirm-map-waypoint-form">Add to draft/);
+  preview.selected_access_point.source = "openrouteservice";
+  assert.doesNotMatch(render(), /Add to draft/, "a mixed-provider response is invalid");
+  const leg = preview.affected_route_legs[0];
+  leg.provider = "openrouteservice";
+  assert.match(render(), /Add to draft/, "hosted road checks must work as well as local checks");
+  leg.fallback_used = true;
+  assert.doesNotMatch(render(), /Add to draft/);
+  leg.fallback_used = false;
+  leg.provider = preview.selected_access_point.source = "unverified";
+  assert.doesNotMatch(render(), /Add to draft/);
+  leg.provider = preview.selected_access_point.source = "openrouteservice";
+  pin.intent = "route_waypoint";
+  assert.doesNotMatch(render(), /waypoint-duration-preferred/);
+  pin.targetWaypointId = "original";
+  assert.match(render(), /Move in draft/);
+  assert.doesNotMatch(render(), /id="waypoint-name"/);
+  preview.validation_state = "snap_only";
+  assert.doesNotMatch(render(), /Move in draft/);
+});
+
+test("a relocated draft shows the retained visit and offers undo before removal", () => {
+  const waypoint = {waypoint_id:"custom", duration:{mode:"exact",preferred_minutes:30}, name:"Coffee", role:"meal"};
+  const op = {type:"add_custom_waypoint",target:"custom"};
+  const state = {session:{draft:[op]}, mapInteraction:{mode:"edit", selectionKind:"custom_waypoint"}};
+  const render = new Function("state","selectedDraftWaypoint","mapEditCapability","MAP_DRAFT_OPERATION_TYPES",
+    "humanLabel","escapeHtml","acceptedPlan","stopNameForId",
+    section("function mapInspectorHtml(", "const YOSEMITE_SOURCE_URLS") + "\nreturn mapInspectorHtml;")(
+      state, () => waypoint, () => true, new Set(["add_custom_waypoint","relocate_custom_waypoint"]),
+      String, String, () => null, () => "A");
+  assert.match(render(), /Remove this draft waypoint/);
+  state.undoPending = true;
+  assert.match(render(), /disabled>Updating draft…/);
+  assert.doesNotMatch(render(), /Remove this draft waypoint/);
+  state.undoPending = false;
+  state.mapInteraction.selectionKind = "moving_waypoint";
+  assert.match(render(), /Cancel move/);
+  assert.doesNotMatch(render(), /Remove this draft waypoint/);
+  state.mapInteraction.selectionKind = "custom_waypoint";
+  state.session.draft.push({type:"relocate_custom_waypoint",target:"custom"});
+  assert.match(render(), /30 min/);
+  assert.match(render(), /Undo move/);
+  assert.doesNotMatch(render(), /Remove this draft waypoint/);
+});

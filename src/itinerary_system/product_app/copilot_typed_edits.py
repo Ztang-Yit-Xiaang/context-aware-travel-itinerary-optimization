@@ -9,10 +9,16 @@ from .interaction_contracts import typed_edit_capabilities
 from .models import CopilotContextV2, CopilotIntentV1, CopilotIntentV2, CopilotInterpretationV1, CopilotInterpretationV2
 
 TYPED_CHAT_OPERATIONS = frozenset({"set_stop_duration", "set_stop_order", "set_stop_time_window", "set_stop_role"})
+# The whole-trip planner builds 1..21 days (IndividualizedTripParameters.total_days), so no
+# accepted plan has more days. Only a check without an accepted plan, such as re-reading a
+# stored conversation intent, uses this bound; a live request passes its plan's day count.
+PLANNER_MAX_TRIP_DAYS = 21
 
 
-def validate_parameters(kind: str, parameters: Any) -> None:
-    """Reuse canonical workspace validation, including conditional execution limits."""
+def validate_parameters(kind: str, parameters: Any, *, day_count: int = PLANNER_MAX_TRIP_DAYS) -> None:
+    """Reuse canonical workspace validation, including conditional execution limits.
+
+    ``day_count`` is the accepted plan's number of days; a reorder day must lie in it."""
     from .workspace import WorkspaceError, WorkspaceStore
 
     if type(parameters) is not dict or kind not in TYPED_CHAT_OPERATIONS:
@@ -26,7 +32,7 @@ def validate_parameters(kind: str, parameters: Any) -> None:
             if parameters["duration"]["mode"] not in capabilities[kind]["supported_evaluated_modes"]:
                 raise ValueError("duration_mode_evaluation_not_supported")
         elif kind == "set_stop_order":
-            WorkspaceStore._validate_attribute_value("sequence_order", parameters, 7)
+            WorkspaceStore._validate_attribute_value("sequence_order", parameters, day_count)
         elif kind == "set_stop_time_window":
             WorkspaceStore._validate_time_window(parameters)
         elif set(parameters) != {"role"} or parameters["role"] not in capabilities[kind]["supported_evaluated_roles"]:
@@ -91,7 +97,7 @@ def typed_blocking_reason(
     if operation.get("enabled") is not True or operation.get("preview_executable") is not True:
         return "This stop edit is not enabled for evaluated preview on the current accepted plan."
     try:
-        validate_parameters(intent.type, intent.parameters)
+        validate_parameters(intent.type, intent.parameters, day_count=len(context.allowed_days))
     except (ValueError, TypeError, KeyError):
         return "These edit parameters are invalid or not supported by independent evaluation."
     if intent.type == "set_stop_order":

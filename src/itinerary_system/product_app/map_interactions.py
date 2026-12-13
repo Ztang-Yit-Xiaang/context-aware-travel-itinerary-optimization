@@ -16,6 +16,7 @@ from .routing_runtime import (
     RUNTIME_ROUTING_PROVIDERS,
     RuntimeRoutingError,
     RuntimeSnapResult,
+    route_endpoint_matches_snap,
     valid_runtime_route_provenance,
 )
 
@@ -32,6 +33,9 @@ ALLOWED_SNAP_INTENTS = frozenset(
         "add_route_waypoint",
     }
 )
+# Only these intents have a confirm path (ProductWorkspace.CONFIRMED_MAP_OPERATIONS); a preview
+# for any other intent must not offer a draft append that confirmation would then reject.
+CONFIRMABLE_SNAP_INTENTS = frozenset({"add_custom_waypoint", "add_route_waypoint", "relocate_custom_waypoint"})
 
 
 class MapInteractionError(ValueError):
@@ -204,9 +208,16 @@ class MapInteractionService:
 
         if any(leg.provider != snap.provider for leg in affected):
             raise MapInteractionError("route_provider_mismatch")
+        for leg in affected:
+            endpoint = leg.geometry[-1] if leg.destination_id == entity_id else leg.geometry[0]
+            if not route_endpoint_matches_snap(leg.provider, endpoint, snap.snapped_point):
+                raise MapInteractionError("route_endpoint_mismatch")
 
         if predecessor is None and successor is None:
             code = "snap_ready_route_context_required"
+            append_allowed = False
+        elif operation_intent not in CONFIRMABLE_SNAP_INTENTS:
+            code = "snap_ready_intent_not_confirmable"
             append_allowed = False
         else:
             code = snap.code
@@ -289,7 +300,16 @@ def _validate_runtime_snap(
         or snap.provider not in RUNTIME_ROUTING_PROVIDERS
         or not _valid_route_point(snap.raw_point)
         or tuple(snap.raw_point) != tuple(raw_coordinate)
-        or snap.snapped_point is None
+    ):
+        raise MapInteractionError("snap_preview_not_road_validated")
+    if snap.snapped_point is None and snap.snap_distance_m is None:
+        # ORS finds no road within its search radius: a valid rejection, not a provider failure.
+        actual = (snap.status, snap.validation_state, snap.code, snap.confirmation_required, snap.draft_append_allowed)
+        if actual != ("rejected", "rejected", "map_snap_too_far", False, False):
+            raise MapInteractionError("snap_preview_not_road_validated")
+        return
+    if (
+        snap.snapped_point is None
         or not _valid_route_point(snap.snapped_point)
         or not _nonnegative_finite(snap.snap_distance_m)
     ):

@@ -8,15 +8,36 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Literal
 
+from ..daily_limits import pace_limits_summary
+from .copilot_typed_edits import PLANNER_MAX_TRIP_DAYS
 from .models import CopilotContextV1, CopilotIntentV1, CopilotTurnV1
 
-PROMPT_VERSION = "copilot-prompt-v11"
+PROMPT_VERSION = "copilot-prompt-v14"
 OUTPUT_SCHEMA_VERSION = "copilot-interpretation-v2"
 
 MAX_MESSAGE_CHARACTERS = 2_000
 MAX_HISTORY_MESSAGES = 12
 MAX_HISTORY_CHARACTERS = 12_000
+# Context budget: MAX_CONTEXT_CHARACTERS covers a trip of up to BASE_CONTEXT_DAYS days. Day rows
+# (stop positions, road segments, candidate/day readiness) grow with the trip, so each further
+# day adds CONTEXT_CHARACTERS_PER_EXTRA_DAY, up to the planner's longest trip
+# (PLANNER_MAX_TRIP_DAYS = 21 days). MAX_CONTEXT_CHARACTERS_CAP = 34,000 is the hard cap.
 MAX_CONTEXT_CHARACTERS = 20_000
+BASE_CONTEXT_DAYS = 7
+CONTEXT_CHARACTERS_PER_EXTRA_DAY = 1_000
+MAX_CONTEXT_CHARACTERS_CAP = MAX_CONTEXT_CHARACTERS + CONTEXT_CHARACTERS_PER_EXTRA_DAY * (
+    PLANNER_MAX_TRIP_DAYS - BASE_CONTEXT_DAYS
+)
+# Only these places can be the target of an intent; discovery-only places have no route evidence.
+_PROMPT_PLACE_STATUSES = frozenset({"accepted_stop", "registered_route_candidate"})
+
+
+def context_character_budget(day_count: int) -> int:
+    """The workspace-context character budget for a trip of ``day_count`` days (capped)."""
+
+    extra_days = min(max(int(day_count), 0), PLANNER_MAX_TRIP_DAYS) - BASE_CONTEXT_DAYS
+    return MAX_CONTEXT_CHARACTERS + CONTEXT_CHARACTERS_PER_EXTRA_DAY * max(0, extra_days)
+
 
 _ALLOWED_ROLES = frozenset({"user", "assistant"})
 
@@ -46,6 +67,10 @@ currently visible itinerary. Return only the required structured result.
   boundary. An allow-listed identifier is not proof of executable road access.
   Never propose a disabled operation or ask for missing slots of a blocked edit.
   Candidate/day readiness and candidate replacement target must match exactly.
+  capabilities.candidate_day_readiness lists only the candidate/day pairs that
+  can be previewed; a pair absent from it is not executable. known_places lists
+  only accepted stops and registered route candidates; a place absent from it
+  has no route evidence in this trip, so never give it an identifier.
 - conversation_memory is bound to accepted_plan_id and accepted_plan_content_hash.
   Resolve a short answer only against its pending_clarification and missing_slots.
   A correction replaces the specified slot; never silently change the other IDs.
@@ -68,6 +93,9 @@ currently visible itinerary. Return only the required structured result.
   General personalized planning supports total_days=1..21, pace=relaxed/balanced/active,
   and interests as a list of nature/culture/coast. Two weeks means total_days=14.
   Preserve stated required places, exclusions, start city and daily driving limits.
+  The planner enforces the pace's limits: <pace_limits>
+  When proposing whole-trip planning, say in assistant_message how many rest days
+  the pace adds; do not name rest-day numbers before the preview exists.
   A generic ten-day request must use total_days=10, never silently add Yosemite days.
   Use the Yosemite extension only when explicitly requested at Yosemite:
   add exactly three full days at Yosemite (including a
@@ -162,6 +190,12 @@ currently visible itinerary. Return only the required structured result.
   requested mode and bounds. The scheduler selects actual visit minutes during
   Preview; do not predict a chosen duration or silently convert bounds to exact.
   "Set the visit duration to exactly 90 minutes" is one exact duration edit.
+  capabilities.stop_positions[].visit_minutes is the stop's current planned
+  visit length, or null when unknown. A relative request ("30 more minutes",
+  "an hour less", "half an hour beyond the plan") is one exact edit whose
+  total is visit_minutes plus or minus the stated amount; never use the stated
+  amount itself as the total. If visit_minutes is null, or the total falls
+  outside 15-480, ask for clarification.
   set_stop_order uses parameters.day and zero-based sequence_index. Use only the
   target's accepted day and valid positions from capabilities.stop_positions.
   set_stop_time_window uses earliest_arrival and latest_departure (HH:MM or null);
@@ -250,6 +284,8 @@ For a v2 response it additionally has parameters=null. Naming stop_garden does
 not change these null intent fields. When no day was requested, day_ids stays
 empty even if the selected day contains stop_garden."""
 
+# The pace numbers come from daily_limits, so the prompt follows its config table.
+_BASE_INSTRUCTIONS = _BASE_INSTRUCTIONS.replace("<pace_limits>", pace_limits_summary())
 DEVELOPER_INSTRUCTIONS = f"{_BASE_INSTRUCTIONS}\n\n{_EXAMPLES}"
 
 
@@ -261,7 +297,7 @@ class PromptBudgetError(ValueError):
 class PromptBundleV1:
     """Complete provider-neutral prompt request metadata for W4."""
 
-    prompt_version: Literal["copilot-prompt-v11"]
+    prompt_version: Literal["copilot-prompt-v14"]
     prompt_sha256: str
     instructions: str
     input: str
@@ -310,7 +346,7 @@ def build(
     if len(message) > MAX_MESSAGE_CHARACTERS:
         raise PromptBudgetError("message_too_large")
 
-    context_record = context.as_dict()
+    context_record = _provider_context_record(context)
     if resolved_stop_edits:
         context_record["resolved_stop_edit_intents"] = [
             {**intent.as_dict(), "parameters": getattr(intent, "parameters", None)} for intent in resolved_stop_edits
@@ -318,7 +354,7 @@ def build(
     if verified_dated_trip is not None:
         context_record["verified_dated_trip_parameters"] = verified_dated_trip
     context_json = _canonical_json(context_record)
-    if len(context_json) > MAX_CONTEXT_CHARACTERS:
+    if len(context_json) > context_character_budget(len(context.allowed_days)):
         raise PromptBudgetError("context_too_large")
 
     bounded_history = _bounded_history(history)
@@ -348,6 +384,27 @@ def build(
     return bundle
 
 
+def _provider_context_record(context: CopilotContextV1) -> dict[str, Any]:
+    """The context record the provider can act on.
+
+    Two kinds of rows are left out, since no intent can use them: candidate/day readiness
+    rows that cannot be previewed (the instructions say an absent pair is not executable),
+    and discovery-only known places, which have no route evidence and no editable identifier.
+    The deterministic checks keep using the complete context.
+    """
+
+    record = context.as_dict()
+    record["known_places"] = [
+        place for place in record["known_places"] if place.get("route_status") in _PROMPT_PLACE_STATUSES
+    ]
+    capabilities = record.get("capabilities")
+    if isinstance(capabilities, dict) and "candidate_day_readiness" in capabilities:
+        capabilities["candidate_day_readiness"] = [
+            row for row in capabilities["candidate_day_readiness"] if row.get("preview_executable") is True
+        ]
+    return record
+
+
 def validate_budget(bundle: PromptBundleV1) -> None:
     """Validate the fixed v1 controls and all dynamic character budgets."""
 
@@ -366,7 +423,9 @@ def validate_budget(bundle: PromptBundleV1) -> None:
     context = _read_section(bundle.input, "workspace_context")
     history = _read_section(bundle.input, "recent_conversation")
     message = _read_section(bundle.input, "user_request")
-    if not isinstance(context, dict) or len(_canonical_json(context)) > MAX_CONTEXT_CHARACTERS:
+    if not isinstance(context, dict) or not isinstance(context.get("allowed_days"), list):
+        raise PromptBudgetError("context_too_large")
+    if len(_canonical_json(context)) > context_character_budget(len(context["allowed_days"])):
         raise PromptBudgetError("context_too_large")
     if not isinstance(history, list) or len(history) > MAX_HISTORY_MESSAGES:
         raise PromptBudgetError("history_too_large")

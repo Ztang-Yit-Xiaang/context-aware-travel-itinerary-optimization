@@ -1,5 +1,7 @@
 # Itinerary Repair Copilot Corrective Multi-Agent Implementation Plan
 
+> Historical implementation record. The [product pipeline](current_execution_plan.md) supersedes the scheduling and priority decisions below. Existing evidence remains scoped to the recorded builds.
+
 **Track:** Parallel non-publication product prototype  
 **Product:** Itinerary Repair Copilot  
 **Entrypoint:** `OPEN_ITINERARY_COPILOT.cmd` -> `/app`  

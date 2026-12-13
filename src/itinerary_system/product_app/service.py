@@ -141,7 +141,9 @@ class ProductService(PlacesServiceMixin, CopilotServiceMixin):
             # the size-bounded hosted store holds recent visitors rather than every past one.
             self.workspace.SESSION_TTL = TRIAL_SESSION_TTL
             self.workspace.SESSION_RETENTION = TRIAL_SESSION_RETENTION
-        self.conversations = ConversationRepository(state_root)
+        self.conversations = ConversationRepository(
+            state_root, account_preferences=bool(getattr(runtime_config, "account_preferences", False))
+        )
         self.copilot_unavailable_code: str | None = None
         self.copilot_mode = (
             runtime_config.copilot_adapter
@@ -309,9 +311,9 @@ class ProductService(PlacesServiceMixin, CopilotServiceMixin):
             "operations": {
                 operation: {
                     "enabled": True,
-                    "feedback_tier": "route_checked",
-                    "preview_executable": False,
-                    "evaluated_repair": False,
+                    "feedback_tier": "evaluated" if compiler else "route_checked",
+                    "preview_executable": compiler is not None,
+                    "evaluated_repair": compiler is not None,
                 }
                 for operation in (
                     "add_custom_waypoint",
@@ -349,7 +351,7 @@ class ProductService(PlacesServiceMixin, CopilotServiceMixin):
                 "enabled": True,
                 "provider": "deterministic",
                 "state": "deterministic_demo",
-                "message": "Deterministic demo. Requests stay local and no external provider is called.",
+                "message": "Demo mode processes messages in the trip service without an external language model.",
             }
         else:
             view["interaction"] = {
@@ -359,7 +361,7 @@ class ProductService(PlacesServiceMixin, CopilotServiceMixin):
                 "message": (
                     "OpenAI Copilot sends the visible trip context, your message, and bounded recent conversation history to OpenAI."
                     if self.copilot is not None
-                    else "OpenAI Copilot is unavailable in the current local configuration."
+                    else "OpenAI Copilot is unavailable in the current configuration."
                 ),
             }
         return view
@@ -430,7 +432,23 @@ class ProductService(PlacesServiceMixin, CopilotServiceMixin):
                     capability["preview_executable"] = False
                     capability["evaluated_repair"] = False
                     capability["blocking_code"] = blocker
+        # The registered view counts the run's original timeline; an accepted plan of another
+        # length (a ten-day replan) bounds every day a request on this session may name.
+        view["trip"]["day_count"] = self.accepted_day_count(session)
         return view
+
+    def accepted_day_count(self, session: ProductSession) -> int:
+        """Number of days of the session's accepted plan (``len(ordered_days)``).
+
+        ``load(run_id)[1]["trip"]["day_count"]`` is the registered bundle's count and stays
+        at the original plan's length after a plan with more or fewer days is accepted.
+        """
+
+        accepted = self.acceptance.plan_repository.load(session.accepted_plan_id).to_record()
+        days = accepted.get("ordered_days")
+        if not isinstance(days, list) or not days:
+            raise WorkspaceError("accepted_plan_days_unavailable", 409)
+        return len(days)
 
     def ensure_editable_baseline(self, session: ProductSession) -> None:
         self.compiler_for_session(session)
@@ -476,6 +494,7 @@ class ProductService(PlacesServiceMixin, CopilotServiceMixin):
             or diff.get("parent_plan_id") != plan.get("parent_plan_id")
         ):
             raise WorkspaceError("accepted_baseline_evidence_mismatch", 409)
+        snapshot = self._rollback_snapshot_with_target_evidence(decisions[0], snapshot)
         planning = snapshot.get("planning_bundle")
         if planning is not None:
             from .trip_replanner import validate_planning_bundle
@@ -550,6 +569,43 @@ class ProductService(PlacesServiceMixin, CopilotServiceMixin):
         ):
             raise WorkspaceError("accepted_baseline_route_evidence_mismatch", 409)
         return pointer, plan, snapshot
+
+    def _rollback_snapshot_with_target_evidence(
+        self, decision: dict[str, Any], snapshot: dict[str, Any]
+    ) -> dict[str, Any]:
+        """Give a rollback the road evidence of the decision it restored.
+
+        Rollbacks recorded before 2026-12-07 copied the restored plan and its
+        certificate but not the planning bundle or added road evidence that the
+        certificate's matrix is built from, so the trip could no longer load.
+        The target snapshot is loaded with its own hash check, and it is used
+        only when it holds the same plan.
+        """
+
+        keys = ("planning_bundle", "route_evidence")
+        if decision.get("decision_type") != "rollback_to_eligible_plan" or any(key in snapshot for key in keys):
+            return snapshot
+        target_id = decision.get("proposal_id")
+        if not isinstance(target_id, str) or not target_id:
+            return snapshot
+        try:
+            target = self.acceptance.load_snapshot(target_id)
+        except (AcceptanceError, WorkspaceError, OSError, ValueError):
+            return snapshot
+        if target.get("plan") != snapshot.get("plan"):
+            return snapshot
+        return {**snapshot, **{key: target[key] for key in keys if key in target}}
+
+    def map_stop_draft_previewable(self, session: Any) -> bool:
+        """Whether this draft combines map stops with supported repairs."""
+
+        self.load(session.run_id)
+        if self._draft_compilers.get(session.run_id) is None:
+            return False
+        allowed = {*self.workspace.CONFIRMED_MAP_OPERATIONS, "replace_nearby"}
+        return any(row.type in self.workspace.CONFIRMED_MAP_OPERATIONS for row in session.draft) and all(
+            row.type in allowed for row in session.draft
+        )
 
     def _compiler_for_current_baseline(self, run_id: str, trip_id: str | None = None) -> FrozenDraftCompiler | None:
         pointer, parent, snapshot = self._current_baseline(run_id, trip_id)
@@ -856,6 +912,11 @@ class ProductService(PlacesServiceMixin, CopilotServiceMixin):
                 "geography_plan": stored["geography_plan"],
                 "proposal_identity": {"proposal_id": target_decision_id},
             }
+            # The restored plan's certificate names the matrix these rebuild; without
+            # them the baseline check cannot verify the plan it rolled back to.
+            for key in ("planning_bundle", "route_evidence"):
+                if key in stored:
+                    snapshot[key] = stored[key]
         result = self.acceptance.commit(
             trip_id=session.trip_id,
             run_id=session.run_id,
@@ -1137,7 +1198,7 @@ class ProductService(PlacesServiceMixin, CopilotServiceMixin):
     def validate_session_draft(self, session: ProductSession) -> None:
         """Fail closed when a restored draft no longer matches its registered artifacts."""
 
-        _, view = self.load(session.run_id)
+        self.load(session.run_id)
         # Accepted runtime children have no staged draft and their geography is
         # loaded from the committed snapshot, not the registered-demo inventory.
         # Authentication and accepted-pointer reconciliation happen at the API
@@ -1159,7 +1220,7 @@ class ProductService(PlacesServiceMixin, CopilotServiceMixin):
                 for row in candidate_rows
                 if row.get("replaces_stop_id")
             },
-            day_count=int(view["trip"]["day_count"]),
+            day_count=self.accepted_day_count(session),
             route_leg_ids=self.valid_segments_for_plan(
                 session.run_id, session.accepted_plan_id, trip_id=session.trip_id
             ),
@@ -1309,6 +1370,10 @@ class ProductService(PlacesServiceMixin, CopilotServiceMixin):
                 tier = "draft_only"
                 executable = False
                 codes = ["duration_mode_evaluation_not_supported"]
+            elif kind in self.workspace.CONFIRMED_MAP_OPERATIONS and compiler is not None:
+                executable = self.map_stop_draft_previewable(session)
+                tier = "evaluated" if executable else "draft_only"
+                codes = [] if executable else ["map_stop_requires_separate_draft"]
             elif kind in EVALUATED_TYPED_EDIT_OPERATIONS or kind in executable_legacy:
                 tier = "evaluated"
                 executable = True
@@ -1544,6 +1609,8 @@ class ProductService(PlacesServiceMixin, CopilotServiceMixin):
                 for collection_name in ("stops", "route_path", "validated_legs", "gaps"):
                     for feature in geography_plan[collection_name]["features"]:
                         feature["properties"]["role"] = "draft_preview"
+        # A map-stop draft is evaluated on its own, so a combined "also replace"
+        # fix could never run; the message points to the other routes instead.
         unsafe_stop_fixes = (
             _unsafe_stop_fixes(certificate, compiler.parent_plan, compiler._candidates, compiled.operations)
             if compiled.state == "ineligible"

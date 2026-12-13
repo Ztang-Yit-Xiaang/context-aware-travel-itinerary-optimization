@@ -7,7 +7,7 @@ from contextvars import ContextVar
 from dataclasses import replace
 from typing import Protocol
 
-from .copilot_copy import describe_proposal
+from .copilot_copy import PROPOSAL_TAIL, describe_proposal
 from .copilot_typed_edits import TYPED_CHAT_OPERATIONS, validate_parameters
 from .models import (
     CopilotContextV1,
@@ -296,10 +296,7 @@ def _stop_removal_proposal(
     where = f" from Day {day}" if day is not None else ""
     return CopilotInterpretationV1(
         state="proposal_ready",
-        assistant_message=(
-            f"I prepared a change that removes {name}{where} with no replacement. "
-            "I will check the new route and schedule on the map; nothing is saved until you accept it."
-        ),
+        assistant_message=(f"I prepared a change that removes {name}{where} with no replacement. {PROPOSAL_TAIL}"),
         intents=(CopilotIntentV1(type="remove_stop", target_stop_id=stop_id),),
         highlights=CopilotHighlightsV1(stop_ids=(stop_id,)),
     )
@@ -309,6 +306,8 @@ def _bounded_chinese_edit_request(context: CopilotContextV1, message: str) -> Co
     """Resolve complete Chinese replacement/duration clauses through existing checks."""
     if not isinstance(context, CopilotContextV2) or not re.search(r"換成|换成|替換|替换|停留|分鐘|分钟", message):
         return None
+    from .trip_planning import _number
+
     # Internal masking tokens must never be accepted as user-supplied place names.
     text = "" if re.search(r"COPILOTZHPLACE\d+", message, re.I) else message
     names = {}
@@ -320,6 +319,10 @@ def _bounded_chinese_edit_request(context: CopilotContextV1, message: str) -> Co
     for alias, token in sorted(aliases, key=lambda pair: len(pair[0]), reverse=True):
         text = re.sub(r"(?<![A-Za-z0-9_])" + re.escape(alias) + r"(?![A-Za-z0-9_])", token, text, flags=re.I)
     clauses = [part.strip() for part in re.split(r"[，,；;。.!?]+|並且|并且|而且|以及|並|并|且", text) if part.strip()]
+    # Preview is already the next step for an edit. Only remove a standalone
+    # preview instruction, never a condition or another requested change.
+    if len(clauses) > 1 and re.fullmatch(r"(?:請|请)?(?:先|只|只先)?(?:幫我|帮我)?(?:預覽|预览)(?:一下)?", clauses[-1]):
+        clauses.pop()
     # A clause with no place, no edit word and no condition that states a
     # preference or reason only explains the request ("我們更喜歡海邊的自然保護區");
     # drop it when another clause edits. A clause that asks for something else
@@ -343,12 +346,27 @@ def _bounded_chinese_edit_request(context: CopilotContextV1, message: str) -> Co
     for clause in clauses:
         clause = " ".join(clause.split())
         # "第5天的 X 換成 Y" / "Day 5 的 X": the day label qualifies the stop.
-        clause = re.sub(
-            r"^((?:請|请)?\s*(?:把|將|将)?)\s*(?:第\s*\d+\s*天|day\s*\d+)\s*(?:的)?\s*(?=COPILOTZHPLACE)",
-            r"\1",
+        qualifier = re.match(
+            r"^((?:請|请)?\s*(?:把|將|将)?)\s*(?:第\s*(\d{1,2}|[一二兩两三四五六七八九]?十[一二三四五六七八九]?|[一二兩两三四五六七八九])\s*[天日]|day\s*(\d{1,2}))"
+            r"\s*(?:的)?\s*(?=(COPILOTZHPLACE\d+))",
             clause,
-            flags=re.I,
+            re.I,
         )
+        if qualifier:
+            place = context.known_places[int(qualifier[4].removeprefix("COPILOTZHPLACE"))]
+            day = _number(qualifier[2] or qualifier[3])
+            scheduled = next(
+                (row["day"] for row in context.capabilities["stop_positions"] if row["stop_id"] == place["place_id"]),
+                None,
+            )
+            if scheduled is not None and day != scheduled:
+                question = f"{place['name']} 安排在第 {scheduled} 天。要修改第 {scheduled} 天的這一站嗎？"
+                return CopilotInterpretationV1(
+                    state="clarification_required",
+                    assistant_message=question,
+                    intents=(CopilotIntentV1(type="request_clarification", clarification_question=question),),
+                )
+            clause = qualifier[1] + clause[qualifier.end() :]
         replacement = re.fullmatch(
             r"(?:請|请)?\s*(?:把|將|将)?\s*(COPILOTZHPLACE\d+)\s*"
             r"(?:換成|换成|替換(?:為|成)|替换(?:为|成))\s*(COPILOTZHPLACE\d+)",
@@ -1380,6 +1398,8 @@ def _validate_intent(context: CopilotContextV1, intent: CopilotIntentV1) -> None
         ):
             raise CopilotContractError
         try:
+            if isinstance(intent.parameters, dict) and "map_visits" in intent.parameters:
+                raise CopilotContractError
             validate_trip_parameters(intent.parameters)
         except (ValueError, TypeError, KeyError):
             raise CopilotContractError from None
@@ -1395,7 +1415,7 @@ def _validate_intent(context: CopilotContextV1, intent: CopilotIntentV1) -> None
         ):
             raise CopilotContractError
         try:
-            validate_parameters(intent.type, intent.parameters)
+            validate_parameters(intent.type, intent.parameters, day_count=len(context.allowed_days))
         except (ValueError, TypeError, KeyError):
             raise CopilotContractError from None
         return
@@ -1591,7 +1611,7 @@ def _single_stop_removal(context: CopilotContextV1, message: str) -> CopilotInte
         state="proposal_ready",
         assistant_message=(
             f"Preview skipping {stop['name']} and checking the connecting road. "
-            "The other stops, their days, and lodging will be kept, and nothing is saved until you accept."
+            "The other stops, their days, and lodging will be kept. Your trip changes only after you accept."
         ),
         intents=(CopilotIntentV1(type="remove_stop", target_stop_id=stop["place_id"]),),
         highlights=CopilotHighlightsV1(stop_ids=(stop["place_id"],)),

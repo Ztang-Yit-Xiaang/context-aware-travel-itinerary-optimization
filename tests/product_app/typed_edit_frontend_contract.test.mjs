@@ -511,7 +511,7 @@ for (const interruption of ["none", "same_revision_recheck", "undo_then_resolve"
     assert.equal(h.runtime.previewRuntime.status, "PREVIEW_DATA_READY");
     assert.equal(closes, 1);
     assert.equal(renders, 2);
-    assert.ok(notices.some(message => message.startsWith("Preview evaluated.")));
+    assert.ok(notices.some(message => message === "Preview ready. Your saved trip is unchanged."));
     if (interruption === "same_revision_recheck") {
       const recheck = h.functions.loadDraftImpactPreview();
       h.impactRequests[1].resolve(h.impactResponse);

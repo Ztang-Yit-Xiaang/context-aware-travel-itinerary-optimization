@@ -27,7 +27,11 @@ from .interaction_contracts import (
 )
 from .models import DraftOperationV1, ProductSession, utc_now
 from .persistence import SessionSnapshotError, SessionSnapshotStore, StateLockTimeoutError
-from .routing_runtime import RUNTIME_ROUTING_PROVIDERS, valid_runtime_route_provenance
+from .routing_runtime import (
+    RUNTIME_ROUTING_PROVIDERS,
+    route_endpoint_matches_snap,
+    valid_runtime_route_provenance,
+)
 
 
 class WorkspaceError(ValueError):
@@ -203,7 +207,14 @@ class WorkspaceStore:
             except SessionSnapshotError as exc:
                 raise self._snapshot_workspace_error(exc) from None
 
-    def bind_conversation_id(self, session: ProductSession, conversation_id: str) -> None:
+    def bind_conversation_id(
+        self,
+        session: ProductSession,
+        conversation_id: str,
+        *,
+        replacing: str | None = None,
+        expected_revision: int | None = None,
+    ) -> None:
         """Persist a conversation owner without advancing itinerary revision."""
 
         if not self._CONVERSATION_ID.fullmatch(conversation_id):
@@ -214,7 +225,10 @@ class WorkspaceStore:
                     current = self._load_current_locked(session.session_id)
                     if self._is_expired(current):
                         raise WorkspaceError("session_expired", 404)
-                    if current.conversation_id not in {None, conversation_id}:
+                    if replacing is not None:
+                        self.expect_revision(current, expected_revision)
+                    allowed = {replacing} if replacing is not None else {None, conversation_id}
+                    if current.conversation_id not in allowed:
                         raise WorkspaceError("conversation_session_mismatch", 409)
                     current.conversation_id = conversation_id
                     current.last_accessed_at = utc_now()
@@ -285,6 +299,15 @@ class WorkspaceStore:
         )
         return session
 
+    @staticmethod
+    def _require_copilot_draft(current: ProductSession, ids: list[str]) -> None:
+        if (
+            not current.draft
+            or any(row.source != "copilot" for row in current.draft)
+            or ids != [row.operation_id for row in current.draft]
+        ):
+            raise WorkspaceError("copilot_draft_changed", 409)
+
     def add_operation(
         self,
         session: ProductSession,
@@ -328,10 +351,33 @@ class WorkspaceStore:
             )
 
         def mutate(current: ProductSession) -> dict[str, Any]:
-            if len(current.draft) + len(operations) > self.MAX_DRAFT_OPERATIONS:
+            # Replacement and validation share the same locked revision and receipt.
+            replacing = mutation_request is not None and "copilot_draft_ids" in mutation_request
+            if replacing:
+                self._require_copilot_draft(current, mutation_request["copilot_draft_ids"])
+                if any(row.source != "copilot" for row in operations):
+                    raise WorkspaceError("invalid_draft_operations", 422)
+            if mutation_request and "revise_trip_id" in mutation_request:
+                # A user can refine a whole-trip request, never silently replace an unrelated edit.
+                if (
+                    replacing
+                    or len(current.draft) != 1
+                    or len(operations) != 1
+                    or current.draft[0].operation_id != mutation_request["revise_trip_id"]
+                    or current.draft[0].type != "replan_trip"
+                    or operations[0].type != "replan_trip"
+                    or operations[0].source != "map"
+                ):
+                    raise WorkspaceError("trip_revision_mismatch", 409)
+                from .trip_planning import validate_map_revision
+
+                validate_map_revision(current.draft[0].parameters, operations[0].parameters)
+                replacing = True
+            combined = operations if replacing else [*current.draft, *operations]
+            if len(combined) > self.MAX_DRAFT_OPERATIONS:
                 raise WorkspaceError("draft_operation_limit_reached", 409)
             self.validate_draft_domain(
-                (*current.draft, *operations),
+                tuple(combined),
                 parent_targets=parent_targets,
                 candidate_ids=candidates,
                 candidate_replacements=candidate_replacements,
@@ -345,7 +391,6 @@ class WorkspaceStore:
                 parent_role_by_stop=parent_role_by_stop or {},
                 role_constraints_by_stop=role_constraints_by_stop or {},
             )
-            combined = (*current.draft, *operations)
             if (
                 combined
                 and all(row.type == DraftOperationTypeV2.SET_STOP_ORDER.value for row in combined)
@@ -356,7 +401,7 @@ class WorkspaceStore:
                 )
             ):
                 raise WorkspaceError("draft_no_effect", 409)
-            current.draft.extend(operations)
+            current.draft[:] = combined
             self._invalidate_proposal(current)
             return (
                 {"operations": [item.as_dict() for item in operations]}
@@ -454,6 +499,17 @@ class WorkspaceStore:
             order_by_day[day] = (*order_by_day.get(day, ()), stop)
         for operation in operations:
             if operation.type in cls.CONFIRMED_MAP_OPERATIONS:
+                params = operation.parameters
+                leg = params["insertion"]["route_leg_id"]
+                if leg.startswith("swap_visit__"):
+                    target = leg.removeprefix("swap_visit__")
+                    if (
+                        target in protected_stop_ids
+                        or parent_day_by_stop.get(target) != params["day"]
+                        or (parent_role_by_stop or {}).get(target, {}).get("itinerary_role")
+                        in {"origin", "destination", "lodging"}
+                    ):
+                        raise WorkspaceError("stop_removal_protected", 409)
                 continue
             if operation.type not in cls.KNOWN_OPERATIONS:
                 raise WorkspaceError("unsupported_draft_operation", 422)
@@ -622,9 +678,9 @@ class WorkspaceStore:
         if legs[0]["destination_id"] != target or legs[1]["origin_id"] != target:
             raise WorkspaceError("invalid_confirmed_map_operation", 422)
         snapped_point = [snapped_coordinate["longitude"], snapped_coordinate["latitude"]]
-        if (
-            legs[0]["geometry"]["coordinates"][-1] != snapped_point
-            or legs[1]["geometry"]["coordinates"][0] != snapped_point
+        if not all(
+            route_endpoint_matches_snap(access["source"], leg["geometry"]["coordinates"][index], snapped_point)
+            for leg, index in ((legs[0], -1), (legs[1], 0))
         ):
             raise WorkspaceError("invalid_confirmed_map_operation", 422)
         if tuple(query_refs) != tuple(evidence_refs):
@@ -1272,7 +1328,12 @@ class WorkspaceStore:
                 raise WorkspaceError("draft_conflicting_day_order", 409)
 
     def undo(
-        self, session: ProductSession, expected_revision: Any, *, mutation_id: str | None = None
+        self,
+        session: ProductSession,
+        expected_revision: Any,
+        *,
+        mutation_id: str | None = None,
+        copilot_draft_ids: list[str] | None = None,
     ) -> DraftOperationV1:
         operation: DraftOperationV1 | None = None
 
@@ -1280,7 +1341,11 @@ class WorkspaceStore:
             nonlocal operation
             if not current.draft:
                 raise WorkspaceError("draft_is_empty")
+            if copilot_draft_ids is not None:
+                self._require_copilot_draft(current, copilot_draft_ids)
             operation = current.draft.pop()
+            if copilot_draft_ids is not None:
+                current.draft.clear()
             self._invalidate_proposal(current)
             return {"undone": operation.as_dict()}
 
@@ -1289,7 +1354,11 @@ class WorkspaceStore:
             expected_revision,
             mutate,
             mutation_action="undo",
-            mutation_request={"expected_revision": expected_revision, "mutation_id": mutation_id}
+            mutation_request={
+                "expected_revision": expected_revision,
+                "mutation_id": mutation_id,
+                **({"copilot_draft_ids": copilot_draft_ids} if copilot_draft_ids is not None else {}),
+            }
             if mutation_id is not None
             else None,
         )
@@ -1314,6 +1383,16 @@ class WorkspaceStore:
                 feature["properties"]["stop_id"]: feature["properties"]
                 for feature in (geography.get("stops") or {}).get("features", [])
             }
+            if len(current.draft) == 1 and current.draft[0].type == "replan_trip":
+                visits = current.draft[0].parameters.get("map_visits")
+                if visits:
+                    from .trip_planning import MapVisit
+
+                    # Publish the visit focus and its plan under the same revision.
+                    focus = MapVisit.model_validate(visits[-1]).place_id
+                    if focus not in stops:
+                        raise WorkspaceError("trip_map_visit_mismatch", 409)
+                    current.selected_stop_id = focus
             if current.selected_stop_id and current.selected_stop_id not in stops:
                 replacement = next(
                     (

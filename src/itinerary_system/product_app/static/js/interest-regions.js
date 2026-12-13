@@ -68,8 +68,17 @@ export function normalizeInterestResponse(payload, expected) {
       || payload.candidate_universe.count !== payload.poi_predictions.length
       || payload.model?.calibration_status !== "not_calibrated"
       || !["prior_only", "uncalibrated_posterior"].includes(payload.model.evidence_mode)) throw new Error("interest_prediction_invalid");
+  const profile = payload.personalization;
+  if (profile !== undefined && (profile?.policy !== "linucb-v1" || !Number.isInteger(profile.feedback_count)
+      || profile.feedback_count < 0 || !profile.topics || typeof profile.topics !== "object"
+      || Array.isArray(profile.topics) || !Object.values(profile.topics).every(v => v === -1 || v === 1))) {
+    throw new Error("interest_prediction_invalid");
+  }
   const ids = new Set();
   for (const point of payload.poi_predictions) {
+    if (profile && (!validNumber(point.rank_score) || ![1, -1, null].includes(point.feedback))) {
+      throw new Error("interest_prediction_invalid");
+    }
     const interval = point.interest_probability_interval;
     if (typeof point.place_id !== "string" || !point.place_id || ids.has(point.place_id)
         || typeof point.name !== "string" || !point.name

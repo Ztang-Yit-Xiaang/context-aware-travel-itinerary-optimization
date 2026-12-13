@@ -274,3 +274,62 @@ def test_readonly_cannot_request_refresh(expired_cache):
         module.compile_trip_replan(compiler, operations, read_only=True, refresh_expired=True)
     catalog.assert_not_called()
     official.assert_not_called()
+
+
+@pytest.mark.parametrize("provider", ["deterministic", "openai"])
+@pytest.mark.parametrize(
+    "message",
+    [
+        "想去日本玩14天，帮我安排行程。",
+        "去日本玩14天",
+        "Plan a 14-day Japan trip",
+        "Plan a 14 day trip to Japan.",
+        "I want a 3 day vacation in New York.",
+        "Plan a weeklong trip to California and Oregon in 10 days.",
+        "想去巴黎旅游十天",
+        "Plan a 10-day itinerary through iceland.",
+    ],
+)
+def test_unrepresented_destinations_cannot_be_replaced_by_a_duration(context, provider, message):
+    reply = interpretation(context, message, provider)
+    assert reply.state == "unsupported"
+    assert "not available yet" in reply.assistant_message or "尚未實作" in reply.assistant_message
+    assert not any(mark in reply.assistant_message for mark in ("?", "？"))
+    assert [intent.type for intent in reply.intents] == ["unsupported_request"]
+
+
+@pytest.mark.parametrize(
+    "message,previous,expected",
+    [
+        ("Plan a 14 day trip to California", {}, ("Balanced", "300 minutes", "2 rest days")),
+        (
+            "Plan a 14 day trip",
+            {"pace": "active", "max_daily_drive_minutes": 125},
+            ("Active", "125 minutes", "2 rest days"),
+        ),
+        (
+            "Plan a 10 day relaxed trip, drive at most 6 hours per day",
+            {},
+            ("210 minutes", "360 minutes", "2 rest days"),
+        ),
+        ("想去加州玩14天，帮我安排行程。", {}, ("300 分鐘", "2 天", "60 分鐘")),
+    ],
+)
+def test_trip_explains_enforced_limits_even_with_inherited_preferences(context, message, previous, expected):
+    proposal = interpretation(context, message)
+    assert proposal.state == "proposal_ready"
+    checked = ProductService._capability_checked_copilot(
+        proposal,
+        {
+            "operations": {
+                "replan_trip": {
+                    "enabled": True,
+                    "preview_executable": True,
+                    "accepted_profile": previous,
+                }
+            }
+        },
+    )
+    assert all(part in checked.assistant_message for part in expected), checked.assistant_message
+    assert "720" not in checked.assistant_message
+    assert proposal.intents == checked.intents

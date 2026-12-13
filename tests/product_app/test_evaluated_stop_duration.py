@@ -260,9 +260,11 @@ def test_ineligible_duration_preview_api_preserves_evidence_and_w5_block(tmp_pat
     assert metrics["day_4_overrun_minutes"] == pytest.approx(
         metrics["day_4_total_minutes"] - metrics["day_4_limit_minutes"]
     )
+    # Two 480-minute visits also leave less than the 10 h daily rest (daily_limits.py).
     assert proposal["certificate_schedule_evidence"]["failure_codes"] == [
         "weather_infeasible",
         "day_time_exceeded",
+        "daily_rest_violated",
     ]
     assert proposal["route_validation"]["required_leg_count"] == 15
     assert proposal["route_validation"]["road_validated_leg_count"] == 15

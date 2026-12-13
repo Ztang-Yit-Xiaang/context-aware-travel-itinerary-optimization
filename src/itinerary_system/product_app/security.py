@@ -95,7 +95,8 @@ def validate_envelope(
     allowed: frozenset[str],
     required: frozenset[str] = frozenset(),
 ) -> dict[str, Any]:
-    if not required.issubset(payload) or not set(payload).issubset(allowed):
+    # Batch rows arrive here unchecked; a null or list row must be a 422, not a 500.
+    if not isinstance(payload, dict) or not required.issubset(payload) or not set(payload).issubset(allowed):
         raise HTTPException(status_code=422, detail="request_validation_failed")
     return payload
 

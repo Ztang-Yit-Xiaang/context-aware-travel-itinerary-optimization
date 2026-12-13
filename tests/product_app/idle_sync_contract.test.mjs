@@ -19,7 +19,7 @@ function fixture({channelUnavailable=false}={}){
  const current={session:{...structuredClone(session),revision:6,draft:[],proposal:null},workspace:{accepted_plan_pointer:{accepted_plan_id:'parent'}},registry:{run_id:'run'}};
  const calls=[],renders=[],notices=[],sent=[],listeners={window:{},document:{}},timers=new Map();let timerId=0,read=async()=>structuredClone(current),busy=false,restores=0,impacts=0,poiResets=0,receive=null,channelThrows=false;
  class Channel{constructor(name){if(channelUnavailable)throw new Error('Channel denied');this.name=name;}addEventListener(name,fn){assert.equal(name,'message');receive=fn;}postMessage(value){if(channelThrows)throw new Error('Channel closed');sent.push(structuredClone(value));}}
- const context={state,console,AbortController,structuredClone,encodeURIComponent,BroadcastChannel:Channel,workspaceChannel:null,workspaceRefreshQueued:false,workspaceRefreshTimer:null,workspaceNoticeEpoch:0,pendingSelection:null,
+ const context={state,console,AbortController,structuredClone,encodeURIComponent,BroadcastChannel:Channel,workspaceChannel:null,workspaceRefreshQueued:false,workspaceRefreshTimer:null,workspaceNoticeEpoch:0,workspaceCheck:null,pendingSelection:null,
   window:{addEventListener:(name,fn)=>{listeners.window[name]=fn;}},document:{visibilityState:'visible',addEventListener:(name,fn)=>{listeners.document[name]=fn;}},
   setTimeout:(fn,delay)=>{timers.set(++timerId,{fn,delay});return timerId;},clearTimeout:id=>timers.delete(id),
   fetch:async(path,options)=>{calls.push({path,method:options.method,body:options.body});const value=await read(path,options);return {ok:true,headers:{get:()=> 'application/json'},json:async()=>value};},
@@ -30,7 +30,7 @@ function fixture({channelUnavailable=false}={}){
   resetPoiDiscovery:()=>{poiResets++;},selectedDraftWaypoint:()=>false,loadDraftImpactPreview:async()=>{impacts++;return null;},
   toast:(message,error)=>notices.push({message,error}),isBuildMismatch:()=>false,apiErrorMessage:code=>code,
  };
- vm.createContext(context);vm.runInContext(['flushQueuedWorkspaceRefresh','requestWorkspaceRefresh','bindWorkspaceSynchronization','announceWorkspaceChange','refreshStaleWorkspace','api','previewCanBeAccepted','activeProposalPlan'].map(n=>extract(n)).join('\n'),context);
+ vm.createContext(context);vm.runInContext(['flushQueuedWorkspaceRefresh','requestWorkspaceRefresh','bindWorkspaceSynchronization','announceWorkspaceChange','refreshStaleWorkspace','api','quietWorkspaceCheck','submitDraftMutation','previewCanBeAccepted','activeProposalPlan'].map(n=>extract(n)).join('\n'),context);
  context.bindWorkspaceSynchronization();
  const tick=async()=>{const zero=[...timers].filter(([,t])=>t.delay===0);for(const [id,t]of zero){timers.delete(id);t.fn();}await microtasks();};
  const drain=async()=>{for(let n=0;n<20&&[...timers.values()].some(t=>t.delay===0);n++)await tick();};
@@ -65,6 +65,19 @@ test('focus checks unchanged state without resetting a valid preview or reloadin
  const f=fixture();Object.assign(f.current.session,structuredClone(f.state.session));f.listeners.window.focus();await f.drain();
  assert.equal(f.calls.length,1);assert.equal(f.state.previewRuntime.status,'PREVIEW_RENDERED');assert.equal(f.state.acknowledgedPreviewPlanId,'child');
  assert.equal(f.restores,0);assert.equal(f.impacts,0);assert.equal(f.poiResets,0);assert.equal(f.notices.length,0);
+});
+test('an unchanged focus check redraws when another render showed its banner meanwhile',async()=>{
+ const f=fixture();Object.assign(f.current.session,structuredClone(f.state.session));
+ // The real banner render marks the check as shown; this harness's renderAll does not.
+ f.setRead(async()=>{f.context.renderAll();f.state.workspaceConflict.shown=true;return structuredClone(f.current);});
+ f.listeners.window.focus();await f.drain();
+ assert.ok(f.renders[0].conflict?.refreshing,'the in-flight render shows the check');
+ const last=f.renders.at(-1);assert.equal(last.conflict,null);assert.equal(last.pending,false);
+ assert.equal(f.state.previewRuntime.status,'PREVIEW_RENDERED');assert.equal(f.restores,0);
+});
+test('an unchanged focus check that showed nothing still does not redraw',async()=>{
+ const f=fixture();Object.assign(f.current.session,structuredClone(f.state.session));
+ f.listeners.window.focus();await f.drain();assert.equal(f.renders.length,0);assert.equal(f.state.workspaceConflict,null);
 });
 test('visibility checks only when the document becomes visible',async()=>{
  const f=fixture();f.context.document.visibilityState='hidden';f.listeners.document.visibilitychange();await f.drain();assert.equal(f.calls.length,0);
@@ -120,9 +133,13 @@ test('notification failure never turns a committed response into an action failu
 });
 test('actual controller idle callback fires only when chat and preview actions are idle',()=>{
  let idle=0;const node={disabled:false,dataset:{},setAttribute(){}};
- const ctx={requestActive:false,previewActionActive:false,pendingConversationReset:null,$:()=>node,$$:()=>[],available:()=>true,getState:()=>({}),onIdle:()=>{idle++;}};
- vm.createContext(ctx);vm.runInContext(extract('setSubmitting',copilotSource),ctx);
- ctx.setSubmitting(true);assert.equal(idle,0);ctx.setSubmitting(false);assert.equal(idle,1);
+ const chat={disabled:true};
+ const ctx={requestActive:false,previewActionActive:false,pendingConversationReset:null,lastConversation:{turns:[{}]},
+   $:selector=>selector==='#new-chat'?chat:node,$$:()=>[],available:()=>true,getState:()=>({}),onIdle:()=>{idle++;}};
+ vm.createContext(ctx);vm.runInContext(extract('updateChatControls',copilotSource)+extract('setSubmitting',copilotSource),ctx);
+ ctx.setSubmitting(true);assert.equal(idle,0);assert.equal(chat.disabled,true);
+ ctx.setSubmitting(false);assert.equal(idle,1);assert.equal(chat.disabled,false);
+ ctx.lastConversation.turns=[];ctx.updateChatControls();assert.equal(chat.disabled,true);
  ctx.previewActionActive=true;ctx.setSubmitting(false);assert.equal(idle,1);ctx.previewActionActive=false;
  ctx.pendingConversationReset=Promise.resolve();ctx.setSubmitting(false);assert.equal(idle,1);ctx.pendingConversationReset=null;ctx.setSubmitting(false);assert.equal(idle,2);
 });
@@ -172,4 +189,24 @@ test('chat adopting the new revision cannot make a known invalidation skip draft
  assert.equal(f.impacts,1,'The authoritative workspace must refresh draft impact even when chat already adopted its revision');
  assert.equal(f.restores,1);assert.equal(f.state.workspaceSyncPending,false);
  assert.equal(f.state.workspace.accepted_plan_pointer.accepted_plan_id,'parent');
+});
+test('a write sent while a focus check reads the workspace waits for that read instead of being refused',async()=>{
+ const f=fixture();Object.assign(f.current.session,structuredClone(f.state.session));
+ let release;const held=new Promise(resolve=>{release=resolve;});
+ f.setRead(async(path,options)=>options.method==='GET'?(await held,structuredClone(f.current)):{session:{...structuredClone(f.state.session),revision:6,draft:[]}});
+ f.listeners.window.focus();await f.tick();
+ assert.equal(f.state.workspaceConflict?.automatic,true,'the focus check is in flight');
+ const write=f.context.api('/api/sessions/one/draft/undo',{method:'POST',body:{expected_revision:5}});
+ await microtasks();
+ assert.deepEqual(f.calls.map(c=>c.method),['GET'],'the write waits for the check');
+ release();const payload=await write;
+ assert.deepEqual(f.calls.map(c=>c.method),['GET','POST']);
+ assert.equal(payload.session.revision,6);assert.equal(f.state.workspaceConflict,null);
+});
+test('a write sent after the focus check finished is not delayed',async()=>{
+ const f=fixture();Object.assign(f.current.session,structuredClone(f.state.session));
+ f.listeners.window.focus();await f.drain();assert.equal(f.context.workspaceCheck,null);
+ f.setRead(async()=>({session:structuredClone(f.state.session)}));
+ await f.context.api('/api/sessions/one/draft/undo',{method:'POST',body:{expected_revision:5}});
+ assert.deepEqual(f.calls.map(c=>c.method),['GET','POST']);
 });

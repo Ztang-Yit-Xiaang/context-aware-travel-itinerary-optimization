@@ -89,7 +89,32 @@ _NUMBER_WORDS = {
     "ninety": 90,
     "hundred": 100,
 }
-_ORDINALS = {"first": 1, "second": 2, "third": 3, "fourth": 4, "fifth": 5, "sixth": 6, "seventh": 7, "eighth": 8}
+# Day ordinals up to the planner's longest trip (21 days, PLANNER_MAX_TRIP_DAYS). Keys are regex
+# fragments: _numbers_as_digits has already turned "twenty" into "20", so "twenty-first" reads
+# "20-first" here, and its "first" is not the first day.
+_ORDINALS = {
+    r"(?<!\d[\s-])first": 1,
+    "second": 2,
+    "third": 3,
+    "fourth": 4,
+    "fifth": 5,
+    "sixth": 6,
+    "seventh": 7,
+    "eighth": 8,
+    "ninth": 9,
+    "tenth": 10,
+    "eleventh": 11,
+    "twelfth": 12,
+    "thirteenth": 13,
+    "fourteenth": 14,
+    "fifteenth": 15,
+    "sixteenth": 16,
+    "seventeenth": 17,
+    "eighteenth": 18,
+    "nineteenth": 19,
+    "twentieth": 20,
+    r"(?:twenty|20)[\s-]+first": 21,
+}
 _CJK_DIGITS = {"一": 1, "二": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8}
 _HOUR = r"(?:hours?|hrs?|h|小时|小時|个小时|個小時)(?![a-z])"
 _MINUTE = r"(?:minutes?|mins?|分钟|分鐘)(?![a-z])"
@@ -173,7 +198,7 @@ def _durations(text: str) -> list[float]:
 
 def _days(text: str, last_day: int) -> set[float]:
     days: set[float] = set()
-    days.update(float(n) for n in re.findall(r"\bday\s*(\d+(?:\.\d+)?)", text))
+    days.update(float(n) for n in re.findall(r"\bday\s*(\d+(?:\.\d+)?)(?!\d|\.\d|[\s-]+first\b)", text))
     days.update(float(n) for n in re.findall(r"\b(\d+)(?:st|nd|rd|th)?\s+day\b", text))
     for word, value in _ORDINALS.items():
         if re.search(rf"\b{word}\s+day\b|\bday\s+{word}\b", text):

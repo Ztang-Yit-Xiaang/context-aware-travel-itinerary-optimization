@@ -48,7 +48,10 @@ def island_geography(plan):
     """Derive both marine collections from the immutable port excursion."""
     routes, destinations = [], []
     for stop in plan.get("selected_stops", ()):
-        if (stop.get("poi_id") or stop.get("stop_id")) != CHANNEL_ISLANDS:
+        source = stop.get("poi_id") or stop.get("stop_id")
+        if source != CHANNEL_ISLANDS and not (
+            stop.get("source_list") == "confirmed_map_interaction" and stop.get("excursion") == EXCURSION
+        ):
             continue
         if stop.get("excursion") != EXCURSION:
             raise ValueError("island_excursion_invalid")
@@ -56,7 +59,7 @@ def island_geography(plan):
             "plan_id": plan["plan_id"],
             "content_hash": plan["content_hash"],
             "day": stop["day"],
-            "source_stop_id": CHANNEL_ISLANDS,
+            "source_stop_id": source,
             "travel_mode": "passenger_ferry",
             "road_validated": False,
             "geometry_source": "schematic_port_to_island",

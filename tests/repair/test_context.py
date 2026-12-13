@@ -58,7 +58,7 @@ def test_independent_evaluation_requirements_always_include_context():
     assert requirements.required_stop_ids == ("indoor",)
     assert requirements.closed_route_ids == ("route_old",)
     assert requirements.unavailable_lodging_ids == ("hotel_old",)
-    assert requirements.max_day_minutes == 240
+    assert requirements.max_daily_travel_minutes == 240
 
 
 def test_contextualized_reference_plan_preserves_identity_and_adds_frozen_risk():

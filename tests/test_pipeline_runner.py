@@ -694,10 +694,14 @@ def test_progressive_repair_executor_exports_child_certificate_diff_and_explanat
         json.loads(line) for line in (run.output_dir / "planner_runs.jsonl").read_text(encoding="utf-8").splitlines()
     ]
     canonical_method = "progressive_sequential_lexicographic_repair"
-    assert any(
-        record["method_requested"] == canonical_method and record["method_executed"] == canonical_method
+    canonical_records = [
+        record
         for record in planner_runs
-    )
+        if record["method_requested"] == canonical_method and record["method_executed"] == canonical_method
+    ]
+    assert canonical_records
+    # Progressive repair is a heuristic: no exported record of it may claim a solver certificate.
+    assert all(record["solver_certification"] == "HEURISTIC_ONLY" for record in canonical_records)
 
     evaluation_path = run.output_dir / manifest["artifacts"]["evaluations"][0]
     evaluation = json.loads(evaluation_path.read_text(encoding="utf-8"))

@@ -98,7 +98,10 @@ def test_counterfactual_weather_and_rerank_ablation(experiment):
     b, c = (record["strategies"][key] for key in ("progressive_repair", "response_aware"))
     # 5 since 2026-11-29: the same-day replacement add is waived (was 6).
     assert b["disruption"]["weighted_edit_cost"] == c["disruption"]["weighted_edit_cost"] == 5
-    assert (b["travel_minutes"], c["travel_minutes"]) == (30, 28)
+    # (28, 28) since 2026-12-12 (was (30, 28)): progressive repair now breaks equal-vector
+    # ties on travel as the exact MILP does, so it already picks the shorter of the two
+    # equally preserving candidates that the response-aware rerank picked.
+    assert (b["travel_minutes"], c["travel_minutes"]) == (28, 28)
     assert c["disruption"] == record["rerank_existing_only"]["disruption"]
     assert c["travel_minutes"] == record["rerank_existing_only"]["travel_minutes"]
     responses = [action["response"] for action in record["downstream_actions"] if action["response"]]

@@ -57,12 +57,14 @@ def test_empty_map_click_is_exploratory_and_never_appends_a_draft() -> None:
     create_pin = create_pin[: create_pin.index("function cancelExploratoryPin")]
 
     assert 'validation_status: "raw_coordinate_only"' in create_pin
-    assert 'intent: "explore_only"' in create_pin
+    assert 'intent: "possible_stop"' in create_pin
+    assert "void requestExploratorySnapPreview()" in create_pin
+    assert "confirmMapWaypoint(" not in create_pin
     assert 'selectionKind = "exploratory"' in create_pin
     assert "addDraft(" not in create_pin
     assert "append" not in create_pin.lower()
-    assert "Exploratory only" in source
-    assert "A raw point is not a road-valid stop." in source
+    assert "Checking road access" in source
+    assert "Check the road connection before adding this point." in source
     assert 'id="confirm-map-waypoint-form"' in source
     assert "roadCheckedPreviewCanConfirm(preview)" in source
 
@@ -91,11 +93,13 @@ def test_context_inspector_never_claims_freehand_or_automatic_execution() -> Non
 
     assert "Editing this stop creates a draft for review." in source
     assert "it does not make the polyline freely draggable" in source
-    assert "This point cannot become an executable draft." in source
+    assert "No road close enough" in source
+    assert "Preview checks the whole trip, including weather." in source
     assert "Open typed stop edits" in source
     assert "Add supported route feedback" in source
     assert '"route_feedback",\n    { preference: "reduce_contextual_risk" },\n    "selected_route"' in source
-    assert "no authoritative snapped coordinate was returned" in source.lower()
+    assert "Number.isFinite(preview.snapped_coordinate?.longitude)" in source
+    assert "Number.isFinite(preview.snapped_coordinate?.latitude)" in source
 
 
 def test_interaction_cards_keep_touch_size_and_mobile_bounds() -> None:

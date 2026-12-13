@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import replace
 from typing import Any
 
+from ..daily_limits import daily_limit_fields
 from ..evaluation import PlanEvaluator, PlanEvaluatorConfig
 from ..plans.diff import PlanDiffBuilder
 from ..research_artifacts import PlanArtifactV2, PlannerRun, stable_content_hash
@@ -31,6 +32,7 @@ from .draft_types import (  # noqa: F401  (re-exported: callers import these fro
     CompiledDraftPreview,
     ExecutableCandidate,
 )
+from .evaluated_map_stops import MAP_STOP_OPERATIONS, EvaluatedMapStopCompiler, map_stop_route_cells, resolve_map_stops
 from .evaluated_stop_edits import (
     ROLE_SOURCE,
     EvaluatedStopDurationCompiler,
@@ -42,6 +44,7 @@ from .evaluated_stop_edits import (
     _role_constraints_by_target,
     _route_legs,
 )
+from .route_delta import edit_route_evidence
 from .workspace import WorkspaceError
 
 
@@ -58,6 +61,7 @@ class OperationCompilersMixin:
             end_anchor_by_day=day_config.end_anchor_by_day,
             max_day_minutes=day_config.max_day_minutes,
             default_visit_minutes=day_config.default_visit_minutes,
+            daily_limits=daily_limit_fields(day_config),
         )
         artifacts = (
             compiler.compile_day(operations)
@@ -88,6 +92,89 @@ class OperationCompilersMixin:
             execution_mode="typed_direct_edit_independent_evaluation",
         )
 
+    def _compile_map_stops(
+        self,
+        operations: tuple[dict[str, Any], ...],
+        *,
+        read_only: bool,
+    ) -> CompiledDraftPreview:
+        """Rebuild the complete route for confirmed pins and compatible weather repairs."""
+        edits = tuple(row for row in operations if row["type"] not in MAP_STOP_OPERATIONS)
+        if any(row["type"] != "replace_nearby" for row in edits):
+            raise WorkspaceError("map_stop_requires_separate_draft", 409)
+        self._validate_operations(edits)
+        self._reject_conflicts(edits)
+        replacements = {}
+        for row in edits:
+            candidate_id = _candidate_parameter(row["parameters"])
+            candidate = self._candidates[candidate_id]
+            if candidate_id in self.parent_stop_ids or row["target"] in replacements:
+                raise WorkspaceError("draft_candidate_already_in_plan", 409)
+            replacements[row["target"]] = next(
+                dict(stop, poi_id=candidate_id)
+                for stop in candidate.bundle.child_plan["selected_stops"]
+                if _stop_id(stop) == candidate_id
+            )
+        stops = resolve_map_stops(tuple(row for row in operations if row["type"] in MAP_STOP_OPERATIONS))
+        base = self._edit_route_base
+        cells = [
+            *(self._route_evidence or {}).get("cells", []),
+            *map_stop_route_cells(stops, str(base["context_snapshot_id"])),
+        ]
+        evidence = edit_route_evidence(base, cells)
+        prepared = self.for_parent(self.parent_plan, route_evidence=evidence)
+
+        def evaluator(compiler):
+            route_matrix, day_config, _ = compiler._runtime_inputs()
+            return EvaluatedMapStopCompiler(
+                parent=compiler._parent_artifact,
+                route_matrix=route_matrix,
+                start_anchor_by_day=day_config.start_anchor_by_day,
+                end_anchor_by_day=day_config.end_anchor_by_day,
+                max_day_minutes=day_config.max_day_minutes,
+                default_visit_minutes=day_config.default_visit_minutes,
+                daily_limits=daily_limit_fields(day_config),
+            )
+
+        engine = evaluator(prepared)
+        ordered = engine.ordered_visits(stops, replacements)
+        # A new bridge between edits is never approximated from the old two legs.
+        required = set()
+        config = prepared._runtime_inputs()[1]
+        for day, visits in ordered.items():
+            path = [config.start_anchor_by_day.get(day), *visits, config.end_anchor_by_day.get(day)]
+            path = [point for point in path if point]
+            required.update((a, b) for a, b in zip(path, path[1:], strict=False) if a != b)
+        connected = prepared._prepare_route_pairs(required, read_only=read_only)
+        if connected is not prepared:
+            prepared = connected
+            evidence = connected._route_evidence
+            engine = evaluator(prepared)
+        artifacts = engine.compile(operations, stops, replacements, ordered)
+        child = artifacts.child_plan.to_record()
+        diff = artifacts.diff.to_record()
+        certificate = artifacts.certificate.to_record()
+        prepared._verify_pipeline_artifacts(child, diff, certificate)
+        eligible = certificate.get("comparison_eligibility") == "eligible" and certificate.get("evaluation_status") in {
+            "PASSED",
+            "PASSED_WITH_WARNINGS",
+        }
+        return CompiledDraftPreview(
+            state="eligible" if eligible else "ineligible",
+            reason=None if eligible else "independent_evaluation_failed",
+            source_request_id=artifacts.source_request_id,
+            operations=operations,
+            source_bundle=prepared._base_bundle,
+            child_plan=child,
+            diff=diff,
+            certificate=certificate,
+            planner_run=artifacts.planner_run.to_record(),
+            parent_route_legs=artifacts.parent_route_legs,
+            route_legs=artifacts.route_legs,
+            execution_mode="typed_direct_edit_independent_evaluation",
+            route_evidence=evidence,
+        )
+
     def _compile_stop_duration(
         self,
         operations: tuple[dict[str, Any], ...],
@@ -100,6 +187,7 @@ class OperationCompilersMixin:
             end_anchor_by_day=day_config.end_anchor_by_day,
             max_day_minutes=day_config.max_day_minutes,
             default_visit_minutes=day_config.default_visit_minutes,
+            daily_limits=daily_limit_fields(day_config),
         ).compile(operations)
         child = artifacts.child_plan.to_record()
         diff = artifacts.diff.to_record()
@@ -230,6 +318,7 @@ class OperationCompilersMixin:
                 end_anchor_by_day=config.end_anchor_by_day,
                 require_lodging_assignments=bool(child.lodging_assignments),
                 include_schedule_metrics=True,
+                **daily_limit_fields(config),
             ),
         )
         certificate = evaluator.evaluate_final_plan(child, planner_run=planner).to_record()
@@ -269,6 +358,7 @@ class OperationCompilersMixin:
             max_day_minutes=day_config.max_day_minutes,
             default_visit_minutes=day_config.default_visit_minutes,
             day_start_time=day_config.day_start_time,
+            daily_limits=daily_limit_fields(day_config),
         ).compile(operations)
         child = artifacts.child_plan.to_record()
         diff = artifacts.diff.to_record()
@@ -307,6 +397,7 @@ class OperationCompilersMixin:
             max_day_minutes=day_config.max_day_minutes,
             default_visit_minutes=day_config.default_visit_minutes,
             day_start_time=day_config.day_start_time,
+            daily_limits=daily_limit_fields(day_config),
         ).compile(operations)
         child = artifacts.child_plan.to_record()
         diff = artifacts.diff.to_record()

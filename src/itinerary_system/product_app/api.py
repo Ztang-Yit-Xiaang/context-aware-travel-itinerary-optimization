@@ -20,6 +20,7 @@ from zipfile import ZIP_DEFLATED, ZipFile
 from fastapi import FastAPI, Header, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.middleware.gzip import GZipMiddleware
 
 from ..product_dashboard_models import safe_run_relative_path
 from .acceptance import AcceptanceError
@@ -162,6 +163,9 @@ def create_product_app(
         openapi_url=None,
         lifespan=lifespan,
     )
+    # Route geometry dominates session and preview responses. Starlette excludes
+    # event streams, so Copilot still delivers each event as it becomes available.
+    app.add_middleware(GZipMiddleware, minimum_size=8192, compresslevel=3)
     app.state.product_runtime = runtime
     app.state.product_service = runtime.service
 
@@ -227,7 +231,9 @@ def create_product_app(
 
     @app.get("/api/map/config")
     def map_config() -> dict[str, Any]:
-        return runtime.map_configuration().as_dict()
+        from .service_places import COAST_VISITS
+
+        return {**runtime.map_configuration().as_dict(), "coast_visits": COAST_VISITS}
 
     @app.get("/api/runs")
     def runs() -> dict[str, Any]:
@@ -426,9 +432,9 @@ def create_product_app(
                 service.ensure_editable_baseline(session)
                 service.workspace.expect_revision(session, payload["expected_revision"])
                 accepted_plan_id = session.accepted_plan_id
-                _, view = service.load(session.run_id)
                 selected_day = payload["selected_day"]
-                if not 1 <= selected_day <= view["trip"]["day_count"]:
+                # The accepted plan may have more days than the registered bundle.
+                if not 1 <= selected_day <= service.accepted_day_count(session):
                     raise HTTPException(status_code=422, detail="request_validation_failed")
                 segment_id = payload.get("selected_route_segment_id")
                 predecessor = None
@@ -442,6 +448,17 @@ def create_product_app(
                     if segment_id is not None and segment_id != insertion["route_leg_id"]:
                         raise WorkspaceError("waypoint_insertion_context_mismatch", 409)
                     segment_id = insertion["route_leg_id"]
+                elif segment_id is None and payload["operation_intent"] in {
+                    "add_custom_waypoint",
+                    "add_route_waypoint",
+                }:
+                    # No road segment picked: insert into the day's leg nearest the point.
+                    segment_id = service.nearest_validated_route_leg(
+                        session=session,
+                        selected_day=selected_day,
+                        latitude=payload["latitude"],
+                        longitude=payload["longitude"],
+                    )
                 if segment_id is not None:
                     predecessor, successor = service.resolve_validated_route_context(
                         session=session,
@@ -538,10 +555,11 @@ def create_product_app(
             snap_preview_id=snap_preview_id,
             payload=payload,
         )
+        evaluated = service.map_stop_draft_previewable(session)
         return {
             "confirmed": True,
-            "feedback_tier": "route_checked",
-            "evaluated_repair": False,
+            "feedback_tier": "evaluated" if evaluated else "route_checked",
+            "evaluated_repair": evaluated,
             "operation": operation.as_dict(),
             "session": session.public_dict(),
         }
@@ -556,13 +574,24 @@ def create_product_app(
         batch = isinstance(raw, dict) and "operations" in raw
         payload = validate_envelope(
             raw,
-            allowed=(frozenset({"expected_revision", "operations"}) if batch else OPERATION_FIELDS) | MUTATION_FIELDS,
+            allowed=(
+                frozenset({"expected_revision", "operations", "copilot_draft_ids", "revise_trip_id"})
+                if batch
+                else OPERATION_FIELDS
+            )
+            | MUTATION_FIELDS,
             required=frozenset({"expected_revision", "operations"})
             if batch
             else frozenset({"expected_revision", "type", "target", "parameters"}),
         )
         _validate_revision(payload)
         _validate_mutation_id(payload)
+        if "copilot_draft_ids" in payload and "mutation_id" not in payload:
+            raise WorkspaceError("invalid_mutation_id", 422)
+        if "revise_trip_id" in payload:
+            if "mutation_id" not in payload or "copilot_draft_ids" in payload:
+                raise WorkspaceError("invalid_draft_operations", 422)
+            validate_identifier(payload["revise_trip_id"])
         rows = payload["operations"] if batch else [payload]
         if not isinstance(rows, list) or not 1 <= len(rows) <= WorkspaceStore.MAX_DRAFT_OPERATIONS:
             raise WorkspaceError("invalid_draft_operations", 422)
@@ -588,7 +617,6 @@ def create_product_app(
             if replay:
                 return _mutation_response(service, session, replay, x_session_token)
             service.ensure_editable_baseline(session)
-            _, view = service.load(session.run_id)
             capabilities = service.workspace_view(session.run_id, trip_id=session.trip_id)["draft_capabilities"]
             operation = service.workspace.add_operation(
                 session,
@@ -596,7 +624,7 @@ def create_product_app(
                 additional_operations=tuple(rows[1:]),
                 mutation_request=payload if "mutation_id" in payload else None,
                 valid_stop_ids=service.valid_stops(session.run_id, trip_id=session.trip_id),
-                day_count=view["trip"]["day_count"],
+                day_count=service.accepted_day_count(session),
                 parent_stop_ids=set(capabilities.get("parent_targets") or ()),
                 candidate_ids={
                     str(row.get("candidate_id") or "")
@@ -658,11 +686,15 @@ def create_product_app(
     ) -> dict[str, Any]:
         payload = validate_envelope(
             await security.read_bounded_json(request),
-            allowed=REVISION_FIELDS | MUTATION_FIELDS,
+            allowed=REVISION_FIELDS | MUTATION_FIELDS | {"copilot_draft_ids"},
             required=REVISION_FIELDS,
         )
         _validate_revision(payload)
         _validate_mutation_id(payload)
+        if "copilot_draft_ids" in payload and (
+            "mutation_id" not in payload or not isinstance(payload["copilot_draft_ids"], list)
+        ):
+            raise WorkspaceError("invalid_mutation_request", 422)
         service = runtime.require_service()
         _validate_session_id(session_id)
         authenticate = (
@@ -673,7 +705,10 @@ def create_product_app(
         if replay:
             return _mutation_response(service, session, replay, x_session_token)
         operation = service.workspace.undo(
-            session, payload["expected_revision"], mutation_id=payload.get("mutation_id")
+            session,
+            payload["expected_revision"],
+            mutation_id=payload.get("mutation_id"),
+            copilot_draft_ids=payload.get("copilot_draft_ids"),
         )
         if "mutation_id" in payload:
             return _mutation_response(
@@ -846,6 +881,7 @@ def create_product_app(
         _validate_session_id(session_id)
         if not _accepts_event_stream(request):
             return await service.interpret_copilot_message(
+                expected_conversation_id=payload.get("conversation_id"),
                 session_id=session_id,
                 mutation_token=x_session_token,
                 expected_revision=payload["expected_revision"],
@@ -883,6 +919,7 @@ def create_product_app(
                 return
             try:
                 result = await service.interpret_copilot_message(
+                    expected_conversation_id=payload.get("conversation_id"),
                     session_id=session_id,
                     mutation_token=x_session_token,
                     expected_revision=payload["expected_revision"],
@@ -919,6 +956,9 @@ def create_product_app(
                 )
                 return
             except Exception:  # noqa: BLE001 - never stream provider or path details
+                # The stream has already answered HTTP 200, so flag the request: a hosting
+                # boundary must treat this like a 500 and discard the half-written state.
+                request.state.unexpected_failure = True
                 yield _copilot_stream_error(
                     request_id,
                     payload["client_message_id"],
@@ -959,7 +999,20 @@ def create_product_app(
         _validate_session_id(session_id)
         session = service.workspace.authenticate(session_id, x_session_token)
         record = service.read_conversation(session)
-        return {"conversation": record.as_dict(), "session": session.public_dict()}
+        return service.conversation_payload(session, record)
+
+    @app.post("/api/sessions/{session_id}/conversation/new")
+    async def new_chat(
+        session_id: str, request: Request, x_session_token: str | None = Header(default=None)
+    ) -> dict[str, Any]:
+        fields = frozenset({"expected_revision", "conversation_id"})
+        payload = validate_envelope(await security.read_bounded_json(request), allowed=fields, required=fields)
+        _validate_revision(payload)
+        _validate_conversation_id(payload)
+        _validate_session_id(session_id)
+        service = runtime.require_service()
+        session = service.workspace.authenticate(session_id, x_session_token)
+        return await service.new_chat(session, payload["expected_revision"], payload["conversation_id"])
 
     @app.delete("/api/sessions/{session_id}/conversation")
     async def delete_conversation(
@@ -1211,16 +1264,24 @@ async def _acceptance_payload(
     return payload
 
 
+def _validate_conversation_id(payload):
+    value = payload["conversation_id"]
+    if not isinstance(value, str) or not re.fullmatch(r"conversation_[0-9a-f]{32}", value):
+        raise HTTPException(status_code=422, detail="request_validation_failed")
+
+
 async def _copilot_message_payload(
     request: Request,
     security: ProductSecurityBoundary,
 ) -> dict[str, Any]:
     payload = validate_envelope(
         await security.read_bounded_json(request),
-        allowed=MESSAGE_FIELDS,
+        allowed=MESSAGE_FIELDS | {"conversation_id"},
         required=MESSAGE_FIELDS,
     )
     _validate_revision(payload)
+    if "conversation_id" in payload:
+        _validate_conversation_id(payload)
     client_message_id = payload.get("client_message_id")
     if not isinstance(client_message_id, str) or not re.fullmatch(r"client_message_[0-9a-f]{32}", client_message_id):
         raise HTTPException(status_code=422, detail="request_validation_failed")

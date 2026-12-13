@@ -5,11 +5,13 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import re
 from copy import deepcopy
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
+from .candidate_discovery import POICandidateDiscoveryError
 from .conversations import ConversationError
 from .copilot import (
     CopilotAdapter,
@@ -20,6 +22,7 @@ from .copilot import (
 from .copilot_answers import answer_plan_question, build_trip_facts, looks_like_plan_question
 from .copilot_memory import bound_records, context_binding, derive_memory, empty_memory, project_capabilities
 from .copilot_prompt import PROMPT_VERSION, prompt_sha256
+from .copilot_relative_duration import planned_visit_minutes, relative_duration_mismatch, resolve_relative_duration
 from .draft_compiler import CANONICAL_OPERATIONS
 from .models import (
     ConversationV1,
@@ -29,6 +32,7 @@ from .models import (
     CopilotTurnV1,
     ProductSession,
 )
+from .persistence import run_blocking_to_completion
 from .poi_catalog import POICatalogError, ProductPOICatalogV1
 from .proposal_evidence import (  # noqa: F401  (re-exported: callers import these from here)
     ALL_ROLE_VALUES,
@@ -86,6 +90,8 @@ from .service_support import (  # noqa: F401  (re-exported: callers import these
     _utc_now,
     _weekly_spend_budget,
 )
+from .travel_preferences import PreferenceEvent, VisitOffer, preference_reply
+from .trip_planning import planning_limits_summary
 
 if TYPE_CHECKING:
     from .config import ProductRuntimeConfig
@@ -129,11 +135,17 @@ class CopilotServiceMixin:
             )
         )
         proposal = self._decision_safe_proposal(session.proposal)
+        visit_minutes = planned_visit_minutes(view, accepted["plan_id"])
         projected = project_capabilities(
             capabilities,
             typed_capabilities=view["typed_edit_capabilities"],
             stop_positions=tuple(
-                {"stop_id": stop, "day": day["day"], "sequence_index": index}
+                {
+                    "stop_id": stop,
+                    "day": day["day"],
+                    "sequence_index": index,
+                    "visit_minutes": visit_minutes.get(stop),
+                }
                 for day in accepted["ordered_days"]
                 for index, stop in enumerate(day["stop_ids"])
             ),
@@ -256,6 +268,36 @@ class CopilotServiceMixin:
     def read_conversation(self, session: ProductSession) -> ConversationV1:
         return self._conversation_for(session)
 
+    def conversation_payload(self, session, conversation):
+        profile = self.conversations.travel_profile(session.session_id, conversation)
+        return {
+            "conversation": conversation.as_dict(),
+            "session": session.public_dict(),
+            "preferences": {
+                **profile.summary(),
+                "scope": "account" if self.conversations.account_preferences else "session",
+            },
+        }
+
+    async def new_chat(self, session, expected_revision, conversation_id):
+        async with self._copilot_locks.setdefault(session.session_id, asyncio.Lock()):
+            return await run_blocking_to_completion(self._new_chat, session, expected_revision, conversation_id)
+
+    def _new_chat(self, session, expected_revision, conversation_id):
+        with self.workspace._lock:
+            self.workspace.expect_revision(session, expected_revision)
+            current = self._conversation_for(session)
+            if current.conversation_id != conversation_id:
+                raise CopilotServiceError("conversation_session_mismatch", 409)
+            self.conversations.travel_profile(session.session_id, current)
+            if not current.turns:
+                return self.conversation_payload(session, current)
+            fresh = self.conversations.get_or_create(replace(session, conversation_id=None))
+            self.workspace.bind_conversation_id(
+                session, fresh.conversation_id, replacing=conversation_id, expected_revision=expected_revision
+            )
+            return self.conversation_payload(session, fresh)
+
     async def interpret_copilot_message(
         self,
         *,
@@ -264,96 +306,77 @@ class CopilotServiceMixin:
         expected_revision: int,
         client_message_id: str,
         message: str,
+        expected_conversation_id: str | None = None,
     ) -> dict[str, Any]:
         lock = self._copilot_locks.setdefault(session_id, asyncio.Lock())
         async with lock:
-            session = self.workspace.authenticate(session_id, mutation_token)
-            conversation = self._conversation_for(session)
-            existing = self._existing_turn(conversation.turns, client_message_id, message)
-            if existing is not None:
-                return self._copilot_response(existing, conversation.revision, session)
-            previous = self.conversations.dispatch_record(
-                conversation.conversation_id,
-                session_id,
-                client_message_id,
-                message,
-            )
-            if previous is not None:
-                return self._recover_copilot_dispatch(previous, conversation, session)
-            self.workspace.expect_revision(session, expected_revision)
-            view = self.workspace_view_for_session(session)
-            records = self.conversations.dispatch_history(conversation.conversation_id, session_id)
-            context = self.copilot_context(session, view=view, dispatch_records=records)
-            history = tuple(self.conversations._validate_turn(row["turn"]) for row in bound_records(context, records))
-            draft_capabilities = {
-                **view["draft_capabilities"],
-                "operations": {
-                    **view["draft_capabilities"]["operations"],
-                    **view["typed_edit_capabilities"]["operations"],
-                },
-            }
-            registered_repair_current = self._bundles[session.run_id].parent_plan["plan_id"] == context.accepted_plan_id
-            created_at = _utc_now()
-            provider = self.copilot.provider_name if self.copilot is not None else "openai"
-            model = getattr(self.copilot, "model", None)
-            context_sha256 = hashlib.sha256(
-                json.dumps(
-                    {"context": context.as_dict(), "history": [turn.as_dict() for turn in history]},
-                    sort_keys=True,
-                    separators=(",", ":"),
-                    ensure_ascii=False,
-                ).encode("utf-8")
-            ).hexdigest()
-            reservation, created = self.conversations.reserve_dispatch(
-                conversation.conversation_id,
-                session_id,
+            # The session, conversation and dispatch files are read and written (with fsync and
+            # a thread lock that can wait) in worker threads, never on the event loop. Each step
+            # runs to completion even if the request is cancelled, so a hosting boundary never
+            # rolls back while a thread is still writing. Only the model calls run on the loop.
+            began = await run_blocking_to_completion(
+                self._begin_copilot_turn,
+                expected_conversation_id=expected_conversation_id,
+                session_id=session_id,
+                mutation_token=mutation_token,
+                expected_revision=expected_revision,
                 client_message_id=client_message_id,
                 message=message,
-                context_sha256=context_sha256,
-                context_revision=expected_revision,
-                provider=provider,
-                model=model,
-                prompt_sha256=prompt_sha256(),
-                prompt_version=PROMPT_VERSION,
-                context_binding=context_binding(context),
             )
-            if not created:
-                return self._recover_copilot_dispatch(reservation, conversation, session)
+            if isinstance(began, dict):
+                return began
+            (
+                session,
+                conversation,
+                view,
+                context,
+                history,
+                draft_capabilities,
+                registered_repair_current,
+                reservation,
+                created_at,
+                profile,
+            ) = began
+            failure = {
+                "session_id": session_id,
+                "mutation_token": mutation_token,
+                "expected_revision": expected_revision,
+                "conversation_id": conversation.conversation_id,
+                "client_message_id": client_message_id,
+                "message": message,
+                "created_at": created_at,
+            }
             if self.copilot is None:
                 code = self.copilot_unavailable_code or "copilot_provider_unavailable"
-                return self._persist_failed_turn_and_raise(
-                    session_id=session_id,
-                    mutation_token=mutation_token,
-                    expected_revision=expected_revision,
-                    conversation_id=conversation.conversation_id,
-                    client_message_id=client_message_id,
-                    message=message,
-                    created_at=created_at,
-                    provider="openai",
-                    model=None,
-                    code=code,
+                return await run_blocking_to_completion(
+                    self._persist_failed_turn_and_raise, **failure, provider="openai", model=None, code=code
                 )
 
             try:
-                interpretation = None
-                if looks_like_plan_question(message):
+                # "30 more minutes at X" needs X's current visit length, which only
+                # the accepted plan knows; it resolves locally to an exact total.
+                interpretation = await resolve_relative_duration(context, history, message)
+                preference_event = None
+                if interpretation is None:
+                    interpretation, preference_event = self._visit_offer(context, view, message)
+                if interpretation is None:
+                    interpretation, preference_event = await preference_reply(
+                        self.copilot,
+                        context,
+                        profile,
+                        message,
+                        lambda day, radius, area: run_blocking_to_completion(
+                            self._nearby_picks, session, view, context, profile, day, radius, area
+                        ),
+                    )
+                if interpretation is None and looks_like_plan_question(message):
                     # Questions are answered from the same view the page renders and
                     # never reach the draft pipeline; an edit phrased as a question
                     # falls through (None) to typed interpretation below.
-                    proposal = session.proposal or {}
-                    facts = build_trip_facts(
-                        view,
-                        context,
-                        repository_root=self.registry.repository_root,
-                        proposal={
-                            "status": proposal.get("state"),
-                            "comparison_eligibility": proposal.get("eligibility"),
-                        }
-                        if proposal
-                        else None,
-                    )
+                    facts = await run_blocking_to_completion(self._copilot_trip_facts, session, view, context)
                     interpretation = await answer_plan_question(
                         self.copilot,
+                        profile=profile,
                         context=context,
                         history=history,
                         message=message,
@@ -365,6 +388,8 @@ class CopilotServiceMixin:
                         history=history,
                         message=message,
                     )
+                    # Any parser, local or model, must not read "20 minutes past the plan" as 20.
+                    interpretation = relative_duration_mismatch(context, message, interpretation) or interpretation
                 interpretation = validate_copilot_interpretation(
                     context=context,
                     interpretation=interpretation,
@@ -375,69 +400,329 @@ class CopilotServiceMixin:
                     registered_repair_current=registered_repair_current,
                 )
             except asyncio.CancelledError:
-                try:
-                    self.conversations.finish_dispatch(
-                        conversation.conversation_id,
-                        session_id,
-                        client_message_id,
-                        message,
-                        turn=None,
-                        outcome="unknown",
-                    )
-                    reservation["outcome"] = "unknown"
-                    self._recover_copilot_dispatch(reservation, conversation, session)
-                except (ConversationError, CopilotServiceError):
-                    # The pre-dispatch pending record already prevents another attempt.
-                    pass
+                await run_blocking_to_completion(
+                    self._abandon_copilot_dispatch,
+                    reservation,
+                    conversation,
+                    session,
+                    client_message_id=client_message_id,
+                    message=message,
+                )
                 raise
             except Exception as exc:  # provider/contract details are normalized below
                 code = self._copilot_error_code(exc)
-                return self._persist_failed_turn_and_raise(
-                    session_id=session_id,
-                    mutation_token=mutation_token,
-                    expected_revision=expected_revision,
-                    conversation_id=conversation.conversation_id,
-                    client_message_id=client_message_id,
-                    message=message,
-                    created_at=created_at,
+                return await run_blocking_to_completion(
+                    self._persist_failed_turn_and_raise,
+                    **failure,
                     provider=self.copilot.provider_name,
                     model=getattr(self.copilot, "model", None),
                     code=code,
                 )
-
-            state = "refused" if interpretation.state == "refused" else "completed"
-            if interpretation.state == "failed":
-                state = "failed"
-            turn = self._turn(
+            return await run_blocking_to_completion(
+                self._finish_copilot_turn,
+                interpretation,
+                preference_event=preference_event,
+                session_id=session_id,
+                mutation_token=mutation_token,
+                expected_revision=expected_revision,
+                conversation_id=conversation.conversation_id,
                 client_message_id=client_message_id,
-                context_revision=expected_revision,
-                provider=self.copilot.provider_name,
-                model=getattr(self.copilot, "model", None),
-                state=state,
-                user_message=message,
-                assistant_message=interpretation.assistant_message,
-                interpretation=interpretation,
-                error_code=None,
+                message=message,
                 created_at=created_at,
             )
+
+    @staticmethod
+    def _visit_offer(context, view, message):
+        """Only resolve a single local visit. Complex constraints stay with the trip planner."""
+        from .copilot_answers import _question_day, answered
+        from .service_places import COAST_VISITS
+        from .trip_planning import PLACE_ALIASES
+
+        aliases = {
+            "hearst_castle": (*PLACE_ALIASES["hearst_castle"], "赫氏城堡"),
+            "elephant_seal": ("elephant seal", "piedras blancas", "象海豹", "海象", "walrus"),
+            "santa_barbara": ("santa barbara", "聖塔芭芭拉", "圣塔芭芭拉", "聖巴巴拉", "圣巴巴拉"),
+            "channel_islands": (*PLACE_ALIASES["channel_islands"], "channel island"),
+        }
+        matches = [
+            key for key, names in aliases.items() if any(name.casefold() in message.casefold() for name in names)
+        ]
+        if (
+            len(matches) != 1
+            or not re.search(
+                r"\b(?:add|insert|include|visit|replace|swap|stop at|go to|see)\b|加入|加到|加上|增加|添加|插入|換成|换成|替換|替换|想去|想看|去看|加一|加\s*[a-z]",
+                message,
+                re.I,
+            )
+            or re.search(
+                r"\b(?:replan|redesign|start|avoid|exclude|must|instead of driving|new trip|japan|from|don't|do not|without)\b"
+                r"|重排|重新|出發|出发|起點|起点|回避|避開|避开|不要去|別加|别加|不想|日本|必去|不加",
+                message,
+                re.I,
+            )
+        ):
+            return None, None
+        key = matches[0]
+        if key == "santa_barbara" and re.search(
+            r"santa barbara (?:museum|zoo|mission|county|harbor|pier)", message, re.I
+        ):
+            return None, None
+        day = _question_day(context, message)
+        if day is None and re.search(r"\b(?:itinerary|trip|days?)\b|行程|旅程|天", message, re.I):
+            return None, None
+        zh = bool(re.search(r"[\u3400-\u9fff]", message))
+        plan = next(p for p in view["geography"]["plans"] if p["plan_id"] == context.accepted_plan_id)
+        stops = [f["properties"] for f in plan["stops"]["features"]]
+        replaces = re.search(r"\b(?:swap|replace|instead of)\b|替[換换]|[換换]成", message, re.I)
+        target = None
+        if replaces:
+            found = [s for s in stops if s["name"].casefold() in message.casefold()]
+            if not found and day is not None:
+                found = [s for s in stops if s["day"] == day]
+            if len(found) != 1 or day is not None and day != found[0]["day"]:
+                return answered(
+                    context, "請指定要替換的景點和天數。" if zh else "Which visit and day should I replace?"
+                ), None
+            target = found[0]
+            day = target["day"]
+        day = day if day is not None else context.selected_day
+        if day not in context.allowed_days:
+            return answered(context, "請指定行程內的一天。" if zh else "Choose a day in this itinerary."), None
+        point = COAST_VISITS[key]
+        duration = re.search(r"(\d+(?:\.\d+)?)\s*(minutes?|mins?|hours?|hrs?|分鐘|分钟|小時|小时)", message, re.I)
+        minutes = point["minutes"]
+        if duration:
+            minutes = round(float(duration[1]) * (60 if duration[2].lower().startswith(("h", "小")) else 1))
+        if not 1 <= minutes <= 1440 or (key == "channel_islands" and minutes != 480):
+            return answered(
+                context,
+                "請確認停留時間，群島船程需預留 480 分鐘。"
+                if zh
+                else "Check the visit length. The island trip needs a 480-minute allowance.",
+            ), None
+        event = PreferenceEvent(
+            visit=VisitOffer(
+                plan_id=context.accepted_plan_id,
+                place_id=key,
+                day=day,
+                minutes=minutes,
+                replace_id=target["stop_id"] if target else None,
+            )
+        )
+        if zh:
+            action = f"替換 {target['name']}" if target else "保留原有景點"
+            note = {
+                "elephant_seal": "這裡看的是象海豹，並非海象，無法保證看到。",
+                "hearst_castle": "開車到遊客中心，導覽票和接駁時間需另行確認。",
+                "channel_islands": "開車到 Ventura 港，預留往返渡輪和島上時間，船班及船票尚未確認。",
+                "santa_barbara": "先選市中心，亦可在地圖上另選位置。",
+            }[key]
+            text = f"第 {day} 天安排 {point['name']}，預留 {minutes} 分鐘，{action}。{note}先在地圖檢查路線，確認後才會更改行程。"
+        else:
+            action = f"replace {target['name']}" if target else "keep existing visits"
+            text = f"Day {day} · {point['name']} · {minutes} min · {action}. {point['note']} Review the route before saving."
+        return answered(context, text, day_ids=[day]), event
+
+    def _nearby_picks(self, session, view, context, profile, day, radius=5, area="visitor_area"):
+        plan = next(p for p in view["geography"]["plans"] if p["plan_id"] == context.accepted_plan_id)
+        legs = [f["properties"] for f in plan["validated_legs"]["features"] if f["properties"]["day"] == day]
+        if not legs:
+            return None
+        stops = {f["properties"]["stop_id"] for f in plan["stops"]["features"] if f["properties"]["day"] == day}
+        focus = context.selected_stop_id if context.selected_stop_id in stops else None
+        leg = next((r for r in legs if r["route_leg_id"] == context.selected_segment_id), None)
+        if not leg:
+            leg = next((r for r in legs if focus in (r["origin_id"], r["destination_id"])), legs[0])
+        try:
+            return self.interest_regions(
+                session,
+                expected_revision=context.session_revision,
+                day=day,
+                route_leg_id=leg["route_leg_id"],
+                replacement_target_id=None,
+                role=None,
+                maximum_detour_minutes=60,
+                nature_preference=0,
+                focus_stop_id=focus,
+                radius_km=radius,
+                search_area=area,
+                profile=profile,
+            )
+        except POICandidateDiscoveryError:
+            return None
+
+    def _begin_copilot_turn(
+        self,
+        *,
+        session_id: str,
+        mutation_token: str | None,
+        expected_revision: int,
+        client_message_id: str,
+        message: str,
+        expected_conversation_id: str | None = None,
+    ) -> dict[str, Any] | tuple[Any, ...]:
+        """Blocking setup: a finished response to return as-is, or the reserved turn's inputs."""
+        session = self.workspace.authenticate(session_id, mutation_token)
+        conversation = self._conversation_for(session)
+        if expected_conversation_id is not None and expected_conversation_id != conversation.conversation_id:
+            raise CopilotServiceError("conversation_session_mismatch", 409)
+        existing = self._existing_turn(conversation.turns, client_message_id, message)
+        if existing is not None:
+            return self._copilot_response(existing, conversation.revision, session)
+        previous = self.conversations.dispatch_record(
+            conversation.conversation_id,
+            session_id,
+            client_message_id,
+            message,
+        )
+        if previous is not None:
+            return self._recover_copilot_dispatch(previous, conversation, session)
+        self.workspace.expect_revision(session, expected_revision)
+        view = self.workspace_view_for_session(session)
+        records = self.conversations.dispatch_history(conversation.conversation_id, session_id)
+        context = self.copilot_context(session, view=view, dispatch_records=records)
+        history = tuple(self.conversations._validate_turn(row["turn"]) for row in bound_records(context, records))
+        profile = self.conversations.travel_profile(session_id, conversation)
+        if profile.reset_at:
+            history = tuple(t for t in history if t.completed_at > profile.reset_at)
+        draft_capabilities = {
+            **view["draft_capabilities"],
+            "operations": {
+                **view["draft_capabilities"]["operations"],
+                **view["typed_edit_capabilities"]["operations"],
+            },
+        }
+        registered_repair_current = self._bundles[session.run_id].parent_plan["plan_id"] == context.accepted_plan_id
+        created_at = _utc_now()
+        provider = self.copilot.provider_name if self.copilot is not None else "openai"
+        model = getattr(self.copilot, "model", None)
+        context_sha256 = hashlib.sha256(
+            json.dumps(
+                {"context": context.as_dict(), "history": [turn.as_dict() for turn in history]},
+                sort_keys=True,
+                separators=(",", ":"),
+                ensure_ascii=False,
+            ).encode("utf-8")
+        ).hexdigest()
+        reservation, created = self.conversations.reserve_dispatch(
+            conversation.conversation_id,
+            session_id,
+            client_message_id=client_message_id,
+            message=message,
+            context_sha256=context_sha256,
+            context_revision=expected_revision,
+            provider=provider,
+            model=model,
+            prompt_sha256=prompt_sha256(),
+            prompt_version=PROMPT_VERSION,
+            context_binding=context_binding(context),
+        )
+        if not created:
+            return self._recover_copilot_dispatch(reservation, conversation, session)
+        return (
+            session,
+            conversation,
+            view,
+            context,
+            history,
+            draft_capabilities,
+            registered_repair_current,
+            reservation,
+            created_at,
+            profile,
+        )
+
+    def _copilot_trip_facts(self, session: ProductSession, view: dict[str, Any], context: Any) -> Any:
+        proposal = session.proposal or {}
+        compiler = self.compiler_for_session(session)
+        return build_trip_facts(
+            view,
+            context,
+            repository_root=self.registry.repository_root,
+            # A rest day holds no fixed stop: the same rule the planner applies.
+            fixed_stop_ids=compiler.rest_day_fixed_stop_ids() if compiler is not None else (),
+            # Nights come from the accepted plan, not the baseline timeline.
+            lodging_by_day=compiler.accepted_lodging_by_day() if compiler is not None else None,
+            proposal={
+                "status": proposal.get("state"),
+                "comparison_eligibility": proposal.get("eligibility"),
+            }
+            if proposal
+            else None,
+        )
+
+    def _abandon_copilot_dispatch(
+        self,
+        reservation: dict[str, Any],
+        conversation: ConversationV1,
+        session: ProductSession,
+        *,
+        client_message_id: str,
+        message: str,
+    ) -> None:
+        try:
             self.conversations.finish_dispatch(
                 conversation.conversation_id,
-                session_id,
+                session.session_id,
                 client_message_id,
                 message,
-                turn=turn,
-                outcome="failed" if state == "failed" else "completed",
+                turn=None,
+                outcome="unknown",
             )
-            saved = self.conversations.append_turn(
-                conversation.conversation_id,
-                session_id,
-                turn,
-            )
-            persisted = self._existing_turn(saved.turns, client_message_id, message)
-            assert persisted is not None
-            current = self.workspace.authenticate(session_id, mutation_token)
-            self.workspace.expect_revision(current, expected_revision)
-            return self._copilot_response(persisted, saved.revision, current)
+            reservation["outcome"] = "unknown"
+            self._recover_copilot_dispatch(reservation, conversation, session)
+        except (ConversationError, CopilotServiceError):
+            # The pre-dispatch pending record already prevents another attempt.
+            pass
+
+    def _finish_copilot_turn(
+        self,
+        interpretation: CopilotInterpretationV1,
+        *,
+        session_id: str,
+        mutation_token: str | None,
+        expected_revision: int,
+        conversation_id: str,
+        client_message_id: str,
+        message: str,
+        created_at: str,
+        preference_event: PreferenceEvent | None = None,
+    ) -> dict[str, Any]:
+        state = "refused" if interpretation.state == "refused" else "completed"
+        if interpretation.state == "failed":
+            state = "failed"
+        turn = self._turn(
+            client_message_id=client_message_id,
+            context_revision=expected_revision,
+            provider=self.copilot.provider_name,
+            model=getattr(self.copilot, "model", None),
+            state=state,
+            user_message=message,
+            assistant_message=interpretation.assistant_message,
+            interpretation=interpretation,
+            error_code=None,
+            created_at=created_at,
+        )
+        if preference_event and state == "completed" and interpretation.state == "answered":
+            turn = replace(turn, preference_event=preference_event.model_dump())
+        self.conversations.finish_dispatch(
+            conversation_id,
+            session_id,
+            client_message_id,
+            message,
+            turn=turn,
+            outcome="failed" if state == "failed" else "completed",
+        )
+        saved = self.conversations.append_turn(
+            conversation_id,
+            session_id,
+            turn,
+        )
+        persisted = self._existing_turn(saved.turns, client_message_id, message)
+        assert persisted is not None
+        current = self.workspace.authenticate(session_id, mutation_token)
+        self.workspace.expect_revision(current, expected_revision)
+        return self._copilot_response(persisted, saved.revision, current)
 
     @staticmethod
     def _capability_checked_copilot(
@@ -479,6 +764,15 @@ class CopilotServiceMixin:
                 reason = "this edit is not enabled in the current optimizer workflow"
             blocked.append(f"{intent.type.replace('_', ' ')}: {reason}")
         if not blocked:
+            if len(interpretation.intents) == 1 and interpretation.intents[0].type == "replan_trip":
+                parameters = interpretation.intents[0].parameters
+                if "total_days" in parameters:
+                    summary = planning_limits_summary(
+                        parameters,
+                        capabilities["operations"]["replan_trip"].get("accepted_profile", {}),
+                        chinese=any("\u3400" <= char <= "\u9fff" for char in interpretation.assistant_message),
+                    )
+                    return replace(interpretation, assistant_message=f"{summary} {interpretation.assistant_message}")
             return interpretation
         return CopilotInterpretationV1(
             state="unsupported",

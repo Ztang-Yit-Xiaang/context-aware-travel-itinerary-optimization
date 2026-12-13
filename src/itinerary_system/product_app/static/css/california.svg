@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 248" fill="none" preserveAspectRatio="xMidYMid slice">
+  <title>California coast at sunset</title>
+  <defs>
+    <linearGradient id="sky" x2="0" y2="1">
+      <stop stop-color="#8ec7cb"/><stop offset=".57" stop-color="#ffdfa5"/><stop offset="1" stop-color="#f4a076"/>
+    </linearGradient>
+    <linearGradient id="sea" x2=".15" y2="1">
+      <stop stop-color="#75bfc0"/><stop offset="1" stop-color="#176073"/>
+    </linearGradient>
+    <path id="pine" d="M0 0l-3 12 1-1-4 9 2-1-5 11 3-1-5 11 9-1v6h4v-6l9 1-6-11 4 1-5-11 2 1-4-10 2 2Z"/>
+  </defs>
+  <path fill="url(#sky)" d="M0 0h800v248H0z"/>
+  <circle cx="525" cy="95" r="49" fill="#fff4cd"/>
+  <path fill="#fff2cc" opacity=".74" d="M66 71h246l-31-4-57-2-24-9-46 9-46 1zm365-27h125l-44-3-24-4-22 4zm131 18h198l-59-4-15-5-19 1-20-7-27 9z"/>
+  <path fill="#91aba1" d="M395 139l52-17 35-4 27-10 27-5 35 4 46-26 15 1 63-36 23 4 33-16 49-2v127z"/>
+  <path fill="#528c8d" d="M430 140l75-13 34-14 33-2 33-13 36-2 32-21 41-15 40 3 46-13v111z"/>
+  <path fill="url(#sea)" d="M0 135h800v113H0z"/>
+  <path fill="#ffe7ae" d="M462 136h117l-54 3 36 2-63 2 23 3-34 2 46 1-78 3 46-1-24 7 18 2-66 2 63-5-13-3 14-6-29-2 40-5z"/>
+  <path fill="#dae5cb" d="M38 149h224l-106 4zm192 25l169-4-98 5zm94 33l154-10-85 11zm48-21l194-8-125 8z"/>
+  <path fill="#336c6c" d="M800 70l-45 14-61 5-24 7-28 12-40 4-35 18-62 14 75 6 10 10 17 9-64 14 22 9 235 13z"/>
+  <path fill="#d1ad71" d="M800 77l-73 24-31-1-50 15-45 5-33 17 69-12 61 5 44 28 58-20z"/>
+  <path fill="#174d55" d="M800 100l-36 4-65 24-12 21-6 28-54 24-67 18-33 29h273z"/>
+  <path fill="#eec790" d="M410 124l311-14v6l-32 2-4 59-5 2v-23q-53-65-146 18l-2 25-6-1-2-71-114 4zm120 3l3 38q74-68 148-18l1-29z" fill-rule="evenodd"/>
+  <path stroke="#f9d7a2" stroke-width="3" d="M542 127v31m14-32v21m17-23v14m19-15v9m20-9v5m21-7v10m17-11v14m16-14v20"/>
+  <path fill="#bf9056" d="M0 47l152 30 140 8 56 17 83 4 45 17 41 3 14 18 13 37 22 17-68 2-65 22-39 26H0z"/>
+  <path fill="#366758" d="M0 35l100 11 150 34 121 20 54 3 43 13 56 10-70 7-30 19-99-5-114 55L0 216z"/>
+  <path fill="#1c5051" d="M0 69l206-3 61 17 111 33 61 7 38 16 18 25 49 24-41-6-19 4-60-18-24 9-4 32-50 39H0z"/>
+  <path fill="#103d44" d="M0 92l135-19 43 17 81 14 39 19 58 12 79 31 17 38 41 14-12 30H0z"/>
+  <g fill="#103d44">
+    <use href="#pine" transform="translate(219 44) scale(1.6)"/><use href="#pine" transform="translate(245 68) scale(1.1)"/>
+    <use href="#pine" transform="translate(288 90)"/><use href="#pine" transform="translate(355 111) scale(.75)"/>
+    <use href="#pine" transform="translate(748 57) scale(1.8)"/><use href="#pine" transform="translate(770 28) scale(2.6)"/>
+  </g>
+  <path fill="#092f38" d="M0 119l104-19 171 50 58 32 75 21 47 45H0zm593 129l90-15 31-17 42-15 44-4v51z"/>
+  <path stroke="#234d52" stroke-width="2.4" stroke-linecap="round" d="M405 64q7-2 12 5 4-8 11-7m12-11q5 0 8 4 2-6 8-6m-60 31q4-1 7 3 2-5 7-5"/>
+</svg>

@@ -353,7 +353,7 @@ def test_provider_prose_is_replaced_by_canonical_local_copy(provider_claim: str)
     # The copy is built locally from the typed intent, never from provider prose.
     assert result.assistant_message == (
         "I prepared a change that will move stop_a to Day 3. "
-        "I will check the new route and schedule on the map; nothing is saved until you accept it."
+        "Preview checks the route and schedule. Your trip changes only after you accept."
     )
     assert provider_claim not in result.assistant_message
 

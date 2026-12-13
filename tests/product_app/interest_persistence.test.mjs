@@ -79,3 +79,54 @@ test("a setting changed during a running request replaces it with the latest set
   assert.equal(state.interestRegions.queuedRefresh, null);
   assert.deepEqual(scheduled, [2], "the idle refresh runs only after the queued request");
 });
+
+function queuedHarness() {
+  const body = section("async function fetchInterestRegions(", "async function loadInterestRegions(");
+  const state = {route: "/app/map", session: {session_id: "saved", revision: 1},
+    interestRegions: {enabled: true, status: "idle", radiusKm: 5, generation: 0, controller: {abort() {}}}};
+  const loads = [], finishers = [];
+  const explore = new Function("state", "loadInterestRegions", "scheduleInterestRefresh", "renderMap",
+    "let interestRefreshRunning=false, interestRefreshTimer=null;" + body + ";return fetchInterestRegions;")(
+      state, () => {
+        const generation = ++state.interestRegions.generation;
+        loads.push(state.interestRegions.radiusKm);
+        state.interestRegions.status = "loading";
+        return new Promise(resolve => finishers.push(() => resolve(generation === state.interestRegions.generation)));
+      }, () => {}, () => {});
+  return {state, loads, finishers, explore};
+}
+
+test("leaving the map while a changed setting is queued does not leave the layer loading forever", async () => {
+  const h = queuedHarness();
+  const first = h.explore();
+  h.state.interestRegions.radiusKm = 2;
+  await h.explore();
+  h.state.route = "/app/compare";
+  h.finishers[0]();
+  await first;
+  assert.deepEqual(h.loads, [5], "no request runs off the map");
+  assert.equal(h.state.interestRegions.status, "idle", "the next map visit can load again");
+});
+
+test("re-enabling the layer while the hidden request settles is not dropped", async () => {
+  const h = queuedHarness();
+  const first = h.explore();
+  h.state.interestRegions.enabled = false; // the layer was hidden mid-request
+  await h.explore();
+  h.finishers[0]();
+  await first;
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.equal(h.state.interestRegions.enabled, true);
+  assert.deepEqual(h.loads, [5, 5], "the re-enabled layer loads again");
+});
+
+test("an old lookup aborted before the date save returns leaves the new day ready to load", async () => {
+  const h = queuedHarness();
+  const first = h.explore();
+  h.state.interestRegions.generation++;
+  h.state.interestRegions.status = "idle";
+  h.finishers[0]();
+  assert.equal(await first, false);
+  assert.equal(h.state.interestRegions.status, "idle");
+  assert.ok(!h.state.interestRegions.error);
+});

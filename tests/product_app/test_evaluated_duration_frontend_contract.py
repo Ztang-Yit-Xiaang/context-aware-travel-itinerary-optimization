@@ -31,7 +31,8 @@ def test_duration_editor_evaluates_all_five_modes_and_shows_chosen_minutes() -> 
 
     assert "exactStringArray(capability.supported_evaluated_modes, TYPED_EDIT_VOCABULARIES.duration_modes)" in source
     assert "exactStringArray(capability.draft_only_modes, [])" in source
-    assert "${escapeHtml(humanLabel(mode))} duration is evaluated-preview capable" in source
+    assert "durationCapabilityNote(select.value)" in source
+    assert "Preview checks the resulting schedule." in source
     assert "This duration mode remains draft only" in source
     assert "duration_mode_evaluation_not_supported" in source
     assert "preferred_minutes: preferred" in source

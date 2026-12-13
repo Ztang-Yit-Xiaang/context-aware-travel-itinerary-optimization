@@ -15,7 +15,7 @@ import re
 import urllib.error
 import urllib.parse
 import urllib.request
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Literal, Protocol
@@ -31,6 +31,15 @@ DEFAULT_MAX_TABLE_POINTS = 25
 
 _IDENTIFIER_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}")
 RUNTIME_ROUTING_PROVIDERS = frozenset({"runtime_osrm", "openrouteservice"})
+
+
+def route_endpoint_matches_snap(provider: str, endpoint: Sequence[float], snap: Sequence[float]) -> bool:
+    """Compare validated points in the same axis order, keeping the original road geometry."""
+    if provider != "openrouteservice":
+        return tuple(endpoint) == tuple(snap)
+    # ORS Snap and Directions can round the same location one unit apart at
+    # six decimals. Round the difference only to remove binary float noise.
+    return all(round(abs(a - b), 12) <= 1e-6 for a, b in zip(endpoint, snap, strict=True))
 
 
 def valid_runtime_route_provenance(value: Any, *, allow_detours: bool = False) -> bool:

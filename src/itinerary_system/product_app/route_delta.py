@@ -16,6 +16,8 @@ from ..routing import ROAD_ROUTE_CACHE_FILENAME, freeze_route_evidence_bundle
 from ..routing.matrix import load_route_matrix_from_cache, validate_route_matrix
 from .workspace import WorkspaceError
 
+_MAP_STOP_NODE = re.compile(r"waypoint_[0-9a-f]{32}")
+
 
 def edit_route_evidence(base: dict[str, Any], cells: list[dict[str, Any]]) -> dict[str, Any]:
     """Bind only additional directed roads; registered evidence remains immutable."""
@@ -67,7 +69,8 @@ def apply_edit_route_evidence(base: dict[str, Any], evidence: dict[str, Any]) ->
                 or cell.route_leg_id != f"leg_{cell.origin_id}_{cell.destination_id}"
                 or not isinstance(row["query_hash"], str)
                 or re.fullmatch(r"[0-9a-f]{64}", row["query_hash"]) is None
-                or not set(pair) <= nodes
+                # A stop placed on the map is a new road endpoint; every other node must exist.
+                or any(node not in nodes and _MAP_STOP_NODE.fullmatch(node) is None for node in pair)
                 or row.get("road_validated") is not True
                 or row.get("fallback_used") is not False
                 or cell.context_snapshot_id != base["context_snapshot_id"]
@@ -87,8 +90,13 @@ def apply_edit_route_evidence(base: dict[str, Any], evidence: dict[str, Any]) ->
         except (ValueError, TypeError, KeyError) as exc:
             raise WorkspaceError("route_edit_evidence_invalid", 409) from exc
     digest = evidence["content_hash"]
+    # A map stop is a new road endpoint; list it so the entity index covers every cell.
+    added_nodes = [
+        node for row in evidence["cells"] for node in (row["origin_id"], row["destination_id"]) if node not in nodes
+    ]
     return {
         **base,
+        "entity_ids": [*base["entity_ids"], *dict.fromkeys(added_nodes)],
         "cells": [*base["cells"], *deepcopy(evidence["cells"])],
         "matrix_id": "route_matrix_edit_" + digest[:16],
         "source_bundle_id": "route_bundle_edit_" + digest[:16],

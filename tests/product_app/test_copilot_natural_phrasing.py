@@ -124,3 +124,25 @@ def test_a_reason_with_a_condition_is_still_a_condition(context):
         "It might rain if the storm arrives. Replace Bixby Creek Bridge Viewpoint with Pfeiffer Big Sur State Park.",
     )
     assert guarded is not None and guarded.state == "clarification_required"
+
+
+@pytest.mark.parametrize("day", ["第五天", "第5天", "Day 5"])
+def test_day_qualified_chinese_replacement_and_preview_preserve_both_places(context, day):
+    calls = []
+    message = f"请把{day}的 Bixby Creek Bridge Viewpoint 换成 Point Lobos State Natural Reserve，先预览。"
+    result = asyncio.run(_offline_openai(calls).interpret(context=context, history=(), message=message))
+    assert not calls and result.state == "proposal_ready"
+    assert len(result.intents) == 1
+    intent = result.intents[0]
+    assert intent.type == "replace_nearby"
+    assert intent.target_stop_id == "bixby_creek_bridge_viewpoint"
+    assert "point_lobos" in intent.candidate_id
+
+
+def test_wrong_chinese_day_and_unrelated_second_actions_do_not_stage_a_subset(context):
+    message = "把第四天的 Bixby Creek Bridge Viewpoint 换成 Point Lobos State Natural Reserve。"
+    wrong_day = request_semantic_guard(context, message)
+    assert wrong_day.state == "clarification_required"
+    assert "第 5 天" in wrong_day.assistant_message
+    compound = request_semantic_guard(context, message.replace("第四天", "第五天") + "帮我预订酒店。先预览。")
+    assert compound.state != "proposal_ready"

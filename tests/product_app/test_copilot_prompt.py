@@ -74,7 +74,7 @@ def test_static_hash_and_controls_are_stable_across_dynamic_data() -> None:
     first = build(_context(), (), "Review the weather repair.")
     second = build(_context(selected_day=3), (), "Keep the original.")
 
-    assert first.prompt_version == "copilot-prompt-v11"
+    assert first.prompt_version == "copilot-prompt-v14"
     assert first.prompt_sha256 == second.prompt_sha256 == prompt_sha256()
     assert len(prompt_sha256()) == 64
     assert set(prompt_sha256()) <= set("0123456789abcdef")

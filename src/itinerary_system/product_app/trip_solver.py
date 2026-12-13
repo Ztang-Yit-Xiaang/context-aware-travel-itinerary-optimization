@@ -9,6 +9,7 @@ import numpy as np
 from scipy.optimize import Bounds, LinearConstraint, milp
 from scipy.sparse import coo_matrix
 
+from ..daily_limits import REST_DAY_MAX_DRIVING_MINUTES
 from .workspace import WorkspaceError
 
 
@@ -26,13 +27,20 @@ def solve_trip(
     time_limit=12,
     max_stops_per_day=None,
     fixed_days=None,
+    rest_days_required=0,
+    rest_day_max_drive=None,
 ):
     """Minimize road minutes plus a declared 15-minute penalty per new stop.
 
     Every day has a path from one selected overnight base to the next, at
     least one unique visit, and separate drive/day limits. Positive elapsed
-    time on each selected arc eliminates disconnected stop cycles.
+    time on each selected arc eliminates disconnected stop cycles. At least
+    ``rest_days_required`` days are rest days (daily_limits.rest_days): the
+    day starts and ends at the same hotel, drives at most ``rest_day_max_drive``
+    minutes and holds no required stop.
     """
+    if rest_day_max_drive is None:
+        rest_day_max_drive = REST_DAY_MAX_DRIVING_MINUTES
     names = sorted(stops)
     if isinstance(days, bool) or not 1 <= days <= 21 or not required <= set(names) or len(names) < days or not hotels:
         raise WorkspaceError("trip_planning_constraints_infeasible", 409)
@@ -59,6 +67,7 @@ def solve_trip(
         return cell.require_duration_s() / 60
 
     visits, arrivals, starts, ends, arcs, end_times = {}, {}, {}, {}, {}, {}
+    drive_by_day = {}
     for day in range(1, days + 1):
         fixed = fixed_days[day - 1] if fixed_days is not None else None
         start_options = [fixed["start_anchor_id"]] if fixed else [start] if day == 1 else sorted(hotels)
@@ -101,6 +110,15 @@ def solve_trip(
                 visit = float(stops[origin].get("visit_duration_minutes", 45))
                 constraint({target_time: 1, arrivals[day, origin]: -1, edge: -big_m}, low=visit + travel - big_m)
         constraint(drive_terms, high=max_drive)
+        # The elapsed-time rows imply this bound, but the aggregate also tightens the LP relaxation.
+        constraint(
+            {
+                **drive_terms,
+                **{visits[day, p]: float(stops[p].get("visit_duration_minutes", 45)) for p in names},
+            },
+            high=max_day,
+        )
+        drive_by_day[day] = drive_terms
         constraint({visits[day, p]: 1 for p in names}, low=1, high=max_stops_per_day or np.inf)
         for point in names:
             incoming = {index: 1 for (d, k, u, v), index in arcs.items() if d == day and v == point and k != "end"}
@@ -127,6 +145,24 @@ def solve_trip(
             )
     for point in names:
         constraint({visits[d, point]: 1 for d in range(1, days + 1)}, 1 if point in required else 0, 1)
+    if rest_days_required > 0:
+        rest = {}
+        for day in range(2, days + 1):
+            hotels_in = [h for (d, h) in starts if d == day and h in hotels]
+            if not hotels_in:
+                continue
+            rest[day] = variable()
+            for hotel in {h for (d, h) in starts if d == day}:
+                # Same hotel the night before (start) and the night after (end).
+                terms = {rest[day]: 1, starts[day, hotel]: 1}
+                if (day, hotel) in ends and hotel in hotels:
+                    terms[ends[day, hotel]] = -1
+                constraint(terms, high=1)
+            slack = max(float(max_drive), float(rest_day_max_drive)) - float(rest_day_max_drive)
+            constraint({**drive_by_day[day], rest[day]: slack}, high=max(float(max_drive), float(rest_day_max_drive)))
+            for point in required:
+                constraint({rest[day]: 1, visits[day, point]: 1}, high=1)
+        constraint(dict.fromkeys(rest.values(), 1), low=rest_days_required)
     for day in range(1, days):
         for hotel in hotels:
             terms = {
@@ -149,7 +185,9 @@ def solve_trip(
         integrality=np.asarray(integral),
         bounds=Bounds(np.zeros(len(upper)), np.asarray(upper)),
         constraints=LinearConstraint(a, np.asarray(lower_rows), np.asarray(upper_rows)),
-        options={"time_limit": float(time_limit), "mip_rel_gap": 0.0},
+        # On the directed two-day regression (seed 738) HiGHS with presolve reported
+        # a zero gap at 132 despite a valid 100-minute path. Keep the unreduced model.
+        options={"time_limit": float(time_limit), "mip_rel_gap": 0.0, "presolve": False},
     )
     elapsed = time.monotonic() - began
     if result.x is None:

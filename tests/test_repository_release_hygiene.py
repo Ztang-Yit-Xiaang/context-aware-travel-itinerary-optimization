@@ -1,0 +1,120 @@
+"""Release hygiene: the Pages deploy is gated, CI runs the database tests, and README links resolve."""
+
+from __future__ import annotations
+
+import ast
+import os
+import re
+import shutil
+import subprocess
+import textwrap
+from pathlib import Path
+
+import pytest
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+WORKFLOWS = REPO_ROOT / ".github" / "workflows"
+
+
+def _workflow(name: str) -> str:
+    return (WORKFLOWS / name).read_text(encoding="utf-8").replace("\r\n", "\n")
+
+
+def _gnu_bash() -> str:
+    bash = shutil.which("bash")
+    if bash is None:
+        pytest.skip("bash is not available")
+    version = subprocess.run([bash, "--version"], capture_output=True, text=True, check=False).stdout
+    if not version.startswith("GNU bash"):
+        pytest.skip("bash on PATH is not GNU bash")
+    return bash
+
+
+def test_pages_deploy_runs_only_from_main_before_any_other_step() -> None:
+    workflow = _workflow("deploy-dashboard-pages.yml")
+    steps = workflow.index("    steps:\n")
+    first_step = workflow.index("      - name:", steps)
+    assert workflow[first_step:].startswith("      - name: Require the main branch\n")
+    check = workflow[first_step : workflow.index("      - name:", first_step + 1)]
+    assert '[ "$GITHUB_REF" != "refs/heads/main" ]' in check and "exit 1" in check
+    assert first_step < workflow.index("gh run list") < workflow.index("export_product_pages.py")
+
+
+@pytest.mark.parametrize(
+    ("value", "expected_trial", "expected_exit"),
+    [(None, False, 0), ("", False, 0), ("false", False, 0), ("true", True, 0), ("yes", False, 1)],
+)
+@pytest.mark.parametrize("username_accounts", ["false", "true"])
+def test_pages_deploy_passes_public_trial_only_when_the_repository_variable_is_true(
+    value, expected_trial, expected_exit, username_accounts
+) -> None:
+    workflow = _workflow("deploy-dashboard-pages.yml")
+    assert "PUBLIC_TRIAL: ${{ vars.PUBLIC_TRIAL }}" in workflow
+    assert "USERNAME_ACCOUNTS: ${{ vars.HOSTED_USERNAME_ACCOUNTS }}" in workflow
+    start = workflow.index("run: |\n", workflow.index("PUBLIC_TRIAL: ${{ vars.PUBLIC_TRIAL }}")) + len("run: |\n")
+    script = textwrap.dedent(workflow[start : workflow.index("      - name:", start)])
+    # Replace the exporter with a stub that prints its arguments.
+    stub = "python() { printf '%s\\n' \"$@\"; }\n"
+    env = {key: item for key, item in os.environ.items() if key != "PUBLIC_TRIAL"}
+    env.update(API_ORIGIN="https://api.example", SUPABASE_URL="https://x.supabase.co", PUBLIC_KEY="sb_publishable_x")
+    env["USERNAME_ACCOUNTS"] = username_accounts
+    if value is not None:
+        env["PUBLIC_TRIAL"] = value
+    result = subprocess.run([_gnu_bash(), "-c", stub + script], capture_output=True, text=True, env=env, check=False)
+    assert result.returncode == expected_exit, result.stderr
+    if expected_exit == 0:
+        arguments = result.stdout.split()
+        assert "scripts/export_product_pages.py" in arguments and "--output" in arguments
+        assert ("--public-trial" in arguments) is expected_trial
+        assert ("--username-accounts" in arguments) is (username_accounts == "true")
+
+
+def test_quality_ci_runs_every_postgres_test_against_a_local_database_and_fails_on_skips() -> None:
+    workflow = _workflow("quality.yml")
+    job = workflow[workflow.index("  postgres-integration:\n") :]
+    assert "image: postgres:16-alpine" in job and "pg_isready" in job
+    dsn = re.search(r"ITINERARY_TEST_POSTGRES_DSN: (\S+)", job).group(1)
+    # The integration fixtures accept only a local, disposable itinerary_state_test_* database.
+    assert re.fullmatch(r"postgresql://[^@]+@127\.0\.0\.1:5432/itinerary_state_test_\w+", dsn)
+    assert "psycopg" in job and "set -o pipefail" in job
+    assert 'grep -q "SKIPPED"' in job and "exit 1" in job
+    selection = re.search(r'-k "([^"]+)"', job).group(1).split(" or ")
+    # Every test that needs the database must match the job's -k selection.
+    database_tests = []
+    for path in sorted((REPO_ROOT / "tests").rglob("test_*.py")):
+        source = path.read_text(encoding="utf-8")
+        if path.resolve() == Path(__file__).resolve() or "ITINERARY_TEST_POSTGRES_DSN" not in source:
+            continue
+        assert path.relative_to(REPO_ROOT).as_posix() in job
+        for node in ast.walk(ast.parse(source)):
+            if isinstance(node, ast.FunctionDef) and node.name.startswith("test_"):
+                body = ast.get_source_segment(source, node)
+                uses_database = "ITINERARY_TEST_POSTGRES_DSN" in body or any(
+                    argument.arg == "local_postgres" for argument in node.args.args
+                )
+                if uses_database:
+                    database_tests.append(node.name)
+                    assert any(term in node.name for term in selection), node.name
+    assert len(database_tests) >= 3
+
+
+def test_pages_deploy_refuses_a_commit_without_a_passing_quality_run() -> None:
+    workflow = (REPO_ROOT / ".github" / "workflows" / "deploy-dashboard-pages.yml").read_text(encoding="utf-8")
+    gate = workflow.index("gh run list")
+    gate_step = workflow[gate : workflow.index("- uses: actions/checkout", gate)]
+    for required in ("--workflow quality.yml", '--commit "$GITHUB_SHA"', "--status success", "exit 1"):
+        assert required in gate_step
+    assert re.search(r"^permissions:\n(?:  .+\n)*  actions: read$", workflow.replace("\r\n", "\n"), re.M)
+    # The gate runs before anything is exported or pushed.
+    assert gate < workflow.index("export_product_pages.py") < workflow.index("git push")
+
+
+def test_readme_local_links_resolve_and_pages_links_use_the_current_repository() -> None:
+    readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
+    targets = [match.group(1) or match.group(2) for match in re.finditer(r"\]\(([^)\s]+)\)|src=\"([^\"]+)\"", readme)]
+    local = [target.split("#", 1)[0] for target in targets if not target.startswith(("http", "#", "mailto:"))]
+    assert local
+    assert [target for target in local if not (REPO_ROOT / target).exists()] == []
+    pages = [target for target in targets if "github.io" in target or "github.com/Ztang-Yit-Xiaang/" in target]
+    assert pages
+    assert [target for target in pages if "context-aware-travel-itinerary-optimization" not in target] == []

@@ -70,7 +70,7 @@ def test_weather_request_then_handing_back_the_choice_proposes_one_replacement(c
     assert (kind, target) == ("replace_nearby", "bixby_creek_bridge_viewpoint")
     assert candidate in {"point_lobos_state_natural_reserve", "pfeiffer_big_sur_state_park"}
     assert "You left the choice to me" in proposed["assistant_message"]
-    assert "nothing is saved until you accept" in proposed["assistant_message"]
+    assert "Your trip changes only after you accept" in proposed["assistant_message"]
 
 
 def test_something_nearby_is_a_delegated_choice(client):
@@ -118,7 +118,7 @@ def test_proposal_copy_names_each_change():
 
     assert describe_proposal(context, (intent(type="remove_stop", target_stop_id="a"),)) == (
         "I prepared a change that will remove Alpha from Day 2 with no replacement. "
-        "I will check the new route and schedule on the map; nothing is saved until you accept it."
+        "Preview checks the route and schedule. Your trip changes only after you accept."
     )
     both = describe_proposal(
         context,

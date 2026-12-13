@@ -28,23 +28,25 @@ Travel plans break when weather, closures, travel time, or booking constraints c
 - **Constrained optimization:** jointly select stops, visit order, day assignments, and overnight bases for supported whole-trip requests.
 - **Minimal-change repair:** revise supported parts of an existing trip while preserving its other commitments and exposing missing evidence.
 - **Inspectable decisions:** review destination details, route geometry, before/after differences, evaluation results, and source links before explicit acceptance.
-- **Research comparisons:** retain hierarchical Gurobi, greedy, and hybrid bandit + small-Gurobi planning methods alongside the product workflow.
+- **Research comparisons:** keep the legacy whole-trip baselines beside the product workflow: hierarchical plan enumeration with a Gurobi selector, a greedy baseline, and a strategy read from a saved bandit summary. These baselines are not part of the repair method.
 
-The [2 November paid API checkpoint](docs/reports/copilot_release_api_20261102/public_summary.md)
+**Demo scope:** the interactive planner works on one fixed California demo, not on arbitrary trips. Replans stay inside a small validated place catalog: San Francisco and Los Angeles endpoints, the Big Sur coast, one Channel Islands ferry excursion and one Yosemite extension template. Other regions and places are not supported.
+
+The 2 November paid API checkpoint (its report is not in this repository)
 passes the registered 24 cases in both low and medium reasoning: **44 actual
 OpenAI responses and four local guard results**, with complete input/output and
 usage verification. Website acceptance and hosted publication are separate checks.
 
-> **Evidence checkpoint — 29 October 2026:** The [retained Copilot checkpoint](docs/reports/copilot_checkpoint_20261029/README.md) records **339 passing focused checks**, two actual paid OpenAI replacement tests across retained source epochs, and 32 original screenshots. The [repository quality run](https://github.com/Ztang-Yit-Xiaang/weather-aware-travel-itinerary-optimization/actions/runs/40947102646) separately records **4,815 passed and 37 skipped**, with lint and formatting checks passing. These are different verification scopes; neither establishes general language reliability or release readiness.
+> **Evidence checkpoint — 29 October 2026:** The [retained Copilot checkpoint](docs/reports/copilot_checkpoint_20261029/README.md) records **339 passing focused checks**, two actual paid OpenAI replacement tests across retained source epochs, and 32 original screenshots. The [repository quality run](https://github.com/Ztang-Yit-Xiaang/context-aware-travel-itinerary-optimization/actions/runs/40947102646) separately records **4,815 passed and 37 skipped**, with lint and formatting checks passing. These are different verification scopes; neither establishes general language reliability or release readiness.
 >
 > **Prototype status:** `/app` is an experimental research interface, not a booking product. Explicit acceptance of an eligible evaluated preview is implemented with persistent lineage and rollback. Full stability, integration and release acceptance remain in progress; the [earlier integration status](docs/reports/runtime_coherence_status_20261007.md) preserves its separate evidence and remaining limits.
 
-The [current integration report](docs/reports/e2e1_acceptance_20261101/public_summary.md)
+The current integration report (not in this repository)
 tracks the registered browser journeys, mobile and map checks, discovered bugs,
 and repair verification. It preserves failed runs and distinguishes offline
 checks, live-provider evidence, and hosted release acceptance.
 
-**6 November 2026 checkpoint:** The registered browser run passed **72 cases across 23 suites**, with independent verification, **zero inherited suite passes** and **zero OpenAI calls**. Separately, both paid website profiles on the frozen `490390b0` source snapshot (build `9984fb6d156c6b90`) passed, with **two actual OpenAI responses and no retry**. Both official-source browser contexts passed, including the positive Yosemite guide. Their 26 official GETs passed a separate offline verification after one required screenshot declaration was corrected; the original failed verification record is retained. Real hosted authentication and release acceptance remain open. See the [public evidence summary](docs/reports/e2e1_acceptance_20261101/public_summary.md).
+**6 November 2026 checkpoint:** The registered browser run passed **72 cases across 23 suites**, with independent verification, **zero inherited suite passes** and **zero OpenAI calls**. Separately, both paid website profiles on the frozen `490390b0` source snapshot (build `9984fb6d156c6b90`) passed, with **two actual OpenAI responses and no retry**. Both official-source browser contexts passed, including the positive Yosemite guide. Their 26 official GETs passed a separate offline verification after one required screenshot declaration was corrected; the original failed verification record is retained. Real hosted authentication and release acceptance remain open. The public evidence summary is not in this repository.
 
 Map readiness updates preserve an unchanged Copilot transcript; selection revisions
 and recovery changes refresh the available actions. On narrow screens, warnings,
@@ -56,7 +58,7 @@ remaining limitations for these stability changes.
 map and closes the mobile chat panel, with an actual before/after change summary.
 Destination tabs expand on request, and map callbacks preserve decision controls;
 acceptance waits for selection, impact checks and the matching map confirmation.
-The [interactive website](https://ztang-yit-xiaang.github.io/weather-aware-travel-itinerary-optimization/)
+The [interactive website](https://ztang-yit-xiaang.github.io/context-aware-travel-itinerary-optimization/)
 and [Railway backend](https://itinerary-api-production-19d3.up.railway.app/app)
 served that matching mobile build before the subsequent assessment and optimizer-edit updates. The 130 selected regression checks and local mobile
 journey passed; all 20 published frontend files match the release. A physical
@@ -76,16 +78,14 @@ part of the evaluated plan. These edits do not claim a global optimum.
 A controlled local browser journey accepted a day move, a 75–120-minute rule
 with a 75-minute chosen visit, then global origin and destination changes, and
 reloaded the accepted result. A follow-up verified time windows and duration
-ranges after setting both trip endpoints. The [step-by-step record](docs/reports/optimizer_mappings_20261107/README.md)
-includes the failures, repairs, and 52 screenshots. The [interactive website](https://ztang-yit-xiaang.github.io/weather-aware-travel-itinerary-optimization/)
+ranges after setting both trip endpoints. The step-by-step record (not in this repository)
+includes the failures, repairs, and 52 screenshots. The [interactive website](https://ztang-yit-xiaang.github.io/context-aware-travel-itinerary-optimization/)
 and Railway serve the matching release. All 20 published frontend files matched
-the verified export. See the [publication receipt](docs/reports/optimizer_mappings_20261107/pages-publication.json).
+the verified export. The publication receipt is not in this repository.
 
 ## Product walkthrough
 
-[![Map zoom while an interest refresh is pending](docs/assets/readme/zoom-delayed-refresh-9984.jpg)](docs/assets/readme/zoom-delayed-refresh-9984.mp4)
-
-**27-second actual browser recording:** zoom the map while an interest refresh is pending, then retain that camera position when the successful response arrives. This uses the deterministic demo on build `9984fb6d156c6b90`, with unchanged itinerary state. Playback is at the original speed; the first eight seconds of startup are trimmed. [Recording provenance](docs/assets/readme/zoom-delayed-refresh-9984.provenance.json).
+**27-second actual browser recording (the recording is not in this repository):** zoom the map while an interest refresh is pending, then retain that camera position when the successful response arrives. This uses the deterministic demo on build `9984fb6d156c6b90`, with unchanged itinerary state. Playback is at the original speed; the first eight seconds of startup are trimmed.
 
 Map: Protomaps | [© OpenStreetMap contributors](https://www.openstreetmap.org/copyright).
 
@@ -200,13 +200,19 @@ cloud resources require explicit owner approval. Hosted defaults keep paid OpenA
 disabled. See the [deployment guide](docs/deployment/railway_supabase_ors.md)
 for setup, recovery, verification requirements and the exact private/public settings.
 
-**Backend publication pending:** a free Supabase project has been created; no
-paid hosting plan has been provisioned. The existing public site remains until
-an authenticated backend is configured and
-the manual Pages workflow verifies its matching build. This first hosted version
-supports one owner and one backend worker/replica; it is not a public multi-user
-service. Its interest map uses the labelled saved place catalog, and hosted chat
-delivers its response after the database commit rather than streaming tokens live.
+**Hosted accounts (13 December 2026)**
+
+Use **Create an account** on the [hosted trip planner](https://ztang-yit-xiaang.github.io/context-aware-travel-itinerary-optimization/)
+to save a trip and travel preferences. Choose a username and a password of
+15–128 characters. Save it securely because this option has no email recovery.
+Choose **Continue as guest** for a trial without account memory.
+
+Registered travelers have separate workspaces in PostgreSQL. New chats can use
+explicit preferences and the latest 100 place ratings. OpenAI handles open-ended
+questions when enabled. A contextual bandit ranks nearby places from the saved
+catalog. Hosted chat displays the result after the database commit. The service
+requires one Railway worker and replica. Check `/healthz` against the Pages
+`release.json` to verify that both serve the same build.
 
 ## How it works
 
@@ -416,7 +422,8 @@ Start with the [documentation index](docs/README.md), then use the focused refer
 | [Literature onboarding guide](docs/literature/literature_onboarding_guide.md) | Problem framing, terminology, research gap, and reading path |
 | [Evidence matrix](docs/literature/evidence_matrix.md) | Implementation-to-literature traceability and remaining novelty |
 | [Product audit synthesis](docs/audits/product_audit_synthesis.md) | Current product failures, evidence, and gate status |
-| [Copilot implementation plan](docs/planning/itinerary_repair_copilot_implementation_plan.md) | Product contracts, phases, tests, and verification status |
+| [Product pipeline](docs/planning/current_execution_plan.md) | Map, conversation, discovery and optimization milestones, dependencies and acceptance tests |
+| [Current evidence](docs/current/current_problem_manifest.md) | What works today and what is still open |
 | [Technical specification](docs/planning/travel_itinerary_repair_technical_specification.md) | Parent-plan-aware repair implementation contract |
 | [IE 5533 final report](report/IE_5533_Final_Report.pdf) | Original formulation, methods, and academic background |
 

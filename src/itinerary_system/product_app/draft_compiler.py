@@ -12,7 +12,9 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
+from ..daily_limits import daily_limit_fields
 from ..evaluation import PlanEvaluator, PlanEvaluatorConfig
+from ..pipeline_runner import _daily_limits_for_request
 from ..plans.attribute_ownership import attribute_ownership_rows
 from ..plans.diff import PlanDiffBuilder
 from ..repair.context import context_evaluation_requirements
@@ -45,6 +47,7 @@ from .draft_types import (  # noqa: F401  (re-exported: callers import these fro
     ExecutableCandidate,
 )
 from .draft_verification import DraftVerificationMixin
+from .evaluated_map_stops import MAP_STOP_OPERATIONS
 from .evaluated_stop_edits import (
     ROLE_SOURCE,
     EvaluatedStopOrderCompiler,
@@ -275,7 +278,12 @@ class FrozenDraftCompiler(DraftVerificationMixin, OperationCompilersMixin):
                     }
                 )
         if self._coherent_product and self.planning_state_root is not None:
+            baseline = self._planning_baseline_bundle or {}
+            profile = baseline.get("effective_parameters", baseline.get("parameters", {}))
             capabilities["operations"]["replan_trip"] = {
+                "accepted_profile": {
+                    key: profile[key] for key in ("pace", "max_daily_drive_minutes") if key in profile
+                },
                 "enabled": True,
                 "preview_executable": True,
                 "status": "fetch_road_and_official_evidence_then_solve",
@@ -398,6 +406,10 @@ class FrozenDraftCompiler(DraftVerificationMixin, OperationCompilersMixin):
             and len(normalized) != 1
         ):
             raise WorkspaceError("stop_removal_requires_separate_draft", 409)
+        if any(row["type"] in MAP_STOP_OPERATIONS for row in normalized):
+            if refresh_expired:
+                raise WorkspaceError("trip_planning_refresh_requires_replan", 409)
+            return self._compile_map_stops(normalized, read_only=read_only)
         if any(row["type"] == "replan_trip" for row in normalized):
             from .trip_replanner import compile_trip_replan
 
@@ -616,14 +628,7 @@ class FrozenDraftCompiler(DraftVerificationMixin, OperationCompilersMixin):
 
     def _prepare_day_routes(self, operations: tuple[dict[str, Any], ...], *, read_only: bool) -> FrozenDraftCompiler:
         """Fetch absent directed roads once, then replay the exact additive evidence."""
-        import json
-        from dataclasses import fields
-
-        from ..routing.provider import RouteLegRequest
-        from .persistence import LocalStateLayout
-        from .routing_runtime import RuntimeRoutingError, RuntimeRoutingService
-
-        matrix, config, _ = self._runtime_inputs()
+        _, config, _ = self._runtime_inputs()
         day_compiler = self._day_phase_compiler(operations)
         day_config = day_compiler._runtime_inputs()[1]
         day_rows = tuple(row for row in operations if row["type"] in {"move_day", "set_stop_day"})
@@ -641,6 +646,17 @@ class FrozenDraftCompiler(DraftVerificationMixin, OperationCompilersMixin):
             for day, stops in days.items():
                 path = [route_config.start_anchor_by_day[day], *stops, route_config.end_anchor_by_day[day]]
                 required.update((a, b) for a, b in zip(path, path[1:], strict=False) if a != b)
+        return self._prepare_route_pairs(required, read_only=read_only)
+
+    def _prepare_route_pairs(self, required: set[tuple[str, str]], *, read_only: bool) -> FrozenDraftCompiler:
+        import json
+        from dataclasses import fields
+
+        from ..routing.provider import RouteLegRequest
+        from .persistence import LocalStateLayout
+        from .routing_runtime import RuntimeRoutingError, RuntimeRoutingService
+
+        matrix, _, _ = self._runtime_inputs()
         missing = sorted(required - matrix.cells.keys())
         if not missing or self.planning_state_root is None:
             return self
@@ -921,6 +937,7 @@ class FrozenDraftCompiler(DraftVerificationMixin, OperationCompilersMixin):
             end_anchor_by_day=dict(day_config.end_anchor_by_day),
             require_lodging_assignments=bool(child.lodging_assignments),
             include_schedule_metrics=True,
+            **daily_limit_fields(day_config),
         )
         if requirements is not None:
             config = replace(
@@ -929,7 +946,7 @@ class FrozenDraftCompiler(DraftVerificationMixin, OperationCompilersMixin):
                 excluded_stop_ids=requirements.excluded_stop_ids,
                 closed_route_ids=requirements.closed_route_ids,
                 unavailable_lodging_ids=requirements.unavailable_lodging_ids,
-                max_day_minutes=min(config.max_day_minutes, requirements.max_day_minutes or config.max_day_minutes),
+                **_daily_limits_for_request(config, requirements),
             )
         if groups["set_stop_duration"]:
             child = allocate_duration_minutes(

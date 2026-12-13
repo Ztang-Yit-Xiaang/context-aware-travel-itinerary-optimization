@@ -1,0 +1,218 @@
+"""Map requests and multi-turn optimization. Set TRIP_MAP_JOURNEYS=2500 for the long sweep."""
+
+from __future__ import annotations
+
+import itertools
+import os
+import random
+from collections import Counter
+
+import pytest
+
+from itinerary_system.product_app.trip_planning import (
+    IndividualizedTripParameters,
+    MapTripParameters,
+    MapVisit,
+    pace_limits,
+    resolve_trip_profile,
+    trip_day_count,
+    validate_map_revision,
+    validate_trip_parameters,
+)
+from itinerary_system.product_app.trip_solver import solve_trip
+from itinerary_system.product_app.workspace import WorkspaceError, WorkspaceStore
+from itinerary_system.routing import RouteMatrix, RouteMatrixCell
+
+
+def _visit(minutes=45):
+    return MapVisit(name="Museum", latitude_e6=37761700, longitude_e6=-122426900, minutes=minutes, role="attraction")
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"name": " "},
+        {"name": "x\ny"},
+        {"latitude_e6": True},
+        {"longitude_e6": 0},
+        {"minutes": 481},
+        {"role": "origin"},
+        {"weather_feasible": True},
+        {"poi_id": "yosemite_national_park"},
+    ],
+)
+def test_untrusted_visit_fields(change):
+    with pytest.raises(ValueError):
+        MapVisit.model_validate({**_visit().model_dump(), **change})
+
+
+def test_followup_keeps_pin_and_accepted_profile():
+    profile = IndividualizedTripParameters(total_days=8, pace="active", max_daily_drive_minutes=315)
+    request = MapTripParameters(map_visits=[_visit()])
+    merged = resolve_trip_profile(request, {"parameters": profile.model_dump()})
+    assert merged.total_days == 8 and merged.max_daily_drive_minutes == 315 and merged.pace == "active"
+    assert merged.map_visits == request.map_visits
+    assert validate_trip_parameters(merged.model_dump()) == merged
+    with pytest.raises(ValueError):
+        MapTripParameters(map_visits=[_visit(), _visit(60)])
+
+
+def test_only_resize_keeps_the_existing_limits_and_pin():
+    base = MapTripParameters(map_visits=[_visit()], max_daily_drive_minutes=460)
+    resized = validate_trip_parameters({**base.model_dump(), "map_days": 8})
+    validate_map_revision(base.model_dump(), resized.model_dump())
+    assert trip_day_count(resized, {}) == 8
+    assert pace_limits(resolve_trip_profile(resized, {})) == pace_limits(base)
+    previous = IndividualizedTripParameters(total_days=7, pace="relaxed", interests=["nature"])
+    inherited = resolve_trip_profile(resized, {"parameters": previous.model_dump()})
+    assert (inherited.total_days, inherited.pace, inherited.interests) == (8, "relaxed", ["nature"])
+    assert inherited.map_visits == base.map_visits
+    assert validate_trip_parameters(inherited.model_dump()) == inherited
+    with pytest.raises(WorkspaceError, match="trip_revision_mismatch"):
+        validate_map_revision(resized.model_dump(), base.model_dump())
+    for invalid in [{"map_days": 22}, {"map_days": True}, {"map_days": 7, "total_days": 8}]:
+        with pytest.raises(ValueError):
+            validate_trip_parameters({**base.model_dump(), **invalid})
+
+
+def test_map_revision_preserves_places_and_named_requirements():
+    initial = MapTripParameters(map_visits=[_visit()], required_place_ids=["hearst_castle"]).model_dump()
+    edited = {**initial, "map_visits": [_visit(90).model_dump()]}
+    validate_map_revision(initial, edited)
+    for change in (
+        {"required_place_ids": []},
+        {"map_visits": [{**edited["map_visits"][0], "latitude_e6": 37666666}]},
+        {"map_visits": [{**edited["map_visits"][0], "name": "Other"}]},
+    ):
+        with pytest.raises(WorkspaceError, match="trip_revision_mismatch"):
+            validate_map_revision(initial, {**edited, **change})
+
+
+def test_preview_focus_and_duration_revision_are_atomic(tmp_path):
+    store = WorkspaceStore(tmp_path)
+    session, token = store.create_session("run", "parent", 3)
+    pin = _visit()
+    params = MapTripParameters(map_visits=[pin]).model_dump()
+    row = {"type": "replan_trip", "parameters": params, "target": "trip", "source": "map"}
+    operation = store.add_operation(
+        session, {**row, "expected_revision": session.revision}, valid_stop_ids={"a"}, day_count=3
+    )
+    proposal = {
+        "state": "eligible",
+        "child_plan_id": "child",
+        "geography_plan": {
+            "plan_id": "child",
+            "stops": {
+                "features": [
+                    {"properties": {"stop_id": pin.place_id, "day": 2}},
+                ]
+            },
+        },
+    }
+    store.set_proposal(session, proposal, session.revision)
+    restored = WorkspaceStore(tmp_path).authenticate(session.session_id, token)
+    assert (restored.selected_day, restored.selected_stop_id) == (2, pin.place_id)
+    assert restored.accepted_plan_id == "parent"
+    revised = {**row, "parameters": {**params, "map_visits": [_visit(120).model_dump()]}}
+
+    def replace(draft_id):
+        payload = {
+            "expected_revision": session.revision,
+            "operations": [revised],
+            "revise_trip_id": draft_id,
+            "mutation_id": "mutation_00112233445566778899aabbccddeeff",
+        }
+        return store.add_operation(
+            session,
+            {**revised, "expected_revision": session.revision},
+            mutation_request=payload,
+            valid_stop_ids={"a"},
+            day_count=3,
+        )
+
+    with pytest.raises(WorkspaceError, match="trip_revision_mismatch"):
+        replace("operation_wrong")
+    assert session.proposal == proposal
+    replace(operation.operation_id)
+    assert session.proposal is None and len(session.draft) == 1
+    assert session.draft[0].parameters == revised["parameters"]
+    assert session.accepted_plan_id == "parent"
+
+
+def _routes(stops, costs, cap):
+    """Enumerate every two-day path independently, with the same fixed overnight base."""
+    for order in itertools.permutations(stops):
+        for split in (1, 2):
+            paths = (("start", *order[:split], "hotel"), ("hotel", *order[split:], "end"))
+            distance = 0
+            for path in paths:
+                drive = sum(costs[u, v] for u, v in itertools.pairwise(path))
+                if drive > cap or drive + sum(stops[k]["visit_duration_minutes"] for k in path[1:-1]) > 240:
+                    break
+                distance += drive
+            else:
+                yield tuple(p[1:-1] for p in paths), distance
+
+
+def test_repeated_map_changes_against_enumeration():
+    # Fixed seeds make any failing sequence directly replayable. No provider calls or user data.
+    journeys = int(os.environ.get("TRIP_MAP_JOURNEYS", "6"))
+    assert journeys > 0
+    counts = Counter()
+    for seed in range(journeys):
+        if journeys <= 738 and seed == 0:
+            seed = 738  # Preserve the presolve counterexample in routine CI.
+        rng = random.Random(seed)
+        visit = _visit(rng.choice([15, 30, 45, 60]))
+        nodes = ("start", "end", "hotel", "a", "b", visit.place_id)
+        costs = {pair: rng.randint(4, 60) for pair in itertools.permutations(nodes, 2)}
+        cells = {
+            (u, v): RouteMatrixCell(
+                u,
+                v,
+                distance_m=c * 100,
+                duration_s=c * 60,
+                road_validated=True,
+                provider="synthetic_unit_fixture",
+                context_snapshot_id="ctx",
+                geometry=((36.0, -120.0), (36.01, -120.01)),
+            )
+            for (u, v), c in costs.items()
+        }
+        matrix = RouteMatrix("fixture_matrix", "ctx", nodes, cells)
+        original = MapTripParameters(map_visits=[visit], max_daily_drive_minutes=150).model_dump()
+        longer = {**original, "map_visits": [{**visit.model_dump(), "minutes": visit.minutes + 120}]}
+        tighter = {**longer, "max_daily_drive_minutes": rng.randint(60, 100)}
+        previous = []
+        for step, raw in enumerate((original, longer, tighter, original)):
+            request = validate_trip_parameters(raw)
+            (pin,) = request.map_visits
+            stops = {k: {"visit_duration_minutes": m} for k, m in (("a", 45), ("b", 60), (pin.place_id, pin.minutes))}
+            cap = request.max_daily_drive_minutes
+            routes = dict(_routes(stops, costs, cap))
+            key = (seed, step)
+            try:
+                plan = solve_trip(
+                    stops=stops,
+                    hotels={"hotel"},
+                    matrix=matrix,
+                    required=set(stops),
+                    start="start",
+                    end="end",
+                    days=2,
+                    max_drive=cap,
+                    max_day=240,
+                )
+            except WorkspaceError as exc:
+                assert exc.code == "trip_planning_constraints_infeasible" and not routes, (key, exc.code, routes)
+                counts["infeasible"] += 1
+                previous.append(None)
+            else:
+                path = tuple(tuple(day["stop_ids"]) for day in plan["days"])
+                assert path in routes and routes[path] == min(routes.values()), (key, path, routes)
+                assert plan["status"] == "OPTIMAL" and plan["objective_value"] == pytest.approx(routes[path]), key
+                previous.append(routes[path])
+                counts["optimal"] += 1
+        assert previous[0] == previous[3], seed
+        counts["changed_after_longer_visit"] += previous[0] != previous[1]
+    print({"journeys": journeys, "solver_calls": journeys * 4, **counts})

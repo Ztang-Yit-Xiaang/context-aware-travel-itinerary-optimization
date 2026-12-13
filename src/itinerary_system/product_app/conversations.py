@@ -24,6 +24,7 @@ from .models import (
     ProductSession,
 )
 from .persistence import ConversationFileStore, StateLockTimeoutError
+from .travel_preferences import SavedPreferences, TravelProfile
 
 CONVERSATION_SCHEMA_VERSION = "product-conversation-v1"
 TURN_SCHEMA_VERSION = "copilot-turn-v1"
@@ -97,11 +98,16 @@ class ConversationRepository:
         lock_timeout_seconds: float = 2.0,
         clock: Callable[[], datetime] | None = None,
         monotonic: Callable[[], float] | None = None,
+        account_preferences: bool = False,
     ) -> None:
         self._files = ConversationFileStore(
             state_root,
             lock_timeout_seconds=lock_timeout_seconds,
             max_file_bytes=MAX_FILE_BYTES,
+        )
+        self.account_preferences = account_preferences
+        self._preferences = ConversationFileStore(
+            state_root, lock_timeout_seconds=lock_timeout_seconds, directory="preferences"
         )
         self.root = self._files.root
         self.lock_path = self._files.lock_path
@@ -111,6 +117,7 @@ class ConversationRepository:
         try:
             self._files.ensure_directory()
             with self._files.locked():
+                self._files.remove_stale_temporaries()
                 self._purge_expired_locked(self._now())
                 self._last_cleanup = self._monotonic()
         except StateLockTimeoutError:
@@ -119,6 +126,50 @@ class ConversationRepository:
             raise
         except (OSError, UnicodeError, json.JSONDecodeError, TypeError, ValueError):
             raise ConversationError("conversation_store_invalid") from None
+
+    def travel_profile(self, session_id: str, conversation: ConversationV1 | None = None) -> TravelProfile:
+        self._require_session_id(session_id)
+        if conversation:
+            self._require_owner(conversation, session_id)
+        try:
+            with self._files.locked():
+                return self._profile_locked(session_id, conversation.turns if conversation else ())
+        except StateLockTimeoutError:
+            raise ConversationError("state_lock_timeout") from None
+        except (OSError, TypeError, ValueError):
+            raise ConversationError("preference_store_invalid") from None
+
+    def _profile_locked(self, session_id, turns):
+        # The hosted runtime already selected a private database namespace
+        # using the verified UID. Never accept a profile key from the client.
+        key = "account" if self.account_preferences else session_id
+        path = self._preferences.root / f"{key}.json"
+        profile = TravelProfile()
+        saved_at = None
+        if self._entry_exists(path):
+            saved = SavedPreferences.model_validate(self._preferences.read(path))
+            saved_at = self._parse_timestamp(saved.updated_at)
+            profile = TravelProfile(
+                version=saved.version,
+                signals=saved.signals,
+                chat_scores=saved.chat_scores,
+                ratings=[(place, place.reward) for place in saved.ratings],
+                reset_at=saved.reset_at,
+            )
+        # Reconcile after interruption between the transcript and snapshot writes.
+        # Only newly completed events can update the saved preference state.
+        cutoff = self._parse_timestamp(profile.reset_at) if profile.reset_at else None
+        changed_at = None
+        for turn in turns:
+            completed = self._parse_timestamp(turn.completed_at)
+            if cutoff and completed <= cutoff:
+                continue
+            if profile.observe(turn, learn=saved_at is None or completed > saved_at):
+                changed_at = turn.completed_at
+        if changed_at:
+            record = profile.snapshot(changed_at)
+            self._preferences.write(path, record.model_dump(), validate=SavedPreferences.model_validate)
+        return profile
 
     def get_or_create(self, session: ProductSession) -> ConversationV1:
         self._validate_session(session)
@@ -235,6 +286,8 @@ class ConversationRepository:
                     expires_at=self._format_timestamp(now + RETENTION),
                 )
                 self._save(updated)
+                if turn.preference_event:
+                    self._profile_locked(session_id, updated.turns)
                 return updated
         except StateLockTimeoutError:
             raise ConversationError("state_lock_timeout") from None
@@ -315,6 +368,11 @@ class ConversationRepository:
             self._files.delete(self._dispatch_path(path.stem), fsync=False)
         if expired:
             self._files.fsync_directory()
+        if not self.account_preferences and self._preferences.root.exists():
+            for path in self._preferences.paths():
+                if _SESSION_ID.fullmatch(path.stem) and path.suffix == ".json":
+                    if now.timestamp() - path.stat().st_mtime >= RETENTION.total_seconds():
+                        self._preferences.delete(path)
         return len(expired)
 
     def _require_capacity_locked(self, now: datetime | None = None) -> None:
@@ -776,6 +834,8 @@ class ConversationRepository:
             "created_at",
             "completed_at",
         }
+        if isinstance(payload, dict) and "preference_event" in payload:
+            fields.add("preference_event")
         if (
             not isinstance(payload, dict)
             or set(payload) != fields
@@ -819,7 +879,18 @@ class ConversationRepository:
         completed_at = cls._parse_timestamp(payload.get("completed_at"))
         if completed_at < created_at:
             raise ConversationError("conversation_invalid")
+        event = None
+        if "preference_event" in fields:
+            from .travel_preferences import PreferenceEvent
+
+            if state != "completed" or not interpretation or interpretation.state != "answered":
+                raise ConversationError("conversation_invalid")
+            try:
+                event = PreferenceEvent.model_validate(payload["preference_event"]).model_dump()
+            except ValueError:
+                raise ConversationError("conversation_invalid") from None
         return CopilotTurnV1(
+            preference_event=event,
             turn_id=turn_id,
             client_message_id=client_message_id,
             context_revision=context_revision,
