@@ -7,12 +7,12 @@
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
     <meta name="color-scheme" content="light">
     <meta name="theme-color" content="#f4f7f5">
-    <meta name="product-build-id" content="d24526fb8e6b0b6c">
+    <meta name="product-build-id" content="1a6c9642b96ed3a8">
     <link rel="icon" href="data:,">
     <title>Itinerary Repair Copilot</title>
-    <link rel="stylesheet" href="./static/css/app.css?v=d24526fb8e6b0b6c">
-    <script src="./static/js/deployment.js?v=d24526fb8e6b0b6c"></script>
-    <script type="module" src="./static/js/app.js?v=d24526fb8e6b0b6c"></script>
+    <link rel="stylesheet" href="./static/css/app.css?v=1a6c9642b96ed3a8">
+    <script src="./static/js/deployment.js?v=1a6c9642b96ed3a8"></script>
+    <script type="module" src="./static/js/app.js?v=1a6c9642b96ed3a8"></script>
   </head>
   <body>
     <a class="skip-link" href="#main-workspace">Skip to workspace</a>
@@ -35,15 +35,16 @@
             <span>Weather-aware trip planning you can check</span>
           </div>
         </div>
-        <ol class="flow" aria-label="Repair workflow">
-          <li class="is-complete"><b>1</b><span>Parent plan</span></li>
-          <li class="is-complete"><b>2</b><span>Disruption</span></li>
-          <li><b>3</b><span>Repair</span></li>
-          <li><b>4</b><span>Evaluate</span></li>
-          <li><b>5</b><span>Decide</span></li>
-        </ol>
+        <nav class="navigation-rail" aria-label="Primary">
+          <button class="nav-item is-active" data-route="/app/itinerary" type="button">Itinerary</button>
+          <button class="nav-item" data-route="/app/map" type="button">Map</button>
+          <button class="nav-item" data-route="/app/repairs" type="button">Repairs</button>
+          <button class="nav-item" data-route="/app/compare" type="button">Compare</button>
+          <button class="nav-item" data-route="/app/evidence" type="button">Evidence</button>
+        </nav>
         <div class="top-actions">
-          <span class="experiment-badge">Experimental demo</span>
+          <span class="experiment-badge">Demo</span>
+          <button class="toolbar-button" id="open-copilot" type="button" aria-label="Open Copilot" aria-controls="copilot-dock"><span>Copilot</span></button>
           <button class="secondary" id="hosted-sign-out" type="button" hidden>Sign out</button>
           <button class="icon-button" id="help-button" type="button" aria-label="About this demo"></button>
         </div>
@@ -52,28 +53,23 @@
       <div id="runtime-banner" class="runtime-banner" role="status" hidden></div>
 
       <div class="desktop-shell">
-        <nav class="navigation-rail" aria-label="Primary">
-          <button class="nav-item is-active" data-route="/app/itinerary" type="button">Itinerary</button>
-          <button class="nav-item" data-route="/app/map" type="button">Map</button>
-          <button class="nav-item" data-route="/app/repairs" type="button">Repairs</button>
-          <button class="nav-item" data-route="/app/compare" type="button">Compare</button>
-          <button class="nav-item" data-route="/app/evidence" type="button">Evidence</button>
-        </nav>
-
         <aside class="itinerary-rail" aria-labelledby="trip-title">
-          <div class="eyebrow">Active workspace</div>
-          <h1 id="trip-title">Loading itinerary</h1>
-          <div id="trip-metrics" class="trip-metrics"></div>
-          <div id="day-list" class="day-list" role="list" aria-label="Itinerary days"></div>
+          <header class="trip-heading">
+            <span id="trip-kind" class="eyebrow">Your itinerary</span>
+            <h1 id="trip-title">Loading itinerary</h1>
+            <p id="trip-endpoints"></p>
+            <div id="trip-metrics" class="trip-metrics"></div>
+          </header>
+          <div id="day-list" class="day-list" role="group" aria-label="Itinerary days"></div>
         </aside>
 
         <main id="main-workspace" class="main-workspace" tabindex="-1">
           <div class="workspace-toolbar" role="toolbar" aria-label="Map actions">
+            <strong id="map-day-label"></strong>
             <button class="toolbar-button is-active" id="map-select-button" type="button" aria-pressed="true"><span>Select</span></button>
             <button class="toolbar-button" id="map-edit-button" type="button" aria-pressed="false" aria-controls="workspace-content"><span>Edit</span></button>
-            <button class="toolbar-button" id="map-interest-button" type="button" aria-pressed="false" aria-controls="workspace-content"><span>Interest region</span></button>
-            <button class="toolbar-button" id="layers-button" type="button"><span>Layers</span></button>
-            <button class="toolbar-button" id="open-copilot" type="button"><span>Open Copilot</span></button>
+            <button class="toolbar-button" id="map-interest-button" type="button" aria-pressed="false" aria-controls="workspace-content"><span>Explore</span></button>
+            <button class="toolbar-button" id="layers-button" type="button"><span>Legend</span></button>
             <span id="run-label" class="run-label"></span>
           </div>
           <section id="workspace-content" class="workspace-content" aria-label="Workspace view"></section>
@@ -106,7 +102,20 @@
         </header>
         <div id="context-chips" class="context-chips" aria-label="Visible Copilot context"></div>
         <p id="copilot-disclosure" class="copilot-disclosure" tabindex="0"></p>
-        <div id="copilot-lifecycle" class="copilot-lifecycle" role="status" aria-live="polite" aria-atomic="true">Idle</div>
+        <div>
+          <div class="chat-tools">
+            <details id="saved-tastes">
+              <summary id="tastes-title">Travel preferences</summary>
+              <div class="tastes-content">
+                <p id="tastes-scope"></p>
+                <p id="tastes-summary"></p>
+                <button type="button" id="forget-tastes" hidden>Clear saved preferences</button>
+              </div>
+            </details>
+            <button type="button" id="new-chat" disabled>+ New chat</button>
+          </div>
+          <div id="copilot-lifecycle" class="copilot-lifecycle" role="status" aria-live="polite" aria-atomic="true">Idle</div>
+        </div>
         <div id="conversation" class="conversation" role="log" aria-live="polite" aria-relevant="additions text" aria-label="Copilot conversation"></div>
         <div class="quick-prompts" aria-label="Example requests">
           <button type="button" data-prompt="Review the safer weather repair" data-icon="risk">Review risk repair</button>
@@ -127,12 +136,13 @@
       <section class="dialog-card transcript-settings-card">
         <header>
           <div>
-            <span class="eyebrow">Local privacy controls</span>
+            <span class="eyebrow">Conversation privacy</span>
             <h2 id="transcript-settings-title">Transcript settings</h2>
           </div>
           <button class="icon-button" id="close-transcript-settings" type="button" aria-label="Close transcript settings"></button>
         </header>
-        <p>Copilot transcripts are stored in local product state and expire after 30 days without a new turn. Deleting transcripts also deletes their dispatch-recovery records, but does not delete the trip, draft, evaluation, or separately saved test and research evidence.</p>
+        <p id="transcript-storage">Chats expire after 30 days without a new turn.</p>
+        <p>Deleting chats removes their recovery records. Saved travel preferences are separate. Clear them under Travel preferences. Your trip, drafts, evaluations and separately saved test and research evidence are kept.</p>
         <div class="transcript-actions">
           <button id="delete-current-conversation" type="button">Delete this conversation</button>
           <button id="delete-all-conversations" class="danger-button" type="button">Delete all conversations</button>
@@ -144,8 +154,8 @@
       <section class="dialog-card">
         <header>
           <div>
-            <span class="eyebrow">Typed draft operation</span>
-            <h2 id="map-edit-title">Create a repair draft</h2>
+            <span class="eyebrow">Trip editor</span>
+            <h2 id="map-edit-title">Edit your itinerary</h2>
           </div>
           <button class="icon-button" id="close-map-edit" type="button" aria-label="Close map edit"></button>
         </header>
@@ -179,9 +189,10 @@
       </section>
     </dialog>
 
-    <dialog id="acceptance-dialog" aria-labelledby="acceptance-title" aria-describedby="acceptance-message">
+    <dialog id="acceptance-dialog" aria-labelledby="acceptance-title" aria-describedby="acceptance-summary acceptance-message">
       <form method="dialog" class="dialog-card">
         <header><h2 id="acceptance-title">Confirm trip decision</h2></header>
+        <p id="acceptance-summary" hidden></p>
         <p id="acceptance-message"></p>
         <footer>
           <button value="cancel" autofocus>Cancel</button>

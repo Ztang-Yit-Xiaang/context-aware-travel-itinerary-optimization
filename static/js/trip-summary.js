@@ -1,0 +1,62 @@
+// Presentation facts shared by the itinerary and comparison, derived only from
+// the identified plans. Missing road or weather evidence stays unknown.
+export function durationLabel(minutes) {
+  if (!Number.isFinite(minutes) || minutes < 0) return "Unavailable";
+  const total = Math.round(minutes);
+  return total < 60 ? `${total} min` : `${Math.floor(total / 60)} h${total % 60 ? ` ${total % 60} min` : ""}`;
+}
+
+export function dayDriving(plan) {
+  const totals = new Map();
+  for (const leg of plan?.validated_legs?.features || []) {
+    const p = leg.properties;
+    if (!Number.isInteger(p?.day)) continue;
+    if (p.plan_id !== plan.plan_id || p.road_validated !== true || p.fallback_used !== false
+        || !Number.isFinite(p.duration_s) || p.duration_s < 0) {
+      totals.set(p.day, null);
+    } else if (totals.get(p.day) !== null) {
+      totals.set(p.day, (totals.get(p.day) || 0) + p.duration_s / 60);
+    }
+  }
+  for (const gap of plan?.gaps?.features || []) totals.set(gap.properties?.day, null);
+  return totals;
+}
+
+export function tripDifference(parent, option, assessment, routeMinutes) {
+  if (!parent?.plan_id || !parent.content_hash || !option?.plan_id || !option.content_hash
+      || assessment?.parent_plan_id !== parent.plan_id || assessment.parent_plan_content_hash !== parent.content_hash
+      || assessment.plan_id !== option.plan_id || assessment.plan_content_hash !== option.content_hash) return null;
+  const stops = plan => new Map((plan.stops?.features || []).map(({properties: p}) => [p.stop_id, p]));
+  const before = stops(parent);
+  const after = stops(option);
+  const removed = [...before.values()].filter(p => !after.has(p.stop_id));
+  const added = [...after.values()].filter(p => !before.has(p.stop_id));
+  const from = routeMinutes(parent);
+  const to = routeMinutes(option);
+  const weather = assessment.weather;
+  const comparable = weather?.comparable === true && Number.isFinite(weather.reference_mean)
+    && Number.isFinite(weather.mean) && Number.isFinite(weather.mean_change);
+  return {
+    removed, added, from, to,
+    minutes: Number.isFinite(from) && Number.isFinite(to) ? Math.round(to - from) : null,
+    weather: comparable ? weather : null,
+    kept: assessment.preservation,
+  };
+}
+
+// A one-click preview is safe only for a unique registered swap on this exact
+// accepted parent. It still goes through the ordinary draft and preview APIs.
+export function weatherReplacement(workspace, session, parent, option, difference) {
+  if (!parent?.plan_id || !option?.plan_id || !session || session.draft?.length || session.proposal || !difference
+      || parent.plan_id !== session.accepted_plan_id
+      || workspace.accepted_plan_pointer?.accepted_plan_id !== parent.plan_id
+      || workspace.accepted_plan_pointer?.accepted_plan_content_hash !== parent.content_hash
+      || difference.removed.length !== 1 || difference.added.length !== 1
+      || workspace.draft_capabilities?.operations?.replace_nearby?.preview_executable !== true) return null;
+  const [oldStop] = difference.removed, [newStop] = difference.added;
+  if (oldStop.inspector_metadata?.weather_feasible !== false
+      || oldStop.day !== newStop.day || !workspace.issue?.targets?.includes(oldStop.name)) return null;
+  const matches = (workspace.draft_capabilities.candidate_choices || []).filter(c =>
+    c.child_plan_id === option.plan_id && c.replaces_stop_id === oldStop.stop_id && c.candidate_id === newStop.stop_id);
+  return matches.length === 1 ? matches[0] : null;
+}

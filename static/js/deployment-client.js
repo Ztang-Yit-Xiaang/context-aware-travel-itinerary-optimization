@@ -19,11 +19,11 @@ function loopback(url) {
 function deploymentConfig(config, page) {
   const invalid = () => { throw new TypeError("This workspace's sign-in configuration is invalid."); };
   const fields = ["api_origin", "supabase_url", "supabase_publishable_key", "static_frontend",
-    "allow_signup", "allow_password_recovery", "public_trial"];
+    "allow_signup", "allow_password_recovery", "public_trial", "username_accounts"];
   if (!config || typeof config !== "object" || Array.isArray(config)
       || Object.keys(config).some(key => !fields.includes(key)) || config.static_frontend !== true
       || ("public_trial" in config && config.public_trial !== true)) invalid();
-  if (["allow_signup", "allow_password_recovery"].some(
+  if (["allow_signup", "allow_password_recovery", "username_accounts"].some(
     key => Object.hasOwn(config, key) && typeof config[key] !== "boolean",
   )) invalid();
   if (page.protocol !== "https:" && !(page.protocol === "http:" && loopback(page))) invalid();
@@ -62,6 +62,7 @@ export function createDeploymentClient({
 
   const page = new URL(location.href);
   const {apiOrigin, authOrigin, key, publicTrial} = deploymentConfig(config, page);
+  const usernames = config.username_accounts === true;
   const storageKey = `product:hosted-auth:v1:${JSON.stringify([page.origin, page.pathname, apiOrigin, authOrigin, key])}`;
   const emailFlows = {signup: config.allow_signup === true, recovery: config.allow_password_recovery === true};
   const authReturn = new URL(page.href);
@@ -82,6 +83,12 @@ export function createDeploymentClient({
   }
 
   function readSession(value) {
+    if (usernames && publicTrial && value?.trial === true) return {trial: true};
+    if (usernames && /^trip_[\w-]{43}$/.test(value?.access_token)
+        && /^[\da-f-]{36}$/.test(value?.account_id) && /^[a-z0-9][a-z0-9_-]{2,31}$/.test(value?.username)) {
+      return {access_token: value.access_token, account_id: value.account_id, username: value.username};
+    }
+    if (usernames && publicTrial) throw new Error(SESSION_ERROR);
     const token = claims(value?.access_token);
     // This checks shape and expiry only. The API must verify the signature and owner UID.
     if (!token || token.role !== "authenticated" || typeof token.sub !== "string" || !token.sub
@@ -99,6 +106,35 @@ export function createDeploymentClient({
     clearSession();
   }
 
+  function remember(next) {
+    session = next;
+    try { storage?.setItem(storageKey, JSON.stringify(next)); } catch { /* Tab memory only. */ }
+  }
+
+  async function usernameLogin(mode, credentials) {
+    const epoch = authEpoch;
+    const action = mode === "signup" ? "register" : "login";
+    const response = await fetch(`${apiOrigin}/account/${action}`, {
+      method: "POST", headers: {"Content-Type": "application/json"},
+      body: JSON.stringify(credentials), credentials: "omit", redirect: "error", cache: "no-store",
+    });
+    if (!response.ok) throw Object.assign(new Error(SIGN_IN_ERROR), {status: response.status});
+    const next = readSession(await response.json());
+    if (epoch !== authEpoch || !next.account_id) throw new Error(SESSION_ERROR);
+    remember(next);
+  }
+
+  function signOutHosted() {
+    const token = session?.account_id ? session.access_token : null;
+    clearSession();
+    if (token) {
+      return fetch(`${apiOrigin}/account/logout`, {
+        method: "POST", headers: {Authorization: `Bearer ${token}`}, credentials: "omit",
+        cache: "no-store", redirect: "error", keepalive: true, signal: AbortSignal.timeout(5000),
+      }).catch(() => {});
+    }
+  }
+
   async function requestToken(grant, body) {
     const epoch = authEpoch;
     try {
@@ -109,8 +145,7 @@ export function createDeploymentClient({
       if (!response.ok) throw new Error(SIGN_IN_ERROR);
       const next = readSession(await response.json());
       if (epoch !== authEpoch || claims(next.access_token).exp * 1000 <= now()) throw new Error(SESSION_ERROR);
-      session = next;
-      try { storage?.setItem(storageKey, JSON.stringify(next)); } catch { /* Keep only the in-memory session. */ }
+      remember(next);
       return next.access_token;
     } catch {
       if (epoch === authEpoch) clearSession();
@@ -120,6 +155,7 @@ export function createDeploymentClient({
 
   async function accessToken() {
     if (!session) throw new Error(SESSION_ERROR);
+    if (session.account_id) return session.access_token;
     if (claims(session.access_token).exp * 1000 > now() + 30000) return session.access_token;
     // Rotating refresh tokens must only be exchanged once, including concurrent API calls.
     if (!refreshPromise) {
@@ -200,6 +236,13 @@ export function createDeploymentClient({
       const form = document.createElement("form");
       form.className = "recovery-card dialog-card hosted-login";
       form.setAttribute("aria-labelledby", "hosted-sign-in-title");
+      const byName = usernames && (mode === "signin" || mode === "signup");
+      if (byName) {
+        const brand = document.createElement("p");
+        brand.className = "eyebrow";
+        brand.textContent = "Itinerary Repair Copilot";
+        form.append(brand);
+      }
       const heading = document.createElement("h1");
       heading.id = "hosted-sign-in-title";
       heading.textContent = {
@@ -210,6 +253,9 @@ export function createDeploymentClient({
       copy.textContent = mode === "signin" ? "Sign in to open your workspace." : mode === "reset"
         ? "Choose a password with at least eight characters."
         : "Open the email link in this browser to continue.";
+      if (byName) copy.textContent = mode === "signin"
+        ? "Return to your trip and the places you like. Your preferences carry over to new chats."
+        : "Keep your trip and preferences across visits. Save your password somewhere safe. Email recovery is unavailable.";
       form.append(heading, copy);
       const field = (name, label, autocomplete) => {
         const caption = document.createElement("label");
@@ -224,12 +270,26 @@ export function createDeploymentClient({
         form.append(caption, input);
         return input;
       };
-      const email = mode === "reset" ? null : field("email", "Email", "username");
+      const email = mode === "reset" || byName ? null : field("email", "Email", "username");
+      const username = byName ? field("text", "Username", "username") : null;
+      if (username) {
+        username.name = "username";
+        username.maxLength = 32;
+        username.pattern = "[a-zA-Z0-9][a-zA-Z0-9_\\-]{2,31}";
+        username.title = "Use 3–32 letters, numbers, underscores or hyphens. Start with a letter or number.";
+        username.placeholder = mode === "signup" ? "e.g. coast_walker" : "Your username";
+        username.autocapitalize = "none";
+        username.spellcheck = false;
+      }
       const password = mode === "recovery" ? null : field(
         "password", mode === "reset" ? "New password" : "Password",
         mode === "signin" ? "current-password" : "new-password",
       );
-      if (password && mode !== "signin") password.minLength = 8;
+      if (password && mode !== "signin") password.minLength = byName ? 15 : 8;
+      if (byName) {
+        password.maxLength = 128;
+        if (mode === "signup") password.placeholder = "At least 15 characters";
+      }
       const error = document.createElement("p");
       error.id = "hosted-sign-in-error";
       error.setAttribute("role", successful ? "status" : "alert");
@@ -242,6 +302,10 @@ export function createDeploymentClient({
       submit.setAttribute("data-icon", {signin: "sign-in", signup: "email", recovery: "email", reset: "password"}[mode]);
       submit.textContent = {signin: "Sign in", signup: "Send confirmation email",
         recovery: "Send reset link", reset: "Update password"}[mode];
+      if (byName && mode === "signup") {
+        submit.textContent = "Create account";
+        submit.setAttribute("data-icon", "sign-up");
+      }
       form.append(error, submit);
       const navigate = (label, next) => {
         const button = document.createElement("button");
@@ -256,8 +320,22 @@ export function createDeploymentClient({
         form.append(button);
       };
       if (mode === "signin") {
-        if (emailFlows.recovery) navigate("Forgot password?", "recovery");
-        if (emailFlows.signup) navigate("Create an account", "signup");
+        if (!byName && emailFlows.recovery) navigate("Forgot password?", "recovery");
+        if (byName || emailFlows.signup) navigate("Create an account", "signup");
+        if (byName && publicTrial) {
+          const guest = document.createElement("button");
+          guest.type = "button";
+          guest.className = "guest-entry";
+          guest.textContent = "Continue as guest";
+          guest.addEventListener("click", () => {
+            if (submit.disabled) return;
+            remember({trial: true});
+            if (message) return location.reload();
+            loginPromise = null;
+            resolveLogin();
+          });
+          form.append(guest);
+        }
       } else navigate("Back to sign in", "signin");
       // Replace the local loading copy and direct-file helper; never interpolate config or errors as HTML.
       screen.replaceChildren(form);
@@ -269,12 +347,13 @@ export function createDeploymentClient({
         error.hidden = true;
         const credentials = {};
         if (email) credentials.email = email.value.trim();
+        if (username) credentials.username = username.value.trim();
         if (password) {
           credentials.password = password.value;
           password.value = "";
         }
         try {
-          if (mode === "signup" || mode === "recovery") {
+          if (!byName && (mode === "signup" || mode === "recovery")) {
             await sendEmailLink(mode, credentials);
             render("signin", mode === "signup"
               ? "Check your email for a confirmation link."
@@ -288,7 +367,8 @@ export function createDeploymentClient({
             render("signin", "Password updated. Sign in with your new password.", true);
             return;
           }
-          await requestToken("password", credentials);
+          if (byName) await usernameLogin(mode, credentials);
+          else await requestToken("password", credentials);
           if (message && typeof location.reload === "function") {
             location.reload();
             return;
@@ -299,11 +379,19 @@ export function createDeploymentClient({
           screen.setAttribute("role", "status");
           loginPromise = null;
           resolveLogin();
-        } catch {
+        } catch (failure) {
           error.setAttribute("role", "alert");
           error.textContent = mode === "signin" ? SIGN_IN_ERROR : mode === "reset"
             ? "Could not update your password. Check the password requirements or request a new link."
             : "Could not send the email. Please try again later.";
+          if (byName) {
+            error.textContent = ({
+              400: "Use 3–32 characters for your username and 15–128 for your password.",
+              401: SIGN_IN_ERROR,
+              409: "This username is taken. Try another or sign in.",
+              429: "Too many attempts. Wait one minute and try again.",
+            })[failure.status] || "We couldn't reach the account service. Please try again.";
+          }
           error.hidden = false;
           (password ?? email).focus();
         } finally {
@@ -312,15 +400,14 @@ export function createDeploymentClient({
           form.removeAttribute("aria-busy");
         }
       });
-      (email ?? password).focus();
+      (username ?? email ?? password).focus();
     }
     render(recoveryToken ? "reset" : "signin", message, successful);
     return loginPromise;
   }
 
   async function ensureHostedLogin() {
-    // A public trial has no sign-in: anyone with the link uses the app.
-    if (publicTrial) return;
+    if (publicTrial && (!usernames || session?.trial)) return;
     if (callbackLogin) return callbackLogin;
     if (callbackPending) {
       callbackLogin = consumeEmailLink().then(
@@ -357,7 +444,7 @@ export function createDeploymentClient({
       throw new TypeError("This request address is not allowed.");
     }
     if (!api) return fetch(input, options);
-    if (publicTrial) {
+    if (publicTrial && (!usernames || session?.trial)) {
       const target = `${apiOrigin}${url.pathname}${url.search}`;
       const request = typeof Request !== "undefined" && input instanceof Request ? new Request(target, input) : target;
       return fetch(request, {...options, credentials: "omit", redirect: "error", mode: "cors"});
@@ -397,10 +484,12 @@ export function createDeploymentClient({
   }
 
   function workspaceAccountScope() {
+    if (usernames) return session?.trial ? "" : session?.account_id ?? null;
     return emailFlows.signup ? claims(session?.access_token)?.sub ?? null : "";
   }
 
-  return {productFetch, currentAppPath, appRouteUrl, ensureHostedLogin, signOutHosted: clearSession, workspaceAccountScope};
+  return {productFetch, currentAppPath, appRouteUrl, ensureHostedLogin, signOutHosted, workspaceAccountScope,
+    accountName: () => session?.username ?? ""};
 }
 
 let defaultClient;
@@ -435,6 +524,7 @@ export function productFetch(input, options) {
 export function currentAppPath() { return browserClient().currentAppPath(); }
 export function appRouteUrl(route) { return browserClient().appRouteUrl(route); }
 export function ensureHostedLogin() { return browserClient().ensureHostedLogin(); }
+export function accountName() { return browserClient().accountName?.() ?? ""; }
 export function workspaceAccountScope() { return browserClient().workspaceAccountScope(); }
 export function signOutHosted() {
   if (window.PRODUCT_DEPLOYMENT == null) return;

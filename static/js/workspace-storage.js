@@ -15,12 +15,27 @@ export function createWorkspaceStorage({persistent, tab, sessionKey, scopedKeys 
     getItem(key) {
       const tabKey = accountKey(key);
       if (tabKey === null) return null;
-      const legacy = read(tab, tabKey);
-      if (legacy !== null) {
-        try { persistent.setItem(scoped(key), legacy); } catch { /* Tab storage remains available. */ }
-        return legacy;
+      const target = scoped(key);
+      const local = read(tab, target);
+      if (local !== null) {
+        // Import a tab from the older storage format only once. A read in an
+        // older tab must never roll back a newer workspace's resume link.
+        if (key === sessionKey && read(persistent, target) === null) {
+          try { persistent.setItem(target, local); } catch { /* Tab-only storage. */ }
+        }
+        return local;
       }
-      const value = read(persistent, scoped(key));
+      const value = read(persistent, target);
+      if (scopedKeys.includes(key)) {
+        const legacy = read(tab, tabKey);
+        if (legacy !== null && owner()) {
+          try {
+            if (value === null) this.setItem(key, legacy);
+            tab.removeItem(tabKey);
+          } catch { /* Retain the only copy if migration failed. */ }
+          return value ?? legacy;
+        }
+      }
       if (key === sessionKey && value !== null) {
         try { tab.setItem(tabKey, value); } catch { /* Persistent storage is still available. */ }
       }
@@ -29,9 +44,14 @@ export function createWorkspaceStorage({persistent, tab, sessionKey, scopedKeys 
     setItem(key, value) {
       const tabKey = accountKey(key);
       if (tabKey === null) throw new Error("Sign in before editing a workspace.");
+      if (key === sessionKey && read(tab, tabKey)) {
+        // Associate any older unscoped journal with its original owner first.
+        for (const item of scopedKeys) this.getItem(item);
+      }
+      const target = scoped(key);
       let saved = false;
-      try { persistent.setItem(scoped(key), value); saved = true; } catch { /* Try tab storage. */ }
-      try { tab.setItem(tabKey, value); saved = true; } catch { /* Persistent storage may be available. */ }
+      try { persistent.setItem(target, value); saved = true; } catch { /* Try tab storage. */ }
+      try { tab.setItem(target, value); saved = true; } catch { /* Persistent storage may be available. */ }
       if (!saved) throw new Error("Workspace storage is unavailable. Enable browser storage before editing.");
     },
     removeItem(key) {
@@ -39,8 +59,14 @@ export function createWorkspaceStorage({persistent, tab, sessionKey, scopedKeys 
       if (tabKey === null) return;
       const target = scoped(key);
       // Closing an older workspace must not remove another tab's newer resume link.
-      if (key !== sessionKey || read(persistent, tabKey) === read(tab, tabKey)) persistent.removeItem(target);
-      tab.removeItem(tabKey);
+      // One blocked storage must not stop the other from clearing (callers reset state after this).
+      if (key !== sessionKey || read(persistent, tabKey) === read(tab, tabKey)) {
+        try { persistent.removeItem(target); } catch { /* Tab storage is still cleared. */ }
+      }
+      try {
+        tab.removeItem(target);
+        if (scopedKeys.includes(key)) tab.removeItem(tabKey);
+      } catch { /* Persistent storage was already cleared. */ }
     },
   };
 }
@@ -49,7 +75,7 @@ export function restoreInterestPreferences(storage, key) {
   const defaults = {enabled: true, radiusKm: 5, naturePreference: 0, massLevel: 0.8, searchArea: "visitor_area"};
   try {
     const saved = JSON.parse(storage.getItem(key) || "null");
-    if (!saved || typeof saved.enabled !== "boolean" || ![1, 2, 5, 10].includes(saved.radiusKm)
+    if (!saved || typeof saved.enabled !== "boolean" || !Number.isInteger(saved.radiusKm) || saved.radiusKm < 1 || saved.radiusKm > 25
         || ![-1, 0, 1].includes(saved.naturePreference) || ![0.5, 0.8, 0.95].includes(saved.massLevel)
         || !["visitor_area", "itinerary_pin"].includes(saved.searchArea)) return defaults;
     return {...defaults, ...Object.fromEntries(Object.keys(defaults).map(key => [key, saved[key]]))};
