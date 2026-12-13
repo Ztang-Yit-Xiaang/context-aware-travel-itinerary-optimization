@@ -3,24 +3,24 @@ import {
   normalizePoiCandidateResponse,
   reduceConfirmedMapDraftOperations,
   renderGeographicMap,
-} from "./map.js?v=8629566863e400f2";
+} from "./map.js?v=d14a692f2f54d33f";
 import {
   copilotOperationForIntent,
   createCopilotController,
   sameCopilotDraftOperation,
-} from "./copilot.js?v=8629566863e400f2";
+} from "./copilot.js?v=d14a692f2f54d33f";
 import {
   disposeCompareWorkspace,
   renderCompareWorkspace,
   resolveCompareSelection,
-} from "./compare.js?v=8629566863e400f2";
+} from "./compare.js?v=d14a692f2f54d33f";
 
-import { dayDriving, durationLabel, tripDifference, weatherReplacement } from "./trip-summary.js?v=8629566863e400f2";
-import { createMutationRecovery } from "./mutation-recovery.js?v=8629566863e400f2";
-import { interestPlacesInRegion, normalizeInterestResponse } from "./interest-regions.js?v=8629566863e400f2";
+import { dayDriving, durationLabel, tripDifference, weatherReplacement } from "./trip-summary.js?v=d14a692f2f54d33f";
+import { createMutationRecovery } from "./mutation-recovery.js?v=d14a692f2f54d33f";
+import { interestPlacesInRegion, normalizeInterestResponse } from "./interest-regions.js?v=d14a692f2f54d33f";
 
-import { createWorkspaceStorage, restoreInterestPreferences } from "./workspace-storage.js?v=8629566863e400f2";
-import { productFetch as fetch, currentAppPath, appRouteUrl, ensureHostedLogin, signOutHosted, workspaceAccountScope, accountName } from "./deployment-client.js?v=8629566863e400f2";
+import { createWorkspaceStorage, restoreInterestPreferences } from "./workspace-storage.js?v=d14a692f2f54d33f";
+import { productFetch as fetch, currentAppPath, appRouteUrl, ensureHostedLogin, signOutHosted, workspaceAccountScope, accountName } from "./deployment-client.js?v=d14a692f2f54d33f";
 
 const state = {
   clientBuildId: document.querySelector('meta[name="product-build-id"]')?.content || "",
@@ -5133,13 +5133,13 @@ function roadCheckedPreviewCanConfirm(preview) {
     && Number.isFinite(preview.snapped_coordinate?.longitude) && Math.abs(preview.snapped_coordinate.longitude) <= 180
     && Number.isFinite(preview.snapped_coordinate?.latitude) && Math.abs(preview.snapped_coordinate.latitude) <= 90
     && preview.selected_access_point?.road_validated === true
-    && preview.selected_access_point?.source === "runtime_osrm"
+    && ["runtime_osrm", "openrouteservice"].includes(preview.selected_access_point.source)
     && Array.isArray(preview.affected_route_legs)
     && preview.affected_route_legs.length > 0
     && preview.affected_route_legs.every((leg) => leg?.road_validated === true
       && leg.validation_status === "road_validated"
       && leg.fallback_used === false
-      && leg.provider === "runtime_osrm"
+      && leg.provider === preview.selected_access_point.source
       && /^[0-9a-f]{64}$/.test(leg.query_hash || ""));
 }
 
@@ -5317,7 +5317,8 @@ function interestLayerVisible() {
 
 function interestMapSummaryHtml(response) {
   const view = state.interestRegions;
-  if (!interestLayerVisible() || ["exploratory", "custom_waypoint"].includes(state.mapInteraction.selectionKind)) return "";
+  if (!interestLayerVisible() || ["exploratory", "custom_waypoint", "moving_waypoint"].includes(state.mapInteraction.selectionKind)) return "";
+  if (state.mapInteraction.mode === "edit" && !view.selectedId) return "";
   if (!response) {
     const failed = view.status === "failed";
     const loading = view.status === "loading";

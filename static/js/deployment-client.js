@@ -277,7 +277,7 @@ export function createDeploymentClient({
         username.maxLength = 32;
         username.pattern = "[a-zA-Z0-9][a-zA-Z0-9_\\-]{2,31}";
         username.title = "Use 3–32 letters, numbers, underscores or hyphens. Start with a letter or number.";
-        username.placeholder = mode === "signup" ? "e.g. coast_walker" : "Your username";
+        username.placeholder = mode === "signup" ? "3–32 characters, e.g. coast_walker" : "Your username";
         username.autocapitalize = "none";
         username.spellcheck = false;
       }
@@ -310,6 +310,7 @@ export function createDeploymentClient({
       const navigate = (label, next) => {
         const button = document.createElement("button");
         button.type = "button";
+        button.className = "secondary";
         button.setAttribute("data-icon", {signin: "back", signup: "sign-up", recovery: "password"}[next]);
         button.textContent = label;
         button.addEventListener("click", () => {
@@ -325,7 +326,7 @@ export function createDeploymentClient({
         if (byName && publicTrial) {
           const guest = document.createElement("button");
           guest.type = "button";
-          guest.className = "guest-entry";
+          guest.className = "secondary guest-entry";
           guest.textContent = "Continue as guest";
           guest.addEventListener("click", () => {
             if (submit.disabled) return;
