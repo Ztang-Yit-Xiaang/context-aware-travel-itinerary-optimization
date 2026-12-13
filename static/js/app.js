@@ -3,24 +3,24 @@ import {
   normalizePoiCandidateResponse,
   reduceConfirmedMapDraftOperations,
   renderGeographicMap,
-} from "./map.js?v=d14a692f2f54d33f";
+} from "./map.js?v=c6d8f5ead4e29f84";
 import {
   copilotOperationForIntent,
   createCopilotController,
   sameCopilotDraftOperation,
-} from "./copilot.js?v=d14a692f2f54d33f";
+} from "./copilot.js?v=c6d8f5ead4e29f84";
 import {
   disposeCompareWorkspace,
   renderCompareWorkspace,
   resolveCompareSelection,
-} from "./compare.js?v=d14a692f2f54d33f";
+} from "./compare.js?v=c6d8f5ead4e29f84";
 
-import { dayDriving, durationLabel, tripDifference, weatherReplacement } from "./trip-summary.js?v=d14a692f2f54d33f";
-import { createMutationRecovery } from "./mutation-recovery.js?v=d14a692f2f54d33f";
-import { interestPlacesInRegion, normalizeInterestResponse } from "./interest-regions.js?v=d14a692f2f54d33f";
+import { dayDriving, durationLabel, tripDifference, weatherReplacement } from "./trip-summary.js?v=c6d8f5ead4e29f84";
+import { createMutationRecovery } from "./mutation-recovery.js?v=c6d8f5ead4e29f84";
+import { interestPlacesInRegion, normalizeInterestResponse } from "./interest-regions.js?v=c6d8f5ead4e29f84";
 
-import { createWorkspaceStorage, restoreInterestPreferences } from "./workspace-storage.js?v=d14a692f2f54d33f";
-import { productFetch as fetch, currentAppPath, appRouteUrl, ensureHostedLogin, signOutHosted, workspaceAccountScope, accountName } from "./deployment-client.js?v=d14a692f2f54d33f";
+import { createWorkspaceStorage, restoreInterestPreferences } from "./workspace-storage.js?v=c6d8f5ead4e29f84";
+import { productFetch as fetch, currentAppPath, appRouteUrl, ensureHostedLogin, signOutHosted, workspaceAccountScope, accountName } from "./deployment-client.js?v=c6d8f5ead4e29f84";
 
 const state = {
   clientBuildId: document.querySelector('meta[name="product-build-id"]')?.content || "",
@@ -4054,10 +4054,12 @@ const API_ERROR_COPY = {
   invalid_draft_target: "Select an editable stop from the accepted plan, not a repair-preview marker.",
   stop_removal_protected: "This stop is a protected commitment, lodging, a trip endpoint, or the only remaining stop.",
   stop_removal_requires_separate_draft: "Preview or undo the current draft before skipping a stop.",
-  routing_unavailable: "The local routing service is unavailable. The exploratory point remains non-executable.",
-  routing_http_error: "The local routing service rejected the road-access check. No draft was created.",
-  routing_response_invalid: "The local routing service returned invalid evidence. No draft was created.",
-  routing_transport_failure: "The browser could not complete the local road-access check. No draft was created.",
+  routing_unavailable: "Road checks are temporarily unavailable. Try again later.",
+  routing_http_error: "The routing service could not check this point. Try again or choose a nearby road.",
+  routing_response_invalid: "The road check returned incomplete directions. Try again or choose a nearby road.",
+  routing_transport_failure: "Could not reach the routing service. Try the road check again.",
+  route_endpoint_mismatch: "The route misses the selected access point. Choose another point on a nearby road.",
+  invalid_confirmed_map_operation: "This change could not be saved. Check the location again or choose a nearby road.",
   snap_preview_not_found: "That road-check preview expired. Check road access again.",
   stale_snap_preview: "The draft changed after this road check. Check road access again.",
   snap_preview_expired: "That road-check preview expired. Check road access again.",
@@ -5587,7 +5589,7 @@ function mapInspectorHtml(geography, displayedPlan) {
         <dt>Visit</dt><dd>${escapeHtml(visit)}</dd>
         <dt>Day</dt><dd>${escapeHtml(waypoint.day ?? "Unavailable")}</dd>
         <dt>Insertion</dt><dd>${escapeHtml(stopNameForId(waypoint.insertion?.predecessor_id, acceptedPlan(geography)))} → ${escapeHtml(stopNameForId(waypoint.insertion?.successor_id, acceptedPlan(geography)))}</dd>
-        <dt>State</dt><dd>${state.session.proposal?.state === "ineligible" ? "Preview blocked" : "Road checked · draft only"}</dd></dl>
+        <dt>State</dt><dd>${state.session.proposal?.state === "ineligible" ? "Preview blocked" : "Road checked · in draft"}</dd></dl>
       <p>The accepted itinerary is unchanged.</p>
       ${moving ? '<p class="road-check" role="status">Choose an empty spot on the map or drag the purple pin. You can review the new position before saving.</p>' : ""}
       <div class="map-context-actions">
