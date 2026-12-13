@@ -3,24 +3,24 @@ import {
   normalizePoiCandidateResponse,
   reduceConfirmedMapDraftOperations,
   renderGeographicMap,
-} from "./map.js?v=22016f470643ecdf";
+} from "./map.js?v=4911273a40acd496";
 import {
   copilotOperationForIntent,
   createCopilotController,
   sameCopilotDraftOperation,
-} from "./copilot.js?v=22016f470643ecdf";
+} from "./copilot.js?v=4911273a40acd496";
 import {
   disposeCompareWorkspace,
   renderCompareWorkspace,
   resolveCompareSelection,
-} from "./compare.js?v=22016f470643ecdf";
+} from "./compare.js?v=4911273a40acd496";
 
-import { dayDriving, durationLabel, tripDifference, weatherReplacement } from "./trip-summary.js?v=22016f470643ecdf";
-import { createMutationRecovery } from "./mutation-recovery.js?v=22016f470643ecdf";
-import { interestPlacesInRegion, normalizeInterestResponse } from "./interest-regions.js?v=22016f470643ecdf";
+import { dayDriving, durationLabel, tripDifference, weatherReplacement } from "./trip-summary.js?v=4911273a40acd496";
+import { createMutationRecovery } from "./mutation-recovery.js?v=4911273a40acd496";
+import { interestPlacesInRegion, normalizeInterestResponse } from "./interest-regions.js?v=4911273a40acd496";
 
-import { createWorkspaceStorage, restoreInterestPreferences } from "./workspace-storage.js?v=22016f470643ecdf";
-import { productFetch as fetch, currentAppPath, appRouteUrl, ensureHostedLogin, signOutHosted, workspaceAccountScope, accountName } from "./deployment-client.js?v=22016f470643ecdf";
+import { createWorkspaceStorage, restoreInterestPreferences } from "./workspace-storage.js?v=4911273a40acd496";
+import { productFetch as fetch, currentAppPath, appRouteUrl, ensureHostedLogin, signOutHosted, workspaceAccountScope, accountName } from "./deployment-client.js?v=4911273a40acd496";
 
 const state = {
   clientBuildId: document.querySelector('meta[name="product-build-id"]')?.content || "",
@@ -4749,7 +4749,8 @@ function timelineForPlan(plan) {
       id: stop.stop_id,
       name: stop.name || stop.stop_id,
       city: stop.city || null,
-      visit: stop.stop_id?.startsWith("waypoint_") ? stop.visit_duration_minutes : null,
+      visit: stop.visit_duration_minutes ?? null,
+      missingWeather: !Number.isFinite(stop.inspector_metadata?.weather_risk),
       order: Number(stop.stop_order),
     });
   });
@@ -4826,7 +4827,7 @@ function renderTrip() {
     const driveLabel = Number.isFinite(minutes) ? `${durationLabel(minutes)} driving` : "Drive time unavailable";
     return `<button type="button" class="day-card ${selected ? "is-selected" : ""} ${affected ? "is-affected" : ""}" data-day="${day.day}" data-stop="${escapeHtml(day.stops[0]?.id || "")}" title="${escapeHtml(names)}" aria-pressed="${selected}">
       <span class="day-number"><small>Day</small> ${day.day}</span>
-      <span class="day-copy"><strong>${escapeHtml(names)}</strong><span>${escapeHtml(driveLabel)}${weatherConflict ? " · Weather" : affected ? " · Disruption" : day.stops.some(s => s.visit != null) ? " · Weather incomplete" : changed ? " · Changed" : ""}</span></span>
+      <span class="day-copy"><strong>${escapeHtml(names)}</strong><span>${escapeHtml(driveLabel)}${weatherConflict ? " · Weather" : affected ? " · Disruption" : day.stops.some(s => s.missingWeather) ? " · Weather incomplete" : changed ? " · Changed" : ""}</span></span>
       <span class="day-state" aria-label="${changed ? "Changed from accepted itinerary" : affected ? "Original disruption day" : "Recorded day"}">${changed ? "↻" : affected ? "!" : "›"}</span>
     </button>`;
   }).join("");
@@ -7606,10 +7607,13 @@ function visitChecksHtml(plan) {
   const legs = [...(plan.validated_legs?.features || [])].sort((a,b) => a.properties.leg_index - b.properties.leg_index);
   const rows = visits.map(stop => {
     const weather = stop.inspector_metadata?.weather_feasible;
+    const risk = stop.inspector_metadata?.weather_risk;
+    const status = weather === false ? "Conflict" : weather === true ? "Passed"
+      : Number.isFinite(risk) ? `Saved score ${risk}` : "Not checked";
     const end = legs.findLast(f => f.properties.day === stop.day)?.properties.destination_id;
     return `<tr><th scope="row">Day ${stop.day} · ${escapeHtml(stop.name)}</th>
       <td>${Number.isFinite(stop.visit_duration_minutes) ? `${stop.visit_duration_minutes} min` : "Unspecified"}</td>
-      <td>${weather === false ? "Conflict" : weather === true ? "Passed" : "Not checked"}</td>
+      <td>${status}</td>
       <td>${escapeHtml(readableRouteAnchor(end))}</td></tr>`;
   }).join("");
   return `<article class="evidence-card"><h3>Visit times, weather and overnight stops</h3>
