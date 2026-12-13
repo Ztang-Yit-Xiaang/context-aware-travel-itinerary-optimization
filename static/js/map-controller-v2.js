@@ -1,4 +1,4 @@
-import { addInterestAreaLayers, addInterestPointLayers } from "./interest-regions.js?v=4790ff1f9d3f50fd";
+import { addInterestAreaLayers, addInterestPointLayers } from "./interest-regions.js?v=ff03ae914f677be7";
 
 const EXPECTED_GEOGRAPHY_SCHEMA = "product-geography-v2";
 const EXPECTED_MAP_SCHEMA = "product-map-configuration-v2";
@@ -86,17 +86,26 @@ function validatePlan(plan) {
   const marine = plan.marine_routes;
   const islands = plan.offshore_stops;
   if (marine || islands) {
-    const port = plan.stops.features.find(f => f.properties.stop_id === "channel_islands");
+    const source = marine?.features?.[0]?.properties?.source_stop_id;
+    const port = plan.stops.features.find(f => f.properties.stop_id === source);
+    // A confirmed pin is snapped to a road. The boat still leaves from the actual port.
+    const terminal = [-119.265667411237, 34.242102483393];
+    const isHarborPin = source?.startsWith?.("waypoint_")
+      && port?.properties.inspector_metadata?.source_list === "confirmed_map_interaction"
+      && port.properties.name === "Channel Islands · Ventura Harbor ferry"
+      && port.properties.visit_duration_minutes === 480
+      && terminal.every((v, i) => Math.abs(port.geometry.coordinates[i] - v) < 0.005);
     if (!isLineFeatureCollection(marine) || !isPointFeatureCollection(islands)
         || marine.features.length !== 1 || islands.features.length !== 1 || !port
+        || (source !== "channel_islands" && !isHarborPin)
         || ![marine.features[0], islands.features[0]].every(f =>
           f.properties.plan_id === plan.plan_id && f.properties.content_hash === plan.content_hash
-          && f.properties.source_stop_id === "channel_islands" && f.properties.day === port.properties.day
+          && f.properties.source_stop_id === source && f.properties.day === port.properties.day
           && f.properties.travel_mode === "passenger_ferry" && f.properties.road_validated === false
           && f.properties.geometry_source === "schematic_port_to_island" && f.properties.round_trip === true
           && f.properties.schedule_verified === false && f.properties.reservation_verified === false)
         || JSON.stringify(marine.features[0].geometry.coordinates)
-          !== JSON.stringify([port.geometry.coordinates, [-119.5562112, 34.0493266]])
+          !== JSON.stringify([isHarborPin ? terminal : port.geometry.coordinates, [-119.5562112, 34.0493266]])
         || JSON.stringify(islands.features[0].geometry.coordinates) !== JSON.stringify([-119.5562112, 34.0493266])) {
       throw new Error("geography_island_excursion_invalid");
     }

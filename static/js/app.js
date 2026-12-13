@@ -3,24 +3,24 @@ import {
   normalizePoiCandidateResponse,
   reduceConfirmedMapDraftOperations,
   renderGeographicMap,
-} from "./map.js?v=4790ff1f9d3f50fd";
+} from "./map.js?v=ff03ae914f677be7";
 import {
   copilotOperationForIntent,
   createCopilotController,
   sameCopilotDraftOperation,
-} from "./copilot.js?v=4790ff1f9d3f50fd";
+} from "./copilot.js?v=ff03ae914f677be7";
 import {
   disposeCompareWorkspace,
   renderCompareWorkspace,
   resolveCompareSelection,
-} from "./compare.js?v=4790ff1f9d3f50fd";
+} from "./compare.js?v=ff03ae914f677be7";
 
-import { dayDriving, durationLabel, tripDifference, weatherReplacement } from "./trip-summary.js?v=4790ff1f9d3f50fd";
-import { createMutationRecovery } from "./mutation-recovery.js?v=4790ff1f9d3f50fd";
-import { interestPlacesInRegion, normalizeInterestResponse } from "./interest-regions.js?v=4790ff1f9d3f50fd";
+import { dayDriving, durationLabel, tripDifference, weatherReplacement } from "./trip-summary.js?v=ff03ae914f677be7";
+import { createMutationRecovery } from "./mutation-recovery.js?v=ff03ae914f677be7";
+import { interestPlacesInRegion, normalizeInterestResponse } from "./interest-regions.js?v=ff03ae914f677be7";
 
-import { createWorkspaceStorage, restoreInterestPreferences } from "./workspace-storage.js?v=4790ff1f9d3f50fd";
-import { productFetch as fetch, currentAppPath, appRouteUrl, ensureHostedLogin, signOutHosted, workspaceAccountScope, accountName } from "./deployment-client.js?v=4790ff1f9d3f50fd";
+import { createWorkspaceStorage, restoreInterestPreferences } from "./workspace-storage.js?v=ff03ae914f677be7";
+import { productFetch as fetch, currentAppPath, appRouteUrl, ensureHostedLogin, signOutHosted, workspaceAccountScope, accountName } from "./deployment-client.js?v=ff03ae914f677be7";
 
 const state = {
   clientBuildId: document.querySelector('meta[name="product-build-id"]')?.content || "",
@@ -4090,6 +4090,8 @@ const API_ERROR_COPY = {
   commitment_permission_required: "This protected commitment needs an explicit permission flow that is not enabled yet. No draft was added.",
   trip_planning_requires_separate_draft: "Finish or undo your current draft before planning a new trip. Your changes are still here.",
   map_stop_requires_separate_draft: "You can combine map visits with a weather replacement. Finish other edits first.",
+  island_excursion_fixed_duration: "Allow 480 minutes for the island excursion. For a shorter visit, replace it with a harbor stop.",
+  island_excursion_duplicate: "This trip already includes the ferry excursion. Keep only one crossing in the draft.",
   draft_no_effect: "The trip already matches this edit, so nothing was added.",
   draft_conflicting_day_moves: "This stop already has a conflicting day change in the draft. Undo or revise that change first.",
   draft_conflicting_day_order: "The selected order conflicts with this stop's drafted day. Use the same day or revise the day change first.",
@@ -5462,7 +5464,14 @@ function selectedAcceptedStopFeature(geography) {
 function insertionSlotLabel(preview) {
   const plan = acceptedPlan(state.workspace?.geography);
   const leg = findRouteLeg(plan, preview?.selected_route_segment_id);
-  if (!leg) return "road-validated route slot";
+  if (!leg) {
+    const pair = preview?.affected_route_legs;
+    if (pair?.length === 2) {
+      const names = routeNamePair({origin_id: pair[0].origin_id, destination_id: pair[1].destination_id}, plan);
+      return `between ${names.origin} and ${names.destination}`;
+    }
+    return "in the checked route slot";
+  }
   const names = routeNamePair(leg.properties, plan);
   return `between ${names.origin} and ${names.destination}`;
 }
@@ -5827,7 +5836,7 @@ function mapInspectorHtml(geography, displayedPlan) {
       ${pin.note ? `<p>${escapeHtml(pin.note)}</p>` : ""}
       <div class="road-check ${confirmable ? "verified" : checking ? "checking" : "attention"}" role="status">
         <strong>${escapeHtml(description)}</strong>
-        ${confirmable ? `<p>${replaced ? `Replace ${escapeHtml(replaced.name)}` : "Insert"} ${escapeHtml(insertionSlotLabel(preview))}.</p><p>Preview checks daily limits and saved weather. New pins have no forecast or opening hours.</p>` : ""}
+        ${confirmable ? `<p>${replaced ? `Replace ${escapeHtml(replaced.name)}` : "Insert"} ${escapeHtml(insertionSlotLabel(preview))}.</p><p>Preview checks daily limits and saved weather. New pins have no forecast or opening hours.</p>${preview.affected_route_legs?.some(leg => [leg.origin_id, leg.destination_id].includes("stearns_wharf")) ? "<p>Stearns Wharf · drive to the Garden Street lot, then walk to the pier. Allow extra walking time.</p>" : ""}${preview.affected_route_legs?.some(leg => [leg.origin_id, leg.destination_id].includes("griffith_observatory")) ? "<p>Griffith Observatory · park near the Greek Theatre. Allow time for the shuttle or walk uphill.</p>" : ""}${preview.affected_route_legs?.some(leg => ["griffith_observatory", "los_angeles_international_airport"].includes(leg.destination_id)) ? "<p>On this airport route, allow time for the shuttle from LAX Economy Parking to the terminal.</p>" : ""}` : ""}
       </div>
       ${isRelocation ? "" : `<label for="exploratory-meaning">Use this pin as</label>
       <select id="exploratory-meaning">
@@ -7603,7 +7612,7 @@ function visitChecksHtml(plan) {
       <td>${escapeHtml(readableRouteAnchor(end))}</td></tr>`;
   }).join("");
   return `<article class="evidence-card"><h3>Visit times, weather and overnight stops</h3>
-    <p>Day ends show the planned hotel or final destination. New map visits have no saved weather check. Hotel reservations are unchanged.</p>
+    <p>Day ends show the planned hotel or final destination. New map visits have no saved weather check. Hotel reservations are unchanged.${legs.some(f => f.properties.geometry_source === "runtime_ors_geojson" && [f.properties.origin_id, f.properties.destination_id].includes("stearns_wharf")) ? " Stearns Wharf uses Garden Street parking. Allow extra time to walk to the pier." : ""}${legs.some(f => f.properties.geometry_source === "runtime_ors_geojson" && [f.properties.origin_id, f.properties.destination_id].includes("griffith_observatory")) ? " Griffith Observatory uses parking near the Greek Theatre. Allow time to walk or take DASH." : ""}${legs.some(f => f.properties.geometry_source === "runtime_ors_geojson" && f.properties.destination_id === "los_angeles_international_airport") ? " The drive ends at LAX Economy Parking on W 94th Street. Allow extra time for the terminal shuttle." : ""}</p>
     <div style="overflow:auto"><table class="comparison-table weather-stops"><thead><tr><th>Visit</th><th>Time</th><th>Weather</th><th>Day ends at</th></tr></thead>
     <tbody>${rows}</tbody></table></div></article>`;
 }
@@ -8864,8 +8873,10 @@ async function reviewVisit(offer) {
     if (!await selectMapStop({plan_id: offer.plan_id, selected_day: offer.day})) return;
   }
   if (state.session.accepted_plan_id !== offer.plan_id || state.session.selected_day !== offer.day) return;
+  if (state.interestRegions.enabled) state.interestRegions.enabled = false;
   setMapInteractionMode("edit");
   createExploratoryPin({...point, ...offer}, point.name);
+  $("#workspace-content").scrollTop = 0;
 }
 
 function createExploratoryPin(raw, placeName = null) {
@@ -9044,6 +9055,11 @@ async function confirmMapWaypoint(event) {
     const name = $("#waypoint-name")?.value.trim() || "";
     const routeWaypoint = preview.operation_intent === "add_route_waypoint";
     const duration = routeWaypoint ? null : durationFromConfirmationForm();
+    if (!routeWaypoint && name === "Channel Islands · Ventura Harbor ferry"
+        && (duration?.mode !== "exact" || duration.preferred_minutes !== 480)) {
+      toast("Use exactly 480 minutes for the ferry excursion. For a visit to the harbor only, change the stop name.", true);
+      return;
+    }
     if (!name || name.length > 120 || (!routeWaypoint && duration === null)) {
       toast("Enter a valid name and duration between 15 and 480 minutes.", true);
       return;
