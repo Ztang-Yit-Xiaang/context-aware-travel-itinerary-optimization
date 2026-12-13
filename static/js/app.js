@@ -3,24 +3,24 @@ import {
   normalizePoiCandidateResponse,
   reduceConfirmedMapDraftOperations,
   renderGeographicMap,
-} from "./map.js?v=4911273a40acd496";
+} from "./map.js?v=1d7abd55377922e6";
 import {
   copilotOperationForIntent,
   createCopilotController,
   sameCopilotDraftOperation,
-} from "./copilot.js?v=4911273a40acd496";
+} from "./copilot.js?v=1d7abd55377922e6";
 import {
   disposeCompareWorkspace,
   renderCompareWorkspace,
   resolveCompareSelection,
-} from "./compare.js?v=4911273a40acd496";
+} from "./compare.js?v=1d7abd55377922e6";
 
-import { dayDriving, durationLabel, tripDifference, weatherReplacement } from "./trip-summary.js?v=4911273a40acd496";
-import { createMutationRecovery } from "./mutation-recovery.js?v=4911273a40acd496";
-import { interestPlacesInRegion, normalizeInterestResponse } from "./interest-regions.js?v=4911273a40acd496";
+import { dayDriving, durationLabel, tripDifference, weatherReplacement } from "./trip-summary.js?v=1d7abd55377922e6";
+import { createMutationRecovery } from "./mutation-recovery.js?v=1d7abd55377922e6";
+import { interestPlacesInRegion, normalizeInterestResponse } from "./interest-regions.js?v=1d7abd55377922e6";
 
-import { createWorkspaceStorage, restoreInterestPreferences } from "./workspace-storage.js?v=4911273a40acd496";
-import { productFetch as fetch, currentAppPath, appRouteUrl, ensureHostedLogin, signOutHosted, workspaceAccountScope, accountName } from "./deployment-client.js?v=4911273a40acd496";
+import { createWorkspaceStorage, restoreInterestPreferences } from "./workspace-storage.js?v=1d7abd55377922e6";
+import { productFetch as fetch, currentAppPath, appRouteUrl, ensureHostedLogin, signOutHosted, workspaceAccountScope, accountName } from "./deployment-client.js?v=1d7abd55377922e6";
 
 const state = {
   clientBuildId: document.querySelector('meta[name="product-build-id"]')?.content || "",
