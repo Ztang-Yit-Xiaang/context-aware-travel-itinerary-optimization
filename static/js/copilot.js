@@ -698,7 +698,10 @@ export function createCopilotController({
     actions.setAttribute("aria-label", "Message recovery actions");
     actions.append(
       button("retry", "Retry", guarded(() => startMessage(turn.user_message, {
-        clientMessageId: turn.client_message_id,
+        // Reconcile interrupted dispatches with their original ID. A recorded
+        // failure is final, so an explicit retry needs a fresh request.
+        clientMessageId: turn.state === "failed" && turn.error_code !== "copilot_outcome_unknown"
+          ? null : turn.client_message_id,
       }))),
       button("edit", "Edit message", guarded(() => editMessage(turn.user_message))),
     );

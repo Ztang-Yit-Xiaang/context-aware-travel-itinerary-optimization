@@ -3,24 +3,24 @@ import {
   normalizePoiCandidateResponse,
   reduceConfirmedMapDraftOperations,
   renderGeographicMap,
-} from "./map.js?v=1d7abd55377922e6";
+} from "./map.js?v=253066bcae8804f1";
 import {
   copilotOperationForIntent,
   createCopilotController,
   sameCopilotDraftOperation,
-} from "./copilot.js?v=1d7abd55377922e6";
+} from "./copilot.js?v=253066bcae8804f1";
 import {
   disposeCompareWorkspace,
   renderCompareWorkspace,
   resolveCompareSelection,
-} from "./compare.js?v=1d7abd55377922e6";
+} from "./compare.js?v=253066bcae8804f1";
 
-import { dayDriving, durationLabel, tripDifference, weatherReplacement } from "./trip-summary.js?v=1d7abd55377922e6";
-import { createMutationRecovery } from "./mutation-recovery.js?v=1d7abd55377922e6";
-import { interestPlacesInRegion, normalizeInterestResponse } from "./interest-regions.js?v=1d7abd55377922e6";
+import { dayDriving, durationLabel, tripDifference, weatherReplacement } from "./trip-summary.js?v=253066bcae8804f1";
+import { createMutationRecovery } from "./mutation-recovery.js?v=253066bcae8804f1";
+import { interestPlacesInRegion, normalizeInterestResponse } from "./interest-regions.js?v=253066bcae8804f1";
 
-import { createWorkspaceStorage, restoreInterestPreferences } from "./workspace-storage.js?v=1d7abd55377922e6";
-import { productFetch as fetch, currentAppPath, appRouteUrl, ensureHostedLogin, signOutHosted, workspaceAccountScope, accountName } from "./deployment-client.js?v=1d7abd55377922e6";
+import { createWorkspaceStorage, restoreInterestPreferences } from "./workspace-storage.js?v=253066bcae8804f1";
+import { productFetch as fetch, currentAppPath, appRouteUrl, ensureHostedLogin, signOutHosted, workspaceAccountScope, accountName } from "./deployment-client.js?v=253066bcae8804f1";
 
 const state = {
   clientBuildId: document.querySelector('meta[name="product-build-id"]')?.content || "",
@@ -596,6 +596,11 @@ function isMapDraft(draft) {
 }
 
 function draftCombinationBlocker(draft) {
+  // A confirmed swap already includes the removal. Match the server's narrow
+  // refinement rule without clearing the staged skip on cancel or road failure.
+  if (draft.length === 2 && draft[0].source === "copilot" && draft[0].type === "remove_stop"
+      && draft[1].type === "add_custom_waypoint" && draft[1].replaceId
+      && draft[1].replaceId === draft[0].target) return null;
   if (draft.length > 1 && draft.some(row => row.type === "replan_trip")) return "trip_planning_requires_separate_draft";
   if (draft.some(row => MAP_DRAFT_OPERATION_TYPES.has(row.type)) && !isMapDraft(draft)) return "map_stop_requires_separate_draft";
   const directTypes = new Set([
@@ -6103,7 +6108,7 @@ function renderMap() {
         ${pendingVisit() ? `<p role="status"><strong>${escapeHtml(pendingVisit().manual_name)}</strong> · ${pendingVisit().minutes} min<br>Click the entrance on the map to check road access.</p>` : ""}
         <label for="coast-visit">Add or replace a visit</label>
         <select id="coast-visit">
-          <option value="">Choose a coastal stop…</option>
+          <option value="">Choose a place…</option>
           ${Object.entries(state.mapConfig.coast_visits).map(([id, place]) =>
             `<option value="${escapeHtml(id)}">${escapeHtml(place.name)}</option>`).join("")}
         </select><p>Or click any point on the map. Choose a visit to replace after checking the road.</p>
@@ -6869,7 +6874,7 @@ function previewClaimText() {
   if (status === "PREVIEW_RENDERED" && state.acknowledgedPreviewPlanId === proposal?.child_plan_id) {
     return proposal?.acceptance_eligible === true
       ? proposal?.plan_diff?.added_stops?.some(change => change.stop_id?.startsWith("waypoint_"))
-        ? "Route checked · overnight stays unchanged. New stops have no saved forecast. Accept to update your trip."
+        ? mapVisitComparison(proposal)
         : "The change passed every check and is shown on the map. Accept it to update your trip."
       : "The change passed every check and is shown on the map.";
   }
@@ -6880,6 +6885,18 @@ function previewClaimText() {
     return `The change passed every check, but the preview is not ready. ${state.previewRuntime.message || "Run the preview again."}`;
   }
   return "The change passed every check. Drawing it on the map…";
+}
+
+function mapVisitComparison(proposal) {
+  const before = dayDriving(acceptedPlan(state.workspace.geography));
+  const after = dayDriving(proposal.geography_plan);
+  const edits = state.session.draft.filter(row => row.type === "add_custom_waypoint");
+  const days = [...new Set(edits.map(row => row.parameters.day))].sort((a, b) => a - b);
+  const drive = days.map(day =>
+    `Day ${day} driving ${durationLabel(before.get(day))} → ${durationLabel(after.get(day))}`);
+  const nights = proposal.plan_diff?.lodging_changes;
+  const lodging = nights?.length === 0 ? "Same overnight stays" : "Review overnight stays";
+  return [...drive, lodging, "New stops have no saved forecast"].join(" · ");
 }
 
 // The draft-bar Accept follows the same readiness as the panel's Accept: it
@@ -6924,10 +6941,13 @@ async function submitAcceptance(decisionType, { targetDecisionId = null, undo = 
   const description = $("#acceptance-summary");
   if (description) {
     description.textContent = acceptRepair ? state.session.proposal?.repair?.result || "" : "";
+    if (acceptRepair && state.session.draft.some(row => row.type === "add_custom_waypoint")) {
+      description.textContent += " " + mapVisitComparison(state.session.proposal) + ".";
+    }
     description.hidden = !description.textContent;
   }
   $("#acceptance-message").textContent = acceptRepair
-    ? "Accept this independently evaluated repair as the durable trip plan?"
+    ? "Save this route as your current itinerary?"
     : rollback ? "Undo your last accepted change and go back to the trip you had before it?"
     : undo ? "Undo your last accepted change and go back to the original trip?"
     : "Keep the immutable original plan as the durable trip plan?";
@@ -8881,7 +8901,7 @@ async function reviewVisit(offer) {
   if ((!point && !offer.manual_name) || offer.plan_id !== state.session.accepted_plan_id) {
     return toast("That suggestion is out of date. Request it again on the current trip.", true);
   }
-  if (draftCombinationBlocker([...state.session.draft, {type: "add_custom_waypoint"}])) {
+  if (draftCombinationBlocker([...state.session.draft, {type: "add_custom_waypoint", replaceId: offer.replace_id}])) {
     return toast("Finish or undo the existing draft before starting a map visit.", true);
   }
   if (state.session.selected_day !== offer.day || state.session.selected_segment_id) {
@@ -9105,7 +9125,7 @@ async function confirmMapWaypoint(event) {
   }
   try {
     if (event.submitter) event.submitter.disabled = true;
-    if (!relocation && draftCombinationBlocker([...state.session.draft, {type: preview.operation_intent}])) {
+    if (!relocation && draftCombinationBlocker([...state.session.draft, {type: preview.operation_intent, replaceId: pin?.replaceId}])) {
       return toast("Finish or undo your existing draft first. The checked point has not been added.", true);
     }
     const payload = await api(`/api/sessions/${state.session.session_id}/map/snap-previews/${encodeURIComponent(preview.snap_preview_id)}/confirm`, {
