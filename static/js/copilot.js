@@ -8,7 +8,7 @@ export function copilotDisclosure(provider, browser) {
     ? "Before you send, visible trip context, your message, and a bounded recent conversation window are sent to OpenAI."
     : local ? "Demo chat requests stay on this computer." : "Demo chat goes to the trip server. No external language model is used.";
   return destination + " " + storage + " expire after 30 days without a new turn."
-    + (provider === "openai" ? " Travel tastes you share can guide future chats. Review or clear them in Travel preferences. Relevant saved preferences may also be sent." : "");
+    + (provider === "openai" ? " Travel tastes you share can guide future chats. Review or clear them in Travel preferences. Relevant saved preferences may also be sent. Public place searches can use web search and the US Census address service." : "");
 }
 
 export function copilotCapacityBlock(error) {
@@ -446,6 +446,43 @@ export function createCopilotController({
     $$(".quick-prompts button").forEach((control) => { control.disabled = active || previewActionActive || !available() || Boolean(pendingConversationReset) || Boolean((getState().undoPending || getState().mutationRecovery?.blocked || getState().workspaceConflict || getState().workspaceSyncPending)); });
   }
 
+  // Source links come from the search provider's result set, never from free-form chat text.
+  function appendResearch(copy, research, zh, visit) {
+    const details = document.createElement("div");
+    details.className = "travel-research";
+    const title = document.createElement("strong");
+    title.textContent = research.name;
+    details.append(title);
+    const facts = [];
+    if (visit) facts.push(zh ? `第 ${visit.day} 天 · 草案停留 ${visit.minutes} 分鐘`
+      : `Day ${visit.day} · Proposed visit ${visit.minutes} min`);
+    else if (research.minutes) facts.push(zh ? `活動與提早抵達約 ${research.minutes} 分鐘`
+      : `Allow ${research.minutes} min including any listed check-in`);
+    if (research.address) facts.push(research.address);
+    if (research.pin) facts.push(zh ? "根據街道地址定位，請核對入口和路線。" : "Approximate street location. Check the entrance and route.");
+    if (facts.length) {
+      const summary = document.createElement("span");
+      summary.textContent = facts.join(" · ");
+      details.append(summary);
+    }
+    const refs = document.createElement("div");
+    refs.textContent = (zh ? "網路資料 · " : "Web sources · ") + research.checked + " UTC";
+    for (const [index, source] of research.sources.entries()) {
+      let url;
+      try { url = new URL(source); } catch { continue; }
+      if (url.protocol !== "https:" || url.username || url.password || url.port || !url.hostname.includes(".")) continue;
+      const link = document.createElement("a");
+      link.href = url.href;
+      const host = url.hostname.replace(/^www\./, "");
+      link.textContent = `[${index + 1}] ${host}`;
+      link.target = "_blank";
+      link.rel = "noopener noreferrer";
+      refs.append(link);
+    }
+    details.append(refs);
+    copy.append(details);
+  }
+
   function appendMessageText(paragraph, text) {
     const links = [...text.matchAll(/\[([^\]\n]{1,200})\]\((https?:\/\/[^\s<>()]{1,2048})\)/g)]
       .map(match => {
@@ -517,6 +554,14 @@ export function createCopilotController({
       const answerActions = turn.preference_event?.visit || (turn.preference_event?.offer && showNearbyPick)
         ? null : buildAnswerActions(turn.interpretation);
       const event = turn.preference_event;
+      if (event?.research) appendResearch(copy, event.research, /[\u3400-\u9fff]/.test(turn.user_message), event.visit);
+      if (event?.reaction) {
+        const notice = document.createElement("small");
+        notice.textContent = /[\u3400-\u9fff]/.test(turn.user_message)
+          ? (event.reaction.value > 0 ? "已根據回覆提高相似推薦的排序。" : "已根據回覆降低相似推薦的排序。")
+          : (event.reaction.value > 0 ? "Your reply favors similar picks." : "Your reply gives similar picks less weight.");
+        copy.append(notice);
+      }
       if (event && !event.reset && lastConversation?.turns?.at(-1)?.turn_id === turn.turn_id) {
         const zh = /[\u3400-\u9fff]/.test(turn.user_message);
         const actions = document.createElement("div");
@@ -529,6 +574,13 @@ export function createCopilotController({
             : (zh ? "在地圖檢查路線" : "Review route on map");
           actions.append(button("map", mapLabel, () => reviewVisit(event.visit),
             event.visit.plan_id !== getState().session?.accepted_plan_id));
+        } else if (event.research) {
+          const day = getState().session?.selected_day;
+          if (day && event.research.state === "CA") {
+            actions.append(button("map", zh ? `在第 ${day} 天試排` : `Try on Day ${day}`,
+              send(zh ? `把剛查到的這個景點加入第 ${day} 天。` : `Add the place you just found to Day ${day}.`),
+              event.research.plan_id !== getState().session?.accepted_plan_id));
+          }
         } else if (event.offer) {
           if (showNearbyPick) actions.append(button("map", zh ? "地圖定位" : "Find on map", () => showNearbyPick(event.offer)));
           actions.append(
@@ -579,7 +631,9 @@ export function createCopilotController({
     const names = { nature: "nature", culture: "museums and culture", coast: "the coast",
       hiking: "trails", short_drives: "short drives" };
     const parts = [];
-    const count = profile?.feedback_count || 0;
+    const chatCount = profile?.chat_reaction_count || 0;
+    const count = (profile?.feedback_count || 0) - chatCount;
+    if (chatCount) parts.push(`${chatCount} reaction${chatCount === 1 ? "" : "s"} learned from your replies. Each counts half as much as a rating.`);
     for (const [values, positive, negative] of [[profile?.topics, "You like", "You avoid"],
       [profile?.chat_topics, "Your stories suggest you may enjoy", "Your stories suggest you may skip"],
       [profile?.inferred_topics, "Ratings suggest you like", "Ratings suggest you dislike"]]) {
@@ -1504,7 +1558,9 @@ export function createCopilotController({
         toast("The response completed, but the transcript could not be refreshed. No retry was sent.", true);
       }
       const lifecycle = payload.turn.interpretation?.state || payload.turn.state;
-      setLifecycle(lifecycle, lifecycle === "answered" ? "From your current plan; nothing was changed" : payload.turn.assistant_message);
+      setLifecycle(lifecycle, lifecycle === "answered"
+        ? (payload.turn.preference_event?.research ? "Web sources attached · Trip unchanged" : "From your current plan; nothing was changed")
+        : payload.turn.assistant_message);
       renderAll();
       // Only a turn confirmed by a fresh transcript may start an evaluated preview.
       if (refreshed.status === "restored" && payload.turn.interpretation?.state === "proposal_ready") pendingAutoPreview = payload.turn;

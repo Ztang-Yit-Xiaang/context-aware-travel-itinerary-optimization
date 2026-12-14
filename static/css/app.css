@@ -1315,6 +1315,10 @@ body { background: var(--wash); }
 #map-day-label:has(select) { display: block; margin-inline: 0 auto; }
 #map-day-select { min-height: 36px; color: var(--teal-dark); background: white; border: 1px solid var(--line); border-radius: 8px; font: inherit; font-weight: 650; padding-inline: 8px; }
 .preference-actions { flex-wrap: wrap; }
+.travel-research { margin: .65rem 0 .25rem; padding: .65rem .75rem; border-radius: 10px; background: #edf7f5; color: #173f41; display: grid; gap: .35rem; font-size: .86rem; overflow-wrap: anywhere; }
+.travel-research > div { display: flex; flex-wrap: wrap; gap: .25rem .5rem; align-items: baseline; font-size: .81rem; }
+.travel-research a { color: #005e59; text-underline-offset: 2px; }
+.message-answer small { display: block; margin-top: .5rem; color: #31565a; }
 .interest-help summary { cursor: pointer; color: var(--teal-dark); font-weight: 650; }
 .interest-help p { max-width: 72ch; line-height: 1.5; }
 .preference-actions button { min-height: 40px; }

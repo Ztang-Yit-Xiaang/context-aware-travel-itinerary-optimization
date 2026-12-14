@@ -3,24 +3,24 @@ import {
   normalizePoiCandidateResponse,
   reduceConfirmedMapDraftOperations,
   renderGeographicMap,
-} from "./map.js?v=9be02b4a26411f11";
+} from "./map.js?v=dd27769095f5d60d";
 import {
   copilotOperationForIntent,
   createCopilotController,
   sameCopilotDraftOperation,
-} from "./copilot.js?v=9be02b4a26411f11";
+} from "./copilot.js?v=dd27769095f5d60d";
 import {
   disposeCompareWorkspace,
   renderCompareWorkspace,
   resolveCompareSelection,
-} from "./compare.js?v=9be02b4a26411f11";
+} from "./compare.js?v=dd27769095f5d60d";
 
-import { dayDriving, durationLabel, tripDifference, weatherReplacement } from "./trip-summary.js?v=9be02b4a26411f11";
-import { createMutationRecovery } from "./mutation-recovery.js?v=9be02b4a26411f11";
-import { interestPlacesInRegion, normalizeInterestResponse } from "./interest-regions.js?v=9be02b4a26411f11";
+import { dayDriving, durationLabel, tripDifference, weatherReplacement } from "./trip-summary.js?v=dd27769095f5d60d";
+import { createMutationRecovery } from "./mutation-recovery.js?v=dd27769095f5d60d";
+import { interestPlacesInRegion, normalizeInterestResponse } from "./interest-regions.js?v=dd27769095f5d60d";
 
-import { createWorkspaceStorage, restoreInterestPreferences } from "./workspace-storage.js?v=9be02b4a26411f11";
-import { productFetch as fetch, currentAppPath, appRouteUrl, ensureHostedLogin, signOutHosted, workspaceAccountScope, accountName } from "./deployment-client.js?v=9be02b4a26411f11";
+import { createWorkspaceStorage, restoreInterestPreferences } from "./workspace-storage.js?v=dd27769095f5d60d";
+import { productFetch as fetch, currentAppPath, appRouteUrl, ensureHostedLogin, signOutHosted, workspaceAccountScope, accountName } from "./deployment-client.js?v=dd27769095f5d60d";
 
 const state = {
   clientBuildId: document.querySelector('meta[name="product-build-id"]')?.content || "",
@@ -5371,7 +5371,7 @@ function interestMapSummaryHtml(response) {
   const search = response.search_context;
   return `<aside class="interest-map-summary" aria-label="Interest places"><strong>${response.poi_predictions.length} nearby ${response.poi_predictions.length === 1 ? "place" : "places"}</strong>
     <span>Around ${escapeHtml(search.name)}</span>
-    ${response.personalization ? `<span class="interest-learning">Saved preferences${response.personalization.feedback_count ? ` · ${response.personalization.feedback_count} ${response.personalization.feedback_count === 1 ? "rating" : "ratings"}` : ""}</span>` : ""}
+    ${response.personalization ? `<span class="interest-learning">Saved preferences${response.personalization.feedback_count ? ` · ${response.personalization.feedback_count} feedback signals` : ""}</span>` : ""}
     ${response.poi_predictions.length ? `<label>Nearby places<select id="quick-interest-place" aria-label="Nearby places"><option value="">Choose a place</option>${response.poi_predictions.map(p => `<option value="${escapeHtml(p.place_id)}" ${p.place_id === view.selectedId ? "selected" : ""}>${escapeHtml(p.name)} · ${Math.round(p.interest_probability_mean*100)}%</option>`).join("")}</select></label>` : ""}
     ${selected && response.plan_scope !== "evaluated_preview" ? '<button class="primary" type="button" id="check-nearby-stop">Check road access</button>' : ""}
     <label>Search radius <select id="interest-radius" aria-label="Nearby search radius">${[...new Set([1, 2, 5, 10, search.radius_km])].sort((a,b) => a-b).map(radius => `<option value="${radius}" ${radius === search.radius_km ? "selected" : ""}>${radius} km</option>`).join("")}</select></label>
@@ -5397,7 +5397,12 @@ function interestExplorerHtml() {
   const preferences = response?.personalization;
   const tastes = Object.entries(preferences?.topics || {}).map(([key, value]) =>
     `${value > 0 ? "Prefer" : "Avoid"} ${escapeHtml(humanLabel(key))}`);
-  if (preferences) tastes.push(`${preferences.feedback_count} place ${preferences.feedback_count === 1 ? "rating" : "ratings"}`);
+  if (preferences) {
+    const reactions = preferences.chat_reaction_count || 0;
+    const ratings = preferences.feedback_count - reactions;
+    tastes.push(`${ratings} place ${ratings === 1 ? "rating" : "ratings"}`);
+    if (reactions) tastes.push(`${reactions} chat reaction${reactions === 1 ? "" : "s"}`);
+  }
   const percent = value => `${Math.round(value * 100)}%`;
   return `<section class="interest-region-panel" aria-labelledby="interest-region-heading"${response ? ` data-plan-id="${escapeHtml(response.exploration_plan_id)}" data-plan-content-hash="${escapeHtml(response.exploration_plan_content_hash)}" data-route-leg-id="${escapeHtml(response.context.route_leg_id)}" data-day="${escapeHtml(response.context.day)}"` : ""}>
     <header><div><span class="eyebrow">Explore places</span><h2 id="interest-region-heading">Your interest region</h2></div><button type="button" id="close-interest-regions">Hide interest layer</button></header>
@@ -7823,6 +7828,7 @@ function renderRepairHistory() {
     <div class="evidence-grid">
       <article class="evidence-card"><h3>${proposal ? "Latest check" : "Next step"}</h3>
         <p>${escapeHtml(proposal?.message || (state.session.draft.length ? "Run Preview to check the route, schedule and saved weather." : "Ask about a day, adjust a visit or compare a weather alternative."))}</p>
+        ${currentUnsafeStopFixes().length ? `<button type="button" class="primary" data-unsafe-stop-fix>${escapeHtml(unsafeStopFixLabel(currentUnsafeStopFixes()))}</button>` : ""}
         <button type="button" class="secondary" id="repairs-action">${proposal ? "Review on map" : state.session.draft.length ? "See changes on trip" : "Open Copilot"}</button>
       </article>
       <article class="evidence-card"><h3>Draft changes</h3>${state.session.draft.length ? `<ol class="draft-list">${state.session.draft.map(op => `<li><strong>${escapeHtml(operationDisplayName(op.type))}</strong> · ${escapeHtml(draftTargetLabel(op))}</li>`).join("")}</ol>` : "<p>No changes staged.</p>"}
