@@ -614,7 +614,7 @@ async function previewHandoff({ status = "PREVIEW_DATA_READY", mobile = true, ch
       if (change === "evidence_while_evaluating") await evaluating;
       state.session.revision++;
       state.session.proposal = { schema_version: "draft-preview-v1", state: status === "PREVIEW_INELIGIBLE" ? "ineligible" : "eligible",
-        child_plan_id: "child", child_plan_content_hash: "a".repeat(64) };
+        acceptance_eligible: status === "PREVIEW_RENDERED", child_plan_id: "child", child_plan_content_hash: "a".repeat(64) };
       state.previewRuntime = { epoch: 3, status };
       preview = { status, planId: "child", contentHash: "a".repeat(64), mapPlanId: status === "PREVIEW_RENDERED" ? "child" : null };
       return true;
@@ -659,6 +659,14 @@ async function previewHandoff({ status = "PREVIEW_DATA_READY", mobile = true, ch
   }
   const expectedSession = structuredClone(state.session);
   await pending;
+  if (change === "reopen" || change === "reopen_stale") {
+    const controls = descendants(element("#conversation"));
+    const review = controls.find(node => node.textContent === "Review route on map");
+    assert.ok(review && !review.disabled);
+    assert.ok(!controls.some(node => node.textContent === "Preview this repair"));
+    if (change === "reopen_stale") preview.mapPlanId = "another";
+    await review.listeners.click();
+  }
   assert.deepEqual(state.session, expectedSession, "Handoff does not mutate the session, accepted pointer or draft");
   assert.equal(previews, 1);
   assert.equal(reads, change === "preview_failed" ? 1 : 2);
@@ -673,6 +681,11 @@ for (const status of ["PREVIEW_DATA_READY", "PREVIEW_RENDERED"]) {
   assert.equal(result.dock.hidden, true);
   assert.equal(result.background.inert, false, "Use real dock close semantics to restore the background");
   assert.equal(result.activeElement, result.opener, "Use the existing close focus restoration");
+}
+for (const change of ["reopen", "reopen_stale"]) {
+  const result = await previewHandoff({ status: "PREVIEW_RENDERED", mobile: false, change });
+  assert.deepEqual(result.routes, change === "reopen" ? ["/app/map"] : []);
+  assert.equal(result.dock.hidden, change === "reopen");
 }
 for (const change of ["evidence_while_evaluating", "evidence_during_restore"]) {
   const result = await previewHandoff({ change });
