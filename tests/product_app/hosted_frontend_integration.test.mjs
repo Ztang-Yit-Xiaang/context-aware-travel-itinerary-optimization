@@ -19,7 +19,8 @@ function extract(name) {
 }
 
 function load(name, context) {
-  return new Function(...Object.keys(context), `${extract(name)};return ${name};`)(...Object.values(context));
+  const checks = name === "renderEvidence" ? extract("visitChecksHtml") : "";
+  return new Function(...Object.keys(context), `${checks}\n${extract(name)};return ${name};`)(...Object.values(context));
 }
 
 test("Sign out is initially hidden, hosted-only, and calls the auth helper before reload", () => {
@@ -278,4 +279,27 @@ test("an interrupted streamed reply asks to check saved status and does not rese
     return true;
   });
   assert.equal(requests, 1);
+});
+
+test("visit times are independent of weather coverage, including inherited and missing scores", () => {
+  const visitChecks = load("visitChecksHtml", {escapeHtml: String, readableRouteAnchor: () => "Hotel"});
+  const plan = {stops: {features: [
+    {properties: {day: 5, name: "Park", stop_id: "park", inspector_metadata: {weather_risk: 0.18}}},
+    {properties: {day: 6, name: "Castle", stop_id: "waypoint_castle", visit_duration_minutes: 90}},
+    {properties: {day: 7, name: "Pier", stop_id: "pier", visit_duration_minutes: 75,
+      inspector_metadata: {weather_risk: 0, weather_feasible: true}}},
+    {properties: {day: 7, name: "Bridge", stop_id: "bridge", inspector_metadata: {weather_feasible: false}}},
+  ]}};
+  const html = visitChecks(plan);
+  assert.match(html, /Park<\/th>\s*<td>Unspecified<\/td>\s*<td>Saved score 0\.18<\/td>/);
+  assert.match(html, /Castle<\/th>\s*<td>90 min<\/td>\s*<td>Not checked<\/td>/);
+  assert.match(html, /Pier<\/th>\s*<td>75 min<\/td>\s*<td>Passed<\/td>/);
+  assert.match(html, /Bridge<\/th>\s*<td>Unspecified<\/td>\s*<td>Conflict<\/td>/);
+  const timeline = load("timelineForPlan", {state: {workspace: {trip: {day_count: 7}}, session: {}},
+    acceptedPlan: () => plan});
+  const days = timeline(plan);
+  assert.equal(days[4].stops[0].missingWeather, false);
+  assert.equal(days[5].stops[0].missingWeather, true);
+  assert.equal(days[6].stops[0].visit, 75);
+  assert.equal(days[6].stops[0].missingWeather, false);
 });

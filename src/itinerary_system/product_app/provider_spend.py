@@ -13,11 +13,12 @@ import json
 import threading
 import time
 from collections.abc import Callable
+from contextlib import nullcontext
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
-from .persistence import LocalStateLayout
+from .persistence import LocalStateLayout, run_blocking_to_completion
 
 SCHEMA_VERSION = "openai-spend-v1"
 WEEK_SECONDS = 7 * 24 * 3600
@@ -27,6 +28,8 @@ CACHED_INPUT_USD_PER_MILLION = Decimal("0.075")
 OUTPUT_USD_PER_MILLION = Decimal("4.50")
 # Held per in-flight call: well above one Copilot call (the recorded live call cost USD 0.0066).
 RESERVATION_USD = Decimal("0.10")
+# OpenAI web search is billed in addition to reported token usage.
+WEB_CALL_USD = Decimal("0.01")
 
 
 class SpendLimitReached(RuntimeError):
@@ -66,6 +69,7 @@ class WeeklySpendBudget:
         limit_usd: Decimal,
         window_seconds: int = WEEK_SECONDS,
         clock: Callable[[], float] = time.time,
+        transaction: Callable = nullcontext,
     ) -> None:
         if not isinstance(limit_usd, Decimal) or not limit_usd > 0:
             raise ValueError("spend_limit_invalid")
@@ -75,6 +79,7 @@ class WeeklySpendBudget:
         self.clock = clock
         self._lock = threading.Lock()
         self._reserved = Decimal(0)
+        self._transaction = transaction
 
     def _entries(self, now: float) -> list[list[Any]]:
         if not self.path.exists():
@@ -106,11 +111,11 @@ class WeeklySpendBudget:
         with self._lock:
             self._reserved = max(Decimal(0), self._reserved - amount)
 
-    def record(self, usage: Any) -> Decimal:
-        cost = usage_cost(usage)
+    def record(self, usage: Any, web_calls: int = 0) -> Decimal:
+        cost = usage_cost(usage) + WEB_CALL_USD * web_calls
         if cost <= 0:
             return cost
-        with self._lock:
+        with self._lock, self._transaction():
             now = self.clock()
             entries = [*self._entries(now), [now, str(cost)]]
             self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -135,8 +140,13 @@ class BudgetedClient:
         try:
             response = await self._client.responses.parse(**kwargs)
             usage = getattr(response, "usage", None)
-            if usage is not None:
-                self._budget.record(usage)
+            web_calls = sum(
+                getattr(item, "type", None) == "web_search_call" for item in getattr(response, "output", ()) or ()
+            )
+            if web_calls:
+                await run_blocking_to_completion(self._budget.record, usage, web_calls)
+            elif usage is not None:
+                await run_blocking_to_completion(self._budget.record, usage)
             return response
         finally:
             self._budget.release(held)

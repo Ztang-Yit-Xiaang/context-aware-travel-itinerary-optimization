@@ -5,13 +5,16 @@ import copy
 import json
 from dataclasses import dataclass, field, replace
 from pathlib import Path
+from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
+from copilot_fixture import travel_turn
 
 import itinerary_system.product_app.conversations as conversation_module
 from itinerary_system.product_app.conversations import ConversationError
-from itinerary_system.product_app.copilot import DeterministicCopilotAdapter
+from itinerary_system.product_app.copilot_answers import TravelTurn
+from itinerary_system.product_app.openai_copilot import OpenAICopilotAdapter
 from itinerary_system.product_app.registry import ProductRunRegistry
 from itinerary_system.product_app.service import CopilotServiceError, ProductService
 from itinerary_system.product_app.workspace import WorkspaceError
@@ -37,19 +40,18 @@ def runtime(tmp_path: Path):
     return _Runtime(service, session, token)
 
 
-class CountingAdapter:
-    provider_name = "openai"
-    model = "fake-no-network"
-
+class CountingAdapter(OpenAICopilotAdapter):
     def __init__(self, *, cancel: bool = False):
+        super().__init__(model="fake-no-network", api_key="unused", client=SimpleNamespace(responses=self))
         self.calls = 0
         self.cancel = cancel
 
-    async def interpret(self, **kwargs):
+    async def parse(self, **kwargs):
         self.calls += 1
+        assert kwargs["text_format"] is TravelTurn
         if self.cancel:
             raise asyncio.CancelledError
-        return await DeterministicCopilotAdapter().interpret(**kwargs)
+        return SimpleNamespace(output_parsed=travel_turn("discuss", "Review the current route."))
 
 
 def send(
@@ -175,8 +177,8 @@ def test_completed_result_is_preserved_but_not_reused_after_context_revision_cha
     client_id = f"client_message_{uuid4().hex}"
 
     class RevisionAdapter(CountingAdapter):
-        async def interpret(self, **kwargs):
-            result = await super().interpret(**kwargs)
+        async def parse(self, **kwargs):
+            result = await super().parse(**kwargs)
             current = service.workspace.get(session.session_id)
             service.workspace.select(current, {"expected_revision": current.revision, "selected_day": 2})
             return result
@@ -234,18 +236,20 @@ def test_two_service_instances_cannot_dispatch_same_pending_identity(runtime) ->
         entered, release = asyncio.Event(), asyncio.Event()
 
         class WaitingAdapter(CountingAdapter):
-            async def interpret(self, **kwargs):
+            async def parse(self, **kwargs):
                 entered.set()
                 await release.wait()
-                return await super().interpret(**kwargs)
+                return await super().parse(**kwargs)
 
         service.copilot = WaitingAdapter()
         first = asyncio.create_task(send(service, session, token, client_id))
-        await entered.wait()
-        with pytest.raises(CopilotServiceError, match="copilot_outcome_unknown"):
-            await send(other, session, token, client_id)
-        release.set()
-        result = await first
+        try:
+            await asyncio.wait_for(entered.wait(), timeout=30)
+            with pytest.raises(CopilotServiceError, match="copilot_outcome_unknown"):
+                await send(other, session, token, client_id)
+        finally:
+            release.set()
+            result = await first
         assert result["turn"]["state"] == "completed"
 
     asyncio.run(scenario())
@@ -255,8 +259,6 @@ def test_two_service_instances_cannot_dispatch_same_pending_identity(runtime) ->
 def test_actual_adapter_and_service_share_one_attempt_across_uncertain_retry(runtime) -> None:
     import httpx
     from openai import APIConnectionError
-
-    from itinerary_system.product_app.openai_copilot import OpenAICopilotAdapter
 
     service, session, token = runtime
 

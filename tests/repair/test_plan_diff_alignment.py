@@ -22,7 +22,6 @@ def universe_solutions(model, matrix):
     days = tuple(sorted(model.neighborhood.editable_days))
     choices = _selection_day_choices(model, days)
     lodgings = _lodging_choices(model)
-    closed = set(model.metadata.get("context_closed_route_ids", ()))
 
     def generate():
         for assignment in product(*choices.values()):
@@ -42,9 +41,7 @@ def universe_solutions(model, matrix):
                         selected_stop_ids=tuple(sid for seq in sequences for sid in seq),
                         day_assignments=day_of,
                         lodging_assignments={str(d): v for d, v in zip(lodgings, lodging_values, strict=True)},
-                        route_ids_by_day=_route_ids_for_sequences(
-                            model, matrix, day_sequences, closed_route_ids=closed
-                        ),
+                        route_ids_by_day=_route_ids_for_sequences(model, matrix, day_sequences),
                         metadata={"day_sequences": day_sequences},
                     )
 

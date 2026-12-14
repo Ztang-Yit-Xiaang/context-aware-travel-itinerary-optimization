@@ -1,5 +1,39 @@
 # Current Problem Manifest
 
+## 2026-12-13 · Nearby picks, hotel nights and driving
+
+The following local checks supersede the earlier open items on map-draft nights and the Mission Dolores detour. They cover the California demo with a deterministic chat adapter. Live paid language-model behavior and real-device usability remain unverified.
+
+* In the captured Mission Dolores case, the same eight required visits, visit lengths, parent plan and all 306 directed travel times produced a stopped search at 3,332.81 minutes with a 56.10% relative gap after 8.125 seconds and a completed search at 1,468.52 minutes. The first solution was feasible within each day’s limits. It returned to San Francisco after reaching Los Angeles. The application previously offered that incumbent without a quality check.
+* For map requests with all visits required, no fixed route or rest quota, up to nine visits and nine hotels, and at most two more visits than days, the solver now enumerates feasible day paths. It retains the cheapest prefix for each visited set and overnight base. The other map cases use the MILP. Time-limited MILP incumbents with missing or greater than 10% relative gap are withheld. The gap describes the solver’s objective bound. It gives no bound on disruption relative to a saved itinerary. Road revalidation and the independent itinerary checks still apply.
+* The exact search reproduced 1,468.52 minutes on the anomalous run’s matrix. At a six-hour daily limit it found 1,508.20 minutes, with a maximum day of 359.07 minutes. All 64 subsets of the six overnight assignments of the known optimal itinerary retained the corresponding hotel constraints. A 2,500-sequence synthetic sweep of the daily-path solver matched independent enumeration on 10,000 two-day cases. Run with `TRIP_MAP_JOURNEYS=2500` and `pytest -q -s tests/product_app/test_map_trip_planning.py -k daily_paths`.
+* In Chrome, a nearby suggestion for Fort Point led to a 90-minute request keeping night 2. Revising to two hours and 360 minutes of driving per day, saving and reloading retained Fort Point. A second lookup centered on that saved pin added Golden Gate Overlook in preview. A request for eight days retained both pins, the driving cap and night 2. See [how to try this flow](interest_regions.md#from-a-nearby-pick-to-a-route).
+
+## 2026-12-13 · Map, conversation and whole-trip optimization
+
+The [A–H product pipeline](../planning/current_execution_plan.md) sets priorities. Earlier entries below apply to their named versions.
+
+| Scope | State | Evidence and outstanding boundary |
+| --- | --- | --- |
+| A · Shared request | in-progress | Map visits are typed fields on a single whole-trip draft. A complete cross-channel lock, identity and conflict model remains open. |
+| B · Choose a day | in-progress | Chrome on local snapshots `754b6dad163098a5` and `c4f4052fca7c4bdb` with local OSRM and the standard source reader assigned a traveler pin labeled Mission Dolores to day 1. The seven-day preview dropped Bixby Creek Bridge Viewpoint and changed two overnight assignments. A road match does not establish a visitor entrance, weather or opening hours. Locked nights and guaranteed retention of other stops remain open. |
+| B · Small solver oracle | verified | With `TRIP_MAP_JOURNEYS=2500`, `python -B -m pytest -q -s -p no:cacheprovider tests/product_app/test_map_trip_planning.py` ran 10,000 solves. 8,551 optimal and 1,449 infeasible calls matched exhaustive enumeration. 1,483 sequences changed objective or feasibility after extending the visit. Each synthetic case has two days, one overnight and three required stops. No users, LLM calls or live roads in this count. Seed 738 previously reported 132 versus 100 minutes in SciPy 1.17.1. Disabling presolve reproduced 100. Production-size performance remains to be measured. |
+| C · Refinement | in-progress | On `c4f4052fca7c4bdb`, a Chrome run changed 60 to 120 minutes, then sent “Change my trip to 8 days.” to the deterministic adapter and clicked “Preview with my places”. The pin moved to day 3 with 120 minutes. The preview showed seven overnight changes and removed Bixby. The browser displayed the result at 390 px, accepted on desktop, reloaded eight days including the pin, then undid acceptance and verified seven days with Bixby. Three server previews took 27.203, 21.313 and 22.046 seconds in this run. These exclude browser rendering. Free-form mixed intents, real-device testing, latency and paid-provider acceptance remain open. |
+| C · Request replay | verified | 2,500 synthetic sequences used the real JavaScript merge and Python request validators. 7,500 changes retained pins, hours and stated constraints except for the requested edits. The JavaScript merge rejected all 2,500 attempts to exclude an already required stop. Inputs varied from one to four pins and one to 21 days. These are request semantics only. They do not establish route feasibility, real model accuracy or usability. |
+| D · Discovery | in-progress | On the same final demo build, an initial separate browser attempt timed out waiting for day 1 selection. A fresh session used the default day 5 at Bixby. Explore returned three nearby records, the estimate expanded on demand, and Rocky Creek Bridge became the single selected place. This did not test a full replan from that card. Full source and identity continuity, optional visits and licensed traveler accounts remain open. |
+| E · Traveler summary | in-progress | Day, visit length, total drive delta, removed stops and changed overnight count are derived from the two plans. The drive comparison includes every change to the trip. Full accessibility and cross-page consistency remain open. |
+| F / G / H | planned | Independent alternatives, multi-account cross-surface recovery and unguided observations require new evidence. |
+
+### Reproduction notes for the map and conversation checks
+
+The local demo uses a frozen code snapshot and private temporary state. Concurrent work in the main checkout continued, including API and frontend changes. The demo is not a deployable release of the whole checkout.
+
+- Choose day 1, Edit, then a point near latitude 37.7617 and longitude -122.4269 in the demo. Use a traveler label, an exact 60-minute visit and “Find a day for this stop”. Check the preview before editing the minutes and trying the chat request above. This is a route test, not a verified attraction recommendation.
+- The first duration-only chat trial inherited an unrequested default pace and returned infeasible. A later attempt hit the 20-second client limit while updating the draft. Duration-only map requests now preserve the existing limits. Explicit whole-trip revisions have a 60-second deadline and retain receipt recovery. Neither change guarantees a route or fast response.
+- The checkout ran 274 tests across `test_trip_planning.py`, `test_map_trip_planning.py`, `test_preview_selection.py`, `test_w1m_status_contract.py` and `test_frontend_node_suites.py` with one dependency deprecation warning. After the final timeout and Explore list adjustments, 94 focused Node tests passed across interest regions, Copilot context actions, preview claims and both mutation suites. These counts overlap. Full CI and independent release testing remain open.
+
+## Historical checkpoints by source
+
 ## November 7 — functional assessment is the current implementation priority
 
 The owner requests risk, preservation, edit cost and certification functionality

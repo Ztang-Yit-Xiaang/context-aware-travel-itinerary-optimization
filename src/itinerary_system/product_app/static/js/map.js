@@ -1,6 +1,10 @@
 import { createGeographicMapController } from "./map-controller-v2.js?v=20260817-e2e3";
 
 let activeController = null;
+let activeHost = null;
+let activeConfig = null;
+let reportStatus = null;
+let drawnView = null;
 let activeViewKey = null;
 let retainedCamera = null;
 
@@ -480,10 +484,13 @@ function validateConfirmedOperation(operation, dayCount) {
       || outgoing.origin_id !== parameters.waypoint_id
       || outgoing.destination_id !== insertion.successor_id) return null;
   const accessPoint = [snapped.longitude, snapped.latitude];
-  const incomingEnd = incoming.geometry.coordinates.at(-1);
-  const outgoingStart = outgoing.geometry.coordinates[0];
-  if (incomingEnd[0] !== accessPoint[0] || incomingEnd[1] !== accessPoint[1]
-      || outgoingStart[0] !== accessPoint[0] || outgoingStart[1] !== accessPoint[1]) return null;
+  // Match route_endpoint_matches_snap on the server. ORS Snap and Directions
+  // can round a shared endpoint one unit apart at six decimal places.
+  const matchesAccess = (leg, index) => leg.geometry.coordinates.at(index).every((value, axis) =>
+    leg.provider === "openrouteservice"
+      ? Number(Math.abs(value - accessPoint[axis]).toFixed(12)) <= 1e-6
+      : value === accessPoint[axis]);
+  if (!matchesAccess(incoming, -1) || !matchesAccess(outgoing, 0)) return null;
   const expectedEvidence = legs.map((leg) => `route_query:${leg.query_hash}`);
   if (operation.evidence_refs.length !== 2
       || operation.evidence_refs.some((value, index) => value !== expectedEvidence[index])
@@ -560,8 +567,13 @@ function activePlanId(geography, requestedPlanId) {
 }
 
 export function disposeGeographicMap() {
+  activeHost?.cancelMapAcknowledgement?.();
   activeController?.dispose();
   activeController = null;
+  activeHost = null;
+  activeConfig = null;
+  reportStatus = null;
+  drawnView = null;
   activeViewKey = null;
   retainedCamera = null;
 }
@@ -607,7 +619,12 @@ export async function renderGeographicMap({
   const interestVisible = interestRegions?.exploration_plan_id === planId
     && interestRegions?.exploration_plan_content_hash === plan?.content_hash
     && interestRegions?.context?.day === selectedDay;
-  const cameraContext = interestVisible ? interestRegions.search_context || {} : interestViewContext;
+  // Saving a selection or staging an edit clears the old nearby data before
+  // the next lookup starts. Keep its camera key through this short gap only.
+  const cameraContext = interestVisible ? interestRegions.search_context || {}
+    : interestViewContext && !interestViewContext.stop_id
+      ? {...interestViewContext, stop_id: selectedStopId || drawnView?.focusStopId}
+      : interestViewContext;
   const contextKey = context => JSON.stringify([planId, plan?.content_hash, selectedDay, context !== null, selectedInterestId,
     context?.stop_id, context?.radius_km, context?.area_mode]);
   const requestedKey = contextKey(cameraContext);
@@ -615,13 +632,41 @@ export async function renderGeographicMap({
   // result or changed search still gets its own bounds once evidence arrives.
   const viewKey = !interestVisible && requestedKey !== activeViewKey ? contextKey(null) : requestedKey;
   const initialCamera = viewKey === activeViewKey ? activeController?.camera() || retainedCamera : null;
-  disposeGeographicMap();
   if (!planId) {
+    disposeGeographicMap();
     onStatus({ state: "failed", code: "active_plan_required" });
     return null;
   }
 
-  const controller = createGeographicMapController({
+  const configKey = JSON.stringify(mapConfig);
+  if (activeController && (activeHost !== container || configKey !== activeConfig)) disposeGeographicMap();
+  activeHost = container;
+  activeConfig = configKey;
+  // A transcript update or an impact receipt can replace the controls without
+  // changing a single map input. Rebind the controls to the live, verified view.
+  const original = geography.plans.find(item => item.role === "original");
+  const overlays = JSON.stringify([viewKey, selectedRouteLegId, selectedStopId, interactionMode, exploratoryPin,
+    draftWaypoints, draftRouteLegs, selectedWaypointId, poiCandidates, selectedCandidateId, showPoiCandidates,
+    interestMassLevel, selectedInterestId]);
+  const verified = drawnView?.status;
+  if (container?.dataset?.mapReady === "true" && verified && drawnView.plan === plan && drawnView.original === original
+      && drawnView.overlays === overlays && drawnView.interestRegions === interestRegions
+      && drawnView.width === container.clientWidth && drawnView.height === container.clientHeight
+      && verified.activePlanId === planId && verified.activePlanContentHash === plan.content_hash
+      && verified.activeGeometryHash === container.dataset.renderedGeometryHash) {
+    drawnView.onStatus = onStatus;
+    onStatus(verified);
+    return drawnView.render;
+  }
+  const view = {plan, original, overlays, interestRegions, focusStopId: cameraContext?.stop_id, onStatus};
+  drawnView = view;
+  reportStatus = status => {
+    view.status = ["ready", "ready_with_gaps"].includes(status.state) ? status : null;
+    view.width = container.clientWidth;
+    view.height = container.clientHeight;
+    view.onStatus(status);
+  };
+  const controller = activeController || createGeographicMapController({
     container,
     mapConfig,
     paneId: "workspace-map",
@@ -631,7 +676,7 @@ export async function renderGeographicMap({
     onInterestSelect: onSelectInterest,
     onCustomWaypointSelect: onSelectCustomWaypoint,
     onCustomWaypointDrag,
-    onGapSelect: (gap) => onStatus({
+    onGapSelect: (gap) => reportStatus({
       state: "ready_with_gaps",
       code: "route_gap_selected",
       gapCount: 1,
@@ -639,12 +684,12 @@ export async function renderGeographicMap({
     }),
     onEmptyMapClick,
     onTextFallback: () => {},
-    onStatus,
+    onStatus: status => reportStatus(status),
   });
   activeController = controller;
   activeViewKey = viewKey;
   retainedCamera = initialCamera;
-  return controller.render({
+  view.render = controller.render({
     geography,
     activePlanId: planId,
     selectedRouteLegId,
@@ -663,4 +708,5 @@ export async function renderGeographicMap({
     selectedInterestId,
     initialCamera,
   });
+  return view.render;
 }

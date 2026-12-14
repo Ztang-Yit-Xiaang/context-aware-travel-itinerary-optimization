@@ -24,6 +24,22 @@ def load(path):
     return json.loads(path.read_text(encoding="utf-8"))
 
 
+def day_control(base, capability, records, context, parent):
+    """Verify the disabled day-move proof only while the recorded capability is disabled.
+
+    Moving a stop to another day became an evaluated edit; a bundle recorded with it
+    enabled must not carry a proof that the control was disabled.
+    """
+
+    path = base / "disabled_day_control.json"
+    if capability["enabled"] is False:
+        from verify_e2e1_control_actions import disabled_day
+
+        return disabled_day(load(path), capability, records, context, parent)
+    require(capability["enabled"] is True and not path.exists(), "disabled_day_claim_for_enabled_capability")
+    return None
+
+
 def selection_workspace_projection(workspace):
     plans = [
         {key: plan[key] for key in ("plan_id", "content_hash", "stops", "validated_legs")}
@@ -449,15 +465,9 @@ def _verify(root, base_url):
             "capability_identity_invalid",
         )
         caps = snapshots["capabilities"]
-        from verify_e2e1_control_actions import disabled_day, legacy_keep
+        from verify_e2e1_control_actions import legacy_keep
 
-        disabled_day(
-            load(base / "disabled_day_control.json"),
-            caps["typed_edit_capabilities"]["operations"]["set_stop_day"],
-            records,
-            context,
-            parent,
-        )
+        day_control(base, caps["typed_edit_capabilities"]["operations"]["set_stop_day"], records, context, parent)
         legacy_keep(load(base / "legacy_keep_control.json"), records, context, parent)
         responses = [json.loads(http["response_body_utf8"]) for http in records]
         bindings = [

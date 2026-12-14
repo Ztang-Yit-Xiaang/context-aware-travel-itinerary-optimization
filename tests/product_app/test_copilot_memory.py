@@ -10,6 +10,7 @@ from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
+from copilot_fixture import travel_turn
 
 from itinerary_system.product_app.copilot import (
     CopilotContractError,
@@ -52,6 +53,7 @@ class FakeClient:
     def __init__(self, interpretation=None):
         self.responses = self
         self.calls = []
+        self.action = "edit_request" if interpretation else "discuss"
         self.output = interpretation or {
             "schema_version": "copilot-interpretation-v1",
             "state": "clarification_required",
@@ -64,6 +66,11 @@ class FakeClient:
     async def parse(self, **kwargs):
         self.calls.append(kwargs)
         schema = kwargs["text_format"]
+        if schema.__name__ == "TravelTurn":
+            return SimpleNamespace(
+                output=[],
+                output_parsed=travel_turn(self.action, "I can explain the route and prepare a change for review."),
+            )
         output = {
             **self.output,
             "schema_version": "copilot-interpretation-v2"
@@ -169,10 +176,10 @@ def test_whole_plan_shortcut_does_not_discard_negation_or_other_clauses(runtime,
     if provider == "openai":
         runtime.service.copilot = OpenAICopilotAdapter(model="fake-model", api_key="unused", client=client)
     turn = runtime.send(message)
-    assert turn["interpretation"]["state"] in {"clarification_required", "unsupported"}
+    assert turn["interpretation"]["state"] in {"answered", "clarification_required", "unsupported"}
     assert not any(row["type"] == "keep_original" for row in turn["interpretation"]["intents"])
     assert runtime.session.draft == []
-    assert client.calls == []
+    assert len(client.calls) == (1 if provider == "openai" else 0)
 
 
 def test_supported_replacement_clarifies_one_slot_and_binds_short_answer(runtime):
@@ -304,18 +311,19 @@ def test_old_unbound_journal_is_recoverable_but_never_seeds_memory(runtime, monk
     assert original["client_message_id"] not in upgraded["context_bindings"]
 
 
-def test_fake_provider_receives_v2_memory_and_exact_capability_context(runtime):
+def test_dialogue_provider_receives_recent_memory_and_preview_capabilities(runtime):
     runtime.send("I prefer less driving.")
     client = FakeClient()
     runtime.service.copilot = OpenAICopilotAdapter(model="fake-model", api_key="unused", client=client)
     response = runtime.send("Can you explain what you can help me with?")
     assert len(client.calls) == 1
     request = client.calls[0]
-    context = json.loads(request["input"].split("<workspace_context>\n")[1].split("\n</workspace_context>")[0])
-    assert context["schema_version"] == "copilot-context-v2"
-    assert context["conversation_memory"]["proposed_preferences"][0]["preference"] == "reduce_driving"
-    assert context["capabilities"]["operations"]["mark_flexible"]["preview_executable"] is False
-    assert response["interpretation"]["state"] == "clarification_required"
+    facts = json.loads(request["input"].split("<trip_facts>\n")[1].split("\n</trip_facts>")[0])
+    recent = json.loads(request["input"].split("<recent_conversation>\n")[1].split("\n</recent_conversation>")[0])
+    assert recent[-1]["user"] == "I prefer less driving."
+    assert facts["available_previews"]["mark_flexible"] is False
+    assert facts["days"][0]["stops"] and "session_id" not in facts
+    assert response["interpretation"]["state"] == "answered"
     from openai.lib._pydantic import to_strict_json_schema
 
     evidence(
@@ -343,7 +351,7 @@ def test_fake_provider_cannot_override_disabled_capability(runtime):
     )
     runtime.service.copilot = OpenAICopilotAdapter(model="fake-model", api_key="unused", client=client)
     response = runtime.send("Help me decide.")
-    assert len(client.calls) == 1
+    assert [req["text_format"].__name__ for req in client.calls] == ["TravelTurn", "OpenAIInterpretationSchemaV2"]
     assert response["interpretation"]["state"] == "unsupported"
     assert runtime.session.draft == []
 
@@ -475,3 +483,400 @@ def test_staging_preview_and_acceptance_have_distinct_memory_dispositions(runtim
     )
     assert history == []
     evidence("accepted_plan_transition", runtime, preview=proposal)
+
+
+def test_nearby_feedback_updates_map_but_never_stages_an_edit(runtime):
+    from itinerary_system.product_app.travel_preferences import TravelProfile
+
+    service, session = runtime.service, runtime.session
+    context = service.copilot_context(session)
+    view = service.workspace_view_for_session(session)
+    baseline = service._nearby_picks(session, view, context, None, 5)
+    assert len(baseline["poi_predictions"]) > 1
+    reply = runtime.send("我喜欢自然风景和海边，不喜欢博物馆。")
+    assert reply["preference_event"]["signals"] == {"nature": 1, "coast": 1, "culture": -1}
+    offer = runtime.send("Recommend a nearby place for me on day 5.")
+    place = offer["preference_event"]["offer"]
+    assert place["day"] == 5
+    first = service._nearby_picks(session, view, context, None, 5)
+
+    def score(response):
+        return next(
+            p["interest_probability_mean"] for p in response["poi_predictions"] if p["place_id"] == place["place_id"]
+        )
+
+    assert score(first) > score(baseline)
+    negative = runtime.send("I don't like this recommendation.")
+    assert runtime.send("I don't like this recommendation.", negative["client_message_id"]) == negative
+    assert "preference_event" not in runtime.send("I like this recommendation.")
+    changed = service._nearby_picks(session, view, context, None, 5)
+    assert changed["personalization"]["feedback_count"] == 1
+    assert score(changed) < score(first)
+    second = runtime.send("再推薦一個。")
+    assert second["preference_event"]["offer"]["day"] == 5
+    assert second["preference_event"]["offer"]["place_id"] != place["place_id"]
+    runtime.send("我喜欢这个推荐。")
+    profile = TravelProfile.replay(service._conversation_for(session).turns)
+    assert [r for _, r in profile.ratings] == [-1, 1]
+    assert runtime.send("Actually I dislike nature.")["preference_event"]["signals"]["nature"] == -1
+    runtime.send("Reset travel preferences.")
+    reset = service._nearby_picks(session, view, context, None, 5)
+    assert "personalization" not in reset
+    assert score(reset) == score(baseline)
+    assert session.draft == [] and session.proposal is None
+    assert session.accepted_plan_id == context.accepted_plan_id
+
+
+@pytest.mark.parametrize(
+    ("message", "expected"),
+    [
+        ("Actually, I like coastal views and dislike museums.", {"coast": 1, "culture": -1}),
+        ("I don't like beaches but love museums.", {"coast": -1, "culture": 1}),
+        ("I like nature and trails and I hate museums.", {"nature": 1, "hiking": 1, "culture": -1}),
+        ("我喜欢海边和自然风景但不喜欢博物馆。", {"coast": 1, "nature": 1, "culture": -1}),
+        ("我平常很喜歡走步道，也偏好少開車，請記住我的偏好。先不用改行程。", {"hiking": 1, "short_drives": 1}),
+        ("我不喜歡長途開車，希望每天開車時間短一點。", {"short_drives": 1}),
+        ("我不喜欢长途开车。", {"short_drives": 1}),
+        ("I dislike long drives.", {"short_drives": 1}),
+        ("I love long drives.", {"short_drives": -1}),
+        ("I don't like short drives.", {"short_drives": -1}),
+        ("我不喜歡博物館卻喜歡步道。", {"culture": -1, "hiking": 1}),
+        ("我喜歡海邊也不喜歡博物館。", {"coast": 1, "culture": -1}),
+        ("Do I like museums?", {}),
+        ("Do I like beaches and dislike museums?", {}),
+        ("My friend likes beaches and hates museums.", {}),
+    ],
+)
+def test_offline_preferences_keep_each_opinions_polarity(message, expected):
+    from itinerary_system.product_app.travel_preferences import _local_signals
+
+    assert _local_signals(message) == expected
+
+
+def test_model_only_learns_quoted_preferences_and_never_from_a_lookup():
+    from itinerary_system.product_app.travel_preferences import PreferenceReading, TravelProfile, preference_reply
+
+    async def parse(**kwargs):
+        assert kwargs["store"] is False and kwargs["tools"] == []
+        assert kwargs["text_format"] is PreferenceReading
+        return SimpleNamespace(
+            output_parsed=PreferenceReading.model_validate(
+                {
+                    "action": "state",
+                    "signals": [
+                        {"topic": "culture", "sentiment": "dislike", "quote": "I dislike museums"},
+                        {"topic": "coast", "sentiment": "like", "quote": "I love coastal views"},
+                    ],
+                    "requested_topic": None,
+                }
+            )
+        )
+
+    adapter = OpenAICopilotAdapter(
+        model="fake-model", api_key="unused", client=SimpleNamespace(responses=SimpleNamespace(parse=parse))
+    )
+    profile = TravelProfile()
+    context = SimpleNamespace(allowed_days=(1,), allowed_stop_ids=())
+    _, event = asyncio.run(preference_reply(adapter, context, profile, "I dislike museums.", None))
+    assert event.signals == {"culture": -1}
+    _, event = asyncio.run(preference_reply(adapter, context, profile, "What are my travel preferences?", None))
+    assert event is None
+    assert profile.signals == {"culture": -1}
+    _, event = asyncio.run(preference_reply(adapter, context, profile, "我不喜歡長途開車。", None))
+    assert event.signals == {"short_drives": 1}
+
+
+def test_ratings_transfer_to_similar_unseen_places_and_expire_with_the_offer():
+    import numpy as np
+
+    from itinerary_system.product_app.travel_preferences import Offer, PreferenceEvent, TravelProfile, preference_reply
+
+    def row(name, categories):
+        return {"name": name, "place_id": name, "place_categories": categories}
+
+    offer = Offer(
+        day=1, plan_id="plan", focus="stop", place_id="old", name="Old beach", features=[1.0, 0.0, 1.0, 0.0, 0.0]
+    )
+    turn_id = "copilot_turn_" + "1" * 32
+    original = SimpleNamespace(
+        state="completed", turn_id=turn_id, preference_event=PreferenceEvent(offer=offer).model_dump()
+    )
+    rating = SimpleNamespace(
+        state="completed",
+        turn_id="copilot_turn_" + "2" * 32,
+        preference_event=PreferenceEvent(reward=1, reward_for=turn_id).model_dump(),
+    )
+    from itinerary_system.product_app.travel_preferences import place_features
+
+    assert place_features(row("Bay Area Discovery Museum", ["culture"]))[2] == 0
+    profile = TravelProfile.replay([original, rating, rating])
+    assert len(profile.ratings) == 1
+    points = [row("New beach", ["nature"]), row("Park", ["nature"]), row("Museum", ["museum"])]
+    draws = np.full((3, 32), 0.5)
+    profile.personalize(points, draws)
+    assert draws[0, 0] > draws[1, 0] > draws[2, 0] == 0.5
+    assert points[0]["rank_score"] > points[1]["rank_score"] > points[2]["rank_score"]
+    assert all(point["feedback"] is None for point in points)
+    unrelated = SimpleNamespace(state="completed", preference_event=None)
+    assert not TravelProfile.replay([original, unrelated, rating]).ratings
+    context = SimpleNamespace(allowed_days=(1,), allowed_stop_ids=(), accepted_plan_id="plan")
+    _, event = asyncio.run(
+        preference_reply(
+            None, context, TravelProfile.replay([original]), "I like this recommendation. · Other beach", None
+        )
+    )
+    assert event is None
+    _, event = asyncio.run(
+        preference_reply(
+            None, context, TravelProfile.replay([original]), "I like this recommendation. · Old beach", None
+        )
+    )
+    assert event.reward == 1 and event.reward_for == turn_id
+
+
+@pytest.mark.parametrize("account", [False, True])
+def test_preferences_survive_new_chat_and_are_scoped_to_verified_storage(runtime, tmp_path, account):
+    from itinerary_system.product_app.conversations import ConversationRepository
+    from itinerary_system.product_app.service import CopilotServiceError
+
+    service, session = runtime.service, runtime.session
+    root = tmp_path / "state"
+    service.conversations = ConversationRepository(root, account_preferences=account)
+    runtime.send("I like hiking. I dislike museums.")
+    runtime.send("Recommend a nearby beach on Day 1 within 5 km.")
+    rating = runtime.send("I like this recommendation.")
+    assert runtime.send("I like this recommendation.", rating["client_message_id"]) == rating
+    old = service.read_conversation(session)
+    original_revision = session.revision
+    fresh = asyncio.run(service.new_chat(session, session.revision, old.conversation_id))
+    assert fresh["session"]["conversation_id"] != old.conversation_id
+    assert not fresh["conversation"]["turns"]
+    assert fresh["preferences"]["feedback_count"] == 1
+    assert fresh["preferences"]["topics"] == {"hiking": 1, "culture": -1}
+    assert fresh["preferences"]["scope"] == ("account" if account else "session")
+    assert session.revision == original_revision
+    assert service.conversations.get(old.conversation_id, session.session_id) == old
+    with pytest.raises(CopilotServiceError, match="conversation_session_mismatch"):
+        asyncio.run(service.new_chat(session, session.revision, old.conversation_id))
+    with pytest.raises(CopilotServiceError, match="conversation_session_mismatch"):
+        asyncio.run(
+            service.interpret_copilot_message(
+                session_id=session.session_id,
+                mutation_token=runtime.token,
+                expected_revision=session.revision,
+                expected_conversation_id=old.conversation_id,
+                message="I like it.",
+                client_message_id="client_message_" + uuid4().hex,
+            )
+        )
+    assert "preference_event" not in runtime.send("I like it.")
+    # Rebuild the repository and make a new session with no transcript.
+    service.conversations = ConversationRepository(root, account_preferences=account)
+    second, token, _ = service.create_session(session.run_id)
+    assert second.conversation_id != session.conversation_id
+    assert not service.read_conversation(second).turns
+    profile = service.conversations.travel_profile(second.session_id)
+    assert bool(profile.signals) == account
+    assert len(profile.ratings) == int(account)
+    assert not profile.latest and not profile.last_pick
+    assert "hiking" not in json.dumps(fresh["conversation"])
+    record = (root / "preferences" / ("account.json" if account else f"{session.session_id}.json")).read_text()
+    assert not any(key in record for key in ["user_message", "assistant_message", "plan_id", "session_id", "longitude"])
+    if account:
+        other = Runtime(service, second, token)
+        assert "trails" in other.send("What are my travel preferences?")["assistant_message"]
+        other.send("Reset travel preferences.")
+        assert not service.conversations.travel_profile(session.session_id, old).ratings
+        assert not service.conversations.travel_profile(session.session_id, old).signals
+    else:
+        assert service.conversations.travel_profile(session.session_id).signals
+        assert not (root / "preferences" / "account.json").exists()
+
+
+def test_coastal_feedback_generalizes_beyond_business_name_keywords():
+    import numpy as np
+
+    from itinerary_system.product_app.travel_preferences import Place, TravelProfile, place_features
+
+    def point(name):
+        return {"name": name, "place_id": name, "place_categories": ["nature", "outdoor"]}
+
+    profile = TravelProfile()
+    for name in ("North Beach", "West Beach (public access)"):
+        profile.ratings.append((Place(name=name, place_id=name, features=place_features(point(name))), 1))
+    rows = [point(name) for name in ("South Beach", "Coastal Park", "Beach House", "Coast Adventures")]
+    draws = np.full((len(rows), 32), 0.5)
+    profile.personalize(rows, draws)
+    assert draws[0, 0] > draws[1, 0] > draws[2, 0] == draws[3, 0]
+    assert all(row["feedback"] is None for row in rows)
+    assert profile.learned_topics()["coast"] == 1
+
+    # A vote against an unrelated museum shouldn't favor beaches over parks
+    # merely because the beach has more tags.
+    neutral = TravelProfile(ratings=[(Place(name="Museum", place_id="museum", features=[0.0, 1.0, 0.0, 0.0, 0.0]), -1)])
+    pair = [point("Unseen Beach"), point("Unseen Park")]
+    neutral.personalize(pair, np.full((2, 32), 0.5))
+    assert pair[0]["rank_score"] == pair[1]["rank_score"]
+
+
+def test_implicit_travel_stories_change_ranking_without_place_ratings():
+    import numpy as np
+
+    from itinerary_system.product_app.travel_preferences import (
+        PreferenceEvent,
+        PreferenceReading,
+        SavedPreferences,
+        TravelProfile,
+        preference_reply,
+    )
+
+    message = "每次我都沿著海邊走到日落。"
+
+    async def parse(**kwargs):
+        return SimpleNamespace(
+            output_parsed=PreferenceReading.model_validate(
+                {
+                    "action": "experience",
+                    "requested_topic": None,
+                    "signals": [
+                        {"topic": "coast", "sentiment": "like", "quote": message},
+                        {"topic": "culture", "sentiment": "dislike", "quote": "made up"},
+                    ],
+                }
+            )
+        )
+
+    adapter = OpenAICopilotAdapter(
+        model="fake-model", api_key="unused", client=SimpleNamespace(responses=SimpleNamespace(parse=parse))
+    )
+    context = SimpleNamespace(allowed_days=(1,), allowed_stop_ids=())
+    profile = TravelProfile()
+    _, event = asyncio.run(preference_reply(adapter, context, profile, message, None))
+    assert event.experience == {"coast": 1} and not profile.signals and not profile.ratings
+
+    def rank():
+        items = [{"place_id": "b", "name": "West Beach", "place_categories": ["beach"]}]
+        profile.personalize(items, np.full((1, 1), 0.5))
+        return items[0]["rank_score"]
+
+    before = rank()
+    profile.learn_topics(event)
+    assert 0.5 < before < rank()
+    profile.version = "copilot_turn_" + "a" * 32
+    saved = SavedPreferences.model_validate_json(profile.snapshot("2026-12-13T12:00:00Z").model_dump_json())
+    assert saved.chat_scores == {"coast": 2} and not saved.ratings
+    profile.learn_topics(PreferenceEvent(experience={"coast": -1}))
+    assert rank() == before
+    profile.learn_topics(PreferenceEvent(signals={"coast": -1}))
+    profile.learn_topics(event)
+    assert rank() < 0.5 and not profile.chat_scores
+    profile.observe(
+        SimpleNamespace(
+            state="completed",
+            preference_event={"reset": True},
+            completed_at="2026-12-13T12:01:00Z",
+            turn_id=profile.version,
+        )
+    )
+    assert rank() == 0.5
+
+
+def test_chat_visits_resolve_on_the_accepted_plan_without_learning_an_opinion():
+    from itinerary_system.product_app.service_copilot import CopilotServiceMixin
+    from itinerary_system.product_app.travel_preferences import TravelProfile
+
+    context = SimpleNamespace(
+        allowed_days=tuple(range(1, 8)), selected_day=1, allowed_stop_ids=("old",), accepted_plan_id="plan"
+    )
+    stops = [{"properties": {"day": 6, "name": "Stearns Wharf", "stop_id": "old"}}]
+    view = {"geography": {"plans": [{"plan_id": "plan", "stops": {"features": stops}}]}}
+    for text, minutes, target in [
+        ("請在目前這條七天行程的第六天加上 Hearst Castle，停留 90 分鐘，保留其他景點和酒店。", 90, None),
+        ("Replace Stearns Wharf with Elephant Seal Vista Point for 30 minutes.", 30, "old"),
+        ("Add Channel Island on Day 6.", 480, None),
+        ("Add Santa Barbara to Day 6 for 1.5 hours.", 90, None),
+    ]:
+        answer, event = CopilotServiceMixin._visit_offer(context, view, text)
+        assert answer.state == "answered"
+        assert (event.visit.day, event.visit.minutes, event.visit.replace_id) == (6, minutes, target)
+        assert not TravelProfile().observe(SimpleNamespace(state="completed", preference_event=event.model_dump()))
+    for text in ("What is Hearst Castle?", "Replan my whole trip to include Hearst Castle", "我不想去看海象"):
+        assert CopilotServiceMixin._visit_offer(context, view, text) == (None, None)
+
+
+def test_chat_replaces_the_declined_stop_even_after_map_selection_moves(runtime):
+    first = runtime.send("I do not want to visit Stanford")
+    assert first["interpretation"]["state"] == "proposal_ready"
+    assert [(i["type"], i["target_stop_id"]) for i in first["interpretation"]["intents"]] == [
+        ("remove_stop", "stanford_university_main_quad"),
+    ]
+    assert "Day 2" in first["assistant_message"]
+    assert not runtime.session.draft
+    runtime.session.selected_day = 5
+    second = runtime.send("I want to visit UC berkley instead")
+    offer = second["preference_event"]["visit"]
+    assert (offer["place_id"], offer["replace_id"], offer["day"], offer["minutes"]) == (
+        "uc_berkeley",
+        "stanford_university_main_quad",
+        2,
+        45,
+    )
+    assert "Stanford" in second["assistant_message"] and "UC Berkeley" in second["assistant_message"]
+    assert not runtime.session.draft and not runtime.session.proposal
+    updated = runtime.send("Make that 90 minutes")["preference_event"]["visit"]
+    assert updated == {**offer, "minutes": 90}
+    service, session = runtime.service, runtime.session
+    old = service.read_conversation(session)
+    asyncio.run(service.new_chat(session, session.revision, old.conversation_id))
+    unrelated = runtime.send("UC Berkeley instead")
+    assert not (unrelated.get("preference_event") or {}).get("visit")
+
+
+def test_chat_map_edits_do_not_treat_a_question_or_a_negated_edit_as_a_swap(runtime):
+    from itinerary_system.product_app.copilot_answers import demo_visit_turn, replacement_question
+    from itinerary_system.product_app.service_places import map_visit_key
+
+    context = runtime.service.copilot_context(runtime.session)
+    assert map_visit_key("University of California, Berkeley") == "uc_berkeley"
+    assert map_visit_key("Berkeley") is None
+    for text in (
+        "Don't remove Stanford",
+        "I don't want to visit Stanford for 45 minutes",
+        "If it rains, I do not want to visit Stanford",
+    ):
+        assert not replacement_question(context, text)
+    decline = "我不想去斯坦福了"
+    prior = replacement_question(context, decline)
+    history = (SimpleNamespace(user_message=decline, interpretation=prior, preference_event=None),)
+    assert demo_visit_turn(context, history, "跳过这站").action == "remove"
+    for text in ("Visit Santa Barbara instead for 75 minutes", "Visit Santa Barbara for 75 minutes instead"):
+        visit = demo_visit_turn(context, history, text)
+        assert (visit.target_stop_id, visit.place_name, visit.minutes) == (
+            "stanford_university_main_quad",
+            "Santa Barbara",
+            75,
+        )
+    for text in (
+        "What about UC Berkeley?",
+        "Keep Stanford",
+        "Do not replace Stanford with UC Berkeley",
+        "Visit UC Berkeley and skip Yosemite",
+        "How long would it take to visit UC Berkeley instead?",
+    ):
+        assert not demo_visit_turn(context, history, text)
+    for text in ("改去伯克利大学，停留90分钟", "换成 UC Berkeley", "UC berkley instead"):
+        request = demo_visit_turn(context, history, text)
+        assert request.target_stop_id == "stanford_university_main_quad"
+        assert map_visit_key(request.place_name) == "uc_berkeley"
+    assert (
+        demo_visit_turn(context, (), "Replace Yosemite with a quiet lakeside park").target_stop_id
+        == "yosemite_national_park"
+    )
+    campus = runtime.send("Replace Stanford with Lawrence Hall of Science")["preference_event"]["visit"]
+    assert campus["replace_id"] == "stanford_university_main_quad"
+    assert campus["pin"]["name"] == "Lawrence Hall of Science"
+    assert campus["pin"]["latitude"] == pytest.approx(37.87942)
+    unknown = runtime.send("Replace Stanford with My Favorite Little Cafe for 75 minutes")
+    offer = unknown["preference_event"]["visit"]
+    assert offer["manual_name"] == "My Favorite Little Cafe" and not offer.get("pin")
+    assert offer["day"] == 2 and offer["minutes"] == 75 and offer["replace_id"] == "stanford_university_main_quad"

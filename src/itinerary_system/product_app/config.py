@@ -88,6 +88,8 @@ class ProductRuntimeConfig:
     openai_weekly_budget_usd: Decimal | None = None
     # Public trial: each new session gets its own trip instead of the run's shared one.
     isolate_session_trips: bool = False
+    # Only for a private state root scoped to one verified user.
+    account_preferences: bool = False
     enable_legacy: bool = False
     additional_allowed_authorities: tuple[str, ...] = ()
 

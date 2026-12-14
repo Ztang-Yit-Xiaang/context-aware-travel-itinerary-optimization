@@ -57,10 +57,11 @@ def test_acceptance_controls_are_truthfully_gated_by_evaluated_eligibility() -> 
 
     assert 'id="accept-repair" ${canAccept ? "" : "disabled"}' in source
     assert '<button id="keep-original">Keep original</button>' in source
-    assert "Decisions append to the durable ledger and atomically update the accepted-plan pointer" in source
+    assert "You can undo it without losing the previous plan" in source
+    assert "function previewCanBeAccepted()" in source
     assert "/accept`" not in source
     assert "/keep-original`" not in source
-    assert "Legacy decision files are preserved but not trusted or extended." in source
+    assert "Your current trip stays in place until you confirm" in source
 
 
 def test_frontend_uses_workspace_context_v1_operation_name_and_no_mapbox_initialization() -> None:

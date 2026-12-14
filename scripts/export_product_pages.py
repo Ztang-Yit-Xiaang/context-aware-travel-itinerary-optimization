@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import shutil
 import sys
 import urllib.request
@@ -24,6 +25,7 @@ def export_pages(
     publishable_key: str,
     opener=None,
     allow_signup: bool = False,
+    username_accounts: bool = False,
     allow_password_recovery: bool = False,
     public_trial: bool = False,
 ) -> dict:
@@ -58,7 +60,15 @@ def export_pages(
         raise ValueError("export_directory_must_be_empty")
     static = root / "src/itinerary_system/product_app/static"
     shutil.copytree(static, output / "static")
+    # Pages caches nested modules independently of the versioned app.js entry point.
+    for module in (output / "static/js").glob("*.js"):
+        source = module.read_text(encoding="utf-8")
+        updated = re.sub(r'(from "\./[\w-]+\.js)(?:\?v=[\w-]+)?"', rf'\1?v={build}"', source)
+        if updated != source:
+            module.write_text(updated, encoding="utf-8")
     config = {"api_origin": api, "supabase_url": auth, "supabase_publishable_key": key, "static_frontend": True}
+    if username_accounts:
+        config["username_accounts"] = True
     if allow_signup:
         config["allow_signup"] = True
     if allow_password_recovery:
@@ -105,6 +115,7 @@ def main() -> int:
     parser.add_argument("--publishable-key", required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--allow-signup", action="store_true")
+    parser.add_argument("--username-accounts", action="store_true")
     parser.add_argument("--allow-password-recovery", action="store_true")
     parser.add_argument("--public-trial", action="store_true")
     args = parser.parse_args()
@@ -116,6 +127,7 @@ def main() -> int:
             supabase_url=args.supabase_url,
             publishable_key=args.publishable_key,
             allow_signup=args.allow_signup,
+            username_accounts=args.username_accounts,
             allow_password_recovery=args.allow_password_recovery,
             public_trial=args.public_trial,
         )

@@ -57,7 +57,7 @@ def _wait_evidence_route(page) -> str:
         ).to_be_visible()
         expect(page.get_by_role("heading", name="5 · Technical lineage", exact=True)).to_be_visible()
     elif title == "Evidence unavailable":
-        expect(page.get_by_role("heading", name="Select an artifact-backed option", exact=True)).to_be_visible()
+        expect(page.get_by_role("heading", name="Choose a route to review", exact=True)).to_be_visible()
         expect(page.locator("#workspace-content .evidence-card code")).to_have_text(re.compile(r"\S"))
     else:
         raise AssertionError("Unrecognized Evidence route view")

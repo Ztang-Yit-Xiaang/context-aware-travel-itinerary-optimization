@@ -38,6 +38,20 @@ def test_build_fingerprint_binds_product_registry_route_registration_and_descrip
     assert runtime_module.product_build_id(tmp_path) != third
 
 
+def test_build_fingerprint_accepts_a_relative_repository_root(tmp_path, monkeypatch):
+    configs = tmp_path / "configs"
+    configs.mkdir()
+    descriptor = tmp_path / "results" / "delta" / "descriptor.json"
+    descriptor.parent.mkdir(parents=True)
+    descriptor.write_text('{"evidence_hash": "first"}', encoding="utf-8")
+    (configs / "product_route_delta.json").write_text(
+        json.dumps({"descriptor_path": "results/delta/descriptor.json"}), encoding="utf-8"
+    )
+    absolute = runtime_module.product_build_id(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    assert runtime_module.product_build_id(Path(".")) == absolute
+
+
 @pytest.fixture
 def coherent_app(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("PRODUCT_COPILOT_ADAPTER", "deterministic")
@@ -75,6 +89,7 @@ def test_current_html_assets_and_health_bind_the_same_startup_build(coherent_app
     assert "__PRODUCT_BUILD_ID__" not in html.text
     assets = re.findall(r'(?:href|src)="(/static/[^\"]+)"', html.text)
     assert assets == [
+        f"/static/css/california.svg?v={runtime.build_id}",
         f"/static/css/app.css?v={runtime.build_id}",
         f"/static/js/deployment.js?v={runtime.build_id}",
         f"/static/js/app.js?v={runtime.build_id}",

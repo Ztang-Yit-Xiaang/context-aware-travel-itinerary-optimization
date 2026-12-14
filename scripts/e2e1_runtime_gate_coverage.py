@@ -2775,9 +2775,13 @@ def existing_control_proofs(receipts):
 
         base = "capability_controls/" + context + "/"
         snapshot = read(base + "capability_snapshot.json")
+        capability = snapshot["capabilities"]["typed_edit_capabilities"]["operations"]["set_stop_day"]
+        if capability["enabled"] is not False:
+            # Day moves are evaluated edits now; this mode can only prove a disabled guard.
+            raise ReceiptError("set_stop_day_enabled_no_disabled_guard_to_project")
         return disabled_day(
             read(base + "disabled_day_control.json"),
-            snapshot["capabilities"]["typed_edit_capabilities"]["operations"]["set_stop_day"],
+            capability,
             [read(base + row["file"]) for row in read(base + "http_index.json")],
             context,
             read(base + "browser_assertions.json")["parent"],

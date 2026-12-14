@@ -1,4 +1,4 @@
-"""Offline layout and hit testing for the Copilot dock in short phone panes."""
+"""Offline layout and hit testing for the Copilot dock and mobile trip review."""
 
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -56,7 +56,7 @@ def layout_browser():
 
 @pytest.mark.parametrize(
     ("width", "height", "keyboard_bottom"),
-    [(470, 586, 0), (390, 480, 0), (390, 844, 0), (390, 844, 500), (320, 568, 0), (1360, 960, 0)],
+    [(470, 586, 0), (390, 480, 0), (390, 844, 0), (390, 844, 500), (320, 568, 0), (1280, 720, 0), (1360, 960, 0)],
 )
 def test_copilot_proposal_actions_fit_and_receive_input(layout_browser, width, height, keyboard_bottom):
     mobile = width <= 820
@@ -107,6 +107,14 @@ def test_copilot_proposal_actions_fit_and_receive_input(layout_browser, width, h
                 document.querySelector('#copilot-lifecycle').textContent = 'Proposal ready: The seven-day preview ' +
                     'starting 2026-11-16 will keep the original days and lodging, swap only Bixby for Point Lobos, ' +
                     'and check Golden Gate visitor parking, Grant Grove and all eight visit times.';
+                if (innerWidth === 1280) {
+                    document.querySelector('#saved-tastes').open = true;
+                    document.querySelector('#tastes-scope').textContent =
+                        'Saved to your account across chats and sign-ins. New chats start without previous messages.';
+                    document.querySelector('#tastes-summary').textContent =
+                        'Two chat reactions. Your reply suggests you might enjoy a long coastal walk. '.repeat(4);
+                    document.querySelector('#forget-tastes').hidden = false;
+                }
                 const log = document.querySelector('#conversation');
                 log.innerHTML = proposal;
                 log.addEventListener('click', event => {
@@ -121,6 +129,8 @@ def test_copilot_proposal_actions_fit_and_receive_input(layout_browser, width, h
         log = conversation.bounding_box()
         composer = page.locator("#copilot-form").bounding_box()
         assert log and composer and log["height"] >= (120 if height == 586 and mobile else 64)
+        if width == 1280:
+            assert log["height"] >= 140
         assert page.locator(".quick-prompts").is_visible() == (not mobile or height > 600 and not keyboard_bottom)
         assert log["y"] + log["height"] <= composer["y"] + 1
         assert composer["y"] + composer["height"] <= height - keyboard_bottom + 1
@@ -171,3 +181,97 @@ def test_copilot_proposal_actions_fit_and_receive_input(layout_browser, width, h
             assert textarea.input_value() == "Keep the lodging\n"
     finally:
         context.close()
+
+
+def test_offline_phone_review_keeps_text_route_and_draft_actions_reachable(layout_browser, tmp_path, monkeypatch):
+    """Exercise the real local app and a failed map without a server or external requests."""
+    from fastapi.testclient import TestClient
+
+    from itinerary_system.product_app import nearby_places
+    from itinerary_system.product_app.api import create_product_app
+    from itinerary_system.product_app.models import ComponentHealthV1
+    from itinerary_system.product_app.runtime import ProductRuntime
+
+    def offline(*args, **kwargs):
+        raise OSError("offline")
+
+    monkeypatch.delenv("PRODUCT_COPILOT_ADAPTER", raising=False)
+    monkeypatch.setattr(nearby_places, "_fetch", offline)
+    monkeypatch.setattr(
+        ProductRuntime, "_probe_map", lambda self: ComponentHealthV1("map", "degraded", False, "map_unavailable")
+    )
+    root = STATIC.parents[3]
+    app = create_product_app(
+        repository_root=root,
+        registry_path=root / "configs/product_app_registry.json",
+        state_root=tmp_path / "state",
+    )
+    origin = "http://127.0.0.1:8127"
+    with TestClient(app, base_url=origin) as client:
+
+        def serve(route):
+            request = route.request
+            if not request.url.startswith(origin + "/"):
+                return route.abort()
+            headers = {k: v for k, v in request.headers.items() if k not in ("content-length", "connection", "host")}
+            headers["accept-encoding"] = "identity"
+            response = client.request(request.method, request.url, headers=headers, content=request.post_data_buffer)
+            route.fulfill(status=response.status_code, headers=dict(response.headers), body=response.content)
+
+        page = layout_browser.new_page(
+            viewport={"width": 390, "height": 844},
+            has_touch=True,
+            is_mobile=True,
+            offline=True,
+            service_workers="block",
+            reduced_motion="reduce",
+        )
+        try:
+            page.route("**/*", serve)
+            page.set_default_timeout(60000)
+            page.goto(origin + "/app", wait_until="domcontentloaded")
+            page.locator("#jump-weather").wait_for()
+            day_four = page.locator('.day-card[data-day="4"]')
+            assert day_four.bounding_box()["y"] < page.locator(".mobile-nav").bounding_box()["y"]
+            day_four.tap()
+            page.wait_for_url("**/app/map")
+            day = page.locator(".day-journey")
+            day.wait_for()
+            assert "Sequoia National Park" in day.inner_text()
+            day.get_by_role("button", name="Edit visit to Kings Canyon National Park").tap()
+            editor = page.locator("#map-edit-dialog[open]")
+            editor.wait_for()
+            assert "Kings Canyon" in editor.inner_text()
+            rule = editor.locator('select[name="duration_mode"]')
+            for mode in ("exact", "preferred", "minimum", "maximum", "range"):
+                rule.select_option(mode)
+                assert "evaluated preview" in rule.locator("option:checked").inner_text()
+                note = editor.locator("[data-duration-capability-note].is-evaluated")
+                assert note.is_visible() and "15–480 minutes" in note.inner_text()
+            page.locator("#close-map-edit").tap()
+            page.locator('.mobile-nav [data-route="/app/itinerary"]').tap()
+            page.locator("#jump-weather").tap()
+            assert page.locator("#preview-weather").evaluate("el => document.activeElement === el")
+            page.locator("#preview-weather").tap()
+            page.locator("#inline-accept:disabled").wait_for()
+            page.locator(".textual-map-alternative[open] .text-route-summary").wait_for()
+            assert "Pfeiffer Big Sur" in page.locator(".text-route-summary").inner_text()
+            assert not page.locator("#geographic-map").is_visible()
+            assert "verified map" in page.locator("#map-render-status").inner_text()
+            for width, height in [(320, 568), (390, 844), (768, 990)]:
+                page.set_viewport_size({"width": width, "height": height})
+                assert page.evaluate("document.documentElement.scrollWidth === innerWidth")
+                nav = page.locator(".mobile-nav").bounding_box()
+                for selector in ("#inline-accept", "#inline-undo"):
+                    button = page.locator(selector)
+                    rect = button.bounding_box()
+                    assert rect["height"] >= 44 and rect["y"] + rect["height"] <= nav["y"]
+                    assert button.evaluate("""el => {
+                        const r = el.getBoundingClientRect();
+                        return el.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
+                    }""")
+            page.locator("#inline-undo").tap()
+            page.locator("#preview-weather").wait_for()
+            assert "Bixby" in page.locator('.day-card[data-day="5"]').inner_text()
+        finally:
+            page.close()

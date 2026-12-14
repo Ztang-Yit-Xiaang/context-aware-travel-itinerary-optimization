@@ -115,7 +115,7 @@ class RepairNeighborhoodTests(unittest.TestCase):
         self.assertNotIn("unconfirmed_prompt", neighborhood.frozen_constraint_ids)
         self.assertIn("route_day3", neighborhood.frozen_constraint_ids)
 
-    def test_adjacent_day_move_includes_boundary_route_days_and_lodging_nights(self):
+    def test_adjacent_day_move_includes_boundary_route_days_and_keeps_hotels(self):
         neighborhood = build_repair_neighborhood(
             parent_plan(),
             request(affected_days=(2,)),
@@ -125,9 +125,28 @@ class RepairNeighborhoodTests(unittest.TestCase):
         self.assertEqual(neighborhood.editable_days, (1, 2, 3))
         self.assertEqual(neighborhood.editable_stop_ids, ("poi_a", "poi_b", "poi_c", "poi_d"))
         self.assertEqual(neighborhood.boundary_route_days, (1, 2, 3))
-        self.assertEqual(neighborhood.editable_lodging_nights, (1, 2, 3))
+        self.assertEqual(neighborhood.editable_lodging_nights, ())
         self.assertIn("locked_bridge", neighborhood.frozen_constraint_ids)
         self.assertIn("booked_yosemite_hotel", neighborhood.frozen_constraint_ids)
+
+    def test_each_radius_contains_the_previous_radius(self):
+        for affected in ((1,), (2,), (3,), (1, 3)):
+            for allow in (False, True):
+                problem = request(affected_days=affected, allow_booked_relaxation=allow)
+                rungs = [build_repair_neighborhood(parent_plan(), problem, radius) for radius in REPAIR_RADIUS_ORDER]
+                for lower, upper in zip(rungs, rungs[1:], strict=False):
+                    label = (affected, allow, lower.radius.value, upper.radius.value)
+                    for name in (
+                        "editable_days",
+                        "editable_stop_ids",
+                        "editable_lodging_nights",
+                        "boundary_route_days",
+                    ):
+                        self.assertLessEqual(set(getattr(lower, name)), set(getattr(upper, name)), (name, *label))
+                    self.assertGreaterEqual(set(lower.frozen_constraint_ids), set(upper.frozen_constraint_ids), label)
+                for rung in rungs:
+                    hotel_rung = rung.radius in {RepairRadius.HOTEL_CHANGING_REPAIR, RepairRadius.FULL_REOPTIMIZATION}
+                    self.assertEqual(bool(rung.editable_lodging_nights), hotel_rung, rung.radius.value)
 
     def test_booked_lodging_requires_explicit_relaxation_and_lodging_edit_radius(self):
         preserving = build_repair_neighborhood(

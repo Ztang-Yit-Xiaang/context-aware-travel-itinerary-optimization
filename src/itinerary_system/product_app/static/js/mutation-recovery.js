@@ -48,12 +48,15 @@ export function createMutationRecovery({api, storage, key, getSession, onChange 
   const pathFor = record => `/api/sessions/${encodeURIComponent(record.session_id)}/${record.action === "selection" ? "selection" : `draft/${record.action}`}`;
   const bounded = async (path, options = {}) => {
     const controller = new AbortController();
+    // Replacing a whole-trip preview can wait behind validation of its previous route.
+    // Keep the same receipt and timeout recovery. Never retry a write automatically.
+    const tripRevision = options.body?.revise_trip_id && options.body.operations?.[0]?.type === "replan_trip";
     let timer;
     const timeout = new Promise((_, reject) => {
       timer = setTimeout(() => {
         reject(failure("mutation_request_timeout", "The request did not finish in time. Check the saved action before making another edit."));
         controller.abort();
-      }, 20_000);
+      }, tripRevision ? 60_000 : 20_000);
     });
     try {
       return await Promise.race([api(path, {...options, signal: controller.signal}), timeout]);
@@ -129,8 +132,12 @@ export function createMutationRecovery({api, storage, key, getSession, onChange 
       // attempt: the explicit status/refresh sequence must resolve it instead.
       // draft_no_effect is raised while validating, before anything is saved:
       // the edit already matches the plan, so there is nothing left to confirm.
-      if (firstAttempt && error.status === 409 && ["stale_session_revision", "mutation_receipt_limit_reached", "mutation_workspace_changed", "draft_no_effect", "product_client_build_mismatch"].includes(error.code)) clear();
+      if (firstAttempt && error.status === 409 && ["stale_session_revision", "mutation_receipt_limit_reached", "mutation_workspace_changed", "draft_no_effect", "trip_planning_requires_separate_draft", "map_stop_requires_separate_draft", "stop_removal_requires_separate_draft", "copilot_draft_changed", "product_client_build_mismatch"].includes(error.code)) clear();
       if (firstAttempt && error.status === 503 && error.code === "product_server_build_changed") clear();
+      if (firstAttempt && record.action === "operations" && (
+        (error.status === 409 && error.code === "trip_revision_mismatch") ||
+        (error.status === 422 && error.code === "invalid_trip_planning_parameters")
+      )) clear();
       if (firstAttempt && record.action === "selection" && [400, 422].includes(error.status)
           && ["invalid_selected_day", "invalid_selected_stop", "invalid_selected_segment", "invalid_selected_candidate", "invalid_selected_alternative"].includes(error.code)) clear();
       throw error;

@@ -93,3 +93,15 @@ results/repairs/
 # not read by the loader and stays local; the large files go through Git LFS.
 !/results/route_deltas/product_move_legs_20261126_v1/
 /results/route_deltas/product_move_legs_20261126_v1/raw_cache/
+
+# Office lock files and default gap-pilot output.
+~$*
+gap_runs/
+# Personal notes, coursework and local Claude settings (kept on disk, not in git).
+.duck/
+docs/teaching/
+.claude/
+# Old slide deck, local stability script and Codex edit log (kept on disk, not in git).
+out/
+tmp_stability_pass.py
+CODEX_EDIT_LOG.md

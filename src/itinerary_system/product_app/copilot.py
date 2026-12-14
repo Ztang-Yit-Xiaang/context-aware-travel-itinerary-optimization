@@ -7,7 +7,7 @@ from contextvars import ContextVar
 from dataclasses import replace
 from typing import Protocol
 
-from .copilot_copy import describe_proposal
+from .copilot_copy import PROPOSAL_TAIL, describe_proposal
 from .copilot_typed_edits import TYPED_CHAT_OPERATIONS, validate_parameters
 from .models import (
     CopilotContextV1,
@@ -296,10 +296,7 @@ def _stop_removal_proposal(
     where = f" from Day {day}" if day is not None else ""
     return CopilotInterpretationV1(
         state="proposal_ready",
-        assistant_message=(
-            f"I prepared a change that removes {name}{where} with no replacement. "
-            "I will check the new route and schedule on the map; nothing is saved until you accept it."
-        ),
+        assistant_message=(f"I prepared a change that removes {name}{where} with no replacement. {PROPOSAL_TAIL}"),
         intents=(CopilotIntentV1(type="remove_stop", target_stop_id=stop_id),),
         highlights=CopilotHighlightsV1(stop_ids=(stop_id,)),
     )
@@ -309,6 +306,8 @@ def _bounded_chinese_edit_request(context: CopilotContextV1, message: str) -> Co
     """Resolve complete Chinese replacement/duration clauses through existing checks."""
     if not isinstance(context, CopilotContextV2) or not re.search(r"換成|换成|替換|替换|停留|分鐘|分钟", message):
         return None
+    from .trip_planning import _number
+
     # Internal masking tokens must never be accepted as user-supplied place names.
     text = "" if re.search(r"COPILOTZHPLACE\d+", message, re.I) else message
     names = {}
@@ -320,6 +319,10 @@ def _bounded_chinese_edit_request(context: CopilotContextV1, message: str) -> Co
     for alias, token in sorted(aliases, key=lambda pair: len(pair[0]), reverse=True):
         text = re.sub(r"(?<![A-Za-z0-9_])" + re.escape(alias) + r"(?![A-Za-z0-9_])", token, text, flags=re.I)
     clauses = [part.strip() for part in re.split(r"[，,；;。.!?]+|並且|并且|而且|以及|並|并|且", text) if part.strip()]
+    # Preview is already the next step for an edit. Only remove a standalone
+    # preview instruction, never a condition or another requested change.
+    if len(clauses) > 1 and re.fullmatch(r"(?:請|请)?(?:先|只|只先)?(?:幫我|帮我)?(?:預覽|预览)(?:一下)?", clauses[-1]):
+        clauses.pop()
     # A clause with no place, no edit word and no condition that states a
     # preference or reason only explains the request ("我們更喜歡海邊的自然保護區");
     # drop it when another clause edits. A clause that asks for something else
@@ -343,12 +346,27 @@ def _bounded_chinese_edit_request(context: CopilotContextV1, message: str) -> Co
     for clause in clauses:
         clause = " ".join(clause.split())
         # "第5天的 X 換成 Y" / "Day 5 的 X": the day label qualifies the stop.
-        clause = re.sub(
-            r"^((?:請|请)?\s*(?:把|將|将)?)\s*(?:第\s*\d+\s*天|day\s*\d+)\s*(?:的)?\s*(?=COPILOTZHPLACE)",
-            r"\1",
+        qualifier = re.match(
+            r"^((?:請|请)?\s*(?:把|將|将)?)\s*(?:第\s*(\d{1,2}|[一二兩两三四五六七八九]?十[一二三四五六七八九]?|[一二兩两三四五六七八九])\s*[天日]|day\s*(\d{1,2}))"
+            r"\s*(?:的)?\s*(?=(COPILOTZHPLACE\d+))",
             clause,
-            flags=re.I,
+            re.I,
         )
+        if qualifier:
+            place = context.known_places[int(qualifier[4].removeprefix("COPILOTZHPLACE"))]
+            day = _number(qualifier[2] or qualifier[3])
+            scheduled = next(
+                (row["day"] for row in context.capabilities["stop_positions"] if row["stop_id"] == place["place_id"]),
+                None,
+            )
+            if scheduled is not None and day != scheduled:
+                question = f"{place['name']} 安排在第 {scheduled} 天。要修改第 {scheduled} 天的這一站嗎？"
+                return CopilotInterpretationV1(
+                    state="clarification_required",
+                    assistant_message=question,
+                    intents=(CopilotIntentV1(type="request_clarification", clarification_question=question),),
+                )
+            clause = qualifier[1] + clause[qualifier.end() :]
         replacement = re.fullmatch(
             r"(?:請|请)?\s*(?:把|將|将)?\s*(COPILOTZHPLACE\d+)\s*"
             r"(?:換成|换成|替換(?:為|成)|替换(?:为|成))\s*(COPILOTZHPLACE\d+)",
@@ -531,6 +549,25 @@ def is_parser_gap(
     return text.startswith(_PARSER_GAP_PREFIXES)
 
 
+def keep_original_request(message: str) -> CopilotInterpretationV1 | None:
+    if re.fullmatch(
+        r"\s*(?:please\s+)?(?:keep|retain)\s+(?:the\s+)?"
+        r"(?:original|same|current|accepted)\s+(?:plan|itinerary|trip)"
+        r"(?:\s+(?:unchanged|as\s+is))?[.!]?\s*",
+        message,
+        re.IGNORECASE,
+    ):
+        return CopilotInterpretationV1(
+            state="proposal_ready",
+            assistant_message=(
+                "Keep original leaves the current accepted itinerary unchanged. "
+                "It requires a separate confirmation; no decision was recorded and no draft was changed."
+            ),
+            intents=(CopilotIntentV1(type="keep_original"),),
+        )
+    return None
+
+
 def request_semantic_guard(
     context: CopilotContextV1,
     message: str,
@@ -583,7 +620,7 @@ def request_semantic_guard(
         # The provider can express this dated trip. The generic planner and
         # single-stop parsers below would interpret its dates as unknown edits.
         return None
-    removal = _single_stop_removal(context, message)
+    removal = explicit_visit_change(context, message)
     if removal is not None:
         return removal
     trip = trip_request_interpretation(context, message)
@@ -608,21 +645,9 @@ def request_semantic_guard(
             assistant_message=question,
             intents=(CopilotIntentV1(type="request_clarification", clarification_question=question),),
         )
-    if re.fullmatch(
-        r"\s*(?:please\s+)?(?:keep|retain)\s+(?:the\s+)?"
-        r"(?:original|same|current|accepted)\s+(?:plan|itinerary|trip)"
-        r"(?:\s+(?:unchanged|as\s+is))?[.!]?\s*",
-        message,
-        re.IGNORECASE,
-    ):
-        return CopilotInterpretationV1(
-            state="proposal_ready",
-            assistant_message=(
-                "Keep original leaves the current accepted itinerary unchanged. "
-                "It requires a separate confirmation; no decision was recorded and no draft was changed."
-            ),
-            intents=(CopilotIntentV1(type="keep_original"),),
-        )
+    keep = keep_original_request(message)
+    if keep:
+        return keep
     from .copilot_typed_edits import arrival_window_clarification
 
     clarification = arrival_window_clarification(message)
@@ -904,7 +929,7 @@ def request_semantic_guard(
                     intents=(CopilotIntentV1(type="keep_stop", target_stop_id=stop_id),),
                     highlights=CopilotHighlightsV1(stop_ids=(stop_id,)),
                 )
-        question = "I will not perform the edit you negated. What change, if any, should I propose instead?"
+        question = "Which stop do you want to keep or skip? Your trip is unchanged."
     if question is None:
         return None
     return CopilotInterpretationV1(
@@ -1380,6 +1405,8 @@ def _validate_intent(context: CopilotContextV1, intent: CopilotIntentV1) -> None
         ):
             raise CopilotContractError
         try:
+            if isinstance(intent.parameters, dict) and "map_visits" in intent.parameters:
+                raise CopilotContractError
             validate_trip_parameters(intent.parameters)
         except (ValueError, TypeError, KeyError):
             raise CopilotContractError from None
@@ -1395,7 +1422,7 @@ def _validate_intent(context: CopilotContextV1, intent: CopilotIntentV1) -> None
         ):
             raise CopilotContractError
         try:
-            validate_parameters(intent.type, intent.parameters)
+            validate_parameters(intent.type, intent.parameters, day_count=len(context.allowed_days))
         except (ValueError, TypeError, KeyError):
             raise CopilotContractError from None
         return
@@ -1562,40 +1589,191 @@ def _validate_known_places(values: object) -> None:
         seen.add(place_id)
 
 
-def _single_stop_removal(context: CopilotContextV1, message: str) -> CopilotInterpretationV1 | None:
-    if not isinstance(context, CopilotContextV2) or not context.capabilities.get("operations", {}).get(
-        "remove_stop", {}
-    ).get("preview_executable"):
+def explicit_visit_change(context: CopilotContextV1, message: str) -> CopilotInterpretationV1 | None:
+    """Match a complete skip/keep request against unambiguous visits on this trip."""
+    if not isinstance(context, CopilotContextV2):
         return None
-    request = re.fullmatch(
-        r"\s*(?:(?:can|could|would) you\s+)?(?:please\s+)?"
-        r"(?:remove|skip|exclude|i\s+(?:do not|don['’]t)\s+want\s+to\s+(?:go to|visit|include))"
-        r"\s+(?:the\s+)?(?P<place>[^,;!?]+?)(?:\s+from\s+(?:my|the|this)\s+(?:trip|itinerary))?[.!?]?\s*",
-        message,
-        re.I,
-    ) or re.fullmatch(r"\s*(?:我)?(?:不想去|不要去|請跳過|请跳过)\s*(?P<place>[^，。！？；]+)[。！？]?\s*", message)
-    if request is None:
-        return None
-    submitted_name = " ".join(request["place"].casefold().split())
-    matches = [
-        place
-        for place in context.known_places
-        if place["route_status"] == "accepted_stop"
-        and place["place_id"] in context.allowed_stop_ids
-        and submitted_name in {" ".join(name.casefold().split()) for name in (place["name"], *place["aliases"])}
-    ]
-    if len(matches) != 1:
-        return None
-    stop = matches[0]
+    text = " ".join(message.strip().rstrip("。！？.!?").casefold().split())
+    zh = bool(re.search(r"[\u3400-\u9fff]", message))
+    if (_REMOVAL_CONDITION.search(text) or re.search(r"如果|假如|要是|除非|若", text)) and re.search(
+        r"\b(?:skip|remove|drop|exclude|not visit|not go to)\b|不想?去|跳[过過]|[删刪]除", text
+    ):
+        question = (
+            "你想现在就预览跳过这一站，还是先确认条件是否成立？行程尚未更改。"
+            if zh
+            else "Should I preview skipping this stop now, or check the condition first? Your trip is unchanged."
+        )
+        return CopilotInterpretationV1(
+            state="clarification_required",
+            assistant_message=question,
+            intents=(CopilotIntentV1(type="request_clarification", clarification_question=question),),
+        )
+    # A follow-up can revise one visit without erasing the other decisions.
+    # Bind every clause to the current route before constructing any intents.
+    text = re.sub(
+        r"^(?:那就|那|还有|還有|然后|然後|这次|這次|(?:actually|also|and|then|please also)\b)[,， ]*", "", text
+    )
+    text = re.sub(r"\s+(?:too|as well|please)$", "", text)
+    clauses = re.split(
+        r"\s*(?:[,，;；。]\s*(?:但是|但|不过|不過|然后|然後|再|but |and )?|"
+        r"\s+(?:but|and)\s+(?=(?:also )?(?:keep|skip|drop|remove|restore|don['’]?t)\b)|但是|但)\s*",
+        text,
+    )
+    # A comma can separate names under one verb, or two different actions.
+    edits = _visit_clause(context, text) or {}
+    for clause in () if edits else clauses:
+        part = _visit_clause(context, clause.removeprefix("also "))
+        if not part:
+            return None
+        if any(key in edits and edits[key] != value for key, value in part.items()):
+            question = (
+                "同一站既要跳过又要保留。你想怎么安排？"
+                if zh
+                else "One stop is marked both skip and keep. Which should I use?"
+            )
+            return CopilotInterpretationV1(
+                state="clarification_required",
+                assistant_message=question,
+                intents=(CopilotIntentV1(type="request_clarification", clarification_question=question),),
+            )
+        edits.update(part)
+    # A weather swap the traveler already chose is part of the same preview.
+    # Recheck both ends against today's choices before carrying it forward.
+    prior, swaps = {}, {}
+    for row in context.draft_operations:
+        target, kind, parameters = row["target"], row["type"], row.get("parameters") or {}
+        if target not in context.allowed_stop_ids:
+            break
+        if kind in {"keep_stop", "remove_stop"} and not parameters:
+            prior[target] = kind
+        elif (
+            kind == "replace_nearby"
+            and set(parameters) == {"candidate_id"}
+            and any(
+                choice["replaces_stop_id"] == target and choice["candidate_id"] == parameters["candidate_id"]
+                for choice in context.capabilities.get("candidate_replacements", ())
+            )
+        ):
+            if target not in edits:
+                prior[target], swaps[target] = kind, parameters["candidate_id"]
+        else:
+            break
+    else:
+        edits = {**prior, **edits}
+    if len(edits) > MAX_INTENTS:
+        question = (
+            "一次最多预览四个景点的改动。先处理哪几站？"
+            if zh
+            else "Which four visits should we review first? Your draft is unchanged."
+        )
+        return CopilotInterpretationV1(
+            state="clarification_required",
+            assistant_message=question,
+            intents=(CopilotIntentV1(type="request_clarification", clarification_question=question),),
+        )
+    days = {row["stop_id"]: row["day"] for row in context.capabilities.get("stop_positions", ())}
+    names = {place["place_id"]: place["name"] for place in context.known_places}
+    actions = []
+    for kind, label in (("remove_stop", "跳过" if zh else "Skip"), ("keep_stop", "保留" if zh else "Keep")):
+        visits = []
+        for target, action in edits.items():
+            if kind == action:
+                name, day = names.get(target, target), days.get(target)
+                visits.append((f"第 {day} 天的 {name}" if zh else f"{name} (Day {day})") if day else name)
+        if visits:
+            actions.append(label + " " + ("、" if zh else " and ").join(visits))
+    for target, candidate in swaps.items():
+        if edits.get(target) == "replace_nearby":
+            before, after = names.get(target, target), names.get(candidate, candidate)
+            actions.append(f"仍把 {before} 换成 {after}" if zh else f"Still replacing {before} with {after}")
+    copy = (
+        "，".join(actions) + "。先看新路线，确认后再保存。"
+        if zh
+        else ". ".join(actions) + ". Your trip changes only after you accept."
+    )
     return CopilotInterpretationV1(
         state="proposal_ready",
-        assistant_message=(
-            f"Preview skipping {stop['name']} and checking the connecting road. "
-            "The other stops, their days, and lodging will be kept, and nothing is saved until you accept."
+        assistant_message=copy,
+        intents=tuple(
+            CopilotIntentV1(type=kind, target_stop_id=target, candidate_id=swaps.get(target))
+            for target, kind in edits.items()
         ),
-        intents=(CopilotIntentV1(type="remove_stop", target_stop_id=stop["place_id"]),),
-        highlights=CopilotHighlightsV1(stop_ids=(stop["place_id"],)),
+        highlights=CopilotHighlightsV1(stop_ids=tuple(edits)),
     )
+
+
+def _visit_clause(context: CopilotContextV2, text: str) -> dict[str, str] | None:
+    keep = re.fullmatch(
+        r"(?:(?:please )?(?:(?:do not|don['’]?t|never|not) (?:remove|delete|drop|skip)|keep|retain|"
+        r"put back|bring back|restore|(?:let['’]s )?still visit) (?:the )?"
+        r"|(?:请|請)?(?:(?:不要|别|別|不用)(?:删掉?|刪掉?|删除|刪除|移除|去掉|跳过|跳過)|保留|恢复|恢復|还是去|還是去))"
+        r"\s*(.+?)(?:吧|啊)?",
+        text,
+    ) or re.fullmatch(r"(?:把)?(.+?)\s*(?:(?:还是|還是)(?:照常)?去|保留|加回[来來])(?:了|吧|啊)?", text)
+    skip = (
+        re.fullmatch(
+            r"(?:(?:can|could|would) (?:you|we|i) )?(?:please )?"
+            r"(?:(?:let['’]s |(?:i|we)(?:['’]d| would) (?:like to |rather )|(?:i|we) want to )?"
+            r"(?:remove|delete|drop|skip|exclude|leave out|pass on|cut out)|"
+            r"(?:(?:i|we|let['’]s) )?(?:do not|don['’]?t|not|no longer) (?:want to )?"
+            r"(?:go to|visit|see|stop at|include)) (?:the )?(.+?)(?: from (?:my|the|this) (?:trip|itinerary))?",
+            text,
+        )
+        or re.fullmatch(
+            r"(?:请|請)?(?:帮我|幫我|我[们們]?)?(?:这次|這次)?(?:就)?(?:也)?"
+            r"(?:不(?:想|要|用|再)?去|[别別]去|跳[过過]|[删刪]除|[删刪]掉|移除|去掉)\s*(.+?)(?:了|吧|啊)?",
+            text,
+        )
+        or re.fullmatch(
+            r"(?:我[们們]?)?(?:这次|這次)?(.+?)\s*(?:这站|這站|这一站|這一站)?(?:也|都)?(?:就)?不(?:想|用|要|再)?去(?:了)?(?:吧|啊)?",
+            text,
+        )
+        or re.fullmatch(
+            r"(?:请|請)?(?:帮我|幫我|我想)?把(.+?)(?:从行程[里中]|從行程[裡中])?(?:移除|删掉|刪掉|去掉|取消)(?:吧|了)?",
+            text,
+        )
+    )
+    match = keep or skip
+    if not match:
+        return None
+
+    names = re.split(r"\s*(?:[,，、]|和|跟|以及|\band\b)\s*", match[1])
+    if not 1 <= len(names) <= MAX_INTENTS:
+        return None
+    positions = context.capabilities.get("stop_positions", ())
+    stops = {}
+    for name in names:
+        if not keep:
+            name = re.sub(r"^(?:也?不想?去|skip |remove )|(?:也?不想?去[了啊]?)$", "", name)
+        # A day by itself can have several stops. A numbered visit is exact.
+        position = re.fullmatch(r"(?:day\s*|第)([1-9]\d?)(?:\s+stop\s*|天第)([1-9]\d?)站?", name)
+        target = None
+        if position:
+            target = next(
+                (
+                    row["stop_id"]
+                    for row in positions
+                    if row["day"] == int(position[1]) and row["sequence_index"] == int(position[2]) - 1
+                ),
+                None,
+            )
+        elif name in {"this stop", "this visit", "这一站", "這一站", "这站", "這站"}:
+            target = context.selected_stop_id
+        matches = [
+            place
+            for place in context.known_places
+            if place["route_status"] == "accepted_stop"
+            and place["place_id"] in context.allowed_stop_ids
+            and (
+                target == place["place_id"]
+                or name in {" ".join(alias.casefold().split()) for alias in (place["name"], *place["aliases"])}
+            )
+        ]
+        if len(matches) != 1:
+            return None
+        stop = matches[0]
+        stops[stop["place_id"]] = "keep_stop" if keep else "remove_stop"
+    return stops
 
 
 def _normalized_place_text(value: str) -> str:

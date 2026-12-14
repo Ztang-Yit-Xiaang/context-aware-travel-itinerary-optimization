@@ -25,10 +25,12 @@ from itinerary_system.pipeline_runner import (  # noqa: E402
 )
 
 
-def parse_args() -> argparse.Namespace:
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--config", default="configs/default_trip_config.yaml")
-    parser.add_argument("--output-root", default="runs")
+    # Defaults resolve against the repository, so the script runs from any directory; a
+    # relative path given on the command line resolves against the current directory.
+    parser.add_argument("--config", default=str(REPO_ROOT / "configs" / "default_trip_config.yaml"))
+    parser.add_argument("--output-root", default=str(REPO_ROOT / "runs"))
     parser.add_argument("--run-id", default=None)
     parser.add_argument("--catalog-snapshot-id", default=None)
     parser.add_argument("--context-snapshot-id", default=None)
@@ -40,12 +42,12 @@ def parse_args() -> argparse.Namespace:
         default="frozen-artifacts",
         help="Adapt committed method artifacts, or rerun the production optimizer from raw catalog CSVs.",
     )
-    parser.add_argument("--artifact-dir", default="results/outputs")
+    parser.add_argument("--artifact-dir", default=str(REPO_ROOT / "results" / "outputs"))
     parser.add_argument("--business-path", "--business-csv", dest="business_path", default=None)
     parser.add_argument("--hotels-csv", default=None)
     parser.add_argument("--city", action="append", dest="cities", default=[])
     parser.add_argument("--primary-city", default="Santa Barbara")
-    return parser.parse_args()
+    return parser.parse_args(argv)
 
 
 def build_executor(args: argparse.Namespace):

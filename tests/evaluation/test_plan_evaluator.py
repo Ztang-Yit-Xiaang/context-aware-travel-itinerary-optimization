@@ -568,6 +568,67 @@ def test_unvalidated_route_matrix_blocks_comparison():
     assert "route_matrix_not_publication_ready" in {failure.code for failure in certificate.failures}
 
 
+def test_generated_instances_may_record_unvalidated_routes_as_a_warning_only_when_asked():
+    base = evaluator(matrix=route_matrix(road_validated=False))
+
+    def certify(**changes):
+        verifier = PlanEvaluator(
+            route_matrix=base.route_matrix,
+            planner_runs=base.planner_runs,
+            config=replace(base.config, **changes),
+        )
+        return verifier.evaluate_final_plan(plan())
+
+    allowed = certify(strict_routes=False, allow_unvalidated_route_matrix=True)
+    assert allowed.comparison_eligibility == "eligible"
+    assert "route_matrix_not_road_validated" in {warning.code for warning in allowed.warnings}
+    assert not allowed.failures
+    # Strict route mode and the default config still refuse unvalidated road evidence.
+    for changes in ({"strict_routes": True, "allow_unvalidated_route_matrix": True}, {"strict_routes": False}):
+        refused = certify(**changes)
+        assert refused.comparison_eligibility == "ineligible"
+        assert "route_matrix_not_publication_ready" in {failure.code for failure in refused.failures}
+    # Every other check still decides: an over-long day fails even with the allowance.
+    too_short = certify(strict_routes=False, allow_unvalidated_route_matrix=True, max_day_minutes=5)
+    assert too_short.comparison_eligibility == "ineligible"
+
+
+def test_daily_driving_cap_and_daily_rest_are_separate_hard_limits():
+    base = evaluator()
+
+    def failure_codes(**changes):
+        verifier = PlanEvaluator(
+            route_matrix=base.route_matrix,
+            planner_runs=base.planner_runs,
+            config=replace(base.config, **changes),
+        )
+        certificate = verifier.evaluate_final_plan(plan())
+        return certificate.comparison_eligibility, {failure.code for failure in certificate.failures}
+
+    assert failure_codes(max_daily_travel_minutes=10_000) == ("eligible", set())
+    # The driving cap counts driving only, so it fails while the day window still fits.
+    eligibility, codes = failure_codes(max_daily_travel_minutes=0.5)
+    assert eligibility == "ineligible"
+    assert codes == {"daily_travel_exceeded"}
+    # No rest left in the day: driving + visit minutes exceed what the rest rule allows.
+    eligibility, codes = failure_codes(min_daily_rest_minutes=1440)
+    assert eligibility == "ineligible"
+    assert codes == {"daily_rest_violated"}
+    # The schedule-accounting artifacts describe the timed schedule only; their readers
+    # re-derive blocking codes from stop traces and the day overrun, so daily limits stay out.
+    verifier = PlanEvaluator(
+        route_matrix=base.route_matrix,
+        planner_runs=base.planner_runs,
+        config=replace(base.config, max_daily_travel_minutes=0.5, min_daily_rest_minutes=1440),
+    )
+    for accounting in (
+        verifier.evaluate_schedule_accounting(plan()),
+        verifier.evaluate_time_window_schedule_accounting(plan()),
+    ):
+        assert accounting["blocking_codes"] == []
+        assert accounting["status"] != "failed"
+
+
 def test_locked_stop_violation_is_recomputed_from_plan_artifact():
     child = replace(plan(), selected_stops=plan().selected_stops[1:], sequence=("poi_b",))
 

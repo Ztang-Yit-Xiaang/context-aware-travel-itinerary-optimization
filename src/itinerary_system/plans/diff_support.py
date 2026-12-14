@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from typing import Any
 
@@ -182,6 +183,9 @@ def _duration_state(
         value = stop.get(key)
         if value is None:
             continue
+        if is_map_pass_through_visit(stop, value):
+            # A route-only waypoint is driven through, so it has no visit duration to diff.
+            continue
         if not _valid_duration_number(value):
             raise ValueError(f"{key} must be a finite number from 15 to 480")
         values.append((key, float(value)))
@@ -192,6 +196,22 @@ def _duration_state(
     if not values:
         return constraint, None, "unavailable"
     return constraint, values[0][1], values[0][0]
+
+
+def is_map_pass_through_visit(stop: Mapping[str, Any], value: Any) -> bool:
+    """Return whether ``value`` is the 0-minute stay of a route-only map waypoint.
+
+    The product saves a route-only waypoint confirmed on the map with 0 visit minutes
+    and no duration rule. Every other stop must keep a 15 to 480 minute visit.
+    """
+
+    return (
+        isinstance(value, (int, float))
+        and not isinstance(value, bool)
+        and value == 0
+        and stop.get("source_list") == "confirmed_map_interaction"
+        and stop.get("visit_duration_rule") is None
+    )
 
 
 def _valid_duration_number(value: Any) -> bool:

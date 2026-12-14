@@ -491,13 +491,13 @@ for (const interruption of ["none", "same_revision_recheck", "undo_then_resolve"
     const normalized = { session: { ...structuredClone(h.runtime.session), revision: 7, proposal }, proposal };
     const guards = new Function("state", `${contractCode}\nreturn {previewRequestIsCurrent,previewStateForSession};`)(h.runtime);
     const expectedContext = new Function("state", `${productionSection("function previewExpectedContext(", "async function submitDraftMutation(")}\nreturn previewExpectedContext;`)(h.runtime);
-    let closes = 0, renders = 0;
+    let closes = 0, renders = 0, previewUpdates = 0;
     const notices = [];
     // Supply the already-normalized child at this unit boundary. Independent
     // evaluator/geometry correctness is covered by the real browser gates.
     const dependencies = { pendingSelection: null, state: h.runtime, toast: message => notices.push(message),
       hasRouteCheckedOnlyDraft: () => false, canRunEvaluatedPreview: h.functions.canRunEvaluatedPreview,
-      renderAll: () => { renders++; }, copilot: { previewStateChanged() {} },
+      renderAll: () => { renders++; }, copilot: { previewStateChanged() { previewUpdates++; } },
       previewExpectedContext: expectedContext, api: async () => normalized,
       normalizeEvaluatedPreviewResponse: async () => normalized, apiErrorMessage: value => value,
       ...guards, resetInterestRegions() {}, loadDraftImpactPreview: h.functions.loadDraftImpactPreview,
@@ -511,7 +511,8 @@ for (const interruption of ["none", "same_revision_recheck", "undo_then_resolve"
     assert.equal(h.runtime.previewRuntime.status, "PREVIEW_DATA_READY");
     assert.equal(closes, 1);
     assert.equal(renders, 2);
-    assert.ok(notices.some(message => message.startsWith("Preview evaluated.")));
+    assert.ok(previewUpdates > 0, "the preview is announced in the existing Copilot panel");
+    assert.deepEqual(notices, [], "no second success toast over the map");
     if (interruption === "same_revision_recheck") {
       const recheck = h.functions.loadDraftImpactPreview();
       h.impactRequests[1].resolve(h.impactResponse);
@@ -563,7 +564,8 @@ for (const action of ["map", "copilot", "undo"]) {
         assert.equal(h.dialogs[0].disabled, action !== "undo");
         assert.equal(h.dialogs[0].blocker, action === "undo" ? undefined : "draft_evaluated_operation_combination_unsupported");
         assert.equal(h.messages.some(row => row.error), false);
-        assert.ok(h.messages.some(row => /staged|added|removed/i.test(row.message)));
+        if (action === "copilot") assert.deepEqual(h.messages, [], "the visible draft needs no duplicate chat toast");
+        else assert.ok(h.messages.some(row => /staged|added|removed/i.test(row.message)));
       } finally {
         if (outcome === "failed") h.rejectImpact(new Error("impact unavailable"));
         else h.releaseImpact(outcome === "wrong_revision" ? { ...h.impactResponse, session_revision: 6 } : h.impactResponse);

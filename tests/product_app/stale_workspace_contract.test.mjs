@@ -6,7 +6,7 @@ import vm from 'node:vm';
 const root=process.env.TWO_TAB_CANDIDATE;
 assert.ok(root);
 const source=fs.readFileSync(`${root}/src/itinerary_system/product_app/static/js/app.js`,'utf8');
-const names=['refreshStaleWorkspace','api','updateSelection','undoDraft','submitDraftMutation'];
+const names=['refreshStaleWorkspace','api','updateSelection','undoDraft','undoDraftOperations','quietWorkspaceCheck','submitDraftMutation'];
 const extract=name=>{
  const start=source.search(new RegExp(`(?:async )?function ${name}\\(`));
  assert.ok(start>=0,name);
@@ -21,7 +21,7 @@ function fixture(){
   mutationRecovery:{blocked:false},previewRuntime:{epoch:3,status:'PREVIEW_RENDERED'},tripPreviewPlanId:'child',acknowledgedPreviewPlanId:'child',mapInteraction:{},undoPending:false};
  const current={session:{...structuredClone(origin),revision:6,draft:[],proposal:null},workspace:{accepted_plan_pointer:{accepted_plan_id:'parent'}},registry:{run_id:'run'}};
  const calls=[],renders=[],notices=[],timers=new Map();let reads=async()=>structuredClone(current),submitError=stale(),submits=0,id=0;
- const context={workspaceNoticeEpoch:0,state,console,AbortController,structuredClone,encodeURIComponent,pendingSelection:null,
+ const context={workspaceNoticeEpoch:0,workspaceCheck:null,state,console,AbortController,structuredClone,encodeURIComponent,pendingSelection:null,
   setTimeout:fn=>{timers.set(++id,fn);return id;},clearTimeout:id=>timers.delete(id),
   fetch:async(path,options)=>{calls.push({path,method:options.method});const payload=await reads(path,options);return {ok:true,headers:{get:()=> 'application/json'},json:async()=>payload};},
   renderAll:()=>renders.push({conflict:structuredClone(state.workspaceConflict),status:state.previewRuntime.status}),
@@ -99,4 +99,48 @@ test('actual Undo handler recovers after rejection without removing another draf
 test('a different trip selected during the read is never overwritten',async()=>{
  const f=fixture();f.setReads(async()=>{f.state.session={...f.state.session,session_id:'two',revision:9};return f.current;});
  await f.context.refreshStaleWorkspace(stale());assert.equal(f.state.session.session_id,'two');assert.equal(f.state.session.revision,9);
+});
+
+// Clicking Undo in an unfocused window first fires focus, which starts a quiet workspace check;
+// the click then lands while that check is in flight (2026-12-07 live repro).
+function quietCheckFixture(){
+ const f=fixture();let finish;
+ f.context.workspaceCheck=new Promise(resolve=>{finish=resolve;});
+ f.state.workspaceConflict={refreshing:true,automatic:true,message:'Checking the saved workspace for changes.'};
+ f.state.workspaceSyncPending=false;f.state.typedImpact={};
+ f.context.previewRequestIsCurrent=()=>true;
+ f.context.mutationRecovery.submit=async(action,body)=>{f.submitted.push({action,body});return {session:{...structuredClone(f.state.session),revision:f.state.session.revision+1,draft:[],proposal:null}};};
+ f.submitted=[];
+ const settle=({revision=f.state.session.revision}={})=>{f.state.session={...f.state.session,revision};f.state.workspaceConflict=null;finish();};
+ return {...f,submitted:f.submitted,settle};
+}
+test('Undo clicked during a quiet focus check waits for the check, then removes the draft',async()=>{
+ const f=quietCheckFixture();const undo=f.context.undoDraft();await flush();
+ assert.deepEqual(f.submitted,[],'nothing is sent while the check is in flight');
+ assert.equal(f.notices.some(n=>n.error),false,'the click is not refused');
+ f.settle();await undo;
+ assert.deepEqual(f.submitted.map(s=>[s.action,s.body.expected_revision]),[['undo',5]]);
+ assert.equal(f.state.session.draft.length,0);
+ assert.ok(f.notices.some(n=>n.message==='Latest draft operation removed.'));
+});
+test('chat Undo cannot remove a newer draft found during a quiet check',async()=>{
+ const f=quietCheckFixture();
+ f.state.session.draft=[{source:'copilot',operation_id:'old'}];
+ const undo=f.context.undoDraftOperations(['old']);await flush();
+ f.state.session.draft=[{source:'copilot',operation_id:'new'}];
+ f.settle({revision:6});await undo;
+ assert.deepEqual(f.submitted,[]);
+ assert.equal(f.state.session.draft[0].operation_id,'new');
+ assert.equal(f.state.undoPending,false);
+});
+test('Undo clicked during a quiet check that finds a newer workspace is still refused',async()=>{
+ const f=quietCheckFixture();const undo=f.context.undoDraft();await flush();
+ f.settle({revision:6});await undo;
+ assert.deepEqual(f.submitted,[],'an action aimed at the old workspace is not sent');
+ assert.ok(f.notices.some(n=>n.error&&/Refresh the current workspace/.test(n.message)));
+});
+test('a write is refused at once when a check already found a change',async()=>{
+ const f=quietCheckFixture();f.state.workspaceSyncPending=true;const undo=f.context.undoDraft();await undo;
+ assert.deepEqual(f.submitted,[]);
+ assert.ok(f.notices.some(n=>n.error&&/Refresh the current workspace/.test(n.message)));
 });

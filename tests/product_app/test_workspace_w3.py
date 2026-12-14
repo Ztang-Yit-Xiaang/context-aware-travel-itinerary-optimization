@@ -56,6 +56,9 @@ def test_session_snapshot_never_persists_raw_token_and_restores_authenticated_st
     snapshot_path = state_root / "sessions" / f"{session.session_id}.json"
     snapshot_bytes = snapshot_path.read_bytes()
     snapshot = json.loads(snapshot_bytes)
+    assert snapshot_bytes.count(b"\n") == 1
+    # Existing sessions written with indentation still resume in the same store.
+    snapshot_path.write_text(json.dumps(snapshot, indent=2), encoding="utf-8")
     assert token.encode() not in snapshot_bytes
     assert "mutation_token" not in snapshot["session"]
     assert snapshot["schema_version"] == "product-session-snapshot-v1"

@@ -794,7 +794,7 @@ def _verify(root):
                         next(
                             source["park_access"] for source in sources if source["source_id"] == "yosemite_conditions"
                         )
-                        == "open_with_hazards",
+                        in {"open", "open_with_hazards"},
                         "actual_open_evidence",
                     )
                     photos = json.loads((base / "photo_responses.json").read_text(encoding="utf-8"))

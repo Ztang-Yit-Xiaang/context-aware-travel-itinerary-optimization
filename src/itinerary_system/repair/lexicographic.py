@@ -2,12 +2,17 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from typing import Any, Literal
 
 from ..research_artifacts import PlannerRun, stable_content_hash
 from .change_variables import ObjectiveComponent
 from .master_model import RepairModel, RepairSolution
+
+# The last lexicographic stage, after the model's components: total driving minutes. The
+# exact preservation MILP minimises the same quantity last, so both methods rank one vector.
+TRAVEL_STAGE = "travel_minutes"
 
 StageStatus = Literal["OPTIMAL", "INFEASIBLE", "FAILED"]
 SolveStatus = Literal["OPTIMAL", "INFEASIBLE", "FAILED"]
@@ -96,6 +101,8 @@ class LexicographicRepairSolver:
         self,
         model: RepairModel,
         candidate_solutions: tuple[RepairSolution, ...] | list[RepairSolution] | None = None,
+        *,
+        travel_minutes: Callable[[RepairSolution], float] | None = None,
     ) -> LexicographicResult:
         return solve_lexicographically(
             model,
@@ -103,6 +110,7 @@ class LexicographicRepairSolver:
             candidate_solutions=tuple(candidate_solutions or ()),
             solver_backend=self.solver_backend,
             use_plan_diff=self.use_plan_diff,
+            travel_minutes=travel_minutes,
         )
 
     def to_planner_runs(self, result: LexicographicResult) -> tuple[PlannerRun, ...]:
@@ -116,12 +124,17 @@ def solve_lexicographically(
     candidate_solutions: tuple[RepairSolution, ...] | list[RepairSolution] | None = None,
     solver_backend: str = "enumeration",
     use_plan_diff: bool = False,
+    travel_minutes: Callable[[RepairSolution], float] | None = None,
 ) -> LexicographicResult:
     """Select over supplied candidates, optionally scoring preservation by PlanDiff.
 
     Full-diff mode retains the hard stage, tolerances, later objectives and
     non-hard relaxation penalties. It adds no routes or independent feasibility
     guarantee; callers must still evaluate the selected complete plan.
+
+    ``travel_minutes`` adds a last stage (TRAVEL_STAGE, minimised) after the model's
+    components, so candidates equal on every component are ranked by driving, as the
+    exact preservation MILP ranks them.
     """
 
     tolerances = tolerances or ObjectiveTolerances()
@@ -160,9 +173,21 @@ def solve_lexicographically(
     preservation_values: dict[str, float] = {}
     active_candidates = tuple(valid_candidates)
     stage_results: list[LexicographicStageResult] = []
-    for component in sorted(model.objective_components, key=lambda item: item.priority):
+    stages: list[tuple[str, str, ObjectiveComponent | None]] = [
+        (component.name, component.sense, component)
+        for component in sorted(model.objective_components, key=lambda item: item.priority)
+    ]
+    if travel_minutes is not None:
+        stages.append((TRAVEL_STAGE, "minimize", None))
+    travel_values: dict[str, float] = {}
+    for stage_name, stage_sense, component in stages:
         stage_values = []
         for candidate in active_candidates:
+            if component is None:
+                value = float(travel_minutes(candidate))
+                travel_values[_candidate_id(candidate)] = value
+                stage_values.append((candidate, value))
+                continue
             values = model.variable_values(candidate)
             value = component.evaluate(values)
             if use_plan_diff and component.name == "ownership_weighted_change":
@@ -173,18 +198,18 @@ def solve_lexicographically(
                 )
                 preservation_values[_candidate_id(candidate)] = value
             stage_values.append((candidate, value))
-        selected_solution, objective_value = _best_candidate(stage_values, component.sense)
-        tolerance = tolerances.tolerance_for(component)
-        fixed_limit = _fixed_limit(objective_value, tolerance, component.sense)
+        selected_solution, objective_value = _best_candidate(stage_values, stage_sense)
+        tolerance = tolerances.tolerance_for(stage_name)
+        fixed_limit = _fixed_limit(objective_value, tolerance, stage_sense)
         active_candidates = tuple(
             candidate
             for candidate, value in stage_values
-            if _within_tolerance(value, objective_value, tolerance, component.sense)
+            if _within_tolerance(value, objective_value, tolerance, stage_sense)
         )
         if not active_candidates:
             stage_results.append(
                 LexicographicStageResult(
-                    stage=component.name,
+                    stage=stage_name,
                     status="INFEASIBLE",
                     objective_value=objective_value,
                     best_bound=objective_value,
@@ -203,13 +228,13 @@ def solve_lexicographically(
                 rejected_candidate_count=len(candidates) - len(active_candidates),
                 invalid_candidate_count=invalid_count,
                 solver_backend=solver_backend,
-                message=f"stage {component.name} eliminated all candidates",
+                message=f"stage {stage_name} eliminated all candidates",
                 repair_model=model,
                 preservation_cost_basis=basis,
             )
         stage_results.append(
             LexicographicStageResult(
-                stage=component.name,
+                stage=stage_name,
                 status="OPTIMAL",
                 objective_value=objective_value,
                 best_bound=objective_value,
@@ -227,6 +252,8 @@ def solve_lexicographically(
         selected_components["ownership_weighted_change_proxy"] = selected_components["ownership_weighted_change"]
         selected_components["ownership_weighted_change"] = preservation_values[_candidate_id(final_solution)]
         selected_components["weighted_edit_cost"] = diff_costs[_candidate_id(final_solution)]
+    if travel_minutes is not None:
+        selected_components[TRAVEL_STAGE] = travel_values[_candidate_id(final_solution)]
     return LexicographicResult(
         model_id=model.model_id,
         request_id=model.request_id,

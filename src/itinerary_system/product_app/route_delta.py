@@ -1,4 +1,4 @@
-"""Hash-bound, additive frozen route evidence; never rewrite registered cells."""
+"""Hash-bound edit routes. Registered matrices are immutable."""
 
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ import json
 import math
 import re
 from copy import deepcopy
-from dataclasses import asdict, fields
+from dataclasses import fields
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -16,9 +16,25 @@ from ..routing import ROAD_ROUTE_CACHE_FILENAME, freeze_route_evidence_bundle
 from ..routing.matrix import load_route_matrix_from_cache, validate_route_matrix
 from .workspace import WorkspaceError
 
+_MAP_STOP_NODE = re.compile(r"waypoint_[0-9a-f]{32}")
+
+
+# The original pier and observatory lie outside the road provider's 350 m
+# radius. Use trip_replanner's existing public parking approaches for new legs.
+DRIVING_ACCESS = {
+    "stearns_wharf": ((34.410121, -119.685609), (34.41433, -119.68766)),
+    "griffith_observatory": ((34.119175, -118.300375), (34.120747, -118.296812)),
+    # The terminal loop returns an access restriction. Use the economy lot.
+    "los_angeles_international_airport": ((33.942502, -118.407858), (33.951264, -118.390012)),
+}
+
+
+def at_parking(node, coordinate):
+    return all(abs(a - b) <= 0.00012 for a, b in zip(coordinate, DRIVING_ACCESS[node][1], strict=True))
+
 
 def edit_route_evidence(base: dict[str, Any], cells: list[dict[str, Any]]) -> dict[str, Any]:
-    """Bind only additional directed roads; registered evidence remains immutable."""
+    """Bind directed road checks to an immutable registered matrix."""
     payload = {
         "schema_version": "product-edit-route-evidence-v1",
         "base_matrix_id": base["matrix_id"],
@@ -48,7 +64,9 @@ def apply_edit_route_evidence(base: dict[str, Any], evidence: dict[str, Any]) ->
         raise WorkspaceError("route_edit_evidence_invalid", 409) from exc
     if evidence != expected or not evidence["cells"]:
         raise WorkspaceError("route_edit_evidence_invalid", 409)
-    pairs = {(row["origin_id"], row["destination_id"]) for row in base["cells"]}
+    original = {(row["origin_id"], row["destination_id"]): row for row in base["cells"]}
+    pairs = set()
+    rerouted = set()
     nodes = set(base["entity_ids"])
     for row in evidence["cells"]:
         try:
@@ -67,7 +85,8 @@ def apply_edit_route_evidence(base: dict[str, Any], evidence: dict[str, Any]) ->
                 or cell.route_leg_id != f"leg_{cell.origin_id}_{cell.destination_id}"
                 or not isinstance(row["query_hash"], str)
                 or re.fullmatch(r"[0-9a-f]{64}", row["query_hash"]) is None
-                or not set(pair) <= nodes
+                # A stop placed on the map is a new road endpoint; every other node must exist.
+                or any(node not in nodes and _MAP_STOP_NODE.fullmatch(node) is None for node in pair)
                 or row.get("road_validated") is not True
                 or row.get("fallback_used") is not False
                 or cell.context_snapshot_id != base["context_snapshot_id"]
@@ -83,13 +102,39 @@ def apply_edit_route_evidence(base: dict[str, Any], evidence: dict[str, Any]) ->
                 )
             ):
                 raise ValueError("invalid additive road")
+            if pair in original:
+                # A registered leg may only change in a derived matrix for
+                # the exact original entrances with checked replacement access.
+                old = original[pair]["geometry"]
+                corrected = False
+                for i, node in ((0, pair[0]), (-1, pair[1])):
+                    if tuple(cell.geometry[i]) == tuple(old[i]):
+                        continue
+                    if (
+                        node not in DRIVING_ACCESS
+                        or tuple(old[i]) != DRIVING_ACCESS[node][0]
+                        or not at_parking(node, cell.geometry[i])
+                    ):
+                        raise ValueError("registered route conflict")
+                    corrected = True
+                if not corrected:
+                    raise ValueError("registered route conflict")
+                rerouted.add(pair)
             pairs.add(pair)
         except (ValueError, TypeError, KeyError) as exc:
             raise WorkspaceError("route_edit_evidence_invalid", 409) from exc
     digest = evidence["content_hash"]
+    # A map stop is a new road endpoint; list it so the entity index covers every cell.
+    added_nodes = [
+        node for row in evidence["cells"] for node in (row["origin_id"], row["destination_id"]) if node not in nodes
+    ]
     return {
         **base,
-        "cells": [*base["cells"], *deepcopy(evidence["cells"])],
+        "entity_ids": [*base["entity_ids"], *dict.fromkeys(added_nodes)],
+        "cells": [
+            *(row for pair, row in original.items() if pair not in rerouted),
+            *deepcopy(evidence["cells"]),
+        ],
         "matrix_id": "route_matrix_edit_" + digest[:16],
         "source_bundle_id": "route_bundle_edit_" + digest[:16],
         "source_content_sha256": digest,
@@ -190,7 +235,12 @@ def load_frozen_route_delta(
     if old_pairs & pairs:
         raise ValueError("route_delta_must_not_replace_base_cells")
     combined = deepcopy(base)
-    combined["cells"].extend(json.loads(json.dumps(asdict(cell))) for cell in matrix.cells.values())
+    # Only geometry is nested. Keep the JSON list shape without recursively
+    # copying and re-parsing every coordinate in the frozen road matrix.
+    for cell in matrix.cells.values():
+        row = {field.name: getattr(cell, field.name) for field in fields(cell)}
+        row["geometry"] = [list(point) for point in cell.geometry]
+        combined["cells"].append(row)
     combined["entity_ids"] = sorted(set(base["entity_ids"]) | set(matrix.entity_ids))
     combined["matrix_id"] = f"route_matrix_delta_{expected_hash[:16]}"
     combined["source_bundle_id"] = f"route_bundle_composite_{expected_hash[:16]}"

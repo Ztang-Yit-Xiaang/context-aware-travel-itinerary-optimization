@@ -12,10 +12,12 @@ from dataclasses import asdict, replace
 from datetime import UTC, datetime
 
 from ..blueprint_core import SOCIAL_MUST_GO_PLACES
+from ..daily_limits import rest_days
 from ..evaluation import PlanEvaluator, PlanEvaluatorConfig
 from ..plans.diff import PlanDiffBuilder
 from ..research_artifacts import PlanArtifactV2, PlannerRun, stable_content_hash
 from ..routing import RouteLegRequest, RouteMatrix, RouteMatrixCell, RouteMatrixRequest
+from .candidate_discovery import _haversine_m
 from .island_excursion import CHANNEL_ISLANDS, CHANNEL_URLS, EXCURSION, NOTICE, PORT
 from .official_travel import OFFICIAL_URLS, REDWOOD_URLS, VISITOR_ACCESS_URLS, read_official_sources
 from .official_visit_hours import (
@@ -27,14 +29,16 @@ from .official_visit_hours import (
     california_visit_access,
 )
 from .persistence import LocalStateLayout
-from .routing_runtime import RuntimeRoutingError, RuntimeRoutingService
+from .routing_runtime import RuntimeRoutingError, RuntimeRoutingService, route_endpoint_matches_snap
 from .trip_planning import (
     BIXBY,
     CITY_ANCHORS,
     POINT_LOBOS,
     DatedBigSurParameters,
     IndividualizedTripParameters,
+    MapTripParameters,
     TripPlanParameters,
+    pace_limits,
     resolve_trip_profile,
     trip_day_count,
     validate_trip_parameters,
@@ -79,6 +83,31 @@ def _fixed_replacement(parameters, parent):
     ):
         return [[POINT_LOBOS if stop == BIXBY else stop for stop in day["stop_ids"]] for day in parent["ordered_days"]]
     return None
+
+
+def planned_rest_days(days, matrix, required, pace):
+    """Days of a planned trip that count as rest days (daily_limits.rest_days)."""
+    driving = {}
+    for day in days:
+        ids = [day["start_anchor_id"], *day["stop_ids"], day["end_anchor_id"]]
+        minutes = sum(matrix.cell(u, v).require_duration_s() / 60 for u, v in zip(ids, ids[1:], strict=False))
+        driving[day["day"]] = (minutes, tuple(day["stop_ids"]))
+    # The night after day d is spent at its end anchor; day 1 starts at the trip's start,
+    # not after a planned night, so it is never a rest day.
+    nights = {day["day"]: day["end_anchor_id"] for day in days}
+    return rest_days(driving, nights, required, pace)
+
+
+def rest_day_notice(parameters, found):
+    needed, limit = pace_limits(parameters)[1:]
+    if not needed:
+        return f"Rest days: none required for a {parameters.total_days}-day {parameters.pace} trip."
+    days = ", ".join(f"day {day}" for day in found)
+    return (
+        f"Rest days: {days} ({needed} required for a {parameters.total_days}-day {parameters.pace} trip). "
+        f"A rest day starts and ends at the same overnight base, drives at most {limit:g} minutes "
+        "and holds no required stop."
+    )
 
 
 def _hash(value):
@@ -250,8 +279,45 @@ def _catalog(compiler, parameters):
         excluded |= INLAND | {"hollywood_walk_of_fame", "tcl_chinese_theatre"}
     if parameters.avoid_regions:
         excluded |= {p for p, point in points.items() if _crosses_big_sur((point, point))}
+    if isinstance(parameters, MapTripParameters):
+        router = getattr(compiler, "planning_router", None) or RuntimeRoutingService(
+            base_url=compiler.planning_routing_url
+            or os.environ.get("PRODUCT_ROUTING_BASE_URL", "http://127.0.0.1:5000")
+        )
+        for visit in parameters.map_visits:
+            key = visit.place_id
+            if key in stops:
+                raise WorkspaceError("trip_map_visit_already_present", 409)
+            try:
+                snap = router.nearest(key, visit.point)
+            except RuntimeRoutingError as error:
+                raise _routing_preview_failure(error) from None
+            if not _usable_discovery_snap(snap):
+                raise WorkspaceError("trip_map_visit_access_unverified", 409)
+            if parameters.avoid_regions and _crosses_big_sur((snap.snapped_point, snap.snapped_point)):
+                raise WorkspaceError("trip_planning_required_place_unavailable", 409)
+            points[key] = snap.snapped_point
+            names[key] = visit.name
+            access_sources[key] = "traveler_map_visit"
+            stops[key] = {
+                "poi_id": key,
+                "attraction_name": visit.name,
+                "latitude": snap.snapped_point[0],
+                "longitude": snap.snapped_point[1],
+                "itinerary_role": visit.role,
+                "itinerary_role_source": "user_declared_itinerary_role",
+                "visit_duration_minutes": visit.minutes,
+                "source_list": "traveler_map_visit",
+                "road_access": {
+                    "status": "road_snap_only",
+                    "snap_distance_m": snap.snap_distance_m,
+                    "raw_point": list(visit.point),
+                },
+                "access_note": "Road access checked. Entrance, hours and weather at this pin are unknown.",
+            }
     hotels = set(compiler.parent_plan["lodging_assignments"].values()) - excluded
     required = (original - excluded) | set(parameters.required_place_ids)
+    required.update(visit.place_id for visit in getattr(parameters, "map_visits", ()))
     if "redwood_national_park" in required:
         catalog = json.loads(
             (compiler.repository_root / "configs/product_poi_catalogs/california_statewide/catalog.json").read_text(
@@ -272,7 +338,7 @@ def _catalog(compiler, parameters):
     # only an explicit coastal replan opens the additional coastal candidate pool.
     if not parameters.coastal and not isinstance(parameters, IndividualizedTripParameters):
         stops = {p: row for p, row in stops.items() if p in required}
-    if isinstance(parameters, IndividualizedTripParameters):
+    if isinstance(parameters, IndividualizedTripParameters) or getattr(parameters, "map_days", 0) > len(stops):
         for special in (CHANNEL_ISLANDS, "redwood_national_park"):
             if special not in required:
                 stops.pop(special, None)
@@ -295,7 +361,7 @@ def _catalog(compiler, parameters):
             and "national_park" not in r.get("category_source_text", "")
             and 33.5 <= r["display_coordinate"]["latitude"] <= 38.5
         ]
-        interest_set = set(parameters.interests)
+        interest_set = set(getattr(parameters, "interests", ()))
 
         def rank(row):
             point = row["display_coordinate"]
@@ -308,7 +374,7 @@ def _catalog(compiler, parameters):
             base_url=compiler.planning_routing_url
             or os.environ.get("PRODUCT_ROUTING_BASE_URL", "http://127.0.0.1:5000")
         )
-        target = max(len(required), parameters.total_days) + 3
+        target = max(len(required), trip_day_count(parameters, compiler.parent_plan)) + 3
         for row in sorted(pool, key=rank):
             if len(stops) >= target:
                 break
@@ -318,8 +384,11 @@ def _catalog(compiler, parameters):
                 continue
             if parameters.avoid_regions and _crosses_big_sur((raw, raw)):
                 continue
-            snap = router.nearest(row["place_id"], raw)
-            if snap.snap_distance_m > 50 or snap.confirmation_required or snap.validation_state == "rejected":
+            try:
+                snap = router.nearest(row["place_id"], raw)
+            except RuntimeRoutingError as error:
+                raise _routing_preview_failure(error) from None
+            if not _usable_discovery_snap(snap):
                 continue
             key = row["place_id"]
             points[key] = snap.snapped_point
@@ -383,6 +452,17 @@ def _catalog(compiler, parameters):
         end,
         names,
         access_sources,
+    )
+
+
+def _usable_discovery_snap(snap) -> bool:
+    """A discovered place joins the route only when it snaps within 50 m without a warning."""
+    # ORS reports no distance for a place it cannot snap; that place is rejected, not a crash.
+    return (
+        snap.validation_state != "rejected"
+        and snap.snap_distance_m is not None
+        and snap.snap_distance_m <= 50
+        and not snap.confirmation_required
     )
 
 
@@ -451,6 +531,60 @@ def _matrix_record(matrix):
     return json.loads(json.dumps(record, allow_nan=False))
 
 
+def _verify_map_visits(requested, parameters, plan, bundle):
+    """Bind user pins to the independently checked plan, including their actual routed endpoints."""
+    visits = getattr(requested, "map_visits", ())
+    if visits != getattr(parameters, "map_visits", ()):
+        raise WorkspaceError("trip_planning_request_requirements_mismatch", 409)
+    endpoints = {}
+    for visit in visits:
+        key = visit.place_id
+        matches = [s for s in plan.selected_stops if s.get("poi_id") == key]
+        sources = [s for s in bundle["place_sources"] if s["entity_id"] == key]
+        if len(matches) != 1 or len(sources) != 1 or key not in bundle["required_stop_ids"]:
+            raise WorkspaceError("trip_planning_request_requirements_mismatch", 409)
+        stop, source = matches[0], sources[0]
+        access = stop.get("road_access") or {}
+        distance = access.get("snap_distance_m")
+        point = (stop.get("latitude"), stop.get("longitude"))
+        if (
+            stop.get("attraction_name") != visit.name
+            or stop.get("visit_duration_minutes") != visit.minutes
+            or stop.get("itinerary_role") != visit.role
+            or access.get("raw_point") != list(visit.point)
+            or access.get("status") != "road_snap_only"
+            or type(distance) not in (int, float)
+            or not 0 <= distance <= 50
+            or point != (source.get("latitude"), source.get("longitude"))
+            or source.get("source_ref") != "traveler_map_visit"
+            or source.get("name") != visit.name
+            or any(type(v) not in (float, int) or not math.isfinite(v) for v in point)
+            or _haversine_m(*point, *visit.point) > 51
+            or plan.sequence.count(key) != 1
+            or [d["day"] for d in bundle["days"] if key in d["stop_ids"]] != [stop.get("day")]
+        ):
+            raise WorkspaceError("trip_map_visit_mismatch", 409)
+        endpoints[key] = point
+    return endpoints
+
+
+def _locked_nights(parameters, parent):
+    """Resolve night numbers against the saved trip. Clients never supply hotel IDs."""
+    result = {}
+    for night in getattr(parameters, "locked_nights", ()):
+        hotel = parent["lodging_assignments"].get(str(night))
+        if not hotel or night >= min(trip_day_count(parameters, parent), len(parent["ordered_days"])):
+            raise WorkspaceError("trip_planning_overnight_unavailable", 409)
+        result[night] = hotel
+    return result
+
+
+def _require_yosemite_access(sources):
+    access = next((row.get("park_access") for row in sources if row["source_id"] == "yosemite_conditions"), None)
+    if access not in {"open", "open_with_hazards"}:
+        raise WorkspaceError("trip_planning_official_access_unresolved", 409)
+
+
 def validate_planning_bundle(parent, bundle, *, check_age=True):
     """Recompute artifact, road, user-requirement and schedule checks on every reuse."""
     from .draft_compiler import _plan_artifact, _route_matrix
@@ -485,8 +619,7 @@ def validate_planning_bundle(parent, bundle, *, check_age=True):
             and not parameters.coastal
             or requested.max_daily_drive_minutes != 720
             and parameters.max_daily_drive_minutes != requested.max_daily_drive_minutes
-            or isinstance(parameters, IndividualizedTripParameters)
-            and parameters.total_days != trip_day_count(requested, parent)
+            or trip_day_count(parameters, parent) != trip_day_count(requested, parent)
         ):
             raise WorkspaceError("trip_planning_request_requirements_mismatch", 409)
     sources = bundle["official_sources"]
@@ -523,6 +656,7 @@ def validate_planning_bundle(parent, bundle, *, check_age=True):
         if age < 0 or check_age and age > MAX_EVIDENCE_AGE_SECONDS:
             raise WorkspaceError("trip_planning_evidence_expired", 409)
     plan = _plan_artifact(bundle["plan"])
+    visit_points = _verify_map_visits(requested, parameters, plan, bundle)
     fixed_stops = _fixed_replacement(parameters, parent)
     if (
         isinstance(requested, DatedBigSurParameters) != dated
@@ -577,11 +711,8 @@ def validate_planning_bundle(parent, bundle, *, check_age=True):
     ):
         raise WorkspaceError("trip_planning_redwood_access_mismatch", 409)
     validate_yosemite_extension(plan, bundle["days"], bool(getattr(parameters, "additional_yosemite_days", 0)))
-    if (
-        getattr(parameters, "additional_yosemite_days", 0)
-        and next(r["park_access"] for r in sources if r["source_id"] == "yosemite_conditions") != "open_with_hazards"
-    ):
-        raise WorkspaceError("trip_planning_official_access_unresolved", 409)
+    if getattr(parameters, "additional_yosemite_days", 0):
+        _require_yosemite_access(sources)
     matrix = _route_matrix(bundle["route_matrix"])
     if _hash(bundle["route_matrix"]["cells"]) != matrix.source_content_sha256:
         raise WorkspaceError("trip_planning_route_evidence_mismatch", 409)
@@ -598,8 +729,19 @@ def validate_planning_bundle(parent, bundle, *, check_age=True):
         require_lodging_assignments=True,
         include_schedule_metrics=True,
         official_visit_access=bundle["official_visit_access"] if dated else {},
+        **(
+            {"pace": parameters.pace, "max_daily_travel_minutes": pace_limits(parameters)[0]}
+            if isinstance(parameters, IndividualizedTripParameters)
+            else {}
+        ),
     )
     expected_days = trip_day_count(parameters, parent)
+    locked = _locked_nights(requested, parent)
+    if locked != _locked_nights(parameters, parent) or any(
+        plan.lodging_assignments.get(str(night)) != hotel or config.end_anchor_by_day.get(night) != hotel
+        for night, hotel in locked.items()
+    ):
+        raise WorkspaceError("trip_planning_overnight_unavailable", 409)
     if [d["day"] for d in bundle["days"]] != list(range(1, expected_days + 1)) or config.start_anchor_by_day[
         1
     ] != bundle["start_anchor_id"]:
@@ -627,9 +769,18 @@ def validate_planning_bundle(parent, bundle, *, check_age=True):
                 for entity, point in ((u, cell.geometry[0]), (v, cell.geometry[-1]))
             ):
                 raise WorkspaceError("trip_planning_visit_access_point_mismatch", 409)
+            if any(
+                entity in visit_points and not route_endpoint_matches_snap(cell.provider, point, visit_points[entity])
+                for entity, point in ((u, cell.geometry[0]), (v, cell.geometry[-1]))
+            ):
+                raise WorkspaceError("trip_planning_visit_access_point_mismatch", 409)
             travel += cell.require_duration_s() / 60
-        if travel > parameters.max_daily_drive_minutes + 1e-6:
+        if travel > pace_limits(parameters)[0] + 1e-6:
             raise WorkspaceError("trip_planning_driving_limit_exceeded", 409)
+    if isinstance(parameters, IndividualizedTripParameters):
+        found = planned_rest_days(bundle["days"], matrix, set(bundle["required_stop_ids"]), parameters.pace)
+        if len(found) < pace_limits(parameters)[1]:
+            raise WorkspaceError("trip_planning_rest_days_not_satisfied", 409)
     certificate = (
         PlanEvaluator(route_matrix=matrix, config=config, reference_plan=_plan_artifact(parent))
         .evaluate_final_plan(plan, planner_run=bundle["planner_run"])
@@ -646,28 +797,29 @@ def compile_trip_replan(compiler, operations, *, read_only=False, refresh_expire
         raise WorkspaceError("trip_planning_requires_separate_draft", 409)
     if read_only and refresh_expired:
         raise WorkspaceError("trip_planning_refresh_read_only", 409)
-    requested = validate_trip_parameters(operations[0]["parameters"])
+    record = operations[0]["parameters"]
+    requested = validate_trip_parameters(record)
     parameters = resolve_trip_profile(requested, compiler._planning_baseline_bundle or {}, parent=compiler.parent_plan)
+    locked = _locked_nights(parameters, compiler.parent_plan)
     identity = stable_content_hash(
         {
             "parent": compiler.parent_plan["content_hash"],
             "operation": operations[0],
+            **({"map_solver": "daily_paths_v1"} if isinstance(parameters, MapTripParameters) else {}),
             **({"visitor_access": DATED_ACCESS_POINTS} if isinstance(parameters, DatedBigSurParameters) else {}),
         }
     )
     cache = compiler.planning_state_root / (identity + ".json")
     with compiler._runtime_cache_lock:
         bundle = None
+        checked = None
         if cache.is_file():
             bundle = json.loads(cache.read_text(encoding="utf-8"))
-            if (
-                bundle.get("parameters") != requested.model_dump()
-                or bundle.get("request_id") != "trip_request_" + identity
-            ):
+            if bundle.get("parameters") != record or bundle.get("request_id") != "trip_request_" + identity:
                 raise WorkspaceError("trip_planning_request_identity_mismatch", 409)
             if refresh_expired:
                 try:
-                    validate_planning_bundle(compiler.parent_plan, bundle)
+                    checked = validate_planning_bundle(compiler.parent_plan, bundle)
                 except WorkspaceError as exc:
                     if exc.code != "trip_planning_evidence_expired":
                         raise
@@ -710,12 +862,8 @@ def compile_trip_replan(compiler, operations, *, read_only=False, refresh_expire
                 and next(row["park_access"] for row in official if row["source_id"] == "grant_grove_roads") != "open"
             ):
                 raise WorkspaceError("trip_planning_official_access_unresolved", 409)
-            if (
-                getattr(parameters, "additional_yosemite_days", 0)
-                and next(r["park_access"] for r in official if r["source_id"] == "yosemite_conditions")
-                != "open_with_hazards"
-            ):
-                raise WorkspaceError("trip_planning_official_access_unresolved", 409)
+            if getattr(parameters, "additional_yosemite_days", 0):
+                _require_yosemite_access(official)
             if "redwood_national_park" in required and next(
                 row["park_access"] for row in official if row["source_id"] == "redwood_conditions"
             ) not in {"open", "open_with_hazards"}:
@@ -764,9 +912,20 @@ def compile_trip_replan(compiler, operations, *, read_only=False, refresh_expire
                         cells.update(road_table(subset).cells)
                 matrix = RouteMatrix("route_matrix_" + stable_content_hash(points), context, tuple(ids), cells)
             cells = dict(matrix.cells)
-            # Retain verified original geometry for comparison; new child legs below are fetched afresh.
+            # Compare uses the original route. Copying every unused pair's polyline into a
+            # map preview duplicates the entire network in the signed request and the UI.
+            parent_pairs = None
+            if isinstance(parameters, MapTripParameters):
+                _, anchors, _ = compiler._runtime_inputs()
+                parent_pairs = set()
+                for row in compiler.parent_plan["ordered_days"]:
+                    d = row["day"]
+                    path = [anchors.start_anchor_by_day[d], *row["stop_ids"], anchors.end_anchor_by_day[d]]
+                    parent_pairs.update(zip(path, path[1:], strict=False))
             for raw in compiler._base_bundle.route_matrix["cells"]:
                 pair = (raw["origin_id"], raw["destination_id"])
+                if parent_pairs is not None and pair not in parent_pairs:
+                    continue
                 if pair in cells and len(raw.get("geometry", [])) >= 2:
                     cells[pair] = replace(cells[pair], geometry=tuple(tuple(p) for p in raw["geometry"]))
             validated = set()
@@ -791,9 +950,13 @@ def compile_trip_replan(compiler, operations, *, read_only=False, refresh_expire
                     max_stops_per_day={"relaxed": 2, "balanced": 3, "active": 4}[parameters.pace]
                     if isinstance(parameters, IndividualizedTripParameters)
                     else None,
-                    max_drive=parameters.max_daily_drive_minutes,
+                    max_drive=pace_limits(parameters)[0],
                     time_limit=8,
                     fixed_days=fixed_days,
+                    map_replan=isinstance(parameters, MapTripParameters),
+                    locked_nights=locked,
+                    rest_days_required=pace_limits(parameters)[1],
+                    rest_day_max_drive=pace_limits(parameters)[2],
                 )
                 if getattr(parameters, "additional_yosemite_days", 0):
                     solution = extend_yosemite_solution(solution, matrix, parameters.max_daily_drive_minutes)
@@ -867,18 +1030,19 @@ def compile_trip_replan(compiler, operations, *, read_only=False, refresh_expire
                 owned_constraints=_plan_artifact(compiler.parent_plan).owned_constraints,
                 created_at="",
             )
+            method = "trip_daily_path_dp_v1" if solution["solver_backend"] == "daily_path_dp" else "trip_milp_v1"
             run = PlannerRun(
                 run_id=run_id,
                 parent_run_id=compiler.parent_plan["source_run_id"],
                 planning_request_id=request_id,
                 catalog_snapshot_id=plan.catalog_snapshot_id,
                 context_snapshot_id=context,
-                planner_specification_id="trip_milp_v1",
-                method_requested="trip_milp_v1",
-                method_executed="trip_milp_v1",
+                planner_specification_id=method,
+                method_requested=method,
+                method_executed=method,
                 execution_status="COMPLETED",
                 result_plan_id=plan.plan_id,
-                solver_backend="scipy_highs_milp",
+                solver_backend=solution["solver_backend"],
                 objective_value=solution["objective_value"],
                 best_bound=solution["best_bound"],
                 optimality_gap=solution["optimality_gap"],
@@ -890,7 +1054,7 @@ def compile_trip_replan(compiler, operations, *, read_only=False, refresh_expire
                 "parent_plan_id": compiler.parent_plan_id,
                 "parent_content_hash": compiler.parent_plan["content_hash"],
                 "request_id": request_id,
-                "parameters": requested.model_dump(),
+                "parameters": record,
                 "effective_parameters": parameters.model_dump(),
                 "plan": plan.to_record(),
                 "planner_run": run.to_record(),
@@ -932,7 +1096,8 @@ def compile_trip_replan(compiler, operations, *, read_only=False, refresh_expire
                     *([LAX_ACCESS] if end in access_sources and end == "los_angeles_international_airport" else []),
                     *(
                         [
-                            f"Personalized profile: {parameters.total_days} days, {parameters.pace} pace, {parameters.max_daily_drive_minutes} driving minutes/day maximum; interests: {', '.join(parameters.interests) or 'existing trip'}. Each day has at least one distinct visit; free time is not filled with duplicate visits."
+                            f"Personalized profile: {parameters.total_days} days, {parameters.pace} pace, {pace_limits(parameters)[0]:g} driving minutes/day maximum; interests: {', '.join(parameters.interests) or 'existing trip'}. Each day has at least one distinct visit; free time is not filled with duplicate visits.",
+                            rest_day_notice(parameters, planned_rest_days(days, matrix, required, parameters.pace)),
                         ]
                         if isinstance(parameters, IndividualizedTripParameters)
                         else []
@@ -959,12 +1124,16 @@ def compile_trip_replan(compiler, operations, *, read_only=False, refresh_expire
                 ],
             }
             bundle["content_hash"] = _hash(bundle)
-            validate_planning_bundle(compiler.parent_plan, bundle)
+            checked = validate_planning_bundle(compiler.parent_plan, bundle)
             cache.parent.mkdir(parents=True, exist_ok=True)
             LocalStateLayout._atomic_json_write(cache, bundle)
-    if bundle["parameters"] != requested.model_dump() or bundle["request_id"] != "trip_request_" + identity:
+    if bundle["parameters"] != record or bundle["request_id"] != "trip_request_" + identity:
         raise WorkspaceError("trip_planning_request_identity_mismatch", 409)
-    plan, matrix, config, certificate = validate_planning_bundle(compiler.parent_plan, bundle, check_age=not read_only)
+    # Reuse only this invocation's check of the same immutable payload. A subsequent
+    # request (including acceptance) still revalidates the stored evidence.
+    if checked is None:
+        checked = validate_planning_bundle(compiler.parent_plan, bundle, check_age=not read_only)
+    plan, matrix, config, certificate = checked
     diff = (
         PlanDiffBuilder(default_visit_minutes=45.0, allow_snapshot_transition=True)
         .diff(_plan_artifact(compiler.parent_plan), plan)

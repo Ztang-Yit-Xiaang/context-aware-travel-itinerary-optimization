@@ -461,11 +461,20 @@ class TripConfig:
         return pd.DataFrame(rows)
 
 
-def load_trip_config(
-    path: str | Path = "configs/default_trip_config.yaml", overrides: dict[str, Any] | None = None
-) -> TripConfig:
-    path = Path(path)
-    loaded = _load_yaml(path) if path.exists() else {}
+# The repository's default trip config, independent of the current directory.
+DEFAULT_TRIP_CONFIG_PATH = Path(__file__).resolve().parents[2] / "configs" / "default_trip_config.yaml"
+
+
+def load_trip_config(path: str | Path | None = None, overrides: dict[str, Any] | None = None) -> TripConfig:
+    """Load a trip config merged over DEFAULT_CONFIG.
+
+    ``path`` defaults to the repository's DEFAULT_TRIP_CONFIG_PATH. A path that does not exist
+    raises FileNotFoundError: it is never replaced by the built-in defaults.
+    """
+    path = DEFAULT_TRIP_CONFIG_PATH if path is None else Path(path)
+    if not path.is_file():
+        raise FileNotFoundError(f"trip config not found: {path}")
+    loaded = _load_yaml(path)
     merged = _deep_merge(DEFAULT_CONFIG, loaded)
     if overrides:
         merged = _deep_merge(merged, overrides)

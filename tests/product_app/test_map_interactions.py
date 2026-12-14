@@ -77,9 +77,17 @@ def _snap(distance: float, *, allowed: bool = True, confirmation: bool = False) 
     )
 
 
-@pytest.mark.parametrize("mixed", [False, True])
-def test_ors_snap_requires_consistent_road_provider(mixed):
-    snap = replace(_snap(5), provider="openrouteservice")
+@pytest.mark.parametrize(
+    ("mixed", "longitude", "error"),
+    [
+        (True, -122.463998, "route_provider_mismatch"),
+        (False, -122.463998, None),
+        (False, -122.463999, None),
+        (False, -122.464000, "route_endpoint_mismatch"),
+    ],
+)
+def test_ors_snap_requires_consistent_road_provider_and_endpoint(mixed, longitude, error):
+    snap = replace(_snap(5), provider="openrouteservice", snapped_point=(37.761391, -122.463998))
 
     class ORSRouter(FakeRouter):
         def route(self, request):
@@ -88,6 +96,7 @@ def test_ors_snap_requires_consistent_road_provider(mixed):
                 return leg
             return replace(
                 leg,
+                geometry=(request.origin_point, (37.761391, longitude)),
                 provider="openrouteservice",
                 routing_status="ors_route_validated",
                 geometry_source="runtime_ors_geojson",
@@ -106,8 +115,8 @@ def test_ors_snap_requires_consistent_road_provider(mixed):
             successor=None,
         )
 
-    if mixed:
-        with pytest.raises(MapInteractionError, match="route_provider_mismatch"):
+    if error:
+        with pytest.raises(MapInteractionError, match=error):
             call()
     else:
         result = call()
@@ -184,6 +193,70 @@ def test_far_snap_is_non_executable_and_routes_nothing() -> None:
     assert preview.selected_access_point is None
     assert preview.affected_route_legs == ()
     assert router.route_requests == []
+
+
+def test_off_road_click_with_no_road_in_range_is_a_rejected_preview_not_a_failure() -> None:
+    # ORS returns no location (no distance, no point) when no road is within its search radius.
+    off_road = replace(_snap(501.0, allowed=False), snapped_point=None, snap_distance_m=None)
+    router = FakeRouter(off_road)
+    preview = MapInteractionService(router).preview(
+        entity_id="custom_a",
+        raw_coordinate=(44.0, -93.0),
+        operation_intent="add_custom_waypoint",
+        predecessor=("before", (43.9, -93.1)),
+        successor=("after", (44.1, -92.9)),
+    )
+
+    assert (preview.validation_state, preview.code, preview.draft_append_allowed) == (
+        "rejected",
+        "map_snap_too_far",
+        False,
+    )
+    public = preview.as_dict()
+    assert public["snapped_coordinate"] is None
+    assert public["snap_distance_m"] is None
+    assert preview.affected_route_legs == ()
+    assert router.route_requests == []
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"draft_append_allowed": True},
+        {"confirmation_required": True},
+        {"code": "snap_within_normal_threshold"},
+        {"status": "normal", "validation_state": "normal"},
+    ],
+)
+def test_off_road_rejection_that_claims_executable_fields_fails_closed(overrides: dict[str, object]) -> None:
+    off_road = replace(_snap(501.0, allowed=False), snapped_point=None, snap_distance_m=None, **overrides)
+    with pytest.raises(MapInteractionError, match="snap_preview_not_road_validated"):
+        MapInteractionService(FakeRouter(off_road)).preview(
+            entity_id="custom_a",
+            raw_coordinate=(44.0, -93.0),
+            operation_intent="add_custom_waypoint",
+        )
+
+
+def test_preview_for_an_intent_without_a_confirm_path_is_never_appendable() -> None:
+    from itinerary_system.product_app.map_interactions import ALLOWED_SNAP_INTENTS, CONFIRMABLE_SNAP_INTENTS
+    from itinerary_system.product_app.workspace import WorkspaceStore
+
+    assert CONFIRMABLE_SNAP_INTENTS == WorkspaceStore.CONFIRMED_MAP_OPERATIONS
+    assert CONFIRMABLE_SNAP_INTENTS < ALLOWED_SNAP_INTENTS
+    router = FakeRouter(_snap(25.0))
+    preview = MapInteractionService(router).preview(
+        entity_id="custom_a",
+        raw_coordinate=(44.0, -93.0),
+        operation_intent="replace_stop_near_location",
+        predecessor=("before", (43.9, -93.1)),
+        successor=("after", (44.1, -92.9)),
+    )
+
+    # store_map_snap_preview keeps only confirmable intents, so confirming this one would 404.
+    assert preview.draft_append_allowed is False
+    assert preview.validation_state == "snap_only"
+    assert preview.code == "snap_ready_intent_not_confirmable"
 
 
 def test_snap_without_insertion_context_remains_non_executable() -> None:
@@ -340,3 +413,15 @@ def test_claimed_route_evidence_with_invalid_provenance_fails_closed(
             operation_intent="add_route_waypoint",
             predecessor=("before", (43.9, -93.1)),
         )
+
+
+def test_map_card_tells_the_user_how_to_recover_from_an_off_road_point() -> None:
+    from pathlib import Path
+
+    app = (Path(__file__).resolve().parents[2] / "src/itinerary_system/product_app/static/js/app.js").read_text(
+        encoding="utf-8"
+    )
+    card = app[app.index('interaction.selectionKind === "exploratory"') :]
+    card = card[: card.index("</section>`;")]
+    assert 'preview?.code === "map_snap_too_far" ? "No road close enough. Pick a point nearer a road."' in card
+    assert 'id="cancel-exploratory">Cancel point' in card

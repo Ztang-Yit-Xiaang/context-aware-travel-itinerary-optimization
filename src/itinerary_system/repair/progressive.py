@@ -3,20 +3,25 @@
 from __future__ import annotations
 
 import heapq
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from itertools import combinations as combinations_of
 from itertools import product
 from math import comb, prod
 from typing import Any
 
+from ..daily_limits import required_rest_days, rest_days
 from ..plans import OwnershipPolicy, compute_plan_diff
 from ..plans.repository import PlanRepository
 from ..research_artifacts import PlanArtifactV2, PlannerRun, stable_content_hash
-from ..routing import RouteMatrix
+from ..routing import RouteMatrix, RouteMatrixError
 from .day_route_solver import (
     DayRouteCandidate,
     DayRouteSolverConfig,
     DayRouteSubproblemResult,
+    _moved_day_sequences,
+    _parent_day_sequence,
+    candidate_day_driving,
+    candidate_travel_minutes,
     merge_day_candidates,
     solve_day_route_subproblem,
 )
@@ -25,7 +30,7 @@ from .lexicographic import (
     ObjectiveTolerances,
     planner_runs_from_lexicographic_result,
 )
-from .master_model import RepairModel, RepairSolution, build_repair_master_model
+from .master_model import RepairModel, RepairSolution, build_repair_master_model, rest_day_fixed_stop_ids
 from .neighborhood import REPAIR_RADIUS_ORDER, RepairRadius, build_repair_neighborhood
 
 
@@ -320,8 +325,17 @@ def _attempt_radius(
         if not remaining:
             failure_reasons.append("no_feasible_day_route_candidates")
         solver = LexicographicRepairSolver(tolerances=tolerances)
+        travel_cache: dict[str, float] = {}
+
+        def travel_minutes(solution: RepairSolution) -> float:
+            # The exact model's last stage: total driving at the candidate's own hotels.
+            key = str(solution.metadata.get("candidate_id", "")) or stable_content_hash(solution.metadata)
+            if key not in travel_cache:
+                travel_cache[key] = candidate_travel_minutes(model, solution, route_matrix, day_route_config)
+            return travel_cache[key]
+
         while remaining:
-            result = solver.solve(model, remaining)
+            result = solver.solve(model, remaining, travel_minutes=travel_minutes)
             stage_records.extend(stage.to_record() for stage in result.stage_results)
             planner_runs.extend(planner_runs_from_lexicographic_result(result))
             if not result.accepted or result.selected_solution is None:
@@ -361,7 +375,9 @@ def _attempt_radius(
             remaining = tuple(
                 candidate for candidate in remaining if str(candidate.metadata.get("candidate_id", "")) != selected_id
             )
-    except Exception as exc:
+    except RouteMatrixError as exc:
+        # Missing or unusable route evidence makes this radius infeasible. Any other exception
+        # is a harness error and propagates, so a crash never reads as a failed radius.
         failure_reasons.append(f"{type(exc).__name__}:{exc}")
 
     status = "accepted" if child_plan is not None else "failed"
@@ -406,10 +422,140 @@ def _generate_candidates(
     target_days = _target_days(model)
     for day in target_days:
         result = solve_day_route_subproblem(model, route_matrix, day=day, config=day_route_config)
+        # Drops come last, so the joint combinations (the first few candidates per day) keep
+        # the reroutes and replacements; the lexicographic solver ranks all of them.
+        result = _with_drop_candidates(model, route_matrix, day, day_route_config, result)
         day_results.append(result)
         candidates.extend(candidate.repair_solution for candidate in result.feasible_candidates)
     candidates.extend(_joint_day_candidates(model, day_results))
+    # A day candidate whose only fault is the parent's unavailable hotel gets backup-hotel variants.
+    hotel_blocked = [
+        candidate.repair_solution
+        for result in day_results
+        for candidate in result.candidates
+        if candidate.violations
+        and all(violation.startswith("context_unavailable_lodging_selected:") for violation in candidate.violations)
+    ]
+    candidates.extend(_backup_lodging_candidates(model, [*candidates, *hotel_blocked]))
+    if day_route_config.pace is not None:
+        candidates = [
+            candidate
+            for candidate in candidates
+            if _has_required_rest_days(model, candidate, route_matrix, day_route_config)
+        ]
     return tuple(day_results), _dedupe_solutions(tuple(candidates))
+
+
+def _optional_stop_drops(model: RepairModel, day: int) -> tuple[tuple[str, ...], ...]:
+    """The day's sequence without one optional stop, from SAME_DAY_REPLACEMENT up.
+
+    Required, locked, booked and otherwise fixed stops are never dropped. A drop is priced
+    by the master model like any deletion (ownership-weighted, with its utility loss), so
+    it wins only when it is cheaper than every shift and replacement, as in the exact model.
+    """
+    if _radius_order_index(model.neighborhood.radius) < _radius_order_index(RepairRadius.SAME_DAY_REPLACEMENT):
+        return ()
+    kept = rest_day_fixed_stop_ids(model) | {
+        variable.target_id for variable in model.variables.selection_variables if variable.fixed_value == 1
+    }
+    editable = set(model.neighborhood.editable_stop_ids)
+    drops = []
+    for base in _moved_day_sequences(model, day, _parent_day_sequence(model, day)):
+        for stop_id in base:
+            if stop_id in editable and stop_id not in kept:
+                drops.append(tuple(other for other in base if other != stop_id))
+    return tuple(drops)
+
+
+def _with_drop_candidates(
+    model: RepairModel,
+    route_matrix: RouteMatrix,
+    day: int,
+    config: DayRouteSolverConfig,
+    result: DayRouteSubproblemResult,
+) -> DayRouteSubproblemResult:
+    """The day's result with its one-stop drops added.
+
+    A drop joins two stops that were not adjacent. Without a matrix cell for that leg the
+    drop is left out, as the exact model leaves out a leg it has no duration for.
+    """
+    candidates, pairs = list(result.candidates), list(result.required_route_pairs)
+    for sequence in _optional_stop_drops(model, day):
+        try:
+            dropped = solve_day_route_subproblem(
+                model, route_matrix, day=day, config=config, candidate_sequences=(sequence,)
+            )
+        except RouteMatrixError:
+            continue
+        candidates.extend(dropped.candidates)
+        pairs.extend(pair for pair in dropped.required_route_pairs if pair not in pairs)
+    if len(candidates) == len(result.candidates):
+        return result
+    return replace(result, candidates=tuple(candidates), required_route_pairs=tuple(pairs))
+
+
+def _has_required_rest_days(
+    model: RepairModel,
+    solution: RepairSolution,
+    route_matrix: RouteMatrix,
+    config: DayRouteSolverConfig,
+) -> bool:
+    """The pace's rest-day count (daily_limits.rest_days), checked on a whole candidate plan.
+
+    Days start and end at the candidate's own hotels, so a hotel change that makes or breaks
+    a rest day is judged by the hotels the candidate keeps, not the parent's. Every trip day
+    counts (day_route_solver.trip_days), as in the evaluator and the exact model.
+    """
+    lodging = {int(day): str(hotel) for day, hotel in solution.lodging_assignments.items()}
+    days = candidate_day_driving(model, solution, route_matrix, config)
+    found = rest_days(days, lodging, rest_day_fixed_stop_ids(model), config.pace)
+    return len(found) >= required_rest_days(config.pace, len(days))
+
+
+# Backup-hotel variants per candidate are bounded: at most this many hotel combinations.
+MAX_BACKUP_LODGING_VARIANTS = 16
+
+
+def _backup_lodging_candidates(model: RepairModel, candidates: list[RepairSolution]) -> tuple[RepairSolution, ...]:
+    """Each candidate again with the request's backup hotels on nights whose hotel is unavailable.
+
+    Day-route candidates keep the parent's hotels. Only nights this rung may change (the
+    hotel-changing rungs) are swapped, and only to the request's backup hotels.
+    """
+    unavailable = set(model.metadata.get("context_unavailable_lodging_ids", ()))
+    backups = tuple(hotel for hotel in model.metadata.get("replacement_lodging_ids", ()) if hotel not in unavailable)
+    editable = {
+        str(variable.target_id)
+        for variable in model.variables.lodging_variables
+        if variable.fixed_value is None and set(backups) <= set(variable.allowed_values)
+    }
+    if not backups or not editable:
+        return ()
+    variants: list[RepairSolution] = []
+    for solution in candidates:
+        nights = sorted(
+            night for night, hotel in solution.lodging_assignments.items() if hotel in unavailable and night in editable
+        )
+        if not nights:
+            continue
+        for choice in list(product(backups, repeat=len(nights)))[:MAX_BACKUP_LODGING_VARIANTS]:
+            lodging = {**solution.lodging_assignments, **dict(zip(nights, choice, strict=True))}
+            metadata = {
+                **solution.metadata,
+                "candidate_id": f"{solution.metadata.get('candidate_id', 'candidate')}:lodging:"
+                f"{stable_content_hash(lodging)}",
+            }
+            variant = RepairSolution(
+                selected_stop_ids=solution.selected_stop_ids,
+                day_assignments=dict(solution.day_assignments),
+                lodging_assignments=lodging,
+                relaxed_constraint_ids=solution.relaxed_constraint_ids,
+                route_ids_by_day=dict(solution.route_ids_by_day),
+                metadata=metadata,
+            )
+            if not model.validate_solution(variant):
+                variants.append(variant)
+    return tuple(variants)
 
 
 # Joint candidates change two or more days together. Each day contributes at most this many of its

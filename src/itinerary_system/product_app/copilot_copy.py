@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from typing import Any
 
-PROPOSAL_TAIL = "I will check the new route and schedule on the map; nothing is saved until you accept it."
+PROPOSAL_TAIL = "Preview checks the route and schedule. Your trip changes only after you accept."
 
 
 def _name(context: Any, place_id: str | None) -> str:

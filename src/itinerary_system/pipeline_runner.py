@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from .config import TripConfig, load_trip_config
+from .daily_limits import daily_limits_for_pace
 from .data import DatasetBundle
 from .evaluation import PlanEvaluationCertificate, PlanEvaluator, PlanEvaluatorConfig
 from .explanation import ContrastiveEvidence, EvidenceRecord, ExplanationClaim, WhyNotEvidence
@@ -39,6 +40,7 @@ from .repair.exact_preservation_milp import (
     plan_exact_preservation_first_repair,
 )
 from .repair.lexicographic import ObjectiveTolerances
+from .repair.master_model import allow_booked_relaxation
 from .repair.progressive import repair_progressively
 from .research_artifacts import PlanArtifactV2, PlannerRun, stable_content_hash
 from .routing import RouteMatrix
@@ -1322,43 +1324,70 @@ def _evaluator_config_from_day_route_config(
     return PlanEvaluatorConfig(
         strict_routes=config.strict_route_matrix,
         max_day_minutes=config.max_day_minutes,
+        max_daily_travel_minutes=config.max_daily_travel_minutes,
+        min_daily_rest_minutes=config.min_daily_rest_minutes,
+        pace=config.pace,
         day_start_time=config.day_start_time,
         default_visit_minutes=config.default_visit_minutes,
         enforce_opening_windows=config.enforce_opening_windows,
         start_anchor_by_day=dict(config.start_anchor_by_day),
         end_anchor_by_day=dict(config.end_anchor_by_day),
+        lodging_anchor_ids=dict(config.lodging_anchor_ids),
         require_lodging_assignments=bool(parent_plan.lodging_assignments),
     )
 
 
 def _day_route_config_for_repair(config: DayRouteSolverConfig, request: Any) -> DayRouteSolverConfig:
+    # The traveller's tolerance and pace profile set the daily limits; the day window stays as configured.
     requirements = context_evaluation_requirements(request)
-    if requirements.max_day_minutes is None:
-        return config
-    return replace(config, max_day_minutes=min(config.max_day_minutes, requirements.max_day_minutes))
+    return replace(config, **_daily_limits_for_request(config, requirements))
+
+
+def _daily_limits_for_request(config: Any, requirements: Any) -> dict[str, Any]:
+    # Pace limits apply only when the traveller chose a pace (in the request, or already in the
+    # config from the accepted plan); a stated tolerance always binds.
+    chosen = requirements.pace or config.pace
+    pace = daily_limits_for_pace(chosen)
+    caps = [
+        cap
+        for cap in (
+            config.max_daily_travel_minutes,
+            pace.max_daily_travel_minutes if pace is not None else None,
+            requirements.max_daily_travel_minutes,
+        )
+        if cap is not None
+    ]
+    return {
+        "max_daily_travel_minutes": min(caps) if caps else None,
+        "min_daily_rest_minutes": pace.min_daily_rest_minutes if pace is not None else config.min_daily_rest_minutes,
+        "pace": chosen,
+    }
 
 
 def _evaluator_config_for_repair(config: PlanEvaluatorConfig, request: Any) -> PlanEvaluatorConfig:
     requirements = context_evaluation_requirements(request)
-    max_day_minutes = config.max_day_minutes
-    if requirements.max_day_minutes is not None:
-        max_day_minutes = min(max_day_minutes, requirements.max_day_minutes)
     # The solvers enforce the request budget; the evaluator checks it again on its own.
     budget_limit = _budget_limit(request)
     if config.budget_limit is not None:
         budget_limit = config.budget_limit if budget_limit is None else min(budget_limit, config.budget_limit)
     return replace(
         config,
-        max_day_minutes=max_day_minutes,
+        **_daily_limits_for_request(config, requirements),
         budget_limit=budget_limit,
         required_stop_ids=requirements.required_stop_ids,
         excluded_stop_ids=requirements.excluded_stop_ids,
         closed_route_ids=requirements.closed_route_ids,
         unavailable_lodging_ids=requirements.unavailable_lodging_ids,
+        moved_stop_days=requirements.moved_stop_days,
+        allow_booked_relaxation=allow_booked_relaxation(request),
     )
 
 
 def _planner_run_for_child_plan(child_plan: PlanArtifactV2, *, method_id: str) -> PlannerRun:
+    # This record is built from the child plan itself, so it certifies nothing; the
+    # evaluator's route and constraint checks are the evidence. It must not upgrade a
+    # heuristic method's certification, because the pipeline may export it as the
+    # method's canonical run.
     return PlannerRun(
         run_id=child_plan.source_run_id,
         planning_request_id=child_plan.planning_request_id,
@@ -1368,7 +1397,8 @@ def _planner_run_for_child_plan(child_plan: PlanArtifactV2, *, method_id: str) -
         method_requested=method_id,
         method_executed=method_id,
         execution_status="COMPLETED",
-        solver_certification="FEASIBILITY_CERTIFIED",
+        solver_certification="HEURISTIC_ONLY",
+        solver_backend=f"{method_id}:pipeline_evaluator_adapter",
         result_plan_id=child_plan.plan_id,
     )
 

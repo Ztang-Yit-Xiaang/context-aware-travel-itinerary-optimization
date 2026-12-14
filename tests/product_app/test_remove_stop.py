@@ -58,6 +58,8 @@ def client(tmp_path):
 @pytest.mark.parametrize(
     "stop_id",
     [
+        "stanford_university_main_quad",
+        "yosemite_national_park",
         "sequoia_national_park",  # one of two stops on its day
         "stearns_wharf",  # the only stop on its day
     ],
@@ -79,6 +81,46 @@ def test_removal_is_evaluated_and_the_stop_leaves_the_trip(client, stop_id):
     constraints = proposal["runtime_execution"]["repair_request"]["confirmed_constraints"]
     assert stop_id in constraints["must_delete"] and stop_id not in constraints["must_include"]
     assert constraints["remove_stops"] == [stop_id]
+
+
+def test_draft_receipt_includes_the_same_checked_impact_as_the_read_endpoint(client):
+    created = client.post("/api/sessions", json={}).json()
+    session = created["session"]
+    headers = {"X-Session-Token": created["mutation_token"]}
+    path = f"/api/sessions/{session['session_id']}/draft"
+    payload = {
+        **_remove("stanford_university_main_quad"),
+        "expected_revision": session["revision"],
+        "mutation_id": "mutation_0123456789abcdef0123456789abcdef",
+        "source": "copilot",
+    }
+    staged = client.post(f"{path}/operations", headers=headers, json=payload)
+    assert staged.status_code == 200, staged.text
+    body = staged.json()
+    impact = client.post(
+        f"{path}/impact-preview", headers=headers, json={"expected_revision": body["session"]["revision"]}
+    )
+    assert body["draft_impact"] == impact.json()
+    assert body["draft_impact"]["summary"]["can_run_evaluated_preview"]
+    assert not body["draft_impact"]["is_certified"]
+
+
+def test_skip_two_days_only_rejoins_driving_legs(client):
+    omitted = {"stanford_university_main_quad", "yosemite_national_park"}
+    _, session, headers, staged = _stage(client, [REPLACE_BIXBY, *map(_remove, sorted(omitted))])
+    assert staged.status_code == 200, staged.text
+    response = client.post(
+        f"/api/sessions/{session}/preview",
+        headers=headers,
+        json={"expected_revision": staged.json()["session"]["revision"]},
+    )
+    assert response.status_code == 200, response.text
+    proposal = response.json()["proposal"]
+    assert proposal["acceptance_eligible"], proposal["message"]
+    runtime = proposal["runtime_execution"]
+    assert omitted.isdisjoint(runtime["child_plan"]["sequence"])
+    assert set(runtime["repair_request"]["confirmed_constraints"]["remove_stops"]) == omitted
+    assert not runtime["plan_diff"]["lodging_changes"]
 
 
 def test_a_removed_stop_cannot_also_be_kept(client):

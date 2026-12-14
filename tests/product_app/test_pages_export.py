@@ -49,6 +49,9 @@ def test_pages_export_preserves_subpath_routes_and_public_build_contract(tmp_pat
     page = (tmp_path / "pages/index.html").read_text(encoding="utf-8")
     assert 'href="./static/css/app.css?v=build-123"' in page
     assert 'src="./static/js/deployment.js?v=build-123"' in page
+    modules = tmp_path / "pages/static/js"
+    assert 'from "./deployment-client.js?v=build-123"' in (modules / "app.js").read_text(encoding="utf-8")
+    assert 'from "./map-controller-v2.js?v=build-123"' in (modules / "map.js").read_text(encoding="utf-8")
     assert "__PRODUCT_BUILD_ID__" not in page
     assert 'name="referrer" content="strict-origin-when-cross-origin"' in page
     assert "connect-src 'self' https://api.example.test https://project.supabase.co" in page
@@ -101,3 +104,11 @@ def test_public_trial_export_tells_the_page_to_skip_sign_in(tmp_path, monkeypatc
     config = (tmp_path / "pages/static/js/deployment.js").read_text(encoding="utf-8")
     settings = json.loads(config.removeprefix("window.PRODUCT_DEPLOYMENT = ").strip().removesuffix(";"))
     assert settings["public_trial"] is True and settings["static_frontend"] is True
+
+
+def test_username_accounts_can_coexist_with_a_trial_without_enabling_email_signup(tmp_path, monkeypatch):
+    export(tmp_path, monkeypatch, public_trial=True, username_accounts=True)
+    config = (tmp_path / "pages/static/js/deployment.js").read_text(encoding="utf-8")
+    settings = json.loads(config.removeprefix("window.PRODUCT_DEPLOYMENT = ").strip().removesuffix(";"))
+    assert settings["username_accounts"] is settings["public_trial"] is True
+    assert "allow_signup" not in settings

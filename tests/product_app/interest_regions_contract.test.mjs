@@ -72,9 +72,12 @@ test("required color remains fixed and selection waits for map event dispatch",a
   const sources=new Map(),layers=[],events=[];
   const map={addSource:(id,value)=>sources.set(id,value),addLayer:layer=>layers.push(layer),on:(...args)=>events.push(args)};
   const value=example(), selected=[];
+  value.poi_predictions[0].name = "El Palo Alto (city’s namesake redwood tree)";
   addInterestAreaLayers(map,value,.8);
   assert.equal(layers.length,0);
   addInterestPointLayers(map,value,null,id=>selected.push(id));
+  assert.equal(sources.get("interest-pois").data.features[0].properties.name, "El Palo Alto (city's namesake redwood tree)");
+  assert.match(value.poi_predictions[0].name, /city’s/);
   assert.equal(layers.at(-1).id,"interest-required");
   assert.equal(layers.at(-1).paint["circle-color"],REQUIRED_INTEREST_COLOR);
   assert.equal(sources.get("interest-required").data.features[0].properties.conflict_status,"required_stop_missing");
@@ -120,14 +123,26 @@ test("place list exposes locations without map picking and supports search and f
     state,p=>p.poi_predictions.slice(0,1),s=>String(s).replaceAll("<","&lt;"),s=>s);
   const payload=example();payload.surface.status="ready";
   payload.poi_predictions[0].name="Hidden <beach>";
+  payload.poi_predictions[0].description="Look for the <tide pools>.";
   payload.poi_predictions[0].place_categories=["outdoor"];
   payload.poi_predictions.push({...payload.poi_predictions[0],place_id:"p2",name:"Other museum",interest_probability_mean:.7});
   let html=render(payload);
   assert.match(html,/Hidden &lt;beach>/);assert.doesNotMatch(html,/Other museum/);
+  assert.match(html,/Look for the &lt;tide pools>/);
+  assert.match(html,/0.0 km from search center/);
+  assert.doesNotMatch(html.split("</button>")[0],/estimated interest|model interval/);
+  assert.match(html,/<details><summary>Why this place\?<\/summary>/);
+  payload.poi_predictions[1].description="Community-mapped place. Current opening conditions are unknown.";
   assert.match(html,/aria-pressed="true"/);assert.match(html,/90% model interval: 10%–80%/);
   state.interestRegions.placeScope="all";html=render(payload);
+  assert.doesNotMatch(html,/Community-mapped place/);
   assert.ok(html.indexOf("Other museum")<html.indexOf("Hidden &lt;beach>"));
   assert.match(html,/Outside selected boundary/);
+  payload.personalization={feedback_count:1};
+  payload.poi_predictions[1].feedback=-1;
+  html=render(payload);
+  assert.ok(html.indexOf("Hidden &lt;beach>") < html.indexOf("Other museum"));
+  assert.match(html,/Other museum · Disliked/);
   state.interestRegions.placeSearch="museum";html=render(payload);
   assert.match(html,/Other museum/);assert.doesNotMatch(html,/Hidden &lt;beach>/);
   state.interestRegions.placeSearch="absent";assert.match(render(payload),/No catalog places match/);
@@ -219,8 +234,10 @@ test("must-go details are keyboard reachable and preserve the model probability"
   assert.match(html,/not a probability of 100%/);
   assert.match(app,/\$\("\.interest-region-panel"\)\?\.addEventListener\("click"/);
   state.interestRegions.selectedId="p1";
-  assert.match(render(),/Choose Edit in the map toolbar/);
-  assert.match(render(),/Custom stops are draft only/);
+  assert.match(render(),/id="explore-interest-place" *>Check this place on the map/);
+  response.plan_scope = "evaluated_preview";
+  assert.match(render(),/id="explore-interest-place" disabled/);
+  assert.match(render(),/Preview the full trip/);
 });
 
 test("Interest region selects the displayed 14-day preview route without accepting it",async()=>{
@@ -288,6 +305,24 @@ test("place source shows live, cached and offline freshness without pretending a
   assert.match(app,/query.set\("refresh_places", "true"\)/);
 });
 
+test("a same-search refresh keeps the panel but no stale actions or estimates",()=>{
+  const app=readFileSync(new URL("../../src/itinerary_system/product_app/static/js/app.js",import.meta.url),"utf8");
+  const body=app.slice(app.indexOf("function interestLayerVisible("),app.indexOf("function interestExplorerHtml("));
+  const state={route:"/app/map",mapInteraction:{selectionKind:null},session:{session_id:"s",selected_day:3},
+    interestRegions:{enabled:true,status:"loading",radiusKm:5,searchArea:"visitor_area",
+      summaryFrame:{session:"s",plan:"h",day:3,focus:"yosemite",name:"Yosemite",radius:5,area:"visitor_area",canAsk:true}}};
+  const render=new Function("state","escapeHtml","activeRenderPlan",body+";return interestMapSummaryHtml;")(
+    state,String,()=>({content_hash:"h"}));
+  assert.match(render(null),/aria-busy="true".*Around Yosemite/s);
+  assert.doesNotMatch(render(null),/id="ask-nearby-pick"|id="quick-interest-place"|Loading interest region/);
+  assert.match(render(null),/<button type="button" disabled>Ask Copilot/);
+  state.session.selected_day=2;
+  assert.doesNotMatch(render(null),/Yosemite/);
+  state.session.selected_day=3;
+  state.interestRegions.status="failed";
+  assert.match(render(null),/retry-interest-regions/);
+});
+
 test("interest layer UI is limited to the Map view, where its refresh can run",()=>{
   const app=readFileSync(new URL("../../src/itinerary_system/product_app/static/js/app.js",import.meta.url),"utf8");
   const body=app.slice(app.indexOf("function interestLayerVisible("),app.indexOf("function interestExplorerHtml("));
@@ -302,4 +337,17 @@ test("interest layer UI is limited to the Map view, where its refresh can run",(
   assert.match(render(null),/Loading interest region/);
   const refresh=app.slice(app.indexOf("function scheduleInterestRefresh("),app.indexOf("const $ ="));
   assert.match(refresh,/state\.route !== "\/app\/map"/);
+});
+
+test("personalized predictions require usable ranking and feedback values",()=>{
+  const payload=example();
+  payload.personalization={policy:"linucb-v1",feedback_count:1,topics:{coast:1}};
+  const p=payload.poi_predictions[0];
+  Object.assign(p,{feedback:1,rank_score:.8});
+  assert.equal(normalizeInterestResponse(payload,expected),payload);
+  p.feedback=0;
+  assert.throws(()=>normalizeInterestResponse(payload,expected),/interest_prediction_invalid/);
+  p.feedback=1;
+  p.rank_score=NaN;
+  assert.throws(()=>normalizeInterestResponse(payload,expected),/interest_prediction_invalid/);
 });

@@ -1,0 +1,240 @@
+{
+  "schema_version": "interest-local-places-v1",
+  "attribution": "University of California, Berkeley",
+  "retrieved_at": "2026-12-13T23:56:35+00:00",
+  "places": [
+    {
+      "place_id": "ucb_berkeley_art_museum_and_pacific_film_archive",
+      "name": "Berkeley Art Museum and Pacific Film Archive",
+      "display_coordinate": {
+        "latitude": 37.870942,
+        "longitude": -122.266221
+      },
+      "place_categories": [
+        "culture",
+        "museum",
+        "art"
+      ],
+      "source_refs": [
+        "https://www.berkeley.edu/map/berkeley-art-museum-and-pacific-film-archive/"
+      ],
+      "source_attribution": "UC Berkeley campus map",
+      "coordinate_role": "campus_map_landmark",
+      "description": "UC Berkeley campus landmark. The campus map marks the place itself. Check the walking entrance and access before visiting."
+    },
+    {
+      "place_id": "ucb_botanical_garden",
+      "name": "UC Botanical Garden at Berkeley",
+      "display_coordinate": {
+        "latitude": 37.87405,
+        "longitude": -122.23741
+      },
+      "place_categories": [
+        "nature",
+        "outdoor",
+        "garden"
+      ],
+      "source_refs": [
+        "https://www.berkeley.edu/map/botanical-garden/"
+      ],
+      "source_attribution": "UC Berkeley campus map",
+      "coordinate_role": "campus_map_landmark",
+      "description": "UC Berkeley campus landmark. The campus map marks the place itself. Check the walking entrance and access before visiting."
+    },
+    {
+      "place_id": "ucb_california_memorial_stadium",
+      "name": "California Memorial Stadium",
+      "display_coordinate": {
+        "latitude": 37.87132,
+        "longitude": -122.2506
+      },
+      "place_categories": [
+        "culture",
+        "campus",
+        "stadium"
+      ],
+      "source_refs": [
+        "https://www.berkeley.edu/map/california-memorial-stadium/"
+      ],
+      "source_attribution": "UC Berkeley campus map",
+      "coordinate_role": "campus_map_landmark",
+      "description": "UC Berkeley campus landmark. The campus map marks the place itself. Check the walking entrance and access before visiting."
+    },
+    {
+      "place_id": "ucb_campanile_sather_tower",
+      "name": "Campanile (Sather Tower)",
+      "display_coordinate": {
+        "latitude": 37.872332,
+        "longitude": -122.257964
+      },
+      "place_categories": [
+        "culture",
+        "campus",
+        "architecture",
+        "campus_architecture"
+      ],
+      "source_refs": [
+        "https://www.berkeley.edu/map/campanile-sather-tower/"
+      ],
+      "source_attribution": "UC Berkeley campus map",
+      "coordinate_role": "campus_map_landmark",
+      "description": "UC Berkeley campus landmark. The campus map marks the place itself. Check the walking entrance and access before visiting."
+    },
+    {
+      "place_id": "ucb_doe_memorial_library",
+      "name": "Doe Memorial Library",
+      "display_coordinate": {
+        "latitude": 37.87244,
+        "longitude": -122.25956
+      },
+      "place_categories": [
+        "culture",
+        "campus",
+        "architecture",
+        "campus_architecture"
+      ],
+      "source_refs": [
+        "https://www.berkeley.edu/map/doe-memorial-library/"
+      ],
+      "source_attribution": "UC Berkeley campus map",
+      "coordinate_role": "campus_map_landmark",
+      "description": "UC Berkeley campus landmark. The campus map marks the place itself. Check the walking entrance and access before visiting."
+    },
+    {
+      "place_id": "ucb_faculty_glade",
+      "name": "Faculty Glade",
+      "display_coordinate": {
+        "latitude": 37.87134,
+        "longitude": -122.25652
+      },
+      "place_categories": [
+        "nature",
+        "outdoor",
+        "park"
+      ],
+      "source_refs": [
+        "https://www.berkeley.edu/map/faculty-glade/"
+      ],
+      "source_attribution": "UC Berkeley campus map",
+      "coordinate_role": "campus_map_landmark",
+      "description": "UC Berkeley campus landmark. The campus map marks the place itself. Check the walking entrance and access before visiting."
+    },
+    {
+      "place_id": "ucb_hearst_memorial_mining_building",
+      "name": "Hearst Memorial Mining Building",
+      "display_coordinate": {
+        "latitude": 37.87446,
+        "longitude": -122.25727
+      },
+      "place_categories": [
+        "culture",
+        "campus",
+        "architecture",
+        "campus_architecture"
+      ],
+      "source_refs": [
+        "https://www.berkeley.edu/map/hearst-memorial-mining-building/"
+      ],
+      "source_attribution": "UC Berkeley campus map",
+      "coordinate_role": "campus_map_landmark",
+      "description": "UC Berkeley campus landmark. The campus map marks the place itself. Check the walking entrance and access before visiting."
+    },
+    {
+      "place_id": "ucb_lawrence_hall_of_science",
+      "name": "Lawrence Hall of Science",
+      "display_coordinate": {
+        "latitude": 37.87942,
+        "longitude": -122.24662
+      },
+      "place_categories": [
+        "culture",
+        "museum",
+        "science"
+      ],
+      "source_refs": [
+        "https://www.berkeley.edu/map/lawrence-hall-of-science/"
+      ],
+      "source_attribution": "UC Berkeley campus map",
+      "coordinate_role": "campus_map_landmark",
+      "description": "UC Berkeley campus landmark. The campus map marks the place itself. Check the walking entrance and access before visiting."
+    },
+    {
+      "place_id": "ucb_memorial_glade",
+      "name": "Memorial Glade",
+      "display_coordinate": {
+        "latitude": 37.87308,
+        "longitude": -122.25941
+      },
+      "place_categories": [
+        "nature",
+        "outdoor",
+        "park"
+      ],
+      "source_refs": [
+        "https://www.berkeley.edu/map/memorial-glade/"
+      ],
+      "source_attribution": "UC Berkeley campus map",
+      "coordinate_role": "campus_map_landmark",
+      "description": "UC Berkeley campus landmark. The campus map marks the place itself. Check the walking entrance and access before visiting."
+    },
+    {
+      "place_id": "ucb_sather_gate",
+      "name": "Sather Gate",
+      "display_coordinate": {
+        "latitude": 37.87023,
+        "longitude": -122.2596
+      },
+      "place_categories": [
+        "culture",
+        "campus",
+        "architecture",
+        "campus_architecture"
+      ],
+      "source_refs": [
+        "https://www.berkeley.edu/map/sather-gate/"
+      ],
+      "source_attribution": "UC Berkeley campus map",
+      "coordinate_role": "campus_map_landmark",
+      "description": "UC Berkeley campus landmark. The campus map marks the place itself. Check the walking entrance and access before visiting."
+    },
+    {
+      "place_id": "ucb_south_hall",
+      "name": "South Hall",
+      "display_coordinate": {
+        "latitude": 37.87133,
+        "longitude": -122.25851
+      },
+      "place_categories": [
+        "culture",
+        "campus",
+        "architecture",
+        "campus_architecture"
+      ],
+      "source_refs": [
+        "https://www.berkeley.edu/map/south-hall/"
+      ],
+      "source_attribution": "UC Berkeley campus map",
+      "coordinate_role": "campus_map_landmark",
+      "description": "UC Berkeley campus landmark. The campus map marks the place itself. Check the walking entrance and access before visiting."
+    },
+    {
+      "place_id": "ucb_sproul_plaza",
+      "name": "Sproul Plaza",
+      "display_coordinate": {
+        "latitude": 37.86956,
+        "longitude": -122.25905
+      },
+      "place_categories": [
+        "culture",
+        "campus",
+        "plaza"
+      ],
+      "source_refs": [
+        "https://www.berkeley.edu/map/sproul-plaza/"
+      ],
+      "source_attribution": "UC Berkeley campus map",
+      "coordinate_role": "campus_map_landmark",
+      "description": "UC Berkeley campus landmark. The campus map marks the place itself. Check the walking entrance and access before visiting."
+    }
+  ]
+}

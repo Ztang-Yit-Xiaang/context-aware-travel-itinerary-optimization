@@ -545,3 +545,42 @@ def test_replay_must_not_return_unvalidated_current_workspace(tmp_path, defect):
         retried = api.post(base + "/draft/operations", headers=headers, json=body)
         assert retried.status_code in (409, 422), retried.text
         assert path.read_bytes() == before
+
+
+def test_replace_copilot_draft_is_atomic_and_replayable(tmp_path):
+    store, session, token = seed(tmp_path)
+    for target in ("a", "b"):
+        append(store, session, target, source="copilot")
+    ids = [row.operation_id for row in session.draft]
+    body = request_for("batch", store, session)
+    body["copilot_draft_ids"] = ids
+    for row in body["operations"]:
+        row["source"] = "copilot"
+    before = snapshot(store, session)
+    body["operations"][-1]["target"] = "unknown"
+    with pytest.raises(WorkspaceError):
+        apply("batch", store, session, body)
+    assert snapshot(store, session) == before
+    body["operations"].pop()
+    first = apply("batch", store, session, body)
+    store = WorkspaceStore(tmp_path)
+    session = store.authenticate_readonly(session.session_id, token)
+    assert apply("batch", store, session, body) == first
+    assert len(session.draft) == 1 and session.revision == 3
+    with pytest.raises(WorkspaceError, match="copilot_draft_changed"):
+        store.undo(session, 3, mutation_id=identity(), copilot_draft_ids=ids)
+
+
+def test_chat_undo_is_one_revision_and_cannot_clear_manual_edits(tmp_path):
+    store, session, _ = seed(tmp_path)
+    for target in ("a", "b"):
+        append(store, session, target, source="copilot")
+    ids = [row.operation_id for row in session.draft]
+    key = identity()
+    store.undo(session, 2, mutation_id=key, copilot_draft_ids=ids)
+    append(store, session, "a")
+    store.undo(session, 2, mutation_id=key, copilot_draft_ids=ids)
+    assert session.revision == 4 and len(session.draft) == 1
+    with pytest.raises(WorkspaceError, match="copilot_draft_changed"):
+        store.undo(session, 4, mutation_id=identity(), copilot_draft_ids=[session.draft[0].operation_id])
+    assert session.revision == 4 and len(session.draft) == 1

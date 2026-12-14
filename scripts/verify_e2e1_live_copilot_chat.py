@@ -119,7 +119,7 @@ HISTORICAL_CONTEXT_KEYS = {
     "evaluated_proposal",
 }
 CONTEXT_KEYS = HISTORICAL_CONTEXT_KEYS | {"accepted_plan_content_hash", "capabilities", "conversation_memory"}
-EXPECTED_NORMALIZED_CONTEXT_SHA256 = "6c9c94496b4e5491c0a10d89a7064c4099c661c265a3814a6d56b5365ebbde3a"
+EXPECTED_NORMALIZED_CONTEXT_SHA256 = "6fbe0fc0ff87c9073e75d645f6927de55fdb9763ce3f84acc95cb913cad08164"
 AUTHORIZED_HISTORICAL_NORMALIZED_CONTEXT_SHA256 = {
     "9e11b56b6d6e61481f9f4cc55ef6210d7303fa25dd6ea124ae2579ad79f3eb62",
 }
@@ -552,7 +552,11 @@ def _verify_current_context_extensions(context: dict[str, Any]) -> None:
     for row in positions:
         _require(
             type(row) is dict
-            and set(row) == {"stop_id", "day", "sequence_index"}
+            and set(row) == {"stop_id", "day", "sequence_index", "visit_minutes"}
+            and (
+                row["visit_minutes"] is None
+                or (type(row["visit_minutes"]) is int and 0 <= row["visit_minutes"] <= 1440)
+            )
             and row["stop_id"] in context["allowed_stop_ids"]
             and type(row["day"]) is int
             and row["day"] in context["allowed_days"]

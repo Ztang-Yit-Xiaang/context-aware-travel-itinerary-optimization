@@ -57,12 +57,14 @@ def test_empty_map_click_is_exploratory_and_never_appends_a_draft() -> None:
     create_pin = create_pin[: create_pin.index("function cancelExploratoryPin")]
 
     assert 'validation_status: "raw_coordinate_only"' in create_pin
-    assert 'intent: "explore_only"' in create_pin
+    assert 'intent: "possible_stop"' in create_pin
+    assert "void requestExploratorySnapPreview()" in create_pin
+    assert "confirmMapWaypoint(" not in create_pin
     assert 'selectionKind = "exploratory"' in create_pin
     assert "addDraft(" not in create_pin
     assert "append" not in create_pin.lower()
-    assert "Exploratory only" in source
-    assert "A raw point is not a road-valid stop." in source
+    assert "Checking road access" in source
+    assert "Check the road connection before adding this point." in source
     assert 'id="confirm-map-waypoint-form"' in source
     assert "roadCheckedPreviewCanConfirm(preview)" in source
 
@@ -70,7 +72,9 @@ def test_empty_map_click_is_exploratory_and_never_appends_a_draft() -> None:
 def test_snap_preview_is_server_owned_non_persistent_and_confirmation_bounded() -> None:
     source = APP.read_text(encoding="utf-8")
     snap = source[source.index("async function requestExploratorySnapPreview") :]
-    snap = snap[: snap.index("function refreshMapEditDialog")]
+    # Check the actual read-only road lookup. The independent submit handlers
+    # below it can stage edits only after the traveler submits the form.
+    snap = snap[: snap.index("function durationFromConfirmationForm")]
 
     assert "/map/snap-preview`" in snap
     assert "expected_revision: revision" in snap
@@ -84,6 +88,23 @@ def test_snap_preview_is_server_owned_non_persistent_and_confirmation_bounded() 
     assert "preview.persisted !== false" in snap
     assert "if (!isCurrent()) return;" in snap
     assert "addDraft(" not in snap
+    assert "previewMapPlan(" not in snap
+    assert "confirmMapWaypoint(" not in snap
+    assert "planMapVisit(" not in snap
+    assert "/confirm" not in snap
+
+
+def test_full_trip_pin_requires_an_explicit_checked_visit():
+    source = APP.read_text(encoding="utf-8")
+    handler = source[source.index("async function planMapVisit(") : source.index("let planningVisit")]
+    before_submit = handler[: handler.index("await previewMapPlan(")]
+    assert "!roadCheckedPreviewCanConfirm(preview)" in before_submit
+    assert "pin.replaceId" in before_submit
+    assert "preview.confirmation_required" in before_submit
+    assert "preview.snap_distance_m > 50" in before_submit
+    assert 'duration?.mode !== "exact"' in before_submit
+    assert 'currentForm.addEventListener("submit"' in source
+    assert "if (!pin.flexible || !tripHint) return confirmMapWaypoint(event);" in source
 
 
 def test_context_inspector_never_claims_freehand_or_automatic_execution() -> None:
@@ -91,11 +112,13 @@ def test_context_inspector_never_claims_freehand_or_automatic_execution() -> Non
 
     assert "Editing this stop creates a draft for review." in source
     assert "it does not make the polyline freely draggable" in source
-    assert "This point cannot become an executable draft." in source
+    assert "No road close enough" in source
+    assert "Preview checks the whole trip, including weather." in source
     assert "Open typed stop edits" in source
     assert "Add supported route feedback" in source
     assert '"route_feedback",\n    { preference: "reduce_contextual_risk" },\n    "selected_route"' in source
-    assert "no authoritative snapped coordinate was returned" in source.lower()
+    assert "Number.isFinite(preview.snapped_coordinate?.longitude)" in source
+    assert "Number.isFinite(preview.snapped_coordinate?.latitude)" in source
 
 
 def test_interaction_cards_keep_touch_size_and_mobile_bounds() -> None:

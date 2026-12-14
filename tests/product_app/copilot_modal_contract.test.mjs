@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { runInNewContext } from "node:vm";
-import { createCopilotController } from "../../src/itinerary_system/product_app/static/js/copilot.js";
+import { copilotDisclosure, createCopilotController } from "../../src/itinerary_system/product_app/static/js/copilot.js";
 
 const staticRoot = new URL("../../src/itinerary_system/product_app/static/", import.meta.url);
 const markup = readFileSync(new URL("index.html", staticRoot), "utf8");
@@ -171,7 +171,7 @@ test("a changed visual viewport keeps the dock above the keyboard", () => {
 test("repeated semantic updates and reopen preserve pre-existing inert values", () => {
   const h = harness();
   for (let cycle = 0; cycle < 2; cycle++) {
-    h.background[0].inert = cycle === 0;
+    h.element("runtime-banner").inert = cycle === 0;
     const before = h.background.map(node => node.inert);
     h.open();
     h.resize();
@@ -185,7 +185,7 @@ test("repeated semantic updates and reopen preserve pre-existing inert values", 
 
 test("desktop resize releases background while leaving the dock open, and mobile reapplies it", () => {
   const h = harness();
-  h.background[0].inert = true;
+  h.element("runtime-banner").inert = true;
   const before = h.background.map(node => node.inert);
   h.open();
   h.resize(false);
@@ -395,3 +395,15 @@ for (const mobile of [true, false]) {
     assert.deepEqual(h.documentKeys, ["Escape", "Tab"]);
   });
 }
+
+test("Copilot discloses the actual message destination before sending", () => {
+  const local = { location: { hostname: "127.0.0.1" } };
+  const hosted = { ...local, PRODUCT_DEPLOYMENT: { api_origin: "https://hosted.example" } };
+  assert.match(copilotDisclosure("deterministic", local), /stay on this computer/);
+  for (const browser of [hosted, { location: {hostname: "private.example"} }]) {
+    const note = copilotDisclosure("deterministic", browser);
+    assert.match(note, /trip server/);
+    assert.doesNotMatch(note, /this computer|saved locally/i);
+    assert.match(copilotDisclosure("openai", browser), /sent to OpenAI.*trip server/);
+  }
+});

@@ -84,7 +84,7 @@ class RepairModel:
     def validate_solution(self, solution: RepairSolution) -> tuple[str, ...]:
         violations: list[str] = []
         selected = set(solution.selected_stop_ids)
-        relaxed = set(solution.relaxed_constraint_ids)
+        relaxed = implied_relaxed_constraint_ids(self, solution)
         for constraint in self.constraints:
             if constraint.constraint_type == "fixed_selection":
                 actual = 1 if constraint.target_id in selected else 0
@@ -124,6 +124,10 @@ class RepairModel:
         for stop_id in self.metadata.get("locked_stop_ids", ()):
             if stop_id not in selected:
                 violations.append(f"locked_stop_deleted:{stop_id}")
+        # The booked-relaxation permission covers booked hotels only; a booked stop stays.
+        for stop_id in self.metadata.get("booked_stop_ids", ()):
+            if stop_id not in selected:
+                violations.append(f"booked_stop_deleted:{stop_id}")
         for constraint_id in self.metadata.get("booked_constraint_ids", ()):
             if constraint_id in relaxed and not self.allow_booked_relaxation:
                 violations.append(f"booked_constraint_relaxed_without_permission:{constraint_id}")
@@ -132,7 +136,7 @@ class RepairModel:
     def variable_values(self, solution: RepairSolution) -> dict[str, float]:
         values: dict[str, float] = {}
         selected = set(solution.selected_stop_ids)
-        relaxed = set(solution.relaxed_constraint_ids)
+        relaxed = implied_relaxed_constraint_ids(self, solution)
         for variable in self.variables.selection_variables:
             values[variable.name] = 1.0 if variable.target_id in selected else 0.0
         for variable in self.variables.relaxation_variables:
@@ -145,6 +149,8 @@ class RepairModel:
                 values[change.name] = 1.0 if position is not None and position != change.parent_value else 0.0
             elif change.change_type == ChangeVariableType.REPLACEMENT_WAIVER:
                 values[change.name] = 1.0 if change.target_id in waived else 0.0
+            elif change.change_type == ChangeVariableType.CONSTRAINT_RELAXATION:
+                values[change.name] = 1.0 if change.target_id in relaxed else 0.0
             else:
                 values[change.name] = _change_indicator_value(change, solution)
         return values
@@ -316,7 +322,7 @@ def build_repair_master_model(
     context_mode = PlannerContextMode(str(planner_context_mode))
     index = build_parent_plan_index(parent)
     parent_stops = contextualize_stop_records(parent.selected_stops, request)
-    candidate_stops = contextualize_stop_records(_candidate_stops(request), request)
+    candidate_stops = contextualize_stop_records(_candidate_stops(request, index.stop_ids), request)
     selection_requirements = context_selection_requirements(
         request,
         (*parent_stops, *candidate_stops),
@@ -325,6 +331,9 @@ def build_repair_master_model(
     active_constraints = active_owned_constraints(tuple(dict(record) for record in parent.owned_constraints))
     allow_booked = _allow_booked_relaxation(request)
     owner_strengths = _owner_strengths_by_target(active_constraints, policy)
+    # A confirmed cross-day move keeps the stop and fixes it to its destination day, so a
+    # moved stop can never vanish (the evaluator checks the same rule).
+    move_targets = _move_targets(request, index)
     ordered_stop_ids = (*index.stop_ids, *tuple(stop["stop_id"] for stop in candidate_stops))
     selection_variables = _selection_variables(
         index,
@@ -332,9 +341,19 @@ def build_repair_master_model(
         neighborhood,
         active_constraints,
         selection_requirements,
+        moved_stop_ids=tuple(move_targets),
     )
-    day_variables = _day_assignment_variables(index, candidate_stops, neighborhood, active_constraints)
-    lodging_variables = _lodging_variables(index, candidate_stops, neighborhood, active_constraints, allow_booked)
+    day_variables = _day_assignment_variables(
+        index, candidate_stops, neighborhood, active_constraints, move_targets=move_targets
+    )
+    lodging_variables = _lodging_variables(
+        index,
+        candidate_stops,
+        neighborhood,
+        active_constraints,
+        allow_booked,
+        replacement_lodging_ids=_context_values(request, "replacement_lodging_candidates"),
+    )
     relaxation_variables = _relaxation_variables(active_constraints, neighborhood, allow_booked)
     change_variables = _change_variables(
         index=index,
@@ -383,6 +402,7 @@ def build_repair_master_model(
         "context_unavailable_lodging_ids": _context_values(request, "unavailable_lodging_ids")
         if context_mode == PlannerContextMode.AWARE
         else (),
+        "replacement_lodging_ids": _context_values(request, "replacement_lodging_candidates"),
         "ordered_stop_ids": ordered_stop_ids,
         "locked_constraint_ids": tuple(
             constraint.constraint_id
@@ -400,8 +420,17 @@ def build_repair_master_model(
             if constraint.strength == ConstraintStrength.LOCKED
             and constraint.scope in {ConstraintScope.STOP, ConstraintScope.POI}
         ),
+        "booked_stop_ids": tuple(
+            constraint.target_id
+            for constraint in active_constraints
+            if constraint.strength == ConstraintStrength.BOOKED
+            and constraint.scope in {ConstraintScope.STOP, ConstraintScope.POI}
+        ),
+        # Booked hotel -> the parent nights it holds. With the request's permission a night may
+        # leave it, and that counts as relaxing the booking (implied_relaxed_constraint_ids).
+        "booked_lodging_nights": _booked_lodging_nights(active_constraints, index),
         "parent_plan": parent,
-        "move_stops": _move_targets(request, index),
+        "move_stops": move_targets,
         "remove_stops": _remove_targets(request, index),
     }
     model_seed = {
@@ -448,19 +477,24 @@ def _selection_variables(
     neighborhood: RepairNeighborhood,
     constraints: tuple[OwnedConstraint, ...],
     context_requirements: ContextSelectionRequirements,
+    *,
+    moved_stop_ids: tuple[str, ...] = (),
 ) -> list[RepairDecisionVariable]:
-    locked_stops = _locked_stop_ids(constraints)
+    # Locked and booked stops are always kept: the booked-relaxation permission covers
+    # booked hotels only, as in the evaluator.
+    kept_stops = _locked_stop_ids(constraints) | _booked_stop_ids(constraints)
     variables: list[RepairDecisionVariable] = []
     editable = set(neighborhood.editable_stop_ids)
     required = set(context_requirements.required_stop_ids)
     excluded = set(context_requirements.excluded_stop_ids)
+    moved = set(moved_stop_ids)
     for stop_id in index.stop_ids:
-        if stop_id in required:
+        if stop_id in required or stop_id in moved:
             fixed = 1
         elif stop_id in excluded:
             fixed = 0
         else:
-            fixed = 1 if stop_id in locked_stops or stop_id not in editable else None
+            fixed = 1 if stop_id in kept_stops or stop_id not in editable else None
         variables.append(
             RepairDecisionVariable(
                 name=f"select_stop[{stop_id}]",
@@ -473,7 +507,7 @@ def _selection_variables(
                 upper_bound=0.0 if fixed == 0 else 1.0,
                 fixed_value=fixed,
                 day=index.stop_day.get(stop_id),
-                reason_codes=_fixed_reasons(fixed, "locked_or_outside_neighborhood"),
+                reason_codes=_fixed_reasons(fixed, "locked_booked_or_outside_neighborhood"),
             )
         )
     for stop in candidate_stops:
@@ -509,14 +543,20 @@ def _day_assignment_variables(
     candidate_stops: tuple[dict[str, Any], ...],
     neighborhood: RepairNeighborhood,
     constraints: tuple[OwnedConstraint, ...],
+    *,
+    move_targets: dict[str, int] | None = None,
 ) -> list[RepairDecisionVariable]:
     locked_day_targets = _locked_day_targets(constraints)
+    move_targets = move_targets or {}
     variables: list[RepairDecisionVariable] = []
     editable = set(neighborhood.editable_stop_ids)
     allowed_days = neighborhood.editable_days
     for stop_id in index.stop_ids:
         parent_day = index.stop_day.get(stop_id)
-        fixed = parent_day if stop_id not in editable or stop_id in locked_day_targets else None
+        if stop_id not in editable or stop_id in locked_day_targets:
+            fixed = parent_day
+        else:
+            fixed = move_targets.get(stop_id)
         variables.append(
             RepairDecisionVariable(
                 name=f"assign_day[{stop_id}]",
@@ -524,12 +564,17 @@ def _day_assignment_variables(
                 domain=VariableDomain.INTEGER,
                 target_id=stop_id,
                 parent_value=parent_day,
-                allowed_values=(parent_day,) if fixed is not None else allowed_days,
-                lower_bound=float(min(allowed_days)) if allowed_days and fixed is None else float(parent_day or 0),
-                upper_bound=float(max(allowed_days)) if allowed_days and fixed is None else float(parent_day or 0),
+                allowed_values=(fixed,) if fixed is not None else allowed_days,
+                lower_bound=float(min(allowed_days)) if allowed_days and fixed is None else float(fixed or 0),
+                upper_bound=float(max(allowed_days)) if allowed_days and fixed is None else float(fixed or 0),
                 fixed_value=fixed,
                 day=parent_day,
-                reason_codes=_fixed_reasons(fixed, "day_outside_neighborhood_or_locked"),
+                reason_codes=_fixed_reasons(
+                    fixed,
+                    "confirmed_move"
+                    if fixed is not None and fixed != parent_day
+                    else "day_outside_neighborhood_or_locked",
+                ),
             )
         )
     for stop in candidate_stops:
@@ -555,27 +600,43 @@ def _day_assignment_variables(
     return variables
 
 
+def _stop_lodging(stop: dict[str, Any]) -> str:
+    return str(stop.get("lodging_id") or stop.get("hotel_id") or stop.get("overnight_city") or "").strip()
+
+
 def _lodging_variables(
     index: Any,
     candidate_stops: tuple[dict[str, Any], ...],
     neighborhood: RepairNeighborhood,
     constraints: tuple[OwnedConstraint, ...],
     allow_booked: bool,
+    *,
+    replacement_lodging_ids: tuple[str, ...] = (),
 ) -> list[RepairDecisionVariable]:
     booked_lodging_ids = _booked_lodging_ids(constraints)
-    candidate_lodging_ids = {
-        str(stop.get("lodging_id") or stop.get("hotel_id") or stop.get("overnight_city") or "").strip()
-        for stop in candidate_stops
-    }
-    allowed_lodgings = tuple(
-        sorted({*index.lodging_by_day.values(), *tuple(value for value in candidate_lodging_ids if value)})
-    )
     variables: list[RepairDecisionVariable] = []
     editable_nights = set(neighborhood.editable_lodging_nights)
     for day in index.days:
         parent_lodging = index.lodging_by_day.get(day, "")
         booked_fixed = bool(parent_lodging in booked_lodging_ids and not allow_booked)
         fixed = parent_lodging if day not in editable_nights or booked_fixed else None
+        # A night may keep its own hotel, take one of the request's backup hotels, or take the
+        # hotel a candidate stop of that night is tied to. Another night's hotel is not a
+        # candidate: the day's route starts and ends at that night's own anchors, so the
+        # model would not see the extra driving of sleeping somewhere else.
+        allowed_lodgings = tuple(
+            sorted(
+                {
+                    value
+                    for value in (
+                        parent_lodging,
+                        *replacement_lodging_ids,
+                        *(_stop_lodging(stop) for stop in candidate_stops if stop.get("day") in {None, day}),
+                    )
+                    if value
+                }
+            )
+        )
         variables.append(
             RepairDecisionVariable(
                 name=f"assign_lodging[{day}]",
@@ -602,7 +663,9 @@ def _relaxation_variables(
     for constraint in constraints:
         fixed = (
             0
-            if constraint.constraint_id in frozen or not constraint.can_relax(allow_booked_relaxation=allow_booked)
+            if constraint.constraint_id in frozen
+            or not constraint.can_relax(allow_booked_relaxation=allow_booked)
+            or _is_booked_stop(constraint)
             else None
         )
         variables.append(
@@ -822,7 +885,7 @@ def _constraints(
                         reason_codes=("locked_stop",),
                     )
                 )
-        if constraint.strength == ConstraintStrength.BOOKED and not allow_booked:
+        if constraint.strength == ConstraintStrength.BOOKED and (not allow_booked or _is_booked_stop(constraint)):
             rows.append(
                 RepairConstraint(
                     constraint_id=f"booked_{constraint.constraint_id}",
@@ -833,7 +896,7 @@ def _constraints(
                     reason_codes=("booked_without_permission",),
                 )
             )
-            if constraint.scope in {ConstraintScope.STOP, ConstraintScope.POI}:
+            if _is_booked_stop(constraint):
                 rows.append(
                     RepairConstraint(
                         constraint_id=f"booked_select_{constraint.target_id}",
@@ -841,7 +904,7 @@ def _constraints(
                         target_id=constraint.target_id,
                         variable_name=f"select_stop[{constraint.target_id}]",
                         required_value=1,
-                        reason_codes=("booked_stop_without_permission",),
+                        reason_codes=("booked_stop",),
                     )
                 )
             if constraint.scope == ConstraintScope.LODGING:
@@ -982,6 +1045,16 @@ def _change_indicator_value(change: TypedChangeVariable, solution: RepairSolutio
     return 0.0
 
 
+def rest_day_fixed_stop_ids(model: RepairModel) -> set[str]:
+    """Required, locked or booked stops: a rest day holds none of them (daily_limits.rest_days)."""
+
+    return {
+        str(stop_id)
+        for key in ("context_required_stop_ids", "locked_stop_ids", "booked_stop_ids")
+        for stop_id in model.metadata.get(key, ())
+    }
+
+
 def required_stop_lodging(model: RepairModel, stop_id: str, record: dict[str, Any], day: Any) -> str:
     """The hotel a stop needs on ``day``, or "" when it needs none.
 
@@ -1077,11 +1150,21 @@ def _remove_targets(request: Any, index: Any) -> tuple[str, ...]:
     return tuple(sorted({str(stop_id) for stop_id in found if stop_id and str(stop_id) in stop_ids}))
 
 
-def _candidate_stops(request: Any) -> tuple[dict[str, Any], ...]:
+def _candidate_stops(request: Any, parent_stop_ids: tuple[str, ...] = ()) -> tuple[dict[str, Any], ...]:
+    """The request's candidate stops, without any that is already a parent stop.
+
+    A parent stop offered again as a candidate would get a second selection variable and an
+    add-stop change, so the unchanged parent would be priced as an addition.
+    """
+    parent_ids = set(parent_stop_ids)
     candidates: list[dict[str, Any]] = []
+    seen: set[str] = set()
     for index, raw_candidate in enumerate(getattr(request, "candidate_pois", ()) or (), start=1):
         candidate = dict(raw_candidate)
         stop_id = _stop_id(candidate, index, prefix="candidate")
+        if stop_id in parent_ids or stop_id in seen:
+            continue
+        seen.add(stop_id)
         candidate["stop_id"] = stop_id
         candidates.append(candidate)
     return tuple(candidates)
@@ -1097,15 +1180,17 @@ def _required_route_pairs(index: Any, neighborhood: RepairNeighborhood) -> tuple
 
 
 def _owner_strengths_by_target(constraints: tuple[OwnedConstraint, ...], policy: OwnershipPolicy) -> dict[str, str]:
-    strengths: dict[str, str] = {}
+    """Each constraint id keyed with its own strength; each target with its strongest owner.
+
+    A constraint's relaxation is priced by its own strength, so a weaker constraint on a
+    target that already has a stronger owner is still keyed (never left at the default).
+    """
+    by_target: dict[str, str] = {}
     for constraint in constraints:
-        targets = {constraint.constraint_id, constraint.target_id}
-        current_weight = policy.weight_for_strength(strengths.get(constraint.target_id, ""))
-        new_weight = policy.weight_for_strength(constraint.strength)
-        for target in targets:
-            if new_weight >= current_weight:
-                strengths[target] = constraint.strength.value
-    return strengths
+        current = by_target.get(constraint.target_id)
+        if current is None or policy.weight_for_strength(constraint.strength) >= policy.weight_for_strength(current):
+            by_target[constraint.target_id] = constraint.strength.value
+    return {**by_target, **{constraint.constraint_id: constraint.strength.value for constraint in constraints}}
 
 
 def _locked_stop_ids(constraints: tuple[OwnedConstraint, ...]) -> set[str]:
@@ -1115,6 +1200,17 @@ def _locked_stop_ids(constraints: tuple[OwnedConstraint, ...]) -> set[str]:
         if constraint.strength == ConstraintStrength.LOCKED
         and constraint.scope in {ConstraintScope.STOP, ConstraintScope.POI}
     }
+
+
+def _is_booked_stop(constraint: OwnedConstraint) -> bool:
+    return constraint.strength == ConstraintStrength.BOOKED and constraint.scope in {
+        ConstraintScope.STOP,
+        ConstraintScope.POI,
+    }
+
+
+def _booked_stop_ids(constraints: tuple[OwnedConstraint, ...]) -> set[str]:
+    return {constraint.target_id for constraint in constraints if _is_booked_stop(constraint)}
 
 
 def _locked_day_targets(constraints: tuple[OwnedConstraint, ...]) -> set[str]:
@@ -1132,6 +1228,37 @@ def _booked_lodging_ids(constraints: tuple[OwnedConstraint, ...]) -> set[str]:
         for constraint in constraints
         if constraint.strength == ConstraintStrength.BOOKED and constraint.scope == ConstraintScope.LODGING
     }
+
+
+def _booked_lodging_nights(
+    constraints: tuple[OwnedConstraint, ...], index: Any
+) -> dict[str, tuple[str, tuple[int, ...]]]:
+    return {
+        constraint.constraint_id: (
+            constraint.target_id,
+            tuple(sorted(day for day, hotel in index.lodging_by_day.items() if hotel == constraint.target_id)),
+        )
+        for constraint in constraints
+        if constraint.strength == ConstraintStrength.BOOKED and constraint.scope == ConstraintScope.LODGING
+    }
+
+
+def implied_relaxed_constraint_ids(model: RepairModel, solution: RepairSolution) -> set[str]:
+    """Relaxed constraints, including every booked hotel that a booked night no longer holds.
+
+    Leaving a booked hotel breaks the booking whether or not the solver says so, so the
+    first lexicographic component prices it the same way for every method.
+    """
+    relaxed = set(solution.relaxed_constraint_ids)
+    for constraint_id, (hotel, days) in model.metadata.get("booked_lodging_nights", {}).items():
+        if any(solution.lodging_assignments.get(str(day), hotel) != hotel for day in days):
+            relaxed.add(constraint_id)
+    return relaxed
+
+
+def allow_booked_relaxation(request: Any) -> bool:
+    """The request's one booked-relaxation permission, read by the solvers and the evaluator."""
+    return _allow_booked_relaxation(request)
 
 
 def _allow_booked_relaxation(request: Any) -> bool:

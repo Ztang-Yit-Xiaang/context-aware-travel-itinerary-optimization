@@ -16,9 +16,9 @@ function overlayLayers() {
   const addPoints = new Function("roleFilter", `${source.slice(start, end)}; return addPointLayers;`)(() => null);
   const empty = { type: "FeatureCollection", features: [] };
   addPoints(map, empty, empty, empty, empty, 14);
-  const offshore = source.indexOf('nextMap.addLayer({id:"v2-offshore-labels"');
+  const offshore = source.search(/\.addLayer\(\{\s*id:\s*"v2-offshore-labels"/);
   assert.ok(offshore >= 0);
-  new Function("nextMap", source.slice(offshore, source.indexOf(";", offshore) + 1))(map);
+  new Function("map", "map" + source.slice(offshore, source.indexOf(";", offshore) + 1))(map);
   return layers;
 }
 

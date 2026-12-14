@@ -110,6 +110,8 @@ def _build_stat_signature(repository_root: Path) -> tuple[tuple[str, int | None,
 def product_build_id(repository_root: Path) -> str:
     """Fingerprint the browser/backend contract loaded by one server process."""
 
+    # The route descriptor candidate is resolved, so the root must be too.
+    repository_root = repository_root.resolve()
     digest = hashlib.sha256()
     for path in _build_candidates(repository_root):
         relative_path = path.relative_to(repository_root).as_posix()

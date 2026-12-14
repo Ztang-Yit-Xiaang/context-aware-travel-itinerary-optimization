@@ -199,6 +199,12 @@ def test_deterministic_copilot_persists_context_and_supports_deletion(
         # A ready proposal now runs its evaluated preview at once; the journey ends with the
         # itinerary and map showing the same child.
         expect(page.locator("#copilot-lifecycle")).to_contain_text("Preview ready", timeout=30_000)
+        # The replacement focuses the changed day. Reload must restore this preview context.
+        chips = page.locator("#context-chips")
+        expect(chips).to_contain_text("Day 5")
+        expect(chips).to_contain_text("Pfeiffer Big Sur State Park")
+        expect(chips).to_contain_text("Draft · 1")
+        preview_context = chips.inner_text()
         expect(page.locator(".message-user")).to_have_count(1)
 
         page.locator("#close-copilot").click()
@@ -211,8 +217,8 @@ def test_deterministic_copilot_persists_context_and_supports_deletion(
         expect(page.locator("#app-shell")).to_be_visible(timeout=15_000)
         page.locator("#open-copilot").click()
         expect(page.locator(".message-user")).to_have_count(1)
-        expect(page.locator("#context-chips")).to_contain_text("Day 3")
-        expect(page.locator("#context-chips")).to_contain_text("Yosemite National Park")
+        expect(chips).to_have_text(preview_context, use_inner_text=True)
+        expect(page.locator("#copilot-lifecycle")).to_contain_text("Preview ready")
 
         settings = page.locator("#transcript-settings-button")
         settings.click()
@@ -585,7 +591,8 @@ def test_w5_keep_original_records_and_restores_durable_decision(
     page, errors = _open_app(browser, product_server, width=1280)
     expect(page.locator("#keep-original")).to_be_visible()
     expect(page.locator("#keep-original")).to_be_enabled()
-    expect(page.locator("#accept-repair")).to_be_disabled()
+    expect(page.locator("#preview-weather")).to_be_enabled()
+    expect(page.locator("#accept-repair")).to_have_count(0)
 
     confirmation_messages: list[str] = []
 

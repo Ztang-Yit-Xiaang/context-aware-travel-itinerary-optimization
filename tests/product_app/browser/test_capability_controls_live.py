@@ -2014,7 +2014,10 @@ def test_real_control_variants_preserve_draft_only_and_disabled_semantics(tmp_pa
                         "draft_capabilities",
                     ),
                 ]:
-                    assert capabilities[group]["operations"][operation]["enabled"] is False
+                    # Lock, day moves and remove became evaluated edits; only operations the
+                    # live capability snapshot disables get a disabled-control proof.
+                    if capabilities[group]["operations"][operation]["enabled"] is not False:
+                        continue
                     control = page.locator(selector)
                     expect(control).to_be_visible()
                     expect(control).to_be_disabled()
@@ -2032,28 +2035,29 @@ def test_real_control_variants_preserve_draft_only_and_disabled_semantics(tmp_pa
                             "draft_request_delta": 0,
                         }
                     )
-                day = form("set_stop_day")
-                expect(day).to_contain_text("Unavailable")
-                day_before = before_action(page, day.locator('button[type="submit"]'))
-                day_select = day.locator('[name="day"]')
-                expect(day_select).to_have_value("7")
-                day_select.press("ArrowUp")
-                expect(day_select).to_have_value("6")
-                expect(day.locator('button[type="submit"]')).to_be_disabled()
-                _write_json(
-                    evidence / "disabled_day_control.json",
-                    {
-                        "context": plan_context,
-                        "before": day_before,
-                        "after": before_action(page, day.locator('button[type="submit"]')),
-                        "events": page.evaluate("window.__draftControlInputs"),
-                        "capability": typed["operations"]["set_stop_day"],
-                        "map": _map_ack(page),
-                        "parent": parent,
-                        "phase": phase,
-                        "assertions_passed": True,
-                    },
-                )
+                if typed["operations"]["set_stop_day"]["enabled"] is False:
+                    day = form("set_stop_day")
+                    expect(day).to_contain_text("Unavailable")
+                    day_before = before_action(page, day.locator('button[type="submit"]'))
+                    day_select = day.locator('[name="day"]')
+                    expect(day_select).to_have_value("7")
+                    day_select.press("ArrowUp")
+                    expect(day_select).to_have_value("6")
+                    expect(day.locator('button[type="submit"]')).to_be_disabled()
+                    _write_json(
+                        evidence / "disabled_day_control.json",
+                        {
+                            "context": plan_context,
+                            "before": day_before,
+                            "after": before_action(page, day.locator('button[type="submit"]')),
+                            "events": page.evaluate("window.__draftControlInputs"),
+                            "capability": typed["operations"]["set_stop_day"],
+                            "map": _map_ack(page),
+                            "parent": parent,
+                            "phase": phase,
+                            "assertions_passed": True,
+                        },
+                    )
                 for operation in ("set_stop_commitment", "set_attribute_constraint"):
                     selected = form(operation)
                     for strength in typed["operations"][operation]["protected_strengths"]:

@@ -132,6 +132,45 @@ def test_initialization_rejects_malformed_and_oversize_recovery_files(tmp_path: 
         ConversationRepository(state_root)
 
 
+def test_failed_write_leftover_never_blocks_startup_or_loads_as_a_conversation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from itinerary_system.product_app import persistence
+
+    state_root = tmp_path / "state"
+    repository = ConversationRepository(state_root)
+    owner = session()
+    conversation = repository.get_or_create(owner)
+
+    # A failed replace whose cleanup also fails (a Windows file lock) leaves a temporary file.
+    def failed_replace(_source: Path, _destination: Path) -> None:
+        raise OSError("synthetic replace failure")
+
+    real_unlink = Path.unlink
+
+    def locked_unlink(path: Path, missing_ok: bool = False) -> None:
+        if path.name.startswith(".tmp-"):
+            raise OSError("synthetic file lock")
+        real_unlink(path, missing_ok=missing_ok)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(persistence.LocalStateLayout, "_replace_with_transient_retry", staticmethod(failed_replace))
+        patch.setattr(Path, "unlink", locked_unlink)
+        with pytest.raises(ConversationError):
+            repository.append_turn(conversation.conversation_id, owner.session_id, turn())
+    failed_leftovers = [path for path in repository.root.iterdir() if path.name.startswith(".tmp-")]
+    assert len(failed_leftovers) == 1
+    # A process killed mid-write leaves one too, with partial content.
+    (repository.root / f".tmp-{uuid4().hex}.json").write_bytes(b'{"partial":')
+
+    # Loaders skip leftovers while they exist; a restart removes them under the layout lock.
+    assert repository.get(conversation.conversation_id, owner.session_id) == conversation
+    assert repository.get_or_create(session()).conversation_id != conversation.conversation_id
+    restarted = ConversationRepository(state_root)
+    assert restarted.get(conversation.conversation_id, owner.session_id) == conversation
+    assert not any(path.name.startswith(".tmp-") for path in restarted.root.iterdir())
+
+
 def test_retention_delete_one_and_delete_all(tmp_path: Path) -> None:
     clock = Clock(datetime(2026, 8, 5, tzinfo=UTC))
     repository = ConversationRepository(tmp_path / "state", clock=clock)

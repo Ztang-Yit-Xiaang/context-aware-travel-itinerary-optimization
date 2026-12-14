@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { createHmac } from "node:crypto";
+import { durationLabel } from "../../src/itinerary_system/product_app/static/js/trip-summary.js";
 import { recordedJson } from "./recorded-runtime-fixture.mjs";
 
 const read = (path) => readFileSync(new URL(`../../${path}`, import.meta.url), "utf8");
@@ -27,9 +28,9 @@ function section(source, from, to) {
 function appHarness(workspace = structuredClone(captured.workspace), session = structuredClone(captured.session)) {
   const state = { workspace, session };
   const source = section(appSource, "function routeSummaryForPlan(", "function activeDisplayedPlan(");
-  const functions = new Function("state", "formatMetric", "escapeHtml", "routeNamePair", `${source}
+  const functions = new Function("state", "formatMetric", "escapeHtml", "routeNamePair", "durationLabel", `${source}
     return {planPresentationEvidence, boundPlanAssessment, textRoutePanelHtml, planRouteMinutes, textualRouteEvidence, routeSummaryForPlan};`)(
-    state, String, String, (leg) => ({ origin: leg.origin_id, destination: leg.destination_id }),
+    state, String, String, (leg) => ({ origin: leg.origin_id, destination: leg.destination_id }), durationLabel,
   );
   return { ...functions, state };
 }
@@ -353,10 +354,10 @@ test("repair panel uses its bound child assessment, preserves zero, and retains 
   const panel = {innerHTML: "", addEventListener() {}};
   let displayed = proposal.geography_plan;
   const render = new Function("state", "acceptedPlan", "activeRenderPlan", "planPresentationEvidence",
-    "previewCanBeAccepted", "escapeHtml", "formatMetric", "evaluatedEditEvidenceHtml", "$",
+    "previewCanBeAccepted", "escapeHtml", "formatMetric", "evaluatedEditEvidenceHtml", "$", "previewClaimText",
     `${section(appSource, "function renderRepair()", "function renderContextPanel()")}; return renderRepair;`)(
     h.state, () => original, () => displayed, h.planPresentationEvidence, () => false, String,
-    value => value == null ? "Unavailable" : String(value), () => "", () => panel);
+    value => value == null ? "Unavailable" : String(value), () => "", () => panel, () => "Drawing it on the map…");
   render();
   assert.match(panel.innerHTML, /Saved weather mean change: -0\.085/);
   assert.doesNotMatch(panel.innerHTML, /Weather risk change: Unavailable/);

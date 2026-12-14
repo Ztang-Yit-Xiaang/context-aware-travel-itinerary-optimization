@@ -362,7 +362,18 @@ def _change_summary_text(diff: dict[str, Any], parent: dict[str, Any], child: di
     removed = [name(item.get("stop_id")) for item in records("deleted_stops")]
     sentences = []
     if added and removed:
-        sentences.append(f"Replaced {joined(removed)} with {joined(added)}.")
+        # The added visit and the weather replacement may be on different days.
+        for day in dict.fromkeys(item.get("day") for item in records("deleted_stops") + records("added_stops")):
+            before = [name(row.get("stop_id")) for row in records("deleted_stops") if row.get("day") == day]
+            after = [name(row.get("stop_id")) for row in records("added_stops") if row.get("day") == day]
+            if len(before) == len(after) == 1:
+                sentences.append(f"Replaced {before[0]} with {after[0]}.")
+            else:
+                if before:
+                    sentences.append(f"Removed {joined(before)}.")
+                if after:
+                    suffix = f" on Day {day}" if day else ""
+                    sentences.append(f"Added {joined(after)}{suffix}.")
     elif removed:
         sentences.append(f"Removed {joined(removed)}.")
     elif added:

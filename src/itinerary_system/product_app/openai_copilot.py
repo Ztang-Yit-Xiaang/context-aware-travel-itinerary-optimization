@@ -235,7 +235,8 @@ class OpenAITimeWindowEditV1(_StrictModel):
 
 
 class OpenAIRoleEditV1(_StrictModel):
-    role: Literal["attraction", "activity", "meal", "rest_stop", "scenic_stop"]
+    # Every role the backend evaluates (interaction_contracts.supported_evaluated_roles).
+    role: Literal["attraction", "activity", "meal", "rest_stop", "scenic_stop", "origin", "destination"]
 
 
 class OpenAIIntentSchemaV2(OpenAIIntentSchemaV1):
@@ -443,6 +444,12 @@ class OpenAICopilotAdapter:
                 interpretation=inclusion,
             )
         resolved_request = combined or contextual
+        from .copilot_relative_duration import relative_duration_mismatch
+
+        if resolved_request is not None and relative_duration_mismatch(context, message, resolved_request) is not None:
+            # The local parse read "20 minutes past the plan" as a 20-minute total. It must not bind the
+            # model; the model's total is checked against the planned length after the call instead.
+            resolved_request = None
         resolved_stop_edits = (
             resolved_request.intents
             if resolved_request is not None
@@ -546,6 +553,10 @@ class OpenAICopilotAdapter:
                 )
             if actual == expected:
                 interpretation = replace(interpretation, highlights=resolved_request.highlights)
+        # "Half an hour beyond the plan": the total must be the planned length plus 30.
+        mismatch = relative_duration_mismatch(context, message, interpretation)
+        if mismatch is not None:
+            return validate_copilot_interpretation(context=context, interpretation=mismatch)
         # Provider prose is untrusted and never reaches the UI or transcript.
         # The model supplies typed state/intents; user-facing copy is local.
         interpretation = _canonicalize_provider_copy(interpretation, context=context, message=message)
@@ -802,9 +813,9 @@ def _draft_point_removal_guidance(context: CopilotContextV1, message: str) -> Co
     return CopilotInterpretationV1(
         state="unsupported",
         assistant_message=(
-            "The added point is a staged draft, not an accepted itinerary stop. "
-            "Select it and use Remove this draft waypoint, or use Undo latest draft "
-            "in the map bar. Nothing was changed automatically."
+            "The added point is still a staged draft. Select it and choose Remove this draft waypoint. "
+            "If you moved it, choose Undo move first. Undo latest draft in the map bar also "
+            "reverses one step at a time. Your accepted trip is unchanged."
         ),
         intents=(CopilotIntentV1(type="unsupported_request"),),
     )

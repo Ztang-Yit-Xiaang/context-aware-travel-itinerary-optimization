@@ -537,7 +537,7 @@ for (const explicitPreferences of [false, true]) {
  assert.ok(summary?.includes("Required: Hearst Castle, Channel Islands, Redwood National Park"));
  assert.ok(summary.includes("Excluded: Kings Canyon National Park"));
  assert.ok(summary.includes(explicitPreferences ? "Pace: relaxed" : "keep accepted pace (balanced for the first plan)"));
- assert.ok(summary.includes(explicitPreferences ? "Daily driving limit: 300 minutes" : "keep accepted limit (720 minutes for the first plan)"));
+ assert.ok(summary.includes(explicitPreferences ? "Driving preference: 300 minutes, subject to the pace limit" : "keep the existing preference and apply the pace limit"));
  assert.ok(summary.includes(explicitPreferences ? "Interests: nature, culture, coast" : "Interests: keep accepted interests"));
  assert.ok(summary.includes("nothing has been applied"));
  assert.ok(!/[\u3400-\u9fff]/.test(summary + element("#copilot-lifecycle").textContent));

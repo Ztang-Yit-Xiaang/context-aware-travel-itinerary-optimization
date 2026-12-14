@@ -52,7 +52,8 @@ def test_provider_labels_and_persistent_disclosures_are_truthful() -> None:
     )
     assert "requests stay on this computer" in controller
     assert "expire after 30 days without a new turn" in controller
-    assert "separately saved test/evidence reports are not deleted" in controller
+    assert "separately saved test and research evidence are kept" in markup
+    assert "nothing is saved until" not in controller.lower()
     assert "Fixture Copilot" not in markup
     assert "Fixture Copilot" not in controller
 
@@ -266,8 +267,8 @@ def test_transcript_deletion_requires_confirmation_and_restores_focus() -> None:
         "delete-all-conversations",
     ):
         assert f'id="{element_id}"' in markup
-    assert "Delete this local conversation?" in controller
-    assert "Delete every local Copilot conversation?" in controller
+    assert "Delete this conversation?" in controller
+    assert "Delete every Copilot conversation in this workspace?" in controller
     assert 'confirmation: "delete_all_conversations"' in controller
     assert 'headers: { "X-Session-Id": state.session.session_id }' in controller
     assert "settingsOpener?.focus()" in controller

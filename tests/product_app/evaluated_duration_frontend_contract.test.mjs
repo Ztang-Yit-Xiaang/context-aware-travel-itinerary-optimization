@@ -113,8 +113,9 @@ assert.equal(ineligibleProposal.acceptance_blocking_code, "proposal_not_eligible
 assert.equal(ineligibleProposal.repair.tradeoffs.utility_retained, null);
 assert.equal(ineligibleProposal.repair.tradeoffs.weather_risk_delta, 0);
 assert.deepEqual(ineligibleProposal.schedule_impact.child.blocking_codes, ["day_time_exceeded"]);
+// Two 480-minute visits also leave less than the 10 h daily rest (daily_limits.py).
 assert.deepEqual(ineligibleProposal.certificate_schedule_evidence.failure_codes, [
-  "weather_infeasible", "day_time_exceeded",
+  "weather_infeasible", "day_time_exceeded", "daily_rest_violated",
 ]);
 assert.ok(ineligibleProposal.schedule_impact.child.metrics.day_4_overrun_minutes > 0);
 

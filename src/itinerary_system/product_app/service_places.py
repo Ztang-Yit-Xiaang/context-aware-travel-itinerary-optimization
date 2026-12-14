@@ -4,10 +4,13 @@ from __future__ import annotations
 
 from copy import deepcopy
 from datetime import UTC, datetime
+from difflib import SequenceMatcher
 from typing import Any
 
-from .candidate_discovery import discover_poi_candidates
+from .candidate_discovery import _haversine_m, discover_poi_candidates
+from .conversations import ConversationError
 from .interest_regions import discover_interest_regions
+from .island_excursion import PORT
 from .map_interactions import SnapPreviewV1
 from .models import (
     DraftOperationV1,
@@ -57,6 +60,7 @@ from .proposal_integrity import (  # noqa: F401  (re-exported: callers import th
     _replay_role_certificate_with_persisted_timestamp,
     _verify_role_proposal_integrity,
 )
+from .route_delta import DRIVING_ACCESS
 from .service_support import (  # noqa: F401  (re-exported: callers import these from here)
     CopilotServiceError,
     _ineligible_message,
@@ -70,7 +74,95 @@ from .service_support import (  # noqa: F401  (re-exported: callers import these
     _utc_now,
     _weekly_spend_budget,
 )
+from .travel_preferences import TravelProfile
 from .workspace import WorkspaceError
+
+# Map entries are access points. Use the same coordinates in chat and the pin editor.
+# Sources: visitor-center access in trip_replanner, elephantseal.org/plan-your-visit/,
+# ca_gateway_santa_barbara in the statewide catalog, and the port in island_excursion.
+COAST_VISITS = {
+    # Visitor Center directions: https://visit.berkeley.edu/map-directions/directions-parking
+    "uc_berkeley": dict(
+        place_categories=["culture", "campus", "architecture", "campus_architecture"],
+        name="UC Berkeley · Stadium Parking Garage",
+        latitude=37.8718797,
+        longitude=-122.2528939,
+        minutes=60,
+        aliases=(
+            "UC Berkeley",
+            "University of California Berkeley",
+            "加州大學柏克萊分校",
+            "加州大学伯克利分校",
+            "伯克利大学",
+            "伯克利大學",
+            "柏克萊大學",
+            "伯克利分校",
+            "柏克萊分校",
+        ),
+        note="Drive to 2175 Piedmont Ave and walk to campus. Check event restrictions and parking availability.",
+    ),
+    "hearst_castle": dict(
+        place_categories=["culture", "historical", "architecture"],
+        name="Hearst Castle · Visitor Center",
+        latitude=35.65082726,
+        longitude=-121.18603425666667,
+        minutes=180,
+        note="Check tour times, tickets and the shuttle before you go.",
+    ),
+    "elephant_seal": dict(
+        place_categories=["nature", "coast", "wildlife"],
+        name="Elephant Seal Vista Point",
+        latitude=35.66293,
+        longitude=-121.25706,
+        minutes=30,
+        note="Elephant seals, not walruses. Wildlife sightings vary.",
+    ),
+    "santa_barbara": dict(
+        place_categories=["culture", "downtown"],
+        name="Santa Barbara · Downtown",
+        latitude=34.4208,
+        longitude=-119.6982,
+        minutes=60,
+        note="This is a downtown stop. Pick another point for a specific address.",
+    ),
+    "channel_islands": dict(
+        place_categories=["nature", "coast", "ferry"],
+        name="Channel Islands · Ventura Harbor ferry",
+        latitude=PORT[1],
+        longitude=PORT[0],
+        minutes=480,
+        note="480 min for check-in, ferry both ways and Santa Cruz Island. Verify tickets and sailings separately.",
+    ),
+}
+
+
+def map_visit_minutes(key, point, target):
+    """Use the original time slot except for visits with tour or ferry allowances."""
+    if target and key not in {"hearst_castle", "channel_islands"}:
+        return round(target.get("visit_minutes") or point["minutes"])
+    return point["minutes"]
+
+
+def map_visit_key(query: str) -> str | None:
+    """Resolve a map label, tolerating a single typo only for a unique long name."""
+
+    def normalized(value):
+        return "".join(c for c in value.casefold() if c.isalnum())
+
+    term = normalized(query)
+    exact, close = set(), set()
+    for key, point in COAST_VISITS.items():
+        names = (key, point["name"], point["name"].split(" · ")[0], *point.get("aliases", ()))
+        for name in names:
+            label = normalized(name)
+            if term == label:
+                exact.add(key)
+            elif min(len(term), len(label)) >= 8 and abs(len(term) - len(label)) <= 1:
+                matched = sum(m.size for m in SequenceMatcher(None, term, label).get_matching_blocks())
+                if matched >= max(len(term), len(label)) - 1:
+                    close.add(key)
+    matches = exact or close
+    return next(iter(matches)) if len(matches) == 1 else None
 
 
 class PlacesServiceMixin:
@@ -139,7 +231,11 @@ class PlacesServiceMixin:
         self.workspace.expect_revision(session, expected_revision)
         bundle, _ = self.load(session.run_id)
         view = self.workspace_view_for_session(session)
-        parent_plan = self.compiler_for_session(session).parent_plan
+        compiler = self.compiler_for_session(session)
+        # Runs without a frozen compiler (the legacy E3 demo) have no plan to search around.
+        if compiler is None:
+            raise WorkspaceError("draft_preview_not_supported", 409)
+        parent_plan = compiler.parent_plan
         day_count = int(view["trip"]["day_count"])
         if isinstance(day, bool) or not 1 <= day <= day_count:
             raise WorkspaceError("selected_day_invalid", 422)
@@ -173,6 +269,8 @@ class PlacesServiceMixin:
         if pointer["accepted_plan_id"] != session.accepted_plan_id:
             raise WorkspaceError("acceptance_pointer_conflict", 409)
         compiler = self.compiler_for_session(session)
+        if compiler is None:
+            raise WorkspaceError("draft_preview_not_supported", 409)
         if plan_id is None or plan_id == session.accepted_plan_id:
             geography = (
                 snapshot.get("geography_plan")
@@ -238,6 +336,7 @@ class PlacesServiceMixin:
         radius_km: float = 5.0,
         search_area: str = "visitor_area",
         refresh_places: bool = False,
+        profile: TravelProfile | None = None,
     ) -> dict[str, Any]:
         self.workspace.expect_revision(session, expected_revision)
         accepted_pointer = self.acceptance.load_pointer(session.trip_id)
@@ -246,7 +345,18 @@ class PlacesServiceMixin:
         if isinstance(day, bool) or day not in days:
             raise WorkspaceError("selected_day_invalid", 422)
         record = self.registry.get(session.run_id)
+        if profile is None and session.conversation_id:
+            try:
+                conversation = self.conversations.get(session.conversation_id, session.session_id)
+            except ConversationError as exc:
+                if exc.code != "unknown_conversation":
+                    raise
+            else:
+                profile = self.conversations.travel_profile(session.session_id, conversation)
+        if profile is None:
+            profile = self.conversations.travel_profile(session.session_id)
         response = discover_interest_regions(
+            profile=profile,
             repository_root=self.registry.repository_root,
             session_id=session.session_id,
             session_revision=session.revision,
@@ -296,6 +406,22 @@ class PlacesServiceMixin:
         plans = [plan for plan in view["geography"].get("plans", []) if plan.get("plan_id") == session.accepted_plan_id]
         if len(plans) != 1:
             raise WorkspaceError("accepted_route_context_unavailable", 409)
+        if route_leg_id.startswith("swap_visit__"):
+            # Resolve BOTH sides from the accepted route. The client only names a visit.
+            target = route_leg_id.removeprefix("swap_visit__")
+            if target in self.protected_stop_ids(session.run_id, trip_id=session.trip_id):
+                raise WorkspaceError("stop_removal_protected", 409)
+            legs = plans[0].get("validated_legs", {}).get("features", [])
+            endpoints = []
+            for field, index in (("destination_id", 0), ("origin_id", 1)):
+                sides = [f["properties"] for f in legs if f["properties"].get(field) == target]
+                if len(sides) != 1 or sides[0]["route_leg_id"].startswith("swap_visit__"):
+                    raise WorkspaceError("selected_route_segment_not_found", 422)
+                pair = self.resolve_validated_route_context(
+                    session=session, route_leg_id=sides[0]["route_leg_id"], selected_day=selected_day
+                )
+                endpoints.append(pair[index])
+            return endpoints[0], endpoints[1]
         matches = [
             feature
             for feature in plans[0].get("validated_legs", {}).get("features", [])
@@ -328,10 +454,70 @@ class PlacesServiceMixin:
         destination_id = str(properties.get("destination_id") or "")
         if not origin_id or not destination_id:
             raise WorkspaceError("selected_route_segment_invalid", 409)
-        return (
-            (origin_id, _route_endpoint(coordinates[0])),
-            (destination_id, _route_endpoint(coordinates[-1])),
-        )
+
+        def road_end(node, point):
+            endpoint = _route_endpoint(point)
+            if node in DRIVING_ACCESS and tuple(endpoint) == DRIVING_ACCESS[node][0]:
+                endpoint = DRIVING_ACCESS[node][1]
+            return node, endpoint
+
+        return road_end(origin_id, coordinates[0]), road_end(destination_id, coordinates[-1])
+
+    def nearest_validated_route_leg(
+        self,
+        *,
+        session: ProductSession,
+        selected_day: int,
+        latitude: float,
+        longitude: float,
+    ) -> str | None:
+        """Choose the accepted-plan leg of this day whose road passes closest to a map point.
+
+        A stop placed on the map needs an insertion slot. When the traveler has not picked a
+        road segment, the leg nearest the point is the slot they most likely mean; the router
+        still checks both new legs before anything can be added.
+        """
+
+        view = self.workspace_view_for_session(session)
+        plans = [plan for plan in view["geography"].get("plans", []) if plan.get("plan_id") == session.accepted_plan_id]
+        if len(plans) != 1:
+            return None
+        ranked = []
+        for feature in plans[0].get("validated_legs", {}).get("features", []):
+            properties = feature.get("properties") if isinstance(feature, dict) else None
+            geometry = feature.get("geometry") if isinstance(feature, dict) else None
+            if not isinstance(properties, dict) or not isinstance(geometry, dict):
+                continue
+            leg_id = properties.get("route_leg_id")
+            days = {
+                value
+                for value in (properties.get("day"), properties.get("from_day"), properties.get("to_day"))
+                if isinstance(value, int) and not isinstance(value, bool)
+            }
+            coordinates = geometry.get("coordinates")
+            if (
+                not isinstance(leg_id, str)
+                or selected_day not in days
+                or not properties.get("origin_id")
+                or not properties.get("destination_id")
+                or geometry.get("type") != "LineString"
+                or not isinstance(coordinates, list)
+                or len(coordinates) < 2
+            ):
+                continue
+            try:
+                points = [_route_endpoint(value) for value in coordinates]
+            except WorkspaceError:
+                continue
+            nearest = min(_haversine_m(latitude, longitude, lat, lon) for lat, lon in points)
+            (start_lat, start_lon), (end_lat, end_lon) = points[0], points[-1]
+            detour = (
+                _haversine_m(start_lat, start_lon, latitude, longitude)
+                + _haversine_m(latitude, longitude, end_lat, end_lon)
+                - _haversine_m(start_lat, start_lon, end_lat, end_lon)
+            )
+            ranked.append((nearest, detour, leg_id))
+        return min(ranked)[2] if ranked else None
 
     def store_map_snap_preview(
         self,

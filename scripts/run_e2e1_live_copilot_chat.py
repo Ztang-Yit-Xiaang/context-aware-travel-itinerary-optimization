@@ -67,7 +67,7 @@ INPUT_USD_PER_MILLION = Decimal("0.75")
 CACHED_INPUT_USD_PER_MILLION = Decimal("0.075")
 OUTPUT_USD_PER_MILLION = Decimal("4.50")
 SOURCE_INPUTS = (*live_source_inputs(BROWSER_TEST), "scripts/e2e1_provider_isolation.py")
-AUTHORIZED_NORMALIZED_CONTEXT_SHA256 = "6c9c94496b4e5491c0a10d89a7064c4099c661c265a3814a6d56b5365ebbde3a"
+AUTHORIZED_NORMALIZED_CONTEXT_SHA256 = "6fbe0fc0ff87c9073e75d645f6927de55fdb9763ce3f84acc95cb913cad08164"
 PROVIDER_ENDPOINT = "https://api.openai.com/v1/responses"
 PROVIDER_REQUEST_FIELDS = {
     "input",
@@ -388,6 +388,11 @@ def _validate_authorized_context(
         or not places
     ):
         raise LiveE2E1Error("e2e1_live_provider_context_invalid")
+    # Historical bundles sent discovery-only places; the current compact record sends
+    # only places the provider can act on (accepted stops and registered candidates).
+    place_statuses = {"accepted_stop", "registered_route_candidate"}
+    if historical:
+        place_statuses.add("discovery_only_route_validation_required")
     place_ids: list[str] = []
     for place in places:
         if (
@@ -403,19 +408,14 @@ def _validate_authorized_context(
             or not isinstance(place.get("place_id"), str)
             or not place["place_id"]
             or (place.get("region_id") is not None and not isinstance(place.get("region_id"), str))
-            or place.get("route_status")
-            not in {
-                "accepted_stop",
-                "registered_route_candidate",
-                "discovery_only_route_validation_required",
-            }
+            or place.get("route_status") not in place_statuses
         ):
             raise LiveE2E1Error("e2e1_live_provider_context_place_invalid")
         place_ids.append(place["place_id"])
     if (
         len(place_ids) != len(set(place_ids))
         or not set(expected_stop_ids).issubset(place_ids)
-        or "ca_region_redwood" not in place_ids
+        or (historical and "ca_region_redwood" not in place_ids)
     ):
         raise LiveE2E1Error("e2e1_live_provider_context_place_invalid")
     if not historical:

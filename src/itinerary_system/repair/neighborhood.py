@@ -272,10 +272,10 @@ def _editable_lodging_nights_for_radius(
     editable_days: tuple[int, ...],
     radius: RepairRadius,
 ) -> tuple[int, ...]:
+    # Hotels change only at the hotel-changing rungs; every lower rung keeps them fixed, so
+    # each rung's feasible set contains the previous rung's.
     if radius in {RepairRadius.HOTEL_CHANGING_REPAIR, RepairRadius.FULL_REOPTIMIZATION}:
         return tuple(day for day in index.days if day in set(editable_days))
-    if radius == RepairRadius.ADJACENT_DAY_MOVE:
-        return tuple(day for day in index.lodging_by_day if day in set(editable_days))
     return ()
 
 
