@@ -38,6 +38,16 @@ runs/e3ux-weather-repair-demo-v6/manifest.json text eol=lf
 # Small portfolio previews are stored as regular Git blobs.
 docs/portfolio-previews/*.gif -filter -diff -merge -text
 
+# Product build IDs bind source bytes in the Pages checkout and Railway image.
+scripts/run_product_app.py text eol=lf
+configs/product_app_registry.json text eol=lf
+configs/product_route_delta.json text eol=lf
+src/itinerary_system/**/*.py text eol=lf
+src/itinerary_system/product_app/static/*.html text eol=lf
+src/itinerary_system/product_app/static/css/*.css text eol=lf
+src/itinerary_system/product_app/static/css/*.svg text eol=lf
+src/itinerary_system/product_app/static/js/*.js text eol=lf
+
 # Preserve upstream renderer/license bytes and retained raw test receipts.
 src/itinerary_system/product_app/static/vendor/** -text
 docs/reports/full_app_release_20261029/*.xml -text

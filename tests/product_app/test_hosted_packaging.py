@@ -240,8 +240,8 @@ process.stdout.write(JSON.stringify(scope.result));
     assert len(graph["resources"]) == 1
     api = graph["resources"][0]
     assert api["source"] == {
-        "repository": "Ztang-Yit-Xiaang/weather-aware-travel-itinerary-optimization",
-        "branch": "codex/deploy-latest-travel-site",
+        "repository": "Ztang-Yit-Xiaang/context-aware-travel-itinerary-optimization",
+        "branch": "main",
     }
     assert api["replicas"] == 1 and api["healthcheck"] == "/healthz"
     assert api["start"] == "python scripts/run_hosted_app.py" and "build" not in api

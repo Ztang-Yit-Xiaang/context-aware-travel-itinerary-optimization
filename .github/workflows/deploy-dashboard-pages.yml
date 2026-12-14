@@ -66,7 +66,11 @@ jobs:
             "" | false) trial=() ;;
             *) echo "PUBLIC_TRIAL must be true, false or unset, not '$PUBLIC_TRIAL'." >&2; exit 1 ;;
           esac
-          if [[ "${USERNAME_ACCOUNTS:-}" == "true" ]]; then trial+=(--username-accounts); fi
+          case "${USERNAME_ACCOUNTS:-}" in
+            true) trial+=(--username-accounts) ;;
+            "" | false) ;;
+            *) echo "HOSTED_USERNAME_ACCOUNTS must be true, false or unset." >&2; exit 1 ;;
+          esac
           python scripts/export_product_pages.py \
             --api-origin "$API_ORIGIN" --supabase-url "$SUPABASE_URL" \
             --publishable-key "$PUBLIC_KEY" --output /tmp/itinerary-pages "${trial[@]}"

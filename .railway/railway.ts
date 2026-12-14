@@ -1,11 +1,11 @@
 // Authoring reference: https://docs.railway.com/infrastructure-as-code/reference
-// This file is declarative only. Do not apply it without a reviewed deployment.
+// Bootstrap only. Applying these unpaid defaults would reset a live OpenAI service.
 import { defineRailway, github, preserve, project, service } from "railway/iac";
 
 export default defineRailway(() => {
   const api = service("itinerary-api", {
-    source: github("Ztang-Yit-Xiaang/weather-aware-travel-itinerary-optimization", {
-      branch: "codex/deploy-latest-travel-site",
+    source: github("Ztang-Yit-Xiaang/context-aware-travel-itinerary-optimization", {
+      branch: "main",
     }),
     // The root Dockerfile supplies the build; no Railpack build override.
     start: "python scripts/run_hosted_app.py",

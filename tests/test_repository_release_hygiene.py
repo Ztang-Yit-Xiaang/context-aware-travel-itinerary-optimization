@@ -30,6 +30,33 @@ def _gnu_bash() -> str:
     return bash
 
 
+def test_product_build_id_matches_across_git_line_endings(tmp_path: Path) -> None:
+    from itinerary_system.product_app.runtime import _build_candidates, product_build_id
+
+    if not (REPO_ROOT / ".git").exists():
+        pytest.skip("Testing Git checkout filters requires a working copy")
+    paths = [path.relative_to(REPO_ROOT).as_posix() for path in _build_candidates(REPO_ROOT)]
+    builds = []
+    for autocrlf in ("false", "true"):
+        checkout = tmp_path / autocrlf
+        subprocess.run(
+            [
+                "git",
+                "-c",
+                f"core.autocrlf={autocrlf}",
+                "checkout-index",
+                f"--prefix={checkout.as_posix()}/",
+                "-z",
+                "--stdin",
+            ],
+            cwd=REPO_ROOT,
+            input=("\0".join(paths) + "\0").encode(),
+            check=True,
+        )
+        builds.append(product_build_id(checkout))
+    assert builds[0] == builds[1]
+
+
 def test_pages_deploy_runs_only_from_main_before_any_other_step() -> None:
     workflow = _workflow("deploy-dashboard-pages.yml")
     steps = workflow.index("    steps:\n")
@@ -44,7 +71,7 @@ def test_pages_deploy_runs_only_from_main_before_any_other_step() -> None:
     ("value", "expected_trial", "expected_exit"),
     [(None, False, 0), ("", False, 0), ("false", False, 0), ("true", True, 0), ("yes", False, 1)],
 )
-@pytest.mark.parametrize("accounts", [None, "false", "true"])
+@pytest.mark.parametrize("accounts", [None, "", "false", "true", "yes"])
 def test_pages_deploy_passes_independent_trial_and_account_flags(
     value, expected_trial, expected_exit, accounts
 ) -> None:
@@ -65,6 +92,8 @@ def test_pages_deploy_passes_independent_trial_and_account_flags(
     if accounts is not None:
         env["USERNAME_ACCOUNTS"] = accounts
     result = subprocess.run([_gnu_bash(), "-c", stub + script], capture_output=True, text=True, env=env, check=False)
+    if accounts == "yes":
+        expected_exit = 1
     assert result.returncode == expected_exit, result.stderr
     if expected_exit == 0:
         arguments = result.stdout.split()

@@ -1,5 +1,26 @@
 # Interactive app: Railway, Supabase and OpenRouteService
 
+## Updating the existing app
+
+1. Use the exact merged `main` commit with a passing `quality` run. In a fresh
+   checkout, run `git lfs pull`, then run `python -m pytest tests/test_repository_release_hygiene.py tests/product_app/test_hosted_packaging.py tests/product_app/test_pages_export.py`.
+   A pointer file in place of the frozen road data will fail validation.
+2. Build the root Dockerfile and deploy that checkout to the existing
+   `itinerary-api` service. Keep the existing service variables, database and
+   one-worker configuration. The declaration in `.railway/railway.ts` is for
+   provisioning a new unpaid instance. Applying it to the live service would
+   reset the Copilot mode. Never upload a working directory containing keys or
+   local sessions.
+3. Check `/healthz` for readiness. Run **deploy interactive app pages** on
+   that same `main` commit. It checks the live build ID before writing Pages.
+   Match `PUBLIC_TRIAL` and `HOSTED_USERNAME_ACCOUNTS` to the backend's
+   `HOSTED_PUBLIC_TRIAL` and `HOSTED_USERNAME_ACCOUNTS` respectively.
+4. Compare the published `release.json` build ID with the backend. Check guest
+   access, account sign-in, preview, confirmation and reload. If the site and
+   API diverge, restore the last verified matching pair.
+
+## Historical deployment notes and initial setup
+
 <!-- AUTH-ORIGINAL-LIVE-UPDATE-20261106 -->
 **Live owner Auth update:** fresh owner login was observed in the independent browser; authenticated reload preserved the rendered original plan ID/hash. Actual Sign out returned to the login form, and reload stayed signed out. [Browser evidence](../reports/hosted_acceptance_20261106/auth-original-browser-check-01.json). This passes the original-plan context only. Accepted-child Auth and actual iPhone keyboard footage remain pending; no acceptance/restore actions were performed.
 
@@ -305,7 +326,7 @@ Git, browser configuration, an issue, a report, or a chat message.
 4. Create a free HeiGIT/ORS account and obtain a Standard key. Do not assume
    eligibility for the higher-quota Collaborative plan. Put the key only in
    Railway's private service variables.
-5. Create a Railway Free project and connect this repository's release branch.
+5. For a new service, connect this repository's `main` branch.
    The root Dockerfile packages the three registered immutable demo runs and
    required route evidence, without notebooks, local sessions, OSRM or PMTiles.
    Do not add a Railway database or volume: Supabase is the state authority.
@@ -326,7 +347,7 @@ Git, browser configuration, an issue, a report, or a chat message.
    a configured adapter and mocked contract tests do not prove real credentials,
    provider access or regional route availability. Do not enable paid OpenAI as
    part of this free-hosting smoke test.
-9. In GitHub repository or `github-pages` environment variables, set only
+9. In GitHub repository or `github-pages` environment variables, set
    `HOSTED_API_ORIGIN`, `SUPABASE_URL`, and `SUPABASE_PUBLISHABLE_KEY`. Select the
    same source revision used by Railway and manually run **deploy interactive app
    pages**. The existing Pages branch setting remains `gh-pages` at `/`.
