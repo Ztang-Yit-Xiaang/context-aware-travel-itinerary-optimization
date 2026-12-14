@@ -29,7 +29,7 @@ This directory is organized by the kind of question you are trying to answer.
 | Repair method and Phase 0 execution | [methods/repair_method.md](methods/repair_method.md) |
 | Nature-aware scoring design | [methods/nature_aware_model_extension.md](methods/nature_aware_model_extension.md) |
 | Planning authority and migration index | [planning/README.md](planning/README.md) |
-| Itinerary Repair Copilot | [planning/itinerary_repair_copilot_implementation_plan.md](planning/itinerary_repair_copilot_implementation_plan.md) |
+| Product pipeline · map, chat and optimization | [planning/current_execution_plan.md](planning/current_execution_plan.md) |
 | W4 Copilot provider, prompt, transcript, and privacy contract | [planning/w4_copilot_provider_transcript_phase_plan.md](planning/w4_copilot_provider_transcript_phase_plan.md) |
 | Local Copilot launch, provider selection, and privacy instructions | [Repository README](../README.md#open-the-itinerary-repair-copilot) |
 | Current implementation status | [current/current_problem_manifest.md](current/current_problem_manifest.md) |

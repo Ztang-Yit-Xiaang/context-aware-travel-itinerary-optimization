@@ -6,13 +6,19 @@ silently override current evidence.
 
 ## Active documents
 
+**Product entry point · 2026-12-13** — [One itinerary across discovery, chat and optimization](current_execution_plan.md).
+Use A–H there for product sequencing and the [problem manifest](../current/current_problem_manifest.md)
+for implementation evidence. Earlier W and E2E records below describe their original builds.
+They retain the assurance requirements they specify. Publication has its own gate map.
+
 | Document | Authority |
 | --- | --- |
 | [current_execution_plan.md](current_execution_plan.md) | Near-term queue and current gate status |
 | [research_pipeline_and_gate_map.md](research_pipeline_and_gate_map.md) | Research dependencies, publication gates, and claim boundaries |
 | [travel_itinerary_repair_technical_specification.md](travel_itinerary_repair_technical_specification.md) | Durable optimizer, evaluator, artifact, and product invariants |
 | [e3_exact_baseline_scalability_phase_plan.md](e3_exact_baseline_scalability_phase_plan.md) | Implementation-ready E3.1 exact-baseline work |
-| [itinerary_repair_copilot_implementation_plan.md](itinerary_repair_copilot_implementation_plan.md) | Corrective multi-agent local-product contract, AUD-0/W0-W8 phases, G0-G8 gates, ownership, and verification |
+| [itinerary_repair_copilot_implementation_plan.md](itinerary_repair_copilot_implementation_plan.md) | Historical AUD-0/W0-W8 scope and existing verification contracts. Superseded product sequence |
+| [probabilistic_interest_regions_feature_plan.md](probabilistic_interest_regions_feature_plan.md) | Historical exploration design. Current integration belongs to workstream D |
 | [w4_copilot_provider_transcript_phase_plan.md](w4_copilot_provider_transcript_phase_plan.md) | Implementation-ready W4 provider, versioned prompt engineering/evaluation, typed interpretation, local transcript, synchronization, and G4 audit contract |
 | [e2e_1_vertical_slice_integration_runtime_truth_phase_plan.md](e2e_1_vertical_slice_integration_runtime_truth_phase_plan.md) | Mandatory production-path integration gate binding staged drafts, child plan, independent evaluation, geography, every visible surface, map acknowledgement, acceptance, and exact I/O evidence |
 | [../current/map_runtime_substitution_decision.md](../current/map_runtime_substitution_decision.md) | MAP-DEC-002 active MapLibre-primary/Atlas-backup runtime decision and W1M/G1 transition rules |

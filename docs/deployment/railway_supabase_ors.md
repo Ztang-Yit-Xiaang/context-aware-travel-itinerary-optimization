@@ -237,8 +237,10 @@ and [usage-limit rules](https://docs.railway.com/cli/usage).
   without pretending the ephemeral Railway disk is durable.
 - Each API request is serialized, holds a database namespace lock, and commits
   changed files before its response is sent. A stale database revision or failed
-  commit makes that process unusable until restarted; it does not silently
-  overwrite newer state. The adapter bounds state to 4,096 files, 8 MiB per file,
+  commit poisons the owner store: the request gets 503 and the process exits with
+  code 75, so Railway's on-failure restart policy (keep it enabled) restarts it
+  from the database. It never silently overwrites newer state. The blocking
+  database work runs in a worker thread, not on the event loop. The adapter bounds state to 4,096 files, 8 MiB per file,
   and 64 MiB total per owner namespace, below the free database allowance.
 - Health checks verify runtime/database readiness without using ORS or OpenAI.
   "Configured" routing health does not claim that a live provider request passed.
@@ -293,7 +295,8 @@ Git, browser configuration, an issue, a report, or a chat message.
    Set `HOSTED_ALLOW_SIGNUP=true` and/or `HOSTED_ALLOW_PASSWORD_RECOVERY=true`
    and regenerate the Pages configuration with the corresponding flags. Open
    the email in the same browser that requested it to complete the PKCE flow.
-   New accounts have separate saved workspaces and use the deterministic Copilot.
+   Confirmed accounts use the configured Copilot and separate saved workspaces.
+   Email signup is independent of the username registration option below.
 3. Copy the Supabase **session pooler** connection string (port 5432) for Railway
    if IPv4 connectivity is needed. Free direct connections use IPv6. URL-encode
    the database password. TLS `sslmode=require` is enforced at minimum;
@@ -331,6 +334,29 @@ Git, browser configuration, an issue, a report, or a chat message.
     interest settings, one evaluated edit, evidence download, sign-out and
     sign-in, then verify state again after a Railway restart. Save actual live
     receipts before calling the deployment accepted.
+
+## Username accounts alongside guest access
+
+Run [the account migration](../../deploy/supabase/002_traveler_accounts.sql) as
+the server role after the state schema migration. Keep `itinerary_private` off
+the Data API. Set `HOSTED_USERNAME_ACCOUNTS=true` in Railway and pass
+`--username-accounts` to the Pages exporter. Set the same repository variable
+for the Pages workflow. With `HOSTED_PUBLIC_TRIAL=true`, export `--public-trial`
+as well (workflow variable `PUBLIC_TRIAL=true`). Visitors can explicitly continue
+as guests. Leave the Supabase email signup flag off in this mode.
+
+Username registration uses Argon2id and a server-generated workspace UUID.
+Keep the password in a password manager. This mode has no email reset.
+Sign-out revokes the current session. A service restart or a 12-hour timeout
+requires signing in again. The account, preferences and latest 100 place ratings
+stay in PostgreSQL. A new chat clears the conversation context and keeps the
+account preferences. Guests have separate session trips with no account memory.
+
+The same model configuration applies to every account. Paid calls require
+`PRODUCT_COPILOT_ADAPTER=openai`, `HOSTED_ENABLE_PAID_OPENAI=true` and the
+existing server-only key. All accounts share the original rolling seven-day
+usage ledger. The nearby-place ranking is a contextual bandit. Catalog lookup
+and direct feedback can complete without a paid call.
 
 ## Recovery and practical limits
 

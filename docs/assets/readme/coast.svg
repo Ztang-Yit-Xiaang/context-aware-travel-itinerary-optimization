@@ -1,0 +1,114 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 380" width="1280" height="380" role="img" aria-labelledby="title desc">
+  <title id="title">Change one stop. Keep the trip.</title>
+  <desc id="desc">A camper van crosses Bixby Bridge at sunset on a seven-day California road trip from San Francisco to Los Angeles.</desc>
+  <defs>
+    <linearGradient id="sky" x2="0" y2="1">
+      <stop stop-color="#99cdca"/><stop offset=".38" stop-color="#ffdfa5"/><stop offset=".62" stop-color="#ff9963"/>
+    </linearGradient>
+    <linearGradient id="haze">
+      <stop stop-color="#fff1cc"/><stop offset=".33" stop-color="#ffedc4"/><stop offset=".65" stop-color="#ffda98" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="water" x2=".12" y2="1">
+      <stop stop-color="#82c4b4"/><stop offset=".42" stop-color="#389e9b"/><stop offset="1" stop-color="#075162"/>
+    </linearGradient>
+    <linearGradient id="sun" x2="0" y2="1">
+      <stop stop-color="#fff9cf"/><stop offset="1" stop-color="#ffcb69"/>
+    </linearGradient>
+    <path id="fir" d="M0 0 5 19 3 18 9 30 5 28 13 43 7 41 16 57 9 55 19 71 3 68 3 80H-3V68L-19 72-10 55-16 57-7 41-13 44-6 28-9 31-3 17-5 19Z"/>
+    <path id="gull" d="M0 0q9-2 16 6 3-10 14-12-10 5-13 17Q9 2 0 0"/>
+    <path id="rock" d="M0 0 18-6 31-23 42-24 48-18 57-17 66-5 79 0Z"/>
+    <clipPath id="road"><path d="M530 120h655v62H530z"/></clipPath>
+    <style>
+      .van { transform: translateX(836px) }
+      @media (prefers-reduced-motion: no-preference) {
+        .van { animation: drive 12s linear infinite; animation-delay: -5.3s }
+        @keyframes drive { from { transform: translateX(457px) } to { transform: translateX(1190px) } }
+      }
+    </style>
+  </defs>
+  <path fill="url(#sky)" d="M0 0h1280v380H0z"/>
+  <path fill="url(#haze)" d="M0 0h1280v380H0z"/>
+  <circle fill="url(#sun)" cx="870" cy="145" r="104"/>
+  <path fill="#fff3cd" opacity=".85" d="M564 57h225l-46-6-30-1-17-6-27 4-31 1-25 5zm318-33h235l-38-4-54-2-17-7-25 1-16 6-38 1zm-4 69h208l-35-4-40-1-25-5-19 4-44 2z"/>
+  <path fill="#d5a373" d="m742 213 74-13 73-6 56-32 41-10 35-16 36-8 63-45 61-29 99 8v154Z"/>
+  <path fill="#809b83" d="m785 212 46-7 52-5 52-11 47-29 44-5 31-17 26-6 22-18 28-7 45-30 102-40v190Z"/>
+  <path fill="#467e72" d="m910 215 67-16 22-18 31-6 42-32 35-2 33-20 53-18 87-66v189Z"/>
+  <path fill="url(#water)" d="M0 211h1280v169H0z"/>
+  <path fill="#ffcd80" d="M749 211h211l-40 3-44 1 40 4-74 4 68 2-81 4 34 3-74 3 22-6-30-2 81-5-52-1 26-4-63-1zm-17 35 58-5 40 1 44-4 9 3-51 6-54 1 24-4zm-3 13 38-6 49 2-47 3zm-22 13 29-7 43 1-40 5z"/>
+  <path fill="#d3e8b4" d="M14 216h156l-58 3H80zm213 6h107l-77 3zm-162 9h98l-61 3zm818 43 58-8 34 2-46 4zm-74 31 95-15-57 12z"/>
+  <path fill="#bde4cd" d="m904 238 67-6 35 1-52 3zm-236 13 46-5 25 2zm100 39 83-11 18 3-48 6zm-62 18 59-9 20 1-35 7zm145 32 80-11-39 9-53 6zm-19-85 41-5 32 2-44 1zm-171 93 53-8-28 8z"/>
+  <path fill="#2b716c" d="M1280 98 1164 123 1104 167 1054 186 1007 190 967 214 920 219 981 228 1017 242 1041 257 1280 255Z"/>
+  <path fill="#efb36c" d="m1280 89-78 38-49 1-67 46-39 17-45 39 49-2 92 39 137-27z"/>
+  <path fill="#185657" d="m1280 86-74 56-72 16-8 13-48 24-29 32-77 29 39 7 42 3 62 31 165-16z"/>
+  <g fill="#123e41">
+    <use href="#gull" transform="translate(666 87) scale(1.13)"/>
+    <use href="#gull" transform="translate(723 61) scale(.74)"/>
+    <use href="#gull" transform="translate(636 119) scale(.62)"/>
+    <use href="#fir" transform="translate(1124 94) scale(.95)"/>
+    <use href="#fir" transform="translate(1148 86) scale(1.03)"/>
+    <use href="#fir" transform="translate(1166 63) scale(1.22)"/>
+  </g>
+  <!-- Bixby Bridge -->
+  <path fill="#a14e31" d="M530 181h616v12h-61v99h-15v-14Q886 100 702 279v42h-16V193H530z"/>
+  <path fill="#ffdb98" d="M530 180h616v9H530zM680 175h14v145h-14zm384 0h13v119h-13zM691 277Q877 81 1067 277v16Q877 102 691 295Z"/>
+  <path fill="#578677" d="M701 193v63q32-34 86-55l23-8zm359 0v63q-35-36-83-55l-27-8z"/>
+  <path stroke="#ffda94" stroke-width="6" d="M618 189v88m31-88v98m68-98v70m22-70v52m22-52v38m22-38v24m22-24v16m238-16v71m-22-71v52m-22-52v38m-22-38v24m-22-24v16m147-16v64"/>
+  <path stroke="#773e2b" stroke-width="3" d="M530 181h616"/>
+  <path stroke="#fff2c9" stroke-width="2" d="M530 178h616"/>
+  <g clip-path="url(#road)">
+    <g class="van">
+      <path fill="#132f34" d="M6 149h48l10 13v12H0v-19z"/>
+      <path fill="#fff4ce" d="M2 163v-10q0-5 5-5h43q5 0 7 4l6 11z"/>
+      <path fill="#ec5630" d="M1 162h62l2 9H1z"/>
+      <path fill="#144049" d="M6 152h13v8H6zm16 0h13v8H22zm17 0h11v8H39zm14 0h2l5 8h-7z"/>
+      <path stroke="#192e2e" stroke-width="3" d="M8 147h37"/>
+      <path fill="#ed7530" d="M3 144q26-8 54-2-1 3-12 3H3Z"/>
+      <path fill="#fff2be" d="M60 164h4v4h-4zM0 171h65v2H0z"/>
+      <g fill="#ffdfab" stroke="#132f34" stroke-width="4">
+        <circle cx="13" cy="173" r="5"/><circle cx="51" cy="173" r="5"/>
+      </g>
+    </g>
+  </g>
+  <path fill="#be663d" d="m1280 121-94 37-60 18-39 25-16 52-17 15-25 8-48 24-45 2-13 16 126 22 231-60Z"/>
+  <path fill="#103f42" d="m1280 81-51 52-61 29-8 12-42 11-30 33 1 32-37 32-40 6-65 32 43 24 290-8Z"/>
+  <path fill="#fff0bd" d="m854 316 78-5 19 6 52 3-26 4-49-5-38-1zm-81 36 49-8 35 3-42 2z"/>
+  <g fill="#154748">
+    <use href="#rock" transform="translate(813 317) scale(.8)"/>
+    <use href="#rock" transform="translate(760 347) scale(1.5)"/>
+    <use href="#rock" transform="translate(909 365) scale(.68)"/>
+  </g>
+  <path fill="#e38e4a" d="M0 269 282 256 377 214 453 201 540 166 585 174 642 190 677 242 699 260 719 303 746 315 698 330 652 380H0Z"/>
+  <path fill="#426f52" d="M0 253 203 243 306 222 474 228 514 181 547 163 588 175 646 195 683 239 604 217 566 201 512 249 0 342Z"/>
+  <path fill="#164e46" d="M0 251 107 245 285 251 343 239 406 247 482 232 522 208 573 198 635 229 648 261 685 278 707 310 736 317 678 328 630 380H0Z"/>
+  <path fill="#092f35" d="m0 270 180 7 180 7 99-16 41-21 59-14 38 26 64 26 38 33-35-12-23 11 26 9-29 9 9 14 43 7-9 24H0zm922 110 69-36 99-32 73-51 46-66 71-38v223Z"/>
+  <g fill="#093037">
+    <use href="#fir" transform="translate(475 196) scale(.72)"/>
+    <use href="#fir" transform="translate(499 174) scale(.99)"/>
+    <use href="#fir" transform="translate(526 144) scale(1.4)"/>
+    <use href="#fir" transform="translate(562 118) scale(1.72)"/>
+    <use href="#fir" transform="translate(583 164) scale(1.38)"/>
+    <use href="#fir" transform="translate(1180 75) scale(2.25)"/>
+    <use href="#fir" transform="translate(1229 -18) scale(3.35)"/>
+    <use href="#fir" transform="translate(1270 9) scale(3.8)"/>
+  </g>
+  <g fill="#325e4e">
+    <path d="m1002 380 43-28-9-5 42-16 18-23 53-27-33 32 51-20-7 23 67-20-43 36-68 13-58 35z"/>
+    <path d="M472 380q4-24 48-19-7-20 24-21 22-4 32 14 25-16 37 6 20-5 34 20zm648 0 52-32 43-8-9-9 48-14 26-14v77Z"/>
+  </g>
+  <path fill="#f89441" d="m515 351-6-9 9 1 4-4 5 2 6-2-7 11zm46-12-6-13 10 2 5-6 10 5-7 11zm28 25-6-10 9 1 8-6 6 5-8 10zm552-21-6-11 9 1 5-4 5 2 6-2-7 12zm64-27-6-13 10 2 5-6 10 5-7 11zm28 30-6-10 9 1 8-6 6 5-8 10z"/>
+  <path fill="#ffcb64" d="m556 358-3-6 6 1 4-4 5 3-6 6zm54-10-2-5 5 1 4-4 6 2-6 6zm562-20-4-8 9 1 3-4 4 2-6 9zm32 13-5-10 8 3 5-6 6 3-6 9z"/>
+  <g fill="#0b3737" font-family="Georgia, 'Times New Roman', serif" font-size="61" font-weight="bold" letter-spacing="-2.6">
+    <text x="52" y="117">Change one stop.</text>
+    <text x="52" y="192" font-style="italic">Keep the trip.</text>
+  </g>
+  <g fill="#154343" font-family="Arial, Helvetica, sans-serif" font-weight="bold">
+    <text x="56" y="47" font-size="16" letter-spacing="3.4">CALIFORNIA COAST</text>
+    <path fill="#c05d33" d="M288 40h43v2h-43z"/>
+    <text x="348" y="47" font-size="16" letter-spacing="3.4">7 DAYS</text>
+    <g fill="#fff1ca" font-size="22" letter-spacing=".4">
+      <text x="55" y="339">San Francisco</text>
+      <text x="300" y="339">Los Angeles</text>
+      <path stroke="#ffae59" stroke-width="3" fill="none" d="M226 332h51m-9-9 9 9-9 9"/>
+    </g>
+  </g>
+</svg>
