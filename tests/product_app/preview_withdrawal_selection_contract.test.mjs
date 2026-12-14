@@ -241,6 +241,27 @@ test("the pin editor offers draft confirmation only for a road-checked position"
   assert.doesNotMatch(render(), /Move in draft/);
 });
 
+test("a saved stop replacement carries the same driving and night comparison through confirmation", () => {
+  const parent = {plan_id: "before", content_hash: "original", minutes: 85};
+  const child = {plan_id: "after", content_hash: "changed", minutes: 126};
+  const diff = {parent_plan_id: "before", child_plan_id: "after", diff_id: "swap", lodging_changes: []};
+  const proposal = {parent_plan_id: "before", parent_plan_content_hash: "original", child_plan_id: "after",
+    child_plan_content_hash: "changed", diff_id: "swap", geography_plan: child, runtime_execution: {plan_diff: diff}};
+  const summarize = new Function("state", "acceptedPlan", "planRouteMinutes", "dayDriving", "durationLabel",
+    section("function mapVisitImpact(", "function mapPreviewSummaryHtml(")
+    + section("function previewRouteSummary(", "function previewCaution(") + "\nreturn previewRouteSummary;")(
+    {workspace: {}}, () => parent, p => p.minutes, () => new Map([[1, 85], [2, 5]]), n => n + " min");
+  assert.equal(summarize(proposal), "41 min more driving than your saved trip. Same overnight stays.");
+  for (const key of ["parent_plan_id", "parent_plan_content_hash", "child_plan_id", "child_plan_content_hash", "diff_id"]) {
+    assert.equal(summarize({...proposal, [key]: "stale"}), "");
+  }
+  assert.equal(summarize({...proposal, geography_plan: {...child, minutes: null}}),
+    "Driving time unavailable. Check overnight stays.");
+  diff.lodging_changes.push({day: 1});
+  assert.match(summarize(proposal), /1 overnight stay changes/);
+  assert.match(section("async function submitAcceptance(", "function renderRepair("), /previewRouteSummary\(state.session.proposal\)/);
+});
+
 test("map review and confirmation compare drive, omitted stops and nights to the saved trip", () => {
   const impact = new Function("planRouteMinutes", "stopNameForId", "durationLabel", "dayDriving",
     section("function mapVisitImpact(", "function mapPreviewSummaryHtml(") + "\nreturn mapVisitImpact;")(

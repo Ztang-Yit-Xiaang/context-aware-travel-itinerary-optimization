@@ -1126,6 +1126,13 @@ body { background: var(--wash); }
 .marker-swatch.changed { background: #f97316; box-shadow: 0 0 0 1px rgba(249,115,22,.5); }
 /* With nothing to review, the draft bar steps out of the way of the map. */
 .draft-bar.is-idle { display: none; }
+.drive-impact { color: var(--teal-dark); font-weight: 750; }
+.preview-progress { display: flex; gap: 10px; align-items: center; margin: 0; grid-column: 1 / -1; font-size: 13px; }
+.preview-progress progress { width: 64px; flex-shrink: 0; height: 8px; accent-color: #52d7bf; }
+.draft-bar:has(.preview-progress) > :is(strong, span) { display: none; }
+.draft-bar:has(.preview-progress) { grid-template-columns: 1fr 1fr; }
+.draft-bar:has(.preview-progress) > button { grid-row: 2; }
+.repair-card [data-panel-preview-claim] { font-weight: 650; color: var(--teal-dark); line-height: 1.55; }
 .map-stage:has(.draft-bar.is-idle) .map-legend { bottom: 14px; }
 .map-stage:has(.draft-bar.is-idle) .map-attribution { bottom: 8px; font-size: 11px; }
 
@@ -1259,8 +1266,14 @@ body { background: var(--wash); }
   #app-shell[data-view="repairs"] .repair-panel { display: block; order: -1; padding: 18px; }
   #app-shell[data-view="repairs"]:not(.has-draft) .repair-panel { display: none; }
   #app-shell[data-view="itinerary"]:not(.has-draft) .repair-panel:has(#undo-accepted) { order: -2; }
-  #app-shell[data-view="itinerary"]:not(.has-draft) .repair-panel:has(#undo-accepted) > :not(.action-stack),
-  #app-shell[data-view="itinerary"]:not(.has-draft) .repair-panel:has(#undo-accepted) .action-stack > :not(#undo-accepted) { display: none; }
+  #app-shell[data-view="itinerary"]:not(.has-draft) .repair-panel:has(#undo-accepted):not(:has(.day-actions)) > :not(.action-stack),
+  #app-shell[data-view="itinerary"]:not(.has-draft) .repair-panel:has(#undo-accepted) > .action-stack > :not(#undo-accepted) { display: none; }
+  #app-shell[data-view="itinerary"]:not(.has-draft) .repair-panel:has(.day-actions) {
+    display: block; padding: 16px 20px; border-bottom: 1px solid var(--line);
+  }
+  .day-actions + .decision-detail > summary { padding-block: 14px; font-weight: 700; color: var(--teal-dark); }
+  .day-actions > .action-stack { display: flex; gap: 8px; }
+  .day-actions > .action-stack button { flex: 1; padding: 6px; }
   .repair-panel:has(#undo-accepted) .action-stack { margin: 0; }
   .copilot-lifecycle:is([data-state="idle"], [data-state="unsupported"]) { font-size: 0; padding: 0; height: 0; min-height: 0; border: none; }
   .copilot-dock .quick-prompts { flex-wrap: nowrap; overflow-x: auto; padding-block: 5px; }

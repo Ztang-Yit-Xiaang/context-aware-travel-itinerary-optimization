@@ -6206,7 +6206,9 @@ function mapPreviewSummaryHtml(proposal, displayed, parent) {
     <strong>Evaluated preview · not accepted</strong>
     ${visitSummary}
     ${days.length > 3 ? `<details><summary>${days.length} changed days</summary>${list}</details>` : list}
-    ${visits ? "" : "<p>Review the changes below. Saving requires a verified map and your confirmation.</p>"}
+    ${!visits && proposal.parent_plan_content_hash && proposal.geography_plan
+      ? `<p class="drive-impact">${escapeHtml(previewRouteSummary(proposal))}</p>` : ""}
+    ${visits ? "" : "<p>Your trip stays the same until you confirm.</p>"}
   </section>`;
 }
 
@@ -6317,6 +6319,11 @@ function renderMap() {
   const impactSummary = state.typedImpact.response?.summary;
   const impactCurrent = state.typedImpact.response?.session_revision === state.session.revision;
   const evaluatedPreviewReady = impactCurrent && impactSummary?.can_run_evaluated_preview === true;
+  const impactNote = impactCurrent && impactSummary
+    ? impactSummary.draft_only_count
+      ? `${impactSummary.draft_only_count} of ${draftCount} changes need review before previewing.`
+      : `${impactSummary.evaluated_executable_count} ready to preview. Check driving time and stops before saving.`
+    : "Checking what this change affects…";
   const impactBlockerLabel = impactSummary?.blocking_codes?.length
     ? `Preview blocked: ${impactSummary.blocking_codes.map(humanLabel).join(", ")}.`
     : null;
@@ -6369,11 +6376,13 @@ function renderMap() {
     ${interestMapSummaryHtml(interest)}
     <div class="draft-bar${draftCount || state.previewRuntime.status === "PREVIEW_RUNNING" ? "" : " is-idle"}">
       <strong>${draftCount} draft ${draftCount === 1 ? "change" : "changes"}</strong>
+      ${state.previewRuntime.status === "PREVIEW_RUNNING"
+        ? '<p class="preview-progress" role="status"><progress aria-label="Checking your route"></progress>Change prepared · Checking roads and timing…</p>' : ""}
       ${draftCount && state.previewRuntime.status === "PREVIEW_INELIGIBLE" && state.session.proposal?.state === "ineligible"
         ? `<p class="draft-blocker" role="status">${weatherFix
           ? escapeHtml(skipWeatherMessage(weatherFix) || `Day ${weatherFix.day} · Weather conflict at ${weatherFix.stop_name}. Keep your draft and try ${weatherFix.candidate_name} instead?`)
           : escapeHtml(state.session.proposal.message || "Preview blocked. Review the evaluation details in Evidence.")}</p>` : ""}
-      <span>${state.previewRuntime.status === "PREVIEW_RUNNING" ? "Checking the change on real roads and the weather. Your current trip stays on the map until the check finishes." : routeCheckedOnly ? "This draft can combine map stops and weather replacements. Undo incompatible edits before previewing." : proposalEligible ? `<span data-preview-claim>${escapeHtml(previewClaimText())}</span>` : draftCount && impactCurrent ? impactBlockerLabel ? escapeHtml(impactBlockerLabel) : `${impactSummary.evaluated_executable_count} evaluated-preview capable · ${impactSummary.draft_only_count} draft only · not certified.` : draftCount ? "Checking what this change affects…" : state.mapInteraction.mode === "edit" ? "Map clicks remain exploratory until road checking and explicit confirmation." : "Pick a stop or route on the map, or ask the Copilot for a change."}</span>
+      <span>${state.previewRuntime.status === "PREVIEW_RUNNING" ? "Your trip stays the same while we check." : routeCheckedOnly ? "This draft can combine map stops and weather replacements. Undo incompatible edits before previewing." : proposalEligible ? `<span data-preview-claim>${escapeHtml(previewClaimText())}</span>` : draftCount ? escapeHtml(impactCurrent && impactBlockerLabel || impactNote) : state.mapInteraction.mode === "edit" ? "Map clicks remain exploratory until road checking and explicit confirmation." : "Pick a stop or route on the map, or ask the Copilot for a change."}</span>
       ${weatherFixes.length
         ? `<button type="button" class="primary" data-unsafe-stop-fix>${weatherFix ? "Preview with swap" : escapeHtml(unsafeStopFixLabel(weatherFixes))}</button>` : ""}
       <button type="button" id="inline-undo" ${draftCount && !state.undoPending ? "" : "disabled"}>Undo latest draft</button>
@@ -7016,6 +7025,7 @@ function evaluatedEditEvidenceHtml(proposal) {
     : `<span class="status-pill warning">Evaluated ineligible</span><p>Blocking reason: ${escapeHtml(humanLabel(proposal.reason || "Unavailable"))}</p>`;
   return `<details class="evaluated-edit-evidence">
     <summary>Evaluated edit evidence (advanced)</summary>
+    <p>The parent plan is unchanged. These checks describe the proposed route.</p>
     <div class="evaluated-edit-evidence-grid">
       <section><h4>Requested draft</h4><ol>${operationRows || "<li>Unavailable</li>"}</ol><p>Draft hash <code>${escapeHtml(proposal.draft_content_hash)}</code></p></section>
       <section><h4>Child and diff</h4><dl>
@@ -7230,13 +7240,12 @@ function previewClaimText() {
     if (proposal?.runtime_execution?.planning_bundle?.parameters?.map_visits?.length) {
       return "Route shown on the map. Check which stops and overnight stays changed before saving.";
     }
-    if (proposal?.acceptance_eligible && proposal.geography_plan && state.session.draft?.some(row => row.type === "remove_stop")) {
-      return skipRouteSummary(proposal);
-    }
+    const drive = proposal?.acceptance_eligible && proposal.geography_plan && state.workspace?.geography
+      ? previewRouteSummary(proposal) : "";
     return proposal?.acceptance_eligible === true
       ? proposal?.plan_diff?.added_stops?.some(change => change.stop_id?.startsWith("waypoint_"))
         ? mapVisitComparison(proposal)
-        : `The route is shown on the map. ${previewCaution(proposal) || "Accept it to update your trip."}`
+        : [drive, `The route is shown on the map. ${previewCaution(proposal) || "Accept it to update your trip."}`].filter(Boolean).join(" ")
       : "The route is shown on the map.";
   }
   if (["MAP_RENDER_FAILED", "MAP_IDENTITY_FAILED"].includes(status)) {
@@ -7248,11 +7257,20 @@ function previewClaimText() {
   return "Route calculated. Drawing it on the map…";
 }
 
-function skipRouteSummary(proposal) {
-  const impact = mapVisitImpact(proposal, proposal.geography_plan, acceptedPlan(state.workspace.geography));
-  const nights = (proposal.plan_diff || proposal.runtime_execution?.plan_diff)?.lodging_changes;
-  return [impact.driving, impact.lodging || (nights?.length === 0 ? "Same overnight stays." : "")]
-    .filter(Boolean).join(" ");
+function previewRouteSummary(proposal) {
+  const parent = acceptedPlan(state.workspace.geography);
+  const child = proposal.geography_plan;
+  const diff = proposal.plan_diff || proposal.runtime_execution?.plan_diff;
+  if (!parent?.content_hash || parent.content_hash !== proposal.parent_plan_content_hash
+      || parent.plan_id !== proposal.parent_plan_id || !child?.content_hash
+      || child.plan_id !== proposal.child_plan_id || child.content_hash !== proposal.child_plan_content_hash
+      || !diff?.diff_id || diff.diff_id !== proposal.diff_id
+      || diff.parent_plan_id !== parent.plan_id || diff.child_plan_id !== child.plan_id) return "";
+  const impact = mapVisitImpact(proposal, child, parent);
+  const sameNights = diff.lodging_changes?.length === 0 && dayDriving(parent).size === dayDriving(child).size
+    && Number.isFinite(planRouteMinutes(parent)) && Number.isFinite(planRouteMinutes(child));
+  return [impact.driving, impact.lodging || (sameNights ? "Same overnight stays." : "Check overnight stays.")]
+    .join(" ");
 }
 
 function previewCaution(proposal) {
@@ -7326,9 +7344,9 @@ async function submitAcceptance(decisionType, { targetDecisionId = null, undo = 
     description.textContent = acceptRepair ? state.session.proposal?.repair?.result || "" : "";
     const addedPin = acceptRepair && state.session.draft.some(row => row.type === "add_custom_waypoint");
     if (addedPin) description.textContent += " " + mapVisitComparison(state.session.proposal);
-    if (acceptRepair && !mapTrip && state.session.proposal?.geography_plan
-        && state.session.draft.some(row => row.type === "remove_stop")) {
-      description.textContent += "\n" + skipRouteSummary(state.session.proposal);
+    if (acceptRepair && !addedPin && !mapTrip && state.session.proposal?.geography_plan) {
+      const impact = previewRouteSummary(state.session.proposal);
+      if (impact) description.textContent += "\n" + impact;
     }
     if (mapTrip) {
       const proposal = state.session.proposal;
@@ -7394,8 +7412,8 @@ async function submitAcceptance(decisionType, { targetDecisionId = null, undo = 
     state.typedImpact = { status: "idle", response: null, error: null };
     renderAll();
     toast(acceptRepair
-      ? "Evaluated repair accepted. Your updated trip is saved."
-      : undo || rollback ? "Your last accepted change was undone. The decision was recorded."
+      ? "Trip saved. You can review or undo this change in your itinerary."
+      : undo || rollback ? "Change undone. Your previous trip is back."
       : "Original plan kept. The durable decision was recorded.");
     return true;
   } catch (error) {
@@ -7506,6 +7524,8 @@ async function previewWeatherChoice(button, choice) {
         || state.session.draft.length !== 1 || op.type !== "replace_nearby"
         || op.target !== replaces_stop_id || op.parameters?.candidate_id !== candidate_id
         || pendingSelection || !canRunEvaluatedPreview()) return;
+    // The day list moves below the workspace once a draft is staged.
+    if (window.matchMedia("(max-width: 820px)").matches) document.scrollingElement.scrollTop = 0;
     await previewDraft();
     if (navigation === state.navigationRevision && state.session.session_id === sessionId
         && state.session.proposal && window.matchMedia("(max-width: 820px)").matches) {
@@ -7668,13 +7688,16 @@ function renderRepair() {
   const repairFacts = (evaluated || registered) && repairPlan?.plan_id === proposal?.child_plan_id
     && repairPlan?.content_hash === proposal?.child_plan_content_hash ? planPresentationEvidence(repairPlan) : null;
   const assessment = repairFacts?.assessment;
-  const statusLabel = eligible ? "Route checked" : evaluated ? "Checked · cannot be accepted" : unevaluated ? "Not checked" : acceptedChild ? "Your accepted trip" : registered ? "Registered fixture proposal" : "Preview needed";
-  const repairTitle = eligible ? "Evaluated draft repair" : evaluated ? "No eligible draft repair" : unevaluated ? "Preview did not produce an evaluated child" : acceptedChild ? "Accepted repair is displayed" : registered ? "Registered repair fixture" : "Recommendation — not applied";
-  const repairBody = unevaluated
+  const checking = state.previewRuntime?.status === "PREVIEW_RUNNING";
+  const statusLabel = checking ? "Checking the route…" : eligible ? "Route checked" : evaluated ? "Checked · cannot be accepted" : unevaluated ? "Not checked" : acceptedChild ? "Your accepted trip" : registered ? "Registered fixture proposal" : "Preview needed";
+  const repairTitle = checking ? "Checking your change" : eligible ? "What changes" : evaluated ? "No eligible draft repair" : unevaluated ? "Preview did not produce an evaluated child" : acceptedChild ? "Accepted repair is displayed" : registered ? "Registered repair fixture" : "Proposed change";
+  const repairBody = checking
+    ? '<p role="status">Checking roads and visit times. Your saved trip stays in place.</p>'
+    : unevaluated
     ? `<ul>${(proposal.blocking_findings || []).map((finding) => `<li>${escapeHtml(humanLabel(finding.code))}: ${escapeHtml(finding.origin_id || "")} ${finding.destination_id ? `→ ${escapeHtml(finding.destination_id)}` : ""}. ${escapeHtml(finding.corrective_action)}</li>`).join("")}</ul><p>The staged draft is retained. The accepted itinerary and map have not been replaced.</p>`
     : acceptedChild ? `<p>This is your accepted trip. Its numbers come from the saved check that was done when you accepted it.</p>`
     : !evaluated && !registered
-    ? `<p>${state.session.draft?.length ? "Review your draft under Changes. Preview will check the route and schedule." : "Compare available options or ask Copilot to suggest a change."}</p>`
+    ? `<p>${state.session.draft?.length ? "Preview the route to see how this affects your day." : "Compare available options or ask Copilot to suggest a change."}</p>`
     : repair ? `
       <p>${escapeHtml(repair.result)}</p>
       <ul class="change-list">
@@ -7682,12 +7705,15 @@ function renderRepair() {
         ${repair.permissions.booked_change_count || repair.permissions.locked_change_count
           ? `<li>${repair.permissions.booked_change_count} booked and ${repair.permissions.locked_change_count} locked stop${repair.permissions.booked_change_count + repair.permissions.locked_change_count === 1 ? "" : "s"} changed</li>`
           : "<li>No booked or locked stop changed</li>"}
-        <li>${assessment ? `Saved weather mean change: ${assessment.weather.comparable
+        ${assessment?.weather?.comparable ? `<li>${assessment.weather.mean_change < 0 ? "Less exposure to bad weather" : assessment.weather.mean_change > 0 ? "More exposure to bad weather" : "Same weather exposure"} in this scenario</li>` : ""}
+      </ul>
+      <details class="decision-detail"><summary>Weather calculation</summary>
+        <p>${assessment ? `Saved weather mean change: ${assessment.weather.comparable
           ? `${assessment.weather.mean_change > 0 ? "+" : ""}${Number(assessment.weather.mean_change.toFixed(4))}`
           : "Unavailable; saved coverage or reference context is not comparable"}`
           : repairFacts && !repairFacts.certificateId ? "Weather risk change: Unavailable"
-          : `Weather risk change: ${formatMetric(repair.tradeoffs.weather_risk_delta)}`}</li>
-      </ul>` : `<p>The evaluated draft produced no eligible child. Reason: ${escapeHtml(proposal?.reason || "Unavailable")}</p>`;
+          : `Weather risk change: ${formatMetric(repair.tradeoffs.weather_risk_delta)}`}</p>
+      </details>` : `<p>The evaluated draft produced no eligible child. Reason: ${escapeHtml(proposal?.reason || "Unavailable")}</p>`;
   const issueCard = `<article class="issue-card">
     <h3>${issueResolved ? "Original issue · resolved" : hasRenderedRepair ? "Original repair context" : "Issue detected"}</h3>
     ${issueResolved ? `<p>Resolved in your accepted trip: ${escapeHtml(issue.targets.join(", "))} ${issue.targets.length === 1 ? "is" : "are"} no longer on it.</p><p class="truth-note">Original issue: ${escapeHtml(issue.summary)}</p>` : `<p>${escapeHtml(issue.summary)}</p>`}
@@ -7701,7 +7727,7 @@ function renderRepair() {
     ${showMapPlan
       ? mapPreviewSummaryHtml(proposal, displayed, acceptedBaseline) : ""}
     ${state.session.draft?.[0]?.parameters?.map_visits ? mapVisitEditorHtml() : ""}
-    ${datedDetails || showMapPlan ? "" : issueCard}
+    ${datedDetails || showMapPlan || eligible || checking ? "" : issueCard}
     ${showMapPlan
       ? '<details class="repair-card"><summary>Route checks and full comparison</summary>' : '<article class="repair-card">'}
       ${datedDetails || `<h3>${repairTitle}</h3>
@@ -7713,7 +7739,7 @@ function renderRepair() {
     ${showMapPlan ? "</details>" : "</article>"}
     ${showMapPlan ? "<details class=\"decision-detail\"><summary>Other options</summary>" : ""}
     <div class="action-stack">
-      <button class="primary" id="accept-repair" ${canAccept ? "" : "disabled"} ${eligible && !showMapPlan ? "" : "hidden"}>Accept evaluated repair</button>
+      <button class="primary" id="accept-repair" ${canAccept ? "" : "disabled"} ${eligible && !showMapPlan ? "" : "hidden"}>Review &amp; confirm…</button>
       <button id="compare-repair">Compare alternatives</button>
       <button id="review-evidence">${datedDetails ? "View repair details and visit times" : "Review evidence"}</button>
       <button id="keep-original">Keep original</button>
@@ -7721,7 +7747,8 @@ function renderRepair() {
         ? '<button id="undo-accepted">Undo last accepted change</button>' : ""}
     </div>
     ${datedDetails ? `${issueCard}${evaluatedEditEvidenceHtml(proposal)}` : ""}
-    <p class="truth-note">Accepting a change or keeping the original always asks you to confirm first, and you can roll a decision back later.</p>
+    ${eligible && !showMapPlan && !datedDetails ? `<details class="decision-detail"><summary>Why this trip needed a change</summary>${issueCard}</details>` : ""}
+    <p class="truth-note">You can undo a saved change later.</p>
     ${showMapPlan ? "</details>" : ""}
     <details class="decision-detail"><summary>How decisions are saved</summary><p>Each confirmed change creates a new entry in your trip history. You can undo it without losing the previous plan.</p></details>
     ${continuePlanning ? "</details>" : ""}`;
