@@ -15,7 +15,7 @@ import {
   resolveCompareSelection,
 } from "./compare.js?v=20260813-w5-accept1";
 
-import { dayDriving, durationLabel, tripDifference, weatherReplacement } from "./trip-summary.js";
+import { dayDirectionsUrl, dayDriving, durationLabel, tripDifference, weatherReplacement } from "./trip-summary.js";
 import { createMutationRecovery } from "./mutation-recovery.js";
 import { interestPlacesInRegion, normalizeInterestResponse } from "./interest-regions.js";
 
@@ -5114,6 +5114,17 @@ function textualRouteEvidence(plan, daySummary) {
   return `${daySummary} ${continuity} Eligibility: ${eligibility}; ${validatedCount}/${requiredCount} required route legs are road validated with no fallback. ${gapSummary} Booking impact: ${bookingImpact}`;
 }
 
+function savedDriveLink(plan, day) {
+  if (state.workspaceSyncPending || state.workspaceConflict || state.session.draft.length
+      || state.session.proposal || state.tripPreviewPlanId || plan?.plan_id !== state.session.accepted_plan_id
+      || planRouteMinutes(plan) === null) return "";
+  const url = dayDirectionsUrl(plan, day, state.workspace.accepted_plan_pointer);
+  return url ? `<div class="drive-link">
+    <a href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer">Day ${day} in Google Maps <span aria-hidden="true">↗</span></a>
+    <small>Google recalculates the drive. Check the stops before leaving.</small>
+  </div>` : "";
+}
+
 // The saved drive can still be read and edited if the basemap fails. Leave
 // incomplete routes and previews in the full review with all their warnings.
 function dayJourneyHtml(plan, routeLegs) {
@@ -5140,6 +5151,7 @@ function dayJourneyHtml(plan, routeLegs) {
   return `<section class="day-journey" aria-label="Daily drive">
     <header><h2>Day ${escapeHtml(day)}</h2><span>${durationLabel(dayDriving(plan).get(day))} driving</span></header>
     <ol>${rows}</ol>
+    ${savedDriveLink(plan, day)}
   </section>`;
 }
 
@@ -7582,6 +7594,7 @@ function dayActionsHtml(acceptedBaseline, day, extra = "") {
       <button type="button" class="primary" id="day-add-stop">Add a stop on the map</button>
       <button type="button" id="day-nearby">Explore nearby places</button>
     </div>
+    ${savedDriveLink(acceptedBaseline, day)}
     ${extra}
   </section>`;
 }

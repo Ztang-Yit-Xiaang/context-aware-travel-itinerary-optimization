@@ -22,6 +22,37 @@ export function dayDriving(plan) {
   return totals;
 }
 
+// Share only the road access points for one complete, saved day. Mobile Maps
+// supports three intermediate stops. Never truncate a longer or mixed-mode day.
+export function dayDirectionsUrl(plan, day, pointer) {
+  if (!plan?.plan_id || !plan.content_hash || pointer?.accepted_plan_id !== plan.plan_id
+      || pointer.accepted_plan_content_hash !== plan.content_hash || !Number.isInteger(day) || day < 1
+      || plan.marine_routes?.features?.length || plan.coverage?.complete !== true
+      || plan.coverage.gap_count !== 0 || plan.gaps?.features?.length
+      || plan.validated_legs?.features?.length !== plan.coverage.required_leg_count
+      || plan.coverage.road_validated_leg_count !== plan.coverage.required_leg_count) return null;
+  const legs = (plan.validated_legs?.features || []).filter(f => f.properties?.day === day)
+    .sort((a, b) => a.properties.leg_index - b.properties.leg_index);
+  if (!legs.length || legs.length > 4) return null;
+  const points = [];
+  for (const [i, {geometry, properties: p}] of legs.entries()) {
+    const previous = legs[i - 1]?.properties;
+    if (p.plan_id !== plan.plan_id || p.content_hash !== plan.content_hash
+        || p.road_validated !== true || p.fallback_used !== false || p.travel_mode !== "driving"
+        || !p.origin_id || !p.destination_id || !Number.isInteger(p.leg_index)
+        || (previous && (previous.destination_id !== p.origin_id || p.leg_index !== previous.leg_index + 1))
+        || geometry?.type !== "LineString" || !Array.isArray(geometry.coordinates) || geometry.coordinates.length < 2) return null;
+    if (!i) points.push(geometry.coordinates[0]);
+    points.push(geometry.coordinates.at(-1));
+  }
+  if (points.some(p => !Array.isArray(p) || !Number.isFinite(p[0]) || !Number.isFinite(p[1])
+      || Math.abs(p[0]) > 180 || Math.abs(p[1]) > 90)) return null;
+  const coords = points.map(([lon, lat]) => `${lat},${lon}`);
+  const params = new URLSearchParams({api: "1", origin: coords[0], destination: coords.at(-1), travelmode: "driving"});
+  if (coords.length > 2) params.set("waypoints", coords.slice(1, -1).join("|"));
+  return `https://www.google.com/maps/dir/?${params}`;
+}
+
 export function tripDifference(parent, option, assessment, routeMinutes) {
   if (!parent?.plan_id || !parent.content_hash || !option?.plan_id || !option.content_hash
       || assessment?.parent_plan_id !== parent.plan_id || assessment.parent_plan_content_hash !== parent.content_hash

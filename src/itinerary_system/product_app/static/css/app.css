@@ -1685,6 +1685,9 @@ body { background: var(--wash); }
 #repair-panel .pin-options .visit-settings:has(label[hidden]) { grid-template-columns: 1fr; }
 #repair-panel .exploratory > small { color: var(--muted); }
 #repair-panel .exploratory .pin-coordinates { margin: 8px 0; }
+.drive-link { margin-top: 14px; border-top: 1px solid var(--line); padding-top: 8px; }
+.drive-link a { display: inline-flex; align-items: center; min-height: 44px; gap: 6px; color: var(--teal-dark); font-weight: 750; text-underline-offset: 3px; }
+.drive-link small { display: block; color: var(--muted); font-size: 12px; line-height: 1.5; }
 .day-actions h2 { margin: 6px 0 16px; }
 .day-actions ul { list-style: none; padding: 0; margin: 0 0 14px; }
 .day-actions li { border-top: 1px solid var(--line); padding-block: 12px; }
