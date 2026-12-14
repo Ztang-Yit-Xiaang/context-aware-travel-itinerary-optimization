@@ -417,7 +417,10 @@ class WorkspaceStore:
                     "move_day",
                 }:
                     current.selected_day = edit.parameters["day"] if edit.type == "move_day" else day
-                    current.selected_stop_id = edit.target if edit.type.startswith("set_stop_") else None
+                    # Keep the verified parent stop until an eligible preview maps it to its replacement.
+                    current.selected_stop_id = (
+                        edit.target if edit.type.startswith("set_stop_") or edit.type == "replace_nearby" else None
+                    )
                     current.selected_segment_id = None
                     current.selected_candidate_id = None
                     current.selected_alternative_id = None

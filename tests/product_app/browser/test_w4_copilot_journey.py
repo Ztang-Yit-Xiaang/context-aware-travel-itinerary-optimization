@@ -202,6 +202,7 @@ def test_deterministic_copilot_persists_context_and_supports_deletion(
         # The replacement focuses the changed day. Reload must restore this preview context.
         chips = page.locator("#context-chips")
         expect(chips).to_contain_text("Day 5")
+        expect(chips).to_contain_text("Pfeiffer Big Sur State Park")
         expect(chips).to_contain_text("Draft · 1")
         preview_context = chips.inner_text()
         expect(page.locator(".message-user")).to_have_count(1)
