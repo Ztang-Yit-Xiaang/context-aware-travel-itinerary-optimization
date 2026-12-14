@@ -14,6 +14,7 @@ from fastapi.testclient import TestClient
 from itinerary_system.product_app.api import create_product_app
 from itinerary_system.product_app.candidate_discovery import _haversine_m
 from itinerary_system.product_app.config import ProductRuntimeConfig
+from itinerary_system.product_app.routing_runtime import RuntimeRoutingError
 from itinerary_system.product_app.runtime import ProductRuntime
 
 sys.path.insert(0, str(Path(__file__).parent))
@@ -47,8 +48,8 @@ def app_client(tmp_path: Path) -> tuple[TestClient, ProductRuntime]:
         state_root=tmp_path / "state",
         additional_allowed_authorities=("testserver",),
     )
-    # The planner captures its router during initialization. Inject it before
-    # creating the app so snapping and later route edits both stay offline.
+    # The compiler binds its router at startup. Use the same offline router for
+    # the pin check and any additional road needed to join it to the full trip.
     runtime = ProductRuntime(config, routing=StraightLineRouter())  # type: ignore[arg-type]
     return TestClient(create_product_app(runtime=runtime)), runtime
 
@@ -70,6 +71,7 @@ def _add_map_stop(
     route_only: bool = False,
 ) -> dict[str, Any]:
     assert isinstance(runtime.routing, StraightLineRouter)
+    calls_before_pin = runtime.routing.calls
     workspace = client.get(f"/api/sessions/{session['session_id']}", headers=headers).json()["workspace"]
     plan = next(row for row in workspace["geography"]["plans"] if row["plan_id"] == session["accepted_plan_id"])
     leg = plan["validated_legs"]["features"][leg_index]
@@ -90,6 +92,7 @@ def _add_map_stop(
         },
     )
     assert preview.status_code == 200, preview.text
+    assert runtime.routing.calls == calls_before_pin + 2
     if route_only:
         confirmed = _confirm(client, session, headers, preview.json(), name=name, role="route_waypoint", duration=None)
     else:
@@ -511,7 +514,7 @@ def test_a_confirmed_map_replacement_routes_around_the_replaced_stop(app_client)
 
 
 def test_duplicate_pin_is_refused_and_two_slots_are_evaluated_together(
-    app_client: tuple[TestClient, ProductRuntime],
+    app_client: tuple[TestClient, ProductRuntime], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     client, runtime = app_client
     with client:
@@ -525,6 +528,21 @@ def test_duplicate_pin_is_refused_and_two_slots_are_evaluated_together(
 
         undone = _post(client, url + "/draft/undo", headers, {"expected_revision": second["session"]["revision"]})
         third = _add_map_stop(client, runtime, undone["session"], headers, leg_index=-1, name="Other slot")
+        # Both pins snapped, but the new parking approach still needs a checked road.
+        requested = []
+
+        def unavailable(request):
+            requested.append((request.origin_id, request.destination_id))
+            raise RuntimeRoutingError("routing_unavailable")
+
+        with monkeypatch.context() as offline:
+            offline.setattr(runtime.routing, "route", unavailable)
+            blocked = _preview(client, third["session"], headers)
+        assert requested and "griffith_observatory" in requested[0]
+        assert blocked.status_code == 409 and blocked.json() == {"detail": "routing_unavailable"}
+        current = client.get(url, headers=headers).json()["session"]
+        assert current["accepted_plan_id"] == session["accepted_plan_id"]
+        assert current["draft"] == third["session"]["draft"]
         together = _preview(client, third["session"], headers)
     assert together.status_code == 200, together.text
     added = {row["stop_id"] for row in together.json()["proposal"]["plan_diff"]["added_stops"]}
