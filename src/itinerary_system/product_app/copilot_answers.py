@@ -662,7 +662,7 @@ def build_trip_facts(
                     for row in day_legs
                 ],
                 "visit_minutes": _rounded(visit, 1.0),
-                "lodging": _humanize(lodging) if lodging and day != context.allowed_days[-1] else None,
+                "lodging": _humanize(lodging) if lodging else None,
             }
         )
     rates = _load_rates(repository_root)
@@ -697,7 +697,11 @@ def build_trip_facts(
         for row in stops
         if str(row.get("ownership_strength") or "").lower() in FIXED_OWNERSHIP_STRENGTHS
     }
+    # The planner uses the final day's destination as a base for rest-day checks.
+    # It does not represent another hotel night in the trip or its detours.
     light = _rest_day_numbers(days, fixed)
+    if days:
+        days[-1]["lodging"] = None
     facts: dict[str, Any] = {
         "trip": {
             "rest_days": light,

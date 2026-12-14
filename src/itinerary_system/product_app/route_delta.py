@@ -7,7 +7,7 @@ import json
 import math
 import re
 from copy import deepcopy
-from dataclasses import asdict, fields
+from dataclasses import fields
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -235,7 +235,12 @@ def load_frozen_route_delta(
     if old_pairs & pairs:
         raise ValueError("route_delta_must_not_replace_base_cells")
     combined = deepcopy(base)
-    combined["cells"].extend(json.loads(json.dumps(asdict(cell))) for cell in matrix.cells.values())
+    # Only geometry is nested. Keep the JSON list shape without recursively
+    # copying and re-parsing every coordinate in the frozen road matrix.
+    for cell in matrix.cells.values():
+        row = {field.name: getattr(cell, field.name) for field in fields(cell)}
+        row["geometry"] = [list(point) for point in cell.geometry]
+        combined["cells"].append(row)
     combined["entity_ids"] = sorted(set(base["entity_ids"]) | set(matrix.entity_ids))
     combined["matrix_id"] = f"route_matrix_delta_{expected_hash[:16]}"
     combined["source_bundle_id"] = f"route_bundle_composite_{expected_hash[:16]}"

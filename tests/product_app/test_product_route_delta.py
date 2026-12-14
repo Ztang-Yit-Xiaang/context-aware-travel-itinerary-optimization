@@ -120,6 +120,8 @@ def test_actual_frozen_delta_preserves_every_base_cell_and_enables_exact_additio
     combined = load_frozen_route_delta(ROOT, FROZEN / "descriptor.json", DESCRIPTOR_HASH, base)
     assert combined["cells"][: len(base["cells"])] == base["cells"]
     assert len(combined["cells"]) == len(base["cells"]) + 1
+    added = combined["cells"][-1]
+    assert added["geometry"] and added == json.loads(json.dumps(added))
     compiler = FrozenDraftCompiler(
         package.primary_bundle.parent_plan, package.evidence_bundles, repository_root=ROOT, route_matrix=combined
     )

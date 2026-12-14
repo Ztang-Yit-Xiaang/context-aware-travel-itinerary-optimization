@@ -210,4 +210,7 @@ def test_copilot_rest_days_read_the_accepted_plans_own_nights():
     assert build_trip_facts(view, context)["trip"]["rest_days"] == []
     facts = build_trip_facts(view, context, lodging_by_day=nights)
     assert facts["trip"]["rest_days"] == [3, 4]
-    assert [day["lodging"] for day in facts["days"]][3] is not None
+    assert facts["trip"]["nights"] == 3
+    assert facts["days"][-1]["lodging"] is None
+    moved = build_trip_facts(view, context, lodging_by_day={**nights, 4: "santa_barbara"})
+    assert moved["trip"]["rest_days"] == [3]

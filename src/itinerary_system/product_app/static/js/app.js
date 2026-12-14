@@ -6017,7 +6017,7 @@ function mapInspectorHtml(geography, displayedPlan) {
       <div class="pin-actions">
         ${confirmable && !blocked ? `<button type="submit" class="primary" data-confirm-pin form="confirm-map-waypoint-form">${isRelocation ? "Move in draft" : replaced ? "Replace in draft" : "Add to draft"}</button>` : blocked ? "" :
           `<button type="button" id="check-road-access" ${checking ? "disabled" : ""}>${checking ? "Checking…" : "Check road access"}</button>`}
-        <button type="button" id="cancel-exploratory">Cancel</button>
+        <button type="button" id="cancel-exploratory">Cancel point</button>
       </div>
     </section>`;
   }
