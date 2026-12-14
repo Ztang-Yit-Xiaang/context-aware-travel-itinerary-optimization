@@ -647,8 +647,9 @@ export function createCopilotController({
       if (labels.length) parts.push(`${sign === 1 ? "You like" : "You avoid"} ${labels.join(", ")}.`);
     }
     if (chatCount) {
-      const recent = profile.recent_ratings?.filter(item => item.via_chat).slice(-2) ?? [];
-      for (const item of recent) {
+      const recent = (profile.recent_ratings || []).filter(item => item.via_chat).reverse();
+      const distinct = recent.filter((item, i) => recent.findIndex(other => other.place === item.place) === i);
+      for (const item of distinct.slice(0, 2)) {
         parts.push(`Your reply suggests you might ${item.reward === 1 ? "enjoy" : "skip"} ${item.place}.`);
       }
     }
