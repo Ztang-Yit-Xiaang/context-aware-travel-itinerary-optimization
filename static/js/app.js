@@ -3,24 +3,24 @@ import {
   normalizePoiCandidateResponse,
   reduceConfirmedMapDraftOperations,
   renderGeographicMap,
-} from "./map.js?v=dd27769095f5d60d";
+} from "./map.js?v=e1758a0b8df5b31f";
 import {
   copilotOperationForIntent,
   createCopilotController,
   sameCopilotDraftOperation,
-} from "./copilot.js?v=dd27769095f5d60d";
+} from "./copilot.js?v=e1758a0b8df5b31f";
 import {
   disposeCompareWorkspace,
   renderCompareWorkspace,
   resolveCompareSelection,
-} from "./compare.js?v=dd27769095f5d60d";
+} from "./compare.js?v=e1758a0b8df5b31f";
 
-import { dayDriving, durationLabel, tripDifference, weatherReplacement } from "./trip-summary.js?v=dd27769095f5d60d";
-import { createMutationRecovery } from "./mutation-recovery.js?v=dd27769095f5d60d";
-import { interestPlacesInRegion, normalizeInterestResponse } from "./interest-regions.js?v=dd27769095f5d60d";
+import { dayDriving, durationLabel, tripDifference, weatherReplacement } from "./trip-summary.js?v=e1758a0b8df5b31f";
+import { createMutationRecovery } from "./mutation-recovery.js?v=e1758a0b8df5b31f";
+import { interestPlacesInRegion, normalizeInterestResponse } from "./interest-regions.js?v=e1758a0b8df5b31f";
 
-import { createWorkspaceStorage, restoreInterestPreferences } from "./workspace-storage.js?v=dd27769095f5d60d";
-import { productFetch as fetch, currentAppPath, appRouteUrl, ensureHostedLogin, signOutHosted, workspaceAccountScope, accountName } from "./deployment-client.js?v=dd27769095f5d60d";
+import { createWorkspaceStorage, restoreInterestPreferences } from "./workspace-storage.js?v=e1758a0b8df5b31f";
+import { productFetch as fetch, currentAppPath, appRouteUrl, ensureHostedLogin, signOutHosted, workspaceAccountScope, accountName } from "./deployment-client.js?v=e1758a0b8df5b31f";
 
 const state = {
   clientBuildId: document.querySelector('meta[name="product-build-id"]')?.content || "",
@@ -6880,16 +6880,29 @@ function previewClaimText() {
     return proposal?.acceptance_eligible === true
       ? proposal?.plan_diff?.added_stops?.some(change => change.stop_id?.startsWith("waypoint_"))
         ? mapVisitComparison(proposal)
-        : "The change passed every check and is shown on the map. Accept it to update your trip."
-      : "The change passed every check and is shown on the map.";
+        : `The route is shown on the map. ${previewCaution(proposal) || "Accept it to update your trip."}`
+      : "The route is shown on the map.";
   }
   if (["MAP_RENDER_FAILED", "MAP_IDENTITY_FAILED"].includes(status)) {
-    return "The change passed every check, but the map could not show it. Review it in the text route description.";
+    return "The route is ready, but the map could not show it. Review it in the text route description.";
   }
   if (status === "PREVIEW_FAILED") {
-    return `The change passed every check, but the preview is not ready. ${state.previewRuntime.message || "Run the preview again."}`;
+    return `The preview is not ready. ${state.previewRuntime.message || "Run the preview again."}`;
   }
-  return "The change passed every check. Drawing it on the map…";
+  return "Route calculated. Drawing it on the map…";
+}
+
+function previewCaution(proposal) {
+  const facts = proposal?.repair?.plan_assessment && proposal.geography_plan
+    ? planPresentationEvidence(proposal.geography_plan) : null;
+  const weather = facts?.assessment?.weather;
+  const warnings = facts?.certificate?.evaluation_status === "PASSED_WITH_WARNINGS"
+    || proposal?.evaluation_status === "PASSED_WITH_WARNINGS";
+  if (weather && weather.known_stop_count < weather.stop_count) {
+    return `Saved weather covers ${weather.known_stop_count} of ${weather.stop_count} stops. Check the remaining stops before travel.`;
+  }
+  if (facts?.assessmentUnavailable) return "The full assessment is unavailable. Review the route details before saving.";
+  return warnings ? "Passed with warnings. Review the evaluation details before saving." : "";
 }
 
 function mapVisitComparison(proposal) {
@@ -6901,7 +6914,7 @@ function mapVisitComparison(proposal) {
     `Day ${day} driving ${durationLabel(before.get(day))} → ${durationLabel(after.get(day))}`);
   const nights = proposal.plan_diff?.lodging_changes;
   const lodging = nights?.length === 0 ? "Same overnight stays" : "Review overnight stays";
-  return [...drive, lodging, "New stops have no saved forecast"].join(" · ");
+  return [...drive, lodging, previewCaution(proposal) || "New stops have no saved forecast."].join(" · ");
 }
 
 // The draft-bar Accept follows the same readiness as the panel's Accept: it
@@ -6946,8 +6959,11 @@ async function submitAcceptance(decisionType, { targetDecisionId = null, undo = 
   const description = $("#acceptance-summary");
   if (description) {
     description.textContent = acceptRepair ? state.session.proposal?.repair?.result || "" : "";
-    if (acceptRepair && state.session.draft.some(row => row.type === "add_custom_waypoint")) {
-      description.textContent += " " + mapVisitComparison(state.session.proposal) + ".";
+    const addedPin = acceptRepair && state.session.draft.some(row => row.type === "add_custom_waypoint");
+    if (addedPin) description.textContent += " " + mapVisitComparison(state.session.proposal);
+    if (acceptRepair && !addedPin) {
+      const caution = previewCaution(state.session.proposal);
+      if (caution) description.textContent += " " + caution;
     }
     description.hidden = !description.textContent;
   }

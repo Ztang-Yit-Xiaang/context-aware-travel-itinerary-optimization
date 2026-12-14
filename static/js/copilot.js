@@ -456,7 +456,7 @@ export function createCopilotController({
     const facts = [];
     if (visit) facts.push(zh ? `第 ${visit.day} 天 · 草案停留 ${visit.minutes} 分鐘`
       : `Day ${visit.day} · Proposed visit ${visit.minutes} min`);
-    else if (research.minutes) facts.push(zh ? `活動與提早抵達約 ${research.minutes} 分鐘`
+    else if (research.minutes) facts.push(zh ? `約 ${research.minutes} 分鐘（僅含資料列明的提前報到時間）`
       : `Allow ${research.minutes} min including any listed check-in`);
     if (research.address) facts.push(research.address);
     if (research.pin) facts.push(zh ? "根據街道地址定位，請核對入口和路線。" : "Approximate street location. Check the entrance and route.");
@@ -636,7 +636,7 @@ export function createCopilotController({
     if (chatCount) parts.push(`${chatCount} reaction${chatCount === 1 ? "" : "s"} learned from your replies. Each counts half as much as a rating.`);
     for (const [values, positive, negative] of [[profile?.topics, "You like", "You avoid"],
       [profile?.chat_topics, "Your stories suggest you may enjoy", "Your stories suggest you may skip"],
-      [profile?.inferred_topics, "Ratings suggest you like", "Ratings suggest you dislike"]]) {
+      [profile?.inferred_topics, "Your feedback suggests you may like", "Your feedback suggests you may dislike"]]) {
       for (const sign of [1, -1]) {
         const selected = Object.keys(names).filter(key => values?.[key] === sign).map(key => names[key]);
         if (selected.length) parts.push(`${sign === 1 ? positive : negative} ${selected.join(", ")}.`);
@@ -645,6 +645,12 @@ export function createCopilotController({
     for (const sign of [1, -1]) {
       const labels = Object.keys(profile?.interests || {}).filter(key => profile.interests[key] === sign);
       if (labels.length) parts.push(`${sign === 1 ? "You like" : "You avoid"} ${labels.join(", ")}.`);
+    }
+    if (chatCount) {
+      const recent = profile.recent_ratings?.filter(item => item.via_chat).slice(-2) ?? [];
+      for (const item of recent) {
+        parts.push(`Your reply suggests you might ${item.reward === 1 ? "enjoy" : "skip"} ${item.place}.`);
+      }
     }
     if (count && !parts.length) {
       const recent = profile.recent_ratings?.at(-1);
