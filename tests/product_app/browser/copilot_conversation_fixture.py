@@ -22,6 +22,8 @@ from types import SimpleNamespace
 from unittest.mock import patch
 from uuid import uuid4
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[3]
 for import_root in (ROOT / "src", ROOT / "scripts"):
     if str(import_root) not in sys.path:
@@ -35,11 +37,12 @@ def write_json(path, value):
 class DelayedProviderHTTP:
     """Real AsyncOpenAI wire/parse over a non-network, never-fallthrough transport."""
 
-    def __init__(self, evidence):
+    def __init__(self, evidence, *, via_edit_request=False):
         import httpx
         from openai import AsyncOpenAI
 
         self.evidence = evidence
+        self.via_edit_request = via_edit_request
         self.entered = threading.Event()
         self.release = threading.Event()
         self.finished = threading.Event()
@@ -59,6 +62,7 @@ class DelayedProviderHTTP:
         import httpx
         from openai.lib._pydantic import to_strict_json_schema
 
+        from itinerary_system.product_app.copilot_answers import TravelTurn
         from itinerary_system.product_app.openai_copilot import OpenAIInterpretationSchemaV2
 
         raw = (await request.aread()).decode("utf-8")
@@ -88,12 +92,15 @@ class DelayedProviderHTTP:
                 "Unexpected fake-provider route"
             )
             wire = json.loads(raw)
-            expected_schema = to_strict_json_schema(OpenAIInterpretationSchemaV2)
+            # One conversation dispatch can use a second, distinct edit compiler request.
+            schemas = (TravelTurn, OpenAIInterpretationSchemaV2) if self.via_edit_request else (TravelTurn,)
+            assert len(self.calls) <= len(schemas), "Unexpected provider retry"
+            expected = schemas[len(self.calls) - 1]
             assert wire["text"]["format"] == {
                 "type": "json_schema",
-                "name": "OpenAIInterpretationSchemaV2",
+                "name": expected.__name__,
                 "strict": True,
-                "schema": expected_schema,
+                "schema": to_strict_json_schema(expected),
             }
             assert wire["store"] is False and wire["tools"] == []
             assert self.client.max_retries == 0
@@ -101,19 +108,35 @@ class DelayedProviderHTTP:
             self.entered.set()
             while not self.release.is_set():
                 await asyncio.sleep(0.02)
-            structured = OpenAIInterpretationSchemaV2(
-                schema_version="copilot-interpretation-v2",
-                state="proposal_ready",
-                assistant_message="Untrusted fake provider wording; the real adapter must canonicalize this.",
-                intents=[
-                    {
-                        "type": "replace_nearby",
-                        "target_stop_id": "bixby_creek_bridge_viewpoint",
-                        "candidate_id": "pfeiffer_big_sur_state_park",
-                        "parameters": None,
-                    }
-                ],
-            ).model_dump(mode="json")
+            if expected is TravelTurn:
+                structured = TravelTurn(
+                    answer="",
+                    stop_ids=[],
+                    day_ids=[],
+                    tastes=[],
+                    action="edit_request" if self.via_edit_request else "replace_registered",
+                    target_stop_id=None if self.via_edit_request else "bixby_creek_bridge_viewpoint",
+                    place_name=None if self.via_edit_request else "pfeiffer_big_sur_state_park",
+                    destination_day=None,
+                    minutes=None,
+                    radius_km=None,
+                    requested_topic=None,
+                    another=False,
+                ).model_dump(mode="json")
+            else:
+                structured = OpenAIInterpretationSchemaV2(
+                    schema_version="copilot-interpretation-v2",
+                    state="proposal_ready",
+                    assistant_message="Untrusted fake provider wording; the real adapter must canonicalize this.",
+                    intents=[
+                        {
+                            "type": "replace_nearby",
+                            "target_stop_id": "bixby_creek_bridge_viewpoint",
+                            "candidate_id": "pfeiffer_big_sur_state_park",
+                            "parameters": None,
+                        }
+                    ],
+                ).model_dump(mode="json")
             body = json.dumps(
                 {
                     "id": "resp_fake_conversation_transport",
@@ -347,13 +370,14 @@ def seed_capacity(runtime, session_id, kind, evidence):
     return full
 
 
-def test_real_sdk_wire_and_parse_fixture_without_server(tmp_path):
+@pytest.mark.parametrize("via_edit_request", [False, True])
+def test_real_sdk_wire_and_parse_fixture_without_server(tmp_path, via_edit_request):
     """Validate real SDK strict-schema wire conversion and parsed result, zero sockets."""
     from itinerary_system.product_app.openai_copilot import OpenAICopilotAdapter
     from itinerary_system.product_app.registry import ProductRunRegistry
     from itinerary_system.product_app.service import ProductService
 
-    sdk = DelayedProviderHTTP(tmp_path)
+    sdk = DelayedProviderHTTP(tmp_path, via_edit_request=via_edit_request)
     sdk.release.set()
     adapter = OpenAICopilotAdapter(model="fake-no-network", api_key="synthetic-test-key-not-usable", client=sdk.client)
     registry = ProductRunRegistry(ROOT, ROOT / "configs/product_app_registry.json")
@@ -375,27 +399,30 @@ def test_real_sdk_wire_and_parse_fixture_without_server(tmp_path):
             await sdk.client.close()
 
     result = asyncio.run(exercise())
-    assert len(sdk.calls) == 1 and sdk.calls[0]["strict_schema_wire_verified"]
-    assert sdk.calls[0]["outcome"] == "completed" and sdk.calls[0]["response_status"] == 200
+    assert len(sdk.calls) == (2 if via_edit_request else 1)
+    for call in sdk.calls:
+        assert call["strict_schema_wire_verified"]
+        assert call["outcome"] == "completed" and call["response_status"] == 200
+        for direction in ("request", "response"):
+            assert (
+                hashlib.sha256(call[f"{direction}_body_utf8"].encode()).hexdigest() == call[f"{direction}_body_sha256"]
+            )
     turn = result["turn"]
-    assert turn["interpretation"]["schema_version"] == "copilot-interpretation-v2"
+    # Registered choices are compiled locally. Only the two-step path parses a V2 edit.
+    expected_version = "copilot-interpretation-v2" if via_edit_request else "copilot-interpretation-v1"
+    assert turn["interpretation"]["schema_version"] == expected_version
     assert turn["interpretation"]["state"] == "proposal_ready"
     assert [(row["type"], row["target_stop_id"], row["candidate_id"]) for row in turn["interpretation"]["intents"]] == [
         ("replace_nearby", "bixby_creek_bridge_viewpoint", "pfeiffer_big_sur_state_park")
     ]
     assert "Untrusted fake provider wording" not in turn["assistant_message"]
-    for direction in ("request", "response"):
-        assert (
-            hashlib.sha256(sdk.calls[0][f"{direction}_body_utf8"].encode()).hexdigest()
-            == sdk.calls[0][f"{direction}_body_sha256"]
-        )
     assert "synthetic-test-key" not in json.dumps(sdk.calls)
     write_json(
         tmp_path / "service_io.json",
         {
             "input": {"message": message, "client_message_id": message_id, "expected_revision": 0},
             "output": result,
-            "fake_http_attempt_count": 1,
+            "fake_http_attempt_count": len(sdk.calls),
             "live_provider_call_count": 0,
             "actual_sdk_parse_verified": True,
             "browser_executed": False,
@@ -404,8 +431,6 @@ def test_real_sdk_wire_and_parse_fixture_without_server(tmp_path):
 
 
 def test_real_sdk_transport_cancel_and_reconcile_fixture_without_server(tmp_path):
-    import pytest
-
     from itinerary_system.product_app.openai_copilot import OpenAICopilotAdapter
     from itinerary_system.product_app.registry import ProductRunRegistry
     from itinerary_system.product_app.service import CopilotServiceError, ProductService
@@ -459,8 +484,6 @@ def test_real_sdk_transport_cancel_and_reconcile_fixture_without_server(tmp_path
 
 
 def test_mock_transport_rejects_other_urls_without_fallthrough(tmp_path):
-    import pytest
-
     sdk = DelayedProviderHTTP(tmp_path)
 
     async def exercise():
