@@ -152,6 +152,7 @@ def test_hosted_requirements_are_pinned_and_compatible_with_project_constraints(
         "pydantic",
         "openai",
         "psycopg",
+        "argon2-cffi",
         "pyyaml",
     }
     for requirement in requirements:

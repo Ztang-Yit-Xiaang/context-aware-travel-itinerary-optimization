@@ -14,7 +14,7 @@ import pytest
 from test_e2e1_live_copilot_evidence import _historical_request, _synthetic_provider_path
 
 from itinerary_system.product_app.copilot import DeterministicCopilotAdapter
-from itinerary_system.product_app.copilot_prompt import build
+from itinerary_system.product_app.copilot_prompt import _provider_context_record, build
 from itinerary_system.product_app.openai_copilot import OpenAICopilotAdapter, OpenAIInterpretationSchemaV2
 from itinerary_system.product_app.registry import ProductRunRegistry
 from itinerary_system.product_app.service import ProductService
@@ -66,7 +66,8 @@ def current_context(tmp_path):
     service = ProductService(registry, tmp_path / "state", copilot=DeterministicCopilotAdapter())
     session, _, _ = service.create_session(registry.default.run_id)
     service.workspace.select(session, {"expected_revision": 0, "selected_day": 5, "selected_stop_id": verifier.TARGET})
-    return json.loads(json.dumps(service.copilot_context(session).as_dict()))
+    # The provider receives the compact record, not the full local context.
+    return json.loads(json.dumps(_provider_context_record(service.copilot_context(session))))
 
 
 def verify_request(request, historical=False):
@@ -98,7 +99,8 @@ def test_current_real_service_context_matches_frozen_authorization(tmp_path):
     service.workspace.select(session, {"expected_revision": 0, "selected_day": 5, "selected_stop_id": verifier.TARGET})
     context = service.copilot_context(session)
     prompt = build(context, [], verifier.EXPECTED_PROMPT)
-    request = request_for(json.loads(json.dumps(context.as_dict())))
+    # The provider receives the compact record (executable readiness rows and editable places only).
+    request = request_for(json.loads(json.dumps(_provider_context_record(context))))
     assert request["input"] == prompt.input
     verified, _ = verify_request(request)
     assert len(verified["allowed_stop_ids"]) == 8

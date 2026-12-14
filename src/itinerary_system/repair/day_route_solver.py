@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
+from ..daily_limits import DEFAULT_MIN_DAILY_REST_MINUTES, anchors_at_own_hotels, daily_limit_violations
 from ..evaluation.plan_evaluator import _time_window_constraint
 from ..research_artifacts import stable_content_hash
 from ..routing import RouteMatrix, RouteMatrixError, RouteMatrixMissing
@@ -14,12 +15,21 @@ from .master_model import RepairModel, RepairSolution
 @dataclass(frozen=True)
 class DayRouteSolverConfig:
     max_day_minutes: float = 480.0
+    # Driving cap per day (traveller tolerance) and the daily rest rule; see daily_limits.
+    max_daily_travel_minutes: float | None = None
+    min_daily_rest_minutes: float = DEFAULT_MIN_DAILY_REST_MINUTES
+    # The traveller's pace profile; when set, the trip needs that pace's rest days.
+    pace: str | None = None
     day_start_time: str | int | float = "09:00"
     default_visit_minutes: float = 60.0
     enforce_opening_windows: bool = True
     strict_route_matrix: bool = False
     start_anchor_by_day: dict[int, str] = field(default_factory=dict)
     end_anchor_by_day: dict[int, str] = field(default_factory=dict)
+    # Hotel id -> route-matrix node. When set, each day starts and ends at the plan's own
+    # hotels (daily_limits.anchors_at_own_hotels), so a candidate's driving and rest days
+    # follow its own lodging, not the parent's.
+    lodging_anchor_ids: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -262,6 +272,7 @@ def evaluate_route_sequence(
     total_minutes = travel_minutes + visit_minutes + waiting_minutes
     if total_minutes > config.max_day_minutes:
         violations.append(f"day_time_exceeded:{day}")
+    violations.extend(_daily_limit_violations(day, travel_minutes, visit_minutes, config))
     return RouteSequenceEvaluation(
         day=day,
         stop_sequence=sequence,
@@ -334,6 +345,7 @@ def _evaluate_sequence(
     total_minutes = travel_minutes + visit_minutes + waiting_minutes
     if total_minutes > config.max_day_minutes:
         violations.append(f"day_time_exceeded:{day}")
+    violations.extend(_daily_limit_violations(day, travel_minutes, visit_minutes, config))
 
     solution = _solution_for_sequence(model, day, sequence, route_matrix)
     violations.extend(model.validate_solution(solution))
@@ -372,6 +384,13 @@ def _candidate_sequences(
     parent_day_sequence = _parent_day_sequence(model, day)
     base_sequences = _moved_day_sequences(model, day, parent_day_sequence)
     sequences: list[tuple[str, ...]] = list(base_sequences)
+    parent_route = str(model.metadata["parent_plan"].route_ids_by_day.get(day) or "")
+    if parent_route in set(model.metadata.get("context_closed_route_ids", ())):
+        # A closed route bars the parent's order (the route matrix is unchanged, so the same
+        # order is the same road). Every other order moves at least two stops, and a single
+        # swap moves exactly two, so the swaps hold the cheapest reroutes the exact model sees.
+        for base_sequence in base_sequences:
+            sequences.extend(_single_swaps(base_sequence))
     candidate_ids = tuple(
         str(stop.get("stop_id"))
         for stop in model.metadata.get("candidate_stops", ())
@@ -393,6 +412,16 @@ def _candidate_sequences(
     # not need route evidence. Required cells for admissible routes stay strict.
     excluded = set(model.metadata.get("context_excluded_stop_ids", ()))
     return _dedupe_sequences(tuple(sequence for sequence in sequences if not excluded.intersection(sequence)))
+
+
+def _single_swaps(sequence: tuple[str, ...]) -> tuple[tuple[str, ...], ...]:
+    swaps = []
+    for i in range(len(sequence)):
+        for j in range(i + 1, len(sequence)):
+            order = list(sequence)
+            order[i], order[j] = order[j], order[i]
+            swaps.append(tuple(order))
+    return tuple(swaps)
 
 
 def _moved_day_sequences(
@@ -430,12 +459,19 @@ def _solution_for_sequence(
     sequence: tuple[str, ...],
     route_matrix: RouteMatrix,
 ) -> RepairSolution:
+    """One whole-trip solution: this day takes ``sequence``, every other day keeps the parent's.
+
+    A stop that moves into this day from another day is listed once, here, and leaves its
+    source day; the source day's shortened sequence gets its own route id, so the stop is
+    neither duplicated nor dropped.
+    """
     parent = model.metadata["parent_plan"]
     parent_day_by_stop = model.metadata.get("parent_day_by_stop", {})
     parent_day_sequence = set(_parent_day_sequence(model, day))
+    arriving = set(sequence)
     selected: list[str] = []
     for stop_id in parent.sequence:
-        if parent_day_by_stop.get(stop_id) == day:
+        if parent_day_by_stop.get(stop_id) == day or stop_id in arriving:
             continue
         selected.append(stop_id)
     selected.extend(sequence)
@@ -448,9 +484,21 @@ def _solution_for_sequence(
     route_ids_by_day = {int(raw_day): str(route_id) for raw_day, route_id in parent.route_ids_by_day.items()}
     if tuple(sequence) != tuple(_parent_day_sequence(model, day)):
         route_ids_by_day[int(day)] = f"route_matrix:{route_matrix.matrix_id}:day:{day}:{stable_content_hash(sequence)}"
+    day_sequences = {str(day): tuple(sequence)}
+    source_days = {
+        int(parent_day_by_stop[stop_id])
+        for stop_id in sequence
+        if parent_day_by_stop.get(stop_id) is not None and int(parent_day_by_stop[stop_id]) != int(day)
+    }
+    for source_day in sorted(source_days):
+        remaining = tuple(stop_id for stop_id in _parent_day_sequence(model, source_day) if stop_id not in arriving)
+        day_sequences[str(source_day)] = remaining
+        route_ids_by_day[source_day] = (
+            f"route_matrix:{route_matrix.matrix_id}:day:{source_day}:{stable_content_hash(remaining)}"
+        )
     metadata = {
         "candidate_id": f"day_route:{day}:{stable_content_hash(sequence)}",
-        "day_sequences": {str(day): tuple(sequence)},
+        "day_sequences": day_sequences,
         "replaced_stop_ids": tuple(stop_id for stop_id in parent_day_sequence if stop_id not in set(sequence)),
     }
     return RepairSolution(
@@ -486,12 +534,10 @@ def _route_sequence(
     sequence: tuple[str, ...],
     config: DayRouteSolverConfig,
 ) -> tuple[str, ...]:
-    start_anchor = config.start_anchor_by_day.get(day) or _anchor_from_day_stops(
-        model, day, "route_start_id", "route_start_name"
-    )
-    end_anchor = config.end_anchor_by_day.get(day) or _anchor_from_day_stops(
-        model, day, "route_end_id", "route_end_name"
-    )
+    # Only the configured anchors, as in the evaluator and the exact model: a stop record's
+    # route_start/route_end fields (often a display name, not a matrix node) are not anchors.
+    start_anchor = config.start_anchor_by_day.get(day)
+    end_anchor = config.end_anchor_by_day.get(day)
     parts: list[str] = []
     if start_anchor:
         parts.append(str(start_anchor))
@@ -501,15 +547,67 @@ def _route_sequence(
     return tuple(parts)
 
 
-def _anchor_from_day_stops(model: RepairModel, day: int, *keys: str) -> str:
-    for stop in model.metadata.get("parent_selected_stops", ()):
-        if _coerce_int(stop.get("day")) != day:
-            continue
-        for key in keys:
-            value = stop.get(key)
-            if value is not None and str(value).strip():
-                return str(value).strip()
-    return ""
+def trip_days(model: RepairModel, config: DayRouteSolverConfig) -> tuple[int, ...]:
+    """Every day of the trip, as the evaluator counts them for driving and rest days.
+
+    The parent's ordered days, stop days and lodging nights, plus every day anchored at both
+    ends (driven even when it holds no stop). Every solver and recheck uses this set, so a
+    day outside the repair neighbourhood still counts, with its own driving and rest.
+    """
+    parent = model.metadata["parent_plan"]
+    days = {int(row["day"]) for row in parent.ordered_days if _coerce_int(row.get("day")) is not None}
+    days |= {int(day) for day in model.metadata.get("parent_day_by_stop", {}).values() if day is not None}
+    days |= {int(day) for day, hotel in parent.lodging_assignments.items() if str(hotel).strip()}
+    days |= {int(day) for day in set(config.start_anchor_by_day) & set(config.end_anchor_by_day)}
+    return tuple(sorted(days))
+
+
+def candidate_day_driving(
+    model: RepairModel,
+    solution: RepairSolution,
+    route_matrix: RouteMatrix,
+    config: DayRouteSolverConfig,
+) -> dict[int, tuple[float, tuple[str, ...]]]:
+    """Driving minutes and stop sequence of every trip day of a whole candidate plan.
+
+    Days start and end at the candidate's own hotels (daily_limits.anchors_at_own_hotels),
+    as the evaluator anchors them. A day the candidate does not resequence keeps the
+    parent's order of the stops it still holds.
+    """
+    config = anchors_at_own_hotels(config, solution.lodging_assignments)
+    changed = solution.metadata.get("day_sequences", {})
+    selected = set(solution.selected_stop_ids)
+    records = tuple(_stop_lookup(model).values())
+    days = (
+        set(trip_days(model, config))
+        | {int(day) for day in solution.lodging_assignments}
+        | {int(day) for day in solution.day_assignments.values()}
+    )
+    driving: dict[int, tuple[float, tuple[str, ...]]] = {}
+    for day in sorted(days):
+        if str(day) in changed:
+            sequence = tuple(changed[str(day)])
+        else:
+            sequence = tuple(
+                sid
+                for sid in _parent_day_sequence(model, day)
+                if sid in selected and int(solution.day_assignments.get(sid, day)) == day
+            )
+        evaluation = evaluate_route_sequence(
+            route_matrix, day=day, stop_sequence=sequence, stop_records=records, config=config
+        )
+        driving[day] = (evaluation.travel_minutes, sequence)
+    return driving
+
+
+def candidate_travel_minutes(
+    model: RepairModel,
+    solution: RepairSolution,
+    route_matrix: RouteMatrix,
+    config: DayRouteSolverConfig,
+) -> float:
+    """Total driving of a whole candidate plan: the last lexicographic stage of every method."""
+    return float(sum(travel for travel, _ in candidate_day_driving(model, solution, route_matrix, config).values()))
 
 
 def _parent_day_sequence(model: RepairModel, day: int) -> tuple[str, ...]:
@@ -533,6 +631,17 @@ def _opening_window(stop: dict[str, Any]) -> tuple[int | None, int | None]:
     )
     end = _parse_minutes(_first_nonempty(stop, "opening_end", "window_end", "latest_start", "close_time"))
     return start, end
+
+
+def _daily_limit_violations(day: int, travel: float, visit: float, config: DayRouteSolverConfig) -> list[str]:
+    return daily_limit_violations(
+        day,
+        travel_minutes=travel,
+        visit_minutes=visit,
+        max_daily_travel_minutes=config.max_daily_travel_minutes,
+        min_daily_rest_minutes=config.min_daily_rest_minutes,
+        pace=config.pace,
+    )
 
 
 def _visit_duration(stop: dict[str, Any], default: float) -> float:

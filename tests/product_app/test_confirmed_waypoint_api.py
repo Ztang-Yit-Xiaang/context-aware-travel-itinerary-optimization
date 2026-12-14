@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import subprocess
 from copy import deepcopy
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -122,8 +123,9 @@ def _preview(
     longitude: float = -118.2437,
     intent: str = "add_custom_waypoint",
     target: str | None = None,
+    router: FakeRouter | None = None,
 ) -> dict[str, Any]:
-    runtime.routing = FakeRouter(distance=distance)  # type: ignore[assignment]
+    runtime.routing = router or FakeRouter(distance=distance)  # type: ignore[assignment]
     segment = _segment(client, session, headers)
     body: dict[str, Any] = {
         "expected_revision": session["revision"] if revision is None else revision,
@@ -176,6 +178,43 @@ def _confirm(
     )
 
 
+def test_ors_directions_rounding_survives_confirm_and_reload(app_client) -> None:
+    # Observed on 7th Avenue. Keep the real endpoints for both route legs.
+    class RoundedRouter(FakeRouter):
+        def nearest(self, entity_id, point):
+            return replace(
+                super().nearest(entity_id, point),
+                provider="openrouteservice",
+                snapped_point=(37.761391, -122.463998),
+            )
+
+        def route(self, request):
+            leg = super().route(request)
+            point = (37.761391, -122.463999)
+            return replace(
+                leg,
+                geometry=(request.origin_point, point) if self.calls == 1 else (point, request.destination_point),
+                provider="openrouteservice",
+                routing_status="ors_route_validated",
+                geometry_source="runtime_ors_geojson",
+                distance_source="runtime_ors_route",
+                duration_source="runtime_ors_route",
+            )
+
+    client, runtime, _ = app_client
+    with client:
+        session, headers, _ = _session(client)
+        preview = _preview(client, runtime, session, headers, router=RoundedRouter())
+        result = _confirm(client, session, headers, preview)
+        assert result.status_code == 200, result.text
+        restored = client.get(f"/api/sessions/{session['session_id']}", headers=headers).json()
+        params = restored["session"]["draft"][0]["parameters"]
+        assert params["snapped_coordinate"]["longitude"] == -122.463998
+        incoming, outgoing = params["affected_route_legs"]
+        assert incoming["geometry"]["coordinates"][-1] == [-122.463999, 37.761391]
+        assert outgoing["geometry"]["coordinates"][0] == [-122.463999, 37.761391]
+
+
 def test_confirmed_waypoint_appends_once_persists_and_exposes_truthful_capability(
     app_client: tuple[TestClient, ProductRuntime, Path],
 ) -> None:
@@ -189,8 +228,9 @@ def test_confirmed_waypoint_appends_once_persists_and_exposes_truthful_capabilit
         assert response.status_code == 200, response.text
         result = response.json()
         operation = result["operation"]
-        assert result["feedback_tier"] == "route_checked"
-        assert result["evaluated_repair"] is False
+        # The demo run has a draft compiler, so a map-stop-only draft can be evaluated.
+        assert result["feedback_tier"] == "evaluated"
+        assert result["evaluated_repair"] is True
         assert operation["type"] == "add_custom_waypoint"
         assert operation["target"].startswith("waypoint_")
         assert operation["parameters"]["waypoint_id"] == operation["target"]
@@ -211,9 +251,9 @@ def test_confirmed_waypoint_appends_once_persists_and_exposes_truthful_capabilit
         assert capabilities["schema_version"] == "map-edit-capabilities-v1"
         assert capabilities["operations"]["add_custom_waypoint"] == {
             "enabled": True,
-            "feedback_tier": "route_checked",
-            "preview_executable": False,
-            "evaluated_repair": False,
+            "feedback_tier": "evaluated",
+            "preview_executable": True,
+            "evaluated_repair": True,
         }
         reducer = subprocess.run(
             ["node", str(ROOT / "tests" / "product_app" / "confirmed_waypoint_reducer_stdin.mjs")],
@@ -263,7 +303,7 @@ def test_warning_requires_acknowledgement_then_consumes_preview(
     assert replay.json() == {"detail": "snap_preview_already_consumed"}
 
 
-def test_far_and_no_context_previews_cannot_append(
+def test_far_preview_cannot_append_and_no_picked_leg_uses_the_nearest(
     app_client: tuple[TestClient, ProductRuntime, Path],
 ) -> None:
     client, runtime, _ = app_client
@@ -284,12 +324,19 @@ def test_far_and_no_context_previews_cannot_append(
                 "travel_mode": "driving",
             },
         ).json()
+        far_restored = client.get(f"/api/sessions/{session['session_id']}", headers=headers).json()["session"]
+        # Without a picked leg the server uses the day's nearest road-checked leg,
+        # so this point is appendable at that slot.
         no_context_confirm = _confirm(client, session, headers, no_context)
-        restored = client.get(f"/api/sessions/{session['session_id']}", headers=headers).json()["session"]
     assert far_confirm.status_code == 404
-    assert no_context_confirm.status_code == 404
-    assert restored["revision"] == 0
-    assert restored["draft"] == []
+    assert far_restored["revision"] == 0
+    assert far_restored["draft"] == []
+    assert no_context["selected_route_segment_id"] is not None
+    assert no_context_confirm.status_code == 200, no_context_confirm.text
+    assert (
+        no_context_confirm.json()["operation"]["parameters"]["insertion"]["route_leg_id"]
+        == (no_context["selected_route_segment_id"])
+    )
 
 
 def test_preview_is_bound_to_session_revision_and_expiry(
@@ -476,7 +523,7 @@ def test_confirmed_operation_contains_only_bounded_route_evidence(
     assert operation["evidence_refs"] == ["route_query:" + "a" * 64, "route_query:" + "b" * 64]
 
 
-def test_evaluated_preview_rejects_confirmed_map_operation_truthfully(
+def test_evaluated_preview_runs_a_confirmed_map_stop_as_an_insertion(
     app_client: tuple[TestClient, ProductRuntime, Path],
 ) -> None:
     client, runtime, _ = app_client
@@ -488,8 +535,62 @@ def test_evaluated_preview_rejects_confirmed_map_operation_truthfully(
             headers=headers,
             json={"expected_revision": confirmed["session"]["revision"]},
         )
-    assert response.status_code == 409
-    assert response.json() == {"detail": "draft_operation_unsupported"}
+    assert response.status_code == 200, response.text
+    proposal = response.json()["proposal"]
+    assert proposal["evidence"]["executed_method"] == "typed_map_stop_insertion_v1"
+    assert [row["stop_id"] for row in proposal["plan_diff"]["added_stops"]] == [confirmed["operation"]["target"]]
+    # The new stop has no forecast; the weather check is not invented for it.
+    assert proposal["state"] in {"eligible", "ineligible"}
+
+
+def test_evaluated_preview_runs_a_route_only_waypoint_as_a_zero_minute_pass_through(
+    app_client: tuple[TestClient, ProductRuntime, Path],
+) -> None:
+    client, runtime, _ = app_client
+    with client:
+        session, headers, _ = _session(client)
+        preview = _preview(client, runtime, session, headers, intent="add_route_waypoint")
+        confirmed = _confirm(
+            client,
+            session,
+            headers,
+            preview,
+            name="Route shaping point",
+            role="route_waypoint",
+            duration=None,
+        ).json()
+        response = client.post(
+            f"/api/sessions/{session['session_id']}/preview",
+            headers=headers,
+            json={"expected_revision": confirmed["session"]["revision"]},
+        )
+    assert response.status_code == 200, response.text
+    proposal = response.json()["proposal"]
+    assert proposal["evidence"]["executed_method"] == "typed_map_stop_insertion_v1"
+    assert [row["stop_id"] for row in proposal["plan_diff"]["added_stops"]] == [confirmed["operation"]["target"]]
+
+
+def test_a_map_stop_the_plan_diff_refuses_is_a_409_not_a_server_error(
+    app_client: tuple[TestClient, ProductRuntime, Path],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from itinerary_system.product_app import evaluated_map_stops
+
+    def refuse(self, parent, child):
+        raise ValueError("visit_duration_minutes must be a finite number from 15 to 480")
+
+    client, runtime, _ = app_client
+    with client:
+        session, headers, _ = _session(client)
+        confirmed = _confirm(client, session, headers, _preview(client, runtime, session, headers)).json()
+        monkeypatch.setattr(evaluated_map_stops.PlanDiffBuilder, "diff", refuse)
+        response = client.post(
+            f"/api/sessions/{session['session_id']}/preview",
+            headers=headers,
+            json={"expected_revision": confirmed["session"]["revision"]},
+        )
+    assert response.status_code == 409, response.text
+    assert response.json() == {"detail": "draft_pipeline_diff_invalid"}
 
 
 def test_tampered_confirmed_snapshot_cannot_be_restored_or_relocated(

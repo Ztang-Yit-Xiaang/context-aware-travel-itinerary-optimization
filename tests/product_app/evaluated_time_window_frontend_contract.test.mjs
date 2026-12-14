@@ -328,4 +328,42 @@ for (const [name, row, mutate, rehash] of coherentForgeries) {
   );
 }
 
+// A route-only map waypoint is driven through with 0 visit minutes. Its trace is valid only
+// when the accepted plan's own stop says 0 minutes; any other 0-minute visit is refused.
+{
+  const trace = structuredClone(targetTrace(actual.eligible.preview.proposal));
+  const passThrough = {
+    ...trace,
+    visit_minutes: 0,
+    departure_minute: trace.service_start_minute,
+    latest_departure_status: "not_set",
+    latest_departure_overrun_minutes: null,
+    time_window_constraint: null,
+    time_window_source: null,
+    required_window_wait_minutes: null,
+    failure_codes: [],
+  };
+  passThrough.service_start_minute = passThrough.road_arrival_minute + (passThrough.opening_wait_minutes ?? 0);
+  passThrough.departure_minute = passThrough.service_start_minute;
+  const expectedStop = {
+    stop_id: trace.stop_id,
+    day: trace.day,
+    sequence_index: trace.sequence_index,
+    visit_duration_minutes: 0,
+    visit_duration_source: trace.visit_duration_source,
+  };
+  assert.ok(
+    normalizers.normalizeTimeWindowTrace(passThrough, 60, { expected: expectedStop }),
+    "route-only waypoint trace",
+  );
+  assert.equal(
+    normalizers.normalizeTimeWindowTrace(passThrough, 60, {
+      expected: { ...expectedStop, visit_duration_minutes: 30 },
+    }),
+    null,
+    "0-minute visit for a stop planned at 30 minutes",
+  );
+  assert.equal(normalizers.normalizeTimeWindowTrace(passThrough, 60), null, "0-minute visit without a planned stop");
+}
+
 console.log("evaluated time-window frontend contract and forgeries passed");

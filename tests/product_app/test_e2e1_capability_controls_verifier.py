@@ -119,6 +119,33 @@ def _disabled_fixture():
     return rows, caps, inventory
 
 
+def test_day_control_proof_follows_the_recorded_capability(tmp_path, monkeypatch):
+    proof = tmp_path / "disabled_day_control.json"
+    parent = {"active_plan_id": "parent"}
+    # Enabled day moves carry no disabled-control proof.
+    assert controls.day_control(tmp_path, {"enabled": True}, [], "original", parent) is None
+    proof.write_text("{}", encoding="utf-8")
+    with pytest.raises(core.E2E1VerificationError, match="disabled_day_claim_for_enabled_capability"):
+        controls.day_control(tmp_path, {"enabled": True}, [], "original", parent)
+    # A disabled capability still needs the full disabled-control proof.
+    import verify_e2e1_control_actions as actions
+
+    seen = []
+    monkeypatch.setattr(actions, "disabled_day", lambda value, *args: seen.append(value) or {"checked": True})
+    assert controls.day_control(tmp_path, {"enabled": False}, [], "original", parent) == {"checked": True}
+    assert seen == [{}]
+    proof.unlink()
+    with pytest.raises(FileNotFoundError):
+        controls.day_control(tmp_path, {"enabled": False}, [], "original", parent)
+
+
+def test_live_day_move_capability_is_enabled_so_no_disabled_proof_is_expected():
+    from itinerary_system.product_app.interaction_contracts import typed_edit_capabilities
+
+    capability = typed_edit_capabilities()["operations"]["set_stop_day"]
+    assert capability["enabled"] is True
+
+
 def test_disabled_action_requires_actual_disabled_visible_dom():
     rows, caps, inventory = _disabled_fixture()
     controls._disabled(rows, caps, inventory, "original")

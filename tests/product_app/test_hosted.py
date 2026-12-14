@@ -9,6 +9,7 @@ Optional PostgreSQL restart coverage requires an explicit task-owned local DSN.
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import io
 import json
@@ -187,6 +188,8 @@ def hosted_factory(tmp_path, monkeypatch, settings, offline_network):
         cache = store.state_root if store is not None else tmp_path / f"cache_{len(created)}"
         store = store or FakeStore(cache)
         auth, router = FakeAuth(), FakeORS()
+        # Production exits the process on owner poison; tests record the request instead.
+        owner_poison_reports = []
         app = hosted.create_hosted_app(
             settings=chosen_settings or settings,
             repository_root=ROOT,
@@ -194,9 +197,18 @@ def hosted_factory(tmp_path, monkeypatch, settings, offline_network):
             store=store,
             auth=auth,
             router=router,
+            on_owner_poisoned=lambda: owner_poison_reports.append(True),
         )
         core = next(route.app for route in app.routes if isinstance(route, Mount) and route.path == "")
-        bundle = SimpleNamespace(app=app, core=core, store=store, auth=auth, router=router, cache=cache)
+        bundle = SimpleNamespace(
+            app=app,
+            core=core,
+            store=store,
+            auth=auth,
+            router=router,
+            cache=cache,
+            owner_poison_reports=owner_poison_reports,
+        )
         created.append(bundle)
         if configure is not None:
             configure(bundle)
@@ -248,6 +260,114 @@ def test_owner_can_read_real_registry_and_create_durable_session(hosted_factory)
         )
         assert restored.status_code == 200
         assert restored.json()["session"]["session_id"] == session["session_id"]
+
+
+def test_username_account_revocation_and_trial_separation(hosted_factory, settings, monkeypatch):
+    pytest.importorskip("argon2")
+    from itinerary_system.product_app import postgres_state
+    from itinerary_system.product_app.hosted_accounts import TravelerAccounts
+
+    class GuestStore(FakeStore):
+        def __init__(self, state_root, database_url, uid):
+            assert uid == OTHER_OWNER
+            super().__init__(state_root)
+
+    monkeypatch.setattr(FakeStore, "connect", lambda _self: None, raising=False)
+    monkeypatch.setattr(postgres_state, "PostgresStateStore", GuestStore)
+    seen = []
+
+    def authenticate(self, action, name, password):
+        seen.append((action, name))
+        return OTHER_OWNER if password == "test-passphrase-only" else None
+
+    monkeypatch.setattr(TravelerAccounts, "_authenticate", authenticate)
+    with hosted_factory(chosen_settings=replace(settings, username_accounts=True, public_trial=True)) as bundle:
+        post = bundle.client.post
+        origin = {"Origin": FRONTEND}
+        credentials = {"username": "Beach_lover", "password": "test-passphrase-only"}
+        assert post("/account/register", json=credentials).status_code == 403
+        assert post("/account/register", headers=origin, json={**credentials, "password": "bad"}).status_code == 400
+        assert post("/account/register", headers=origin, json={**credentials, "uid": OWNER}).status_code == 400
+        assert not seen
+        registered = post("/account/register", headers=origin, json=credentials)
+        assert registered.status_code == 200, registered.text
+        assert seen == [("register", "beach_lover")]
+        assert registered.json()["account_id"] == OTHER_OWNER
+        member = {**origin, "Authorization": "Bearer " + registered.json()["access_token"]}
+        private = post("/api/sessions", headers=member, json={}).json()
+        session_id = private["session"]["session_id"]
+        assert f"sessions/{session_id}.json" not in bundle.store.durable
+        assert post("/account/logout", headers=member).status_code == 200
+        assert post("/api/sessions", headers=member, json={}).status_code == 401
+        assert post("/api/sessions", headers=origin, json={}).status_code == 200
+        assert not bundle.auth.calls
+        wrong = {**credentials, "password": "wrong-password-here"}
+        assert post("/account/login", headers=origin, json=wrong).status_code == 401
+        again = post("/account/login", headers=origin, json=credentials).json()
+        assert again["account_id"] == OTHER_OWNER
+        assert again["access_token"] != registered.json()["access_token"]
+        for _ in range(5):
+            assert post("/account/login", headers=origin, json=wrong).status_code == 401
+        assert post("/account/login", headers=origin, json=wrong).status_code == 429
+
+
+def test_registered_openai_uses_one_durable_budget_without_sharing_preferences(
+    hosted_factory, settings, monkeypatch, tmp_path
+):
+    from itinerary_system.product_app import postgres_state
+    from itinerary_system.product_app.openai_copilot import OpenAICopilotAdapter
+    from itinerary_system.product_app.provider_spend import SpendLimitReached
+
+    class GuestStore(FakeStore):
+        def __init__(self, state_root, database_url, uid):
+            super().__init__(state_root)
+            assert uid == OTHER_OWNER
+
+    monkeypatch.setattr(postgres_state, "PostgresStateStore", GuestStore)
+    monkeypatch.setattr(FakeAuth, "verified_uid", lambda _self, token: OTHER_OWNER, raising=False)
+    build = hosted._hosted_workspace
+    observed = []
+
+    def observe(*args, **kwargs):
+        core, store, runtime = build(*args, **kwargs)
+        observed.append((runtime, store))
+
+        @core.post("/api/test-record")
+        async def charge():
+            runtime.service.copilot._spend_budget.record({"output_tokens": 1000})
+            return {"ok": True}
+
+        return core, store, runtime
+
+    monkeypatch.setattr(hosted, "_hosted_workspace", observe)
+
+    class StrictStore(FakeStore):
+        @contextmanager
+        def transaction(self):
+            ledger = "provider_budget/openai-spend.json"
+            path = self.state_root / ledger
+            assert (path.read_bytes() if path.exists() else None) == self.durable.get(ledger)
+            with super().transaction():
+                yield self
+
+    paid = replace(
+        settings,
+        allow_signup=True,
+        copilot_adapter="openai",
+        openai_api_key=PRIVATE_MARKER,
+        openai_weekly_budget_usd=Decimal("0.004"),
+    )
+    with hosted_factory(chosen_settings=paid, store=StrictStore(tmp_path / "resident")) as bundle:
+        response = bundle.client.post("/api/test-record", headers={"Authorization": "Bearer guest-one"})
+        assert response.status_code == 200
+        (owner, owner_store), (guest, guest_store) = observed
+        assert isinstance(guest.service.copilot, OpenAICopilotAdapter)
+        assert guest.config.account_preferences and guest.config.state_root != owner.config.state_root
+        assert guest.service.copilot._spend_budget.path == owner.service.copilot._spend_budget.path
+        ledger = "provider_budget/openai-spend.json"
+        assert ledger in owner_store.durable and ledger not in guest_store.durable
+        with pytest.raises(SpendLimitReached):
+            owner.service.copilot._spend_budget.reserve()
 
 
 def test_registered_accounts_keep_separate_durable_workspaces(hosted_factory, settings, monkeypatch):
@@ -563,20 +683,181 @@ def test_handler_failure_after_local_mutation_cannot_commit_poisoned_runtime(hos
         assert bundle.client.get("/api/runs", headers=owner_headers(bundle)).status_code == 503
 
 
-def test_client_disconnected_response_rolls_back_and_poisons(hosted_factory):
+def test_client_disconnected_refusal_commits_without_poisoning(hosted_factory):
+    # The core raises 499 only after its worker finished and before it publishes, so a closed
+    # tab is a handled refusal like a 409: it must not take the service down for everyone.
     def configure(bundle):
         @bundle.core.post("/api/hosted-test-disconnected")
         async def disconnected():
-            (bundle.cache / "uncommitted.json").write_bytes(b'{"partial":true}')
+            (bundle.cache / "finished-worker-cache.json").write_bytes(b'{"finished":true}')
             raise HTTPException(status_code=499, detail="preview_client_disconnected")
 
     with hosted_factory(configure=configure) as bundle:
         response = bundle.client.post("/api/hosted-test-disconnected", headers=owner_headers(bundle))
-        assert response.status_code == 503
-        assert response.json() == {"detail": "hosted_state_unavailable"}
-        assert bundle.store.poisoned
-        assert "uncommitted.json" not in bundle.store.durable
-        assert ("response_start", 499) not in bundle.store.events
+        assert response.status_code == 499
+        assert not bundle.store.poisoned
+        assert bundle.store.durable["finished-worker-cache.json"] == b'{"finished":true}'
+        assert bundle.store.events.index("commit") < bundle.store.events.index(("response_start", 499))
+        assert bundle.client.get("/api/runs", headers=owner_headers(bundle)).status_code == 200
+
+
+def test_preview_closed_by_the_visitor_keeps_the_hosted_service_available(hosted_factory, monkeypatch):
+    from starlette.requests import Request
+
+    with hosted_factory() as bundle:
+        created = bundle.client.post("/api/sessions", json={}, headers=owner_headers(bundle))
+        assert created.status_code == 200
+        payload = created.json()
+        session = payload["session"]
+        service = bundle.app.state.product_runtime.service
+
+        def finished_preview(*_args, **kwargs):
+            assert kwargs["publish"] is False
+            return {"unpublished": True}
+
+        async def visitor_left(_request):
+            return True
+
+        monkeypatch.setattr(service, "preview", finished_preview)
+        monkeypatch.setattr(Request, "is_disconnected", visitor_left)
+        response = bundle.client.post(
+            f"/api/sessions/{session['session_id']}/preview",
+            json={"expected_revision": session["revision"]},
+            headers=owner_headers(bundle, **{"X-Session-Token": payload["mutation_token"]}),
+        )
+        monkeypatch.undo()
+        assert response.status_code == 499
+        assert response.headers["x-preview-code"] == "preview_client_disconnected"
+        assert not bundle.store.poisoned
+        assert bundle.client.get("/api/runs", headers=owner_headers(bundle)).status_code == 200
+
+
+def test_poisoned_guest_workspace_is_restored_instead_of_reused(hosted_factory, settings, monkeypatch):
+    from itinerary_system.product_app import postgres_state
+
+    accounts = {TOKEN: OWNER, "Bearer guest-one": OTHER_OWNER}
+    stores = []
+
+    class GuestStore(FakeStore):
+        def __init__(self, state_root, database_url, uid):
+            super().__init__(state_root)
+            self.uid = uid
+            stores.append(self)
+
+    monkeypatch.setattr(postgres_state, "PostgresStateStore", GuestStore)
+    monkeypatch.setattr(FakeAuth, "verified_uid", lambda _self, bearer: accounts.get(bearer), raising=False)
+    with hosted_factory(chosen_settings=replace(settings, allow_signup=True)) as bundle:
+        guest = {"Authorization": "Bearer guest-one"}
+        assert bundle.client.post("/api/sessions", headers=guest, json={}).status_code == 200
+        # Any failed guest transaction poisons that guest's store (see FakeStore.transaction).
+        stores[0].poisoned = True
+        # The same account's next request gets a freshly restored workspace, not 503 until restart.
+        assert bundle.client.post("/api/sessions", headers=guest, json={}).status_code == 200
+        assert [store.uid for store in stores] == [OTHER_OWNER, OTHER_OWNER]
+        assert not stores[1].poisoned
+        assert not bundle.store.poisoned
+        # A failed guest commit poisons only that guest store; the process keeps serving.
+        stores[1].fail_commit = True
+        assert bundle.client.post("/api/sessions", headers=guest, json={}).status_code == 503
+        assert stores[1].poisoned and not bundle.store.poisoned
+        assert bundle.owner_poison_reports == []
+
+
+def test_poisoned_owner_store_stops_the_process_once_for_a_restart(hosted_factory):
+    with hosted_factory() as bundle:
+        assert bundle.client.post("/api/sessions", json={}, headers=owner_headers(bundle)).status_code == 200
+        assert bundle.owner_poison_reports == []
+        bundle.store.fail_commit = True
+        assert bundle.client.post("/api/sessions", json={}, headers=owner_headers(bundle)).status_code == 503
+        assert bundle.owner_poison_reports == [True]
+        # Requests that still arrive before the exit get 503 and do not request a second exit.
+        assert bundle.client.get("/api/runs", headers=owner_headers(bundle)).status_code == 503
+        assert bundle.client.get("/healthz").status_code == 503
+        assert bundle.owner_poison_reports == [True]
+
+
+def test_failed_health_probe_also_stops_the_process_for_a_restart(hosted_factory):
+    with hosted_factory() as bundle:
+        bundle.store.fail_probe = True
+        assert bundle.client.get("/healthz").status_code == 503
+        assert bundle.owner_poison_reports == [True]
+
+
+def test_default_poison_hook_logs_and_exits_with_a_restart_code(monkeypatch, capsys):
+    exits = []
+    monkeypatch.setattr(hosted.os, "_exit", exits.append)
+    monkeypatch.setattr(hosted, "POISONED_STORE_EXIT_DELAY_SECONDS", 0.01)
+
+    async def poison_then_wait():
+        hosted.exit_for_restart()
+        assert exits == []  # The queued 503 is sent before the process stops.
+        await asyncio.sleep(0.2)
+
+    asyncio.run(poison_then_wait())
+    assert exits == [hosted.POISONED_STORE_EXIT_CODE] and hosted.POISONED_STORE_EXIT_CODE != 0
+    assert "poisoned" in capsys.readouterr().err
+
+
+class LoopObservingStore(FakeStore):
+    """Records whether each blocking store call runs on a thread with a running event loop."""
+
+    def __init__(self, state_root):
+        super().__init__(state_root)
+        self.on_event_loop = []
+
+    def _observe(self):
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            self.on_event_loop.append(False)
+        else:
+            self.on_event_loop.append(True)
+
+    def probe(self):
+        self._observe()
+        super().probe()
+
+    @contextmanager
+    def transaction(self):
+        self._observe()
+        with super().transaction() as store:
+            yield store
+        self._observe()
+
+
+def test_blocking_store_calls_never_run_on_the_event_loop(hosted_factory, tmp_path):
+    store = LoopObservingStore(tmp_path / "observed_cache")
+    with hosted_factory(store=store) as bundle:
+        assert bundle.client.post("/api/sessions", json={}, headers=owner_headers(bundle)).status_code == 200
+        assert bundle.client.get("/healthz").status_code == 200
+        assert "commit" in store.events and "probe" in store.events
+    # The startup transaction, the request transaction (begin and commit) and the health probe
+    # all ran in worker threads.
+    assert store.on_event_loop and not any(store.on_event_loop)
+
+
+def test_cancelled_request_rolls_back_poisons_and_waits_for_the_worker(tmp_path):
+    store = FakeStore(tmp_path / "cancelled_cache")
+    store.restore()
+    body_started = asyncio.Event()
+
+    async def scenario():
+        async def body():
+            (store.state_root / "uncommitted.json").write_text("{}", encoding="utf-8")
+            body_started.set()
+            await asyncio.Event().wait()
+
+        task = asyncio.create_task(hosted.run_in_store_transaction(store, body))
+        await asyncio.wait_for(body_started.wait(), 5)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        # The worker had rolled back before the cancellation reached the caller.
+        assert store.events[-1] == "rollback"
+
+    asyncio.run(scenario())
+    assert store.poisoned
+    assert "uncommitted.json" not in store.durable
 
 
 @pytest.mark.parametrize("commit_failure", [False, True], ids=["budget-committed", "database-failed"])

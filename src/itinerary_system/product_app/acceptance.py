@@ -403,11 +403,20 @@ class AcceptanceStore:
             raise AcceptanceError("acceptance_ledger_limit_reached")
         path = self._ledger_path(trip_id)
         path.parent.mkdir(parents=True, exist_ok=True)
-        with path.open("a", encoding="utf-8", newline="\n") as handle:
-            handle.write(_canonical_json(decision) + "\n")
-            handle.flush()
-            os.fsync(handle.fileno())
-        LocalStateLayout._fsync_directory(path.parent)
+        # Never append in place: a part-way write (ENOSPC, EIO) would leave a torn line that a
+        # hosted store could commit, after which every history read fails. Write the whole new
+        # ledger beside it and replace it atomically, so the ledger is either old or new.
+        existing = path.read_bytes() if path.exists() else b""
+        temporary = path.with_name(f".tmp-{uuid4().hex}.jsonl")
+        try:
+            with temporary.open("xb") as handle:
+                handle.write(existing + (_canonical_json(decision) + "\n").encode("utf-8"))
+                handle.flush()
+                os.fsync(handle.fileno())
+            LocalStateLayout._replace_with_transient_retry(temporary, path)
+            LocalStateLayout._fsync_directory(path.parent)
+        finally:
+            temporary.unlink(missing_ok=True)
 
     def _read_pointer_locked(self, trip_id: str) -> dict[str, Any]:
         path = self._pointer_path(trip_id)

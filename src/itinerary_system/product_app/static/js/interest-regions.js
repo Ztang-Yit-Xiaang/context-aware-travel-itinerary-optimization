@@ -68,8 +68,17 @@ export function normalizeInterestResponse(payload, expected) {
       || payload.candidate_universe.count !== payload.poi_predictions.length
       || payload.model?.calibration_status !== "not_calibrated"
       || !["prior_only", "uncalibrated_posterior"].includes(payload.model.evidence_mode)) throw new Error("interest_prediction_invalid");
+  const profile = payload.personalization;
+  if (profile !== undefined && (profile?.policy !== "linucb-v1" || !Number.isInteger(profile.feedback_count)
+      || profile.feedback_count < 0 || !profile.topics || typeof profile.topics !== "object"
+      || Array.isArray(profile.topics) || !Object.values(profile.topics).every(v => v === -1 || v === 1))) {
+    throw new Error("interest_prediction_invalid");
+  }
   const ids = new Set();
   for (const point of payload.poi_predictions) {
+    if (profile && (!validNumber(point.rank_score) || ![1, -1, null].includes(point.feedback))) {
+      throw new Error("interest_prediction_invalid");
+    }
     const interval = point.interest_probability_interval;
     if (typeof point.place_id !== "string" || !point.place_id || ids.has(point.place_id)
         || typeof point.name !== "string" || !point.name
@@ -136,11 +145,15 @@ export function addInterestAreaLayers(map, payload, level) {
   });
 }
 
-export function addInterestPointLayers(map, payload, selectedId, onSelect) {
+export function addInterestPointLayers(map, payload, selectedId, onSelect, ignoreClick = () => false) {
   if (!payload) return;
   const points = {type: "FeatureCollection", features: payload.poi_predictions.map(point => ({
     type: "Feature", geometry: {type: "Point", coordinates: [point.display_coordinate.longitude, point.display_coordinate.latitude]},
-    properties: {place_id: point.place_id, name: point.name, probability: point.interest_probability_mean},
+    // The offline label font covers Latin-1. Use its equivalents for smart
+    // punctuation only on the map. Place details retain the catalog spelling.
+    properties: {place_id: point.place_id, probability: point.interest_probability_mean,
+      name: point.name.replace(/[‘’]/g, "'").replace(/[“”]/g, '"').replace(/[–—]/g, "-")
+        .replace(/[\u2000-\u200a\u202f]/g, " ").replace(/…/g, "...")},
   }))};
   map.addSource("interest-pois", {type: "geojson", data: points});
   map.addLayer({id: "interest-pois", type: "circle", source: "interest-pois", paint: {
@@ -177,9 +190,10 @@ export function addInterestPointLayers(map, payload, selectedId, onSelect) {
   });
   ["interest-pois", "interest-required", ...(font ? ["interest-poi-labels"] : []),
     ...(font && selectedId ? ["interest-selected-label"] : [])].forEach(id => map.on("click", id, event => {
+    if (ignoreClick(event)) return;
     if (id !== "interest-required" && map.queryRenderedFeatures?.(event.point, {layers: ["interest-required"]})?.length) return;
     const placeId = event.features?.[0]?.properties?.place_id;
-    // Selection rebuilds the map; finish MapLibre's delegated event dispatch first.
+    // Finish MapLibre's delegated event dispatch before changing the overlays.
     if (placeId) queueMicrotask(() => onSelect(placeId));
   }));
 }

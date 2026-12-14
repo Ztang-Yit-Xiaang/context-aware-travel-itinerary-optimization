@@ -194,6 +194,10 @@ test("same-context interest loading and refresh retain user zoom without display
   await h.render({ interestViewContext: context, interestRegions: response });
   const zoomed = { ...camera, center: [-118.3, 34.1], zoom: 14 };
   h.controllers.at(-1).view = zoomed;
+  const clearing = await h.render({interestViewContext: {...context, stop_id: null}, interestRegions: null});
+  assert.deepEqual(clearing.initialCamera, zoomed, "staging an edit must not zoom out before the next nearby lookup");
+  assert.equal(clearing.interestRegions, null);
+  h.controllers.at(-1).view = zoomed;
   const loading = await h.render({ interestViewContext: context, interestRegions: null });
   assert.deepEqual(loading.initialCamera, zoomed);
   assert.equal(loading.interestRegions, null, "loading must not display the old estimate");

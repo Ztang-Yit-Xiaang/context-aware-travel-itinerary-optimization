@@ -25,6 +25,38 @@ RUN = "california_coast_product_demo_v2"
 LEG = "leg_stearns_wharf_surf_n_wear_s_beach_house"
 
 
+def test_berkeley_search_uses_verified_campus_landmarks_without_claiming_drivability():
+    from itinerary_system.product_app.service_places import COAST_VISITS
+    from itinerary_system.product_app.travel_preferences import TravelProfile
+
+    center = COAST_VISITS["uc_berkeley"]
+    places, manifest = _exploration_places(
+        ROOT,
+        {},
+        {"selected_stops": []},
+        {},
+        None,
+        {"coordinate": center, "radius_km": 5},
+    )
+    campus = [p for p in places if p["place_id"].startswith("ucb_")]
+    source = ROOT / "configs/interest_regions/berkeley_places.json"
+    row = next(r for r in manifest["local_sources"] if r["file"] == source.name)
+    assert hashlib.sha256(source.read_bytes()).hexdigest() == row["sha256"]
+    assert len(campus) == row["count"] == 12
+    assert {"Sather Gate", "Lawrence Hall of Science", "Doe Memorial Library"} <= {p["name"] for p in campus}
+    assert all(p["source_refs"][0].startswith("https://www.berkeley.edu/map/") for p in campus)
+    assert all(p["coordinate_role"] == "campus_map_landmark" for p in campus)
+    draws = np.full((len(campus), 1), 0.5)
+    TravelProfile(interests={"campus architecture": 1}).personalize(campus, draws)
+    assert max(campus, key=lambda p: p["rank_score"])["name"] in {
+        "Campanile (Sather Tower)",
+        "Doe Memorial Library",
+        "Hearst Memorial Mining Building",
+        "Sather Gate",
+        "South Hall",
+    }
+
+
 def test_big_sur_exploration_keeps_only_local_sourced_entries_without_readding_the_current_park():
     parent = {
         "plan_id": "test",

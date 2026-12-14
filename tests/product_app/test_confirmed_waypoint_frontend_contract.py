@@ -17,9 +17,11 @@ def test_confirm_is_capability_gated_and_uses_exact_server_preview_identity() ->
 
     assert 'schema_version !== "map-edit-capabilities-v1"' in source
     assert "capability?.enabled === true" in source
-    assert 'capability.feedback_tier === "route_checked"' in source
-    assert "capability.preview_executable === false" in source
-    assert "capability.evaluated_repair === false" in source
+    # Either shape is accepted: route-checked only, or evaluated when a compiler exists.
+    assert 'capability?.feedback_tier === "route_checked"' in source
+    assert "capability.preview_executable === false && capability.evaluated_repair === false" in source
+    assert 'capability?.feedback_tier === "evaluated"' in source
+    assert "capability.preview_executable === true && capability.evaluated_repair === true" in source
     assert 'preview.validation_state === "route_checked"' in source
     assert "preview.draft_append_allowed === true" in source
     assert "preview.selected_access_point?.road_validated === true" in source
@@ -87,6 +89,7 @@ def test_node_adversarial_reducer_regression() -> None:
         check=False,
         capture_output=True,
         text=True,
+        encoding="utf-8",
     )
 
     assert completed.returncode == 0, completed.stderr
@@ -95,11 +98,19 @@ def test_node_adversarial_reducer_regression() -> None:
 
 def test_route_checked_draft_is_not_presented_as_evaluated_or_previewable() -> None:
     source = APP.read_text(encoding="utf-8")
+    helper = source[source.index("function hasRouteCheckedOnlyDraft") :]
+    helper = helper[: helper.index("\n}\n")]
 
-    assert "Route-checked draft; evaluated repair is not enabled for arbitrary waypoints yet." in source
+    # A map stop is previewable only when the finished server impact check says so.
+    assert 'state.typedImpact.status !== "loading"' in helper
+    assert "!canRunEvaluatedPreview()" in helper
+    assert (
+        "This draft can combine map stops and weather replacements. Undo incompatible edits before previewing."
+        in source
+    )
     assert "state.session.draft.length === 0 || hasRouteCheckedOnlyDraft()" in source
     assert "if (hasRouteCheckedOnlyDraft())" in source
-    assert "evaluated repair is not enabled yet" in source
+    assert "Keep only compatible map stops and weather replacements in this draft to preview it." in source
 
 
 def test_controller_renders_only_validated_draft_routes_and_edit_only_custom_drag() -> None:

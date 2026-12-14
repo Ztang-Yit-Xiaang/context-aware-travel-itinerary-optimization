@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 from ..config import load_trip_config
+from ..daily_limits import daily_limits_for_pace
 from ..pipeline_runner import (
     PipelineRunContext,
     RefreshPolicy,
@@ -109,9 +111,47 @@ class DraftVerificationMixin:
                     start_anchor_by_day={day: pair[0] for day, pair in anchors.items()},
                     end_anchor_by_day={day: pair[1] for day, pair in anchors.items()},
                 )
+                day_config = replace(day_config, **self._accepted_daily_limits())
                 trip_config = load_trip_config(self.repository_root / "configs" / "default_trip_config.yaml")
                 self._runtime_cache = (route_matrix, day_config, trip_config)
             return self._runtime_cache
+
+    def _accepted_daily_limits(self) -> dict[str, Any]:
+        """The daily limits the accepted plan was planned under (daily_limits.py).
+
+        A whole-trip plan keeps its parameters in its planning bundle, which travels with every
+        accepted child. A chosen pace (a personalized profile) brings that pace's driving cap,
+        rest days and breaks; the stated driving cap always binds. A plan without a planning
+        bundle has no stated cap and no pace, so it keeps the configured limits only.
+        """
+        bundle = self._planning_baseline_bundle or {}
+        raw = bundle.get("effective_parameters", bundle.get("parameters"))
+        if raw is None:
+            return {}  # A baseline without trip parameters states no cap and no pace.
+        from .trip_planning import IndividualizedTripParameters, validate_trip_parameters
+
+        parameters = validate_trip_parameters(raw)
+        stated = float(parameters.max_daily_drive_minutes)
+        if not isinstance(parameters, IndividualizedTripParameters):
+            return {"max_daily_travel_minutes": stated}
+        limits = daily_limits_for_pace(parameters.pace)
+        return {
+            "max_daily_travel_minutes": min(stated, limits.max_daily_travel_minutes),
+            "min_daily_rest_minutes": limits.min_daily_rest_minutes,
+            "pace": parameters.pace,
+        }
+
+    def accepted_lodging_by_day(self) -> dict[int, str]:
+        """The accepted plan's hotel for each night (day number -> lodging id)."""
+        return {int(day): str(hotel) for day, hotel in self._parent_artifact.lodging_assignments.items() if hotel}
+
+    def rest_day_fixed_stop_ids(self) -> set[str]:
+        """Stops a rest day of the accepted plan may not hold: the planner's required stops
+        (from the planning bundle) and the plan's locked or booked stops."""
+        from ..evaluation.plan_evaluator import rest_day_fixed_stop_ids
+
+        required = (self._planning_baseline_bundle or {}).get("required_stop_ids") or ()
+        return rest_day_fixed_stop_ids(self._parent_artifact, required)
 
     def _verify_pipeline_artifacts(
         self,

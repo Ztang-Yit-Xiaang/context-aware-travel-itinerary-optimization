@@ -122,9 +122,35 @@ def _only_a_name(span: str) -> bool:
     )
 
 
+def registered_aliases(context: Any) -> dict[str, frozenset[str]]:
+    """Each context place's registered names, casefolded: its own name and aliases, plus the trip
+    catalog's aliases for that place id (PLACE_ALIASES, with the Chinese names)."""
+    from .trip_planning import PLACE_ALIASES
+
+    return {
+        str(place["place_id"]): frozenset(
+            str(alias).casefold()
+            for alias in (place["name"], *place.get("aliases", ()), *PLACE_ALIASES.get(str(place["place_id"]), ()))
+        )
+        for place in context.known_places
+    }
+
+
+def _names_another_place(aliases: dict[str, frozenset[str]], span: str, place_id: str) -> bool:
+    """True when the span contains a registered name of a place other than ``place_id``, and no
+    registered name of ``place_id`` itself (e.g. 國王峽谷, a Kings Canyon alias, mapped to Sequoia)."""
+    folded = span.casefold()
+    own = any(alias in folded for alias in aliases.get(place_id, ()))
+    return not own and any(
+        alias in folded for other, names in aliases.items() if other != place_id for alias in names if len(alias) >= 2
+    )
+
+
 def apply_place_mentions(context: Any, message: str, parsed: PlaceTranslationSchemaV1) -> str:
-    """Replace each verified span by the English place name; return the message unchanged otherwise."""
+    """Replace each verified span by the English place name; return the message unchanged otherwise,
+    so the local parser asks the traveler which place they mean."""
     places = editable_places(context)
+    aliases = registered_aliases(context)
     accepted: dict[str, str] = {}
     for mention in parsed.mentions:
         span = mention.text.strip()
@@ -134,6 +160,8 @@ def apply_place_mentions(context: Any, message: str, parsed: PlaceTranslationSch
             return message
         if not _only_a_name(span):
             return message  # The span would swallow an action, a negation or a value.
+        if _names_another_place(aliases, span, mention.place_id):
+            return message  # A registered name of one place cannot be mapped to another place.
         if accepted.get(span, mention.place_id) != mention.place_id:
             return message  # The same words cannot name two places.
         accepted[span] = mention.place_id

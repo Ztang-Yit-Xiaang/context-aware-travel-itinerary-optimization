@@ -141,7 +141,9 @@ class ProductService(PlacesServiceMixin, CopilotServiceMixin):
             # the size-bounded hosted store holds recent visitors rather than every past one.
             self.workspace.SESSION_TTL = TRIAL_SESSION_TTL
             self.workspace.SESSION_RETENTION = TRIAL_SESSION_RETENTION
-        self.conversations = ConversationRepository(state_root)
+        self.conversations = ConversationRepository(
+            state_root, account_preferences=bool(getattr(runtime_config, "account_preferences", False))
+        )
         self.copilot_unavailable_code: str | None = None
         self.copilot_mode = (
             runtime_config.copilot_adapter
@@ -163,6 +165,11 @@ class ProductService(PlacesServiceMixin, CopilotServiceMixin):
         self._map_snap_previews: dict[str, _StoredSnapPreview] = {}
 
     def load(self, run_id: str) -> tuple[Any, dict[str, Any]]:
+        bundle = self._load_bundle(run_id)
+        return bundle, deepcopy(self._views[run_id])
+
+    def _load_bundle(self, run_id: str) -> Any:
+        """Read the registered bundle without copying the dashboard for validation."""
         if run_id not in self._bundles:
             run_dir = self.registry.run_dir(run_id)
             if "multi_plan_product_demo" in self.registry.get(run_id).capabilities:
@@ -239,7 +246,7 @@ class ProductService(PlacesServiceMixin, CopilotServiceMixin):
             run_id=run_id,
             original_plan=self._bundles[run_id].parent_plan,
         )
-        return self._bundles[run_id], deepcopy(self._views[run_id])
+        return self._bundles[run_id]
 
     def _load_acceptance_pointer(self, trip_id: str) -> dict[str, Any]:
         try:
@@ -250,14 +257,14 @@ class ProductService(PlacesServiceMixin, CopilotServiceMixin):
         matches = [record for record in self.registry.all() if record.trip_id == trip_id]
         if len(matches) != 1:
             raise AcceptanceError("acceptance_pointer_context_mismatch")
-        self.load(matches[0].run_id)
+        self._load_bundle(matches[0].run_id)
         return self.acceptance.load_pointer(trip_id)
 
     def _load_accepted_selection(self, trip_id: str) -> dict[str, Any]:
         """Resolve canonical selection only when a preview is withdrawn."""
 
         pointer = self._load_acceptance_pointer(trip_id)
-        self.load(pointer["run_id"])
+        self._load_bundle(pointer["run_id"])
         geography = next(
             (
                 plan
@@ -278,7 +285,7 @@ class ProductService(PlacesServiceMixin, CopilotServiceMixin):
         return {**pointer, "selection_geography": geography}
 
     def evidence_bundle(self, run_id: str, plan_id: str | None) -> Any:
-        bundle, _ = self.load(run_id)
+        bundle = self._load_bundle(run_id)
         alternatives = self._evidence_bundles[run_id]
         if not alternatives:
             return bundle
@@ -289,9 +296,14 @@ class ProductService(PlacesServiceMixin, CopilotServiceMixin):
             raise WorkspaceError("evidence_plan_not_found")
         return selected
 
-    def workspace_view(self, run_id: str, trip_id: str | None = None) -> dict[str, Any]:
+    def workspace_view(
+        self, run_id: str, trip_id: str | None = None, *, read_only_geography: bool = False
+    ) -> dict[str, Any]:
         _, view = self.load(run_id)
-        view["geography"] = deepcopy(self._geographies[run_id])
+        # Internal readers only inspect features. Keep a separate envelope so
+        # session-specific plans can still be attached without touching the registry.
+        geography = self._geographies[run_id]
+        view["geography"] = dict(geography) if read_only_geography else deepcopy(geography)
         compiler = self._draft_compilers[run_id]
         if compiler is not None and compiler._coherent_product:
             compiler = self._compiler_for_current_baseline(run_id, trip_id)
@@ -309,9 +321,9 @@ class ProductService(PlacesServiceMixin, CopilotServiceMixin):
             "operations": {
                 operation: {
                     "enabled": True,
-                    "feedback_tier": "route_checked",
-                    "preview_executable": False,
-                    "evaluated_repair": False,
+                    "feedback_tier": "evaluated" if compiler else "route_checked",
+                    "preview_executable": compiler is not None,
+                    "evaluated_repair": compiler is not None,
                 }
                 for operation in (
                     "add_custom_waypoint",
@@ -349,7 +361,7 @@ class ProductService(PlacesServiceMixin, CopilotServiceMixin):
                 "enabled": True,
                 "provider": "deterministic",
                 "state": "deterministic_demo",
-                "message": "Deterministic demo. Requests stay local and no external provider is called.",
+                "message": "Demo mode processes messages in the trip service without an external language model.",
             }
         else:
             view["interaction"] = {
@@ -359,13 +371,15 @@ class ProductService(PlacesServiceMixin, CopilotServiceMixin):
                 "message": (
                     "OpenAI Copilot sends the visible trip context, your message, and bounded recent conversation history to OpenAI."
                     if self.copilot is not None
-                    else "OpenAI Copilot is unavailable in the current local configuration."
+                    else "OpenAI Copilot is unavailable in the current configuration."
                 ),
             }
         return view
 
-    def workspace_view_for_session(self, session: ProductSession) -> dict[str, Any]:
-        view = self.workspace_view(session.run_id, session.trip_id)
+    def workspace_view_for_session(
+        self, session: ProductSession, *, read_only_geography: bool = False
+    ) -> dict[str, Any]:
+        view = self.workspace_view(session.run_id, session.trip_id, read_only_geography=read_only_geography)
         pointer = self.acceptance.load_pointer(session.trip_id)
         if pointer["accepted_plan_id"] != session.accepted_plan_id:
             raise WorkspaceError("acceptance_pointer_conflict", 409)
@@ -430,7 +444,23 @@ class ProductService(PlacesServiceMixin, CopilotServiceMixin):
                     capability["preview_executable"] = False
                     capability["evaluated_repair"] = False
                     capability["blocking_code"] = blocker
+        # The registered view counts the run's original timeline; an accepted plan of another
+        # length (a ten-day replan) bounds every day a request on this session may name.
+        view["trip"]["day_count"] = self.accepted_day_count(session)
         return view
+
+    def accepted_day_count(self, session: ProductSession) -> int:
+        """Number of days of the session's accepted plan (``len(ordered_days)``).
+
+        ``load(run_id)[1]["trip"]["day_count"]`` is the registered bundle's count and stays
+        at the original plan's length after a plan with more or fewer days is accepted.
+        """
+
+        accepted = self.acceptance.plan_repository.load(session.accepted_plan_id).to_record()
+        days = accepted.get("ordered_days")
+        if not isinstance(days, list) or not days:
+            raise WorkspaceError("accepted_plan_days_unavailable", 409)
+        return len(days)
 
     def ensure_editable_baseline(self, session: ProductSession) -> None:
         self.compiler_for_session(session)
@@ -444,7 +474,7 @@ class ProductService(PlacesServiceMixin, CopilotServiceMixin):
         A different route/context bundle requires explicit onboarding, never a
         silent substitution or a reconstructed certificate.
         """
-        bundle, _ = self.load(run_id)
+        bundle = self._load_bundle(run_id)
         trip_id = trip_id or self.registry.get(run_id).trip_id
         pointer = self.acceptance.load_pointer(trip_id)
         plan = self.acceptance.plan_repository.load(pointer["accepted_plan_id"]).to_record(include_content_hash=True)
@@ -476,6 +506,7 @@ class ProductService(PlacesServiceMixin, CopilotServiceMixin):
             or diff.get("parent_plan_id") != plan.get("parent_plan_id")
         ):
             raise WorkspaceError("accepted_baseline_evidence_mismatch", 409)
+        snapshot = self._rollback_snapshot_with_target_evidence(decisions[0], snapshot)
         planning = snapshot.get("planning_bundle")
         if planning is not None:
             from .trip_replanner import validate_planning_bundle
@@ -551,6 +582,43 @@ class ProductService(PlacesServiceMixin, CopilotServiceMixin):
             raise WorkspaceError("accepted_baseline_route_evidence_mismatch", 409)
         return pointer, plan, snapshot
 
+    def _rollback_snapshot_with_target_evidence(
+        self, decision: dict[str, Any], snapshot: dict[str, Any]
+    ) -> dict[str, Any]:
+        """Give a rollback the road evidence of the decision it restored.
+
+        Rollbacks recorded before 2026-12-07 copied the restored plan and its
+        certificate but not the planning bundle or added road evidence that the
+        certificate's matrix is built from, so the trip could no longer load.
+        The target snapshot is loaded with its own hash check, and it is used
+        only when it holds the same plan.
+        """
+
+        keys = ("planning_bundle", "route_evidence")
+        if decision.get("decision_type") != "rollback_to_eligible_plan" or any(key in snapshot for key in keys):
+            return snapshot
+        target_id = decision.get("proposal_id")
+        if not isinstance(target_id, str) or not target_id:
+            return snapshot
+        try:
+            target = self.acceptance.load_snapshot(target_id)
+        except (AcceptanceError, WorkspaceError, OSError, ValueError):
+            return snapshot
+        if target.get("plan") != snapshot.get("plan"):
+            return snapshot
+        return {**snapshot, **{key: target[key] for key in keys if key in target}}
+
+    def map_stop_draft_previewable(self, session: Any) -> bool:
+        """Whether this draft combines map stops with supported repairs."""
+
+        self._load_bundle(session.run_id)
+        if self._draft_compilers.get(session.run_id) is None:
+            return False
+        allowed = {*self.workspace.CONFIRMED_MAP_OPERATIONS, "replace_nearby"}
+        return any(row.type in self.workspace.CONFIRMED_MAP_OPERATIONS for row in session.draft) and all(
+            row.type in allowed for row in session.draft
+        )
+
     def _compiler_for_current_baseline(self, run_id: str, trip_id: str | None = None) -> FrozenDraftCompiler | None:
         pointer, parent, snapshot = self._current_baseline(run_id, trip_id)
         compiler = self._draft_compilers[run_id]
@@ -574,7 +642,7 @@ class ProductService(PlacesServiceMixin, CopilotServiceMixin):
             return self._accepted_compilers[key]
 
     def compiler_for_session(self, session: ProductSession) -> FrozenDraftCompiler | None:
-        self.load(session.run_id)
+        self._load_bundle(session.run_id)
         pointer = self.acceptance.load_pointer(session.trip_id)
         if pointer["run_id"] != session.run_id or pointer["accepted_plan_id"] != session.accepted_plan_id:
             raise WorkspaceError("acceptance_pointer_conflict", 409)
@@ -856,6 +924,11 @@ class ProductService(PlacesServiceMixin, CopilotServiceMixin):
                 "geography_plan": stored["geography_plan"],
                 "proposal_identity": {"proposal_id": target_decision_id},
             }
+            # The restored plan's certificate names the matrix these rebuild; without
+            # them the baseline check cannot verify the plan it rolled back to.
+            for key in ("planning_bundle", "route_evidence"):
+                if key in stored:
+                    snapshot[key] = stored[key]
         result = self.acceptance.commit(
             trip_id=session.trip_id,
             run_id=session.run_id,
@@ -977,7 +1050,7 @@ class ProductService(PlacesServiceMixin, CopilotServiceMixin):
         return visible | {stop_id for stop_id in artifact_stops if stop_id}
 
     def valid_segments(self, run_id: str) -> set[str]:
-        self.load(run_id)
+        self._load_bundle(run_id)
         return {
             str(feature.get("properties", {}).get("route_leg_id") or "")
             for plan in self._geographies[run_id].get("plans", [])
@@ -986,7 +1059,7 @@ class ProductService(PlacesServiceMixin, CopilotServiceMixin):
         }
 
     def valid_segments_for_plan(self, run_id: str, plan_id: str, trip_id: str | None = None) -> set[str]:
-        self.load(run_id)
+        self._load_bundle(run_id)
         matches = [plan for plan in self._geographies[run_id].get("plans", []) if plan.get("plan_id") == plan_id]
         if not matches:
             _, parent, snapshot = self._current_baseline(run_id, trip_id)
@@ -1009,6 +1082,10 @@ class ProductService(PlacesServiceMixin, CopilotServiceMixin):
         """Return artifact-owned hard commitments that direct editing cannot weaken."""
 
         _, parent, _ = self._current_baseline(run_id, trip_id)
+        return self._protected_stop_ids(parent)
+
+    @staticmethod
+    def _protected_stop_ids(parent: dict[str, Any]) -> set[str]:
         protected: set[str] = set()
         for row in parent.get("owned_constraints") or ():
             if not isinstance(row, dict):
@@ -1019,8 +1096,8 @@ class ProductService(PlacesServiceMixin, CopilotServiceMixin):
                 protected.add(target)
         return protected
 
-    def parent_day_by_stop(self, run_id: str, trip_id: str | None = None) -> dict[str, int]:
-        _, parent, _ = self._current_baseline(run_id, trip_id)
+    @staticmethod
+    def _parent_day_by_stop(parent: dict[str, Any]) -> dict[str, int]:
         result: dict[str, int] = {}
         for row in parent.get("selected_stops") or ():
             if not isinstance(row, dict):
@@ -1035,6 +1112,10 @@ class ProductService(PlacesServiceMixin, CopilotServiceMixin):
         """Return the accepted parent order used to validate same-day edits."""
 
         _, parent, _ = self._current_baseline(run_id, trip_id)
+        return self._parent_order_by_day(parent)
+
+    @staticmethod
+    def _parent_order_by_day(parent: dict[str, Any]) -> dict[int, tuple[str, ...]]:
         result: dict[int, tuple[str, ...]] = {}
         for row in parent.get("ordered_days") or ():
             if not isinstance(row, dict):
@@ -1050,10 +1131,10 @@ class ProductService(PlacesServiceMixin, CopilotServiceMixin):
                 result[day] = tuple(stop_ids)
         return result
 
-    def parent_duration_by_stop(self, run_id: str, trip_id: str | None = None) -> dict[str, dict[str, Any]]:
+    @staticmethod
+    def _parent_duration_by_stop(parent: dict[str, Any]) -> dict[str, dict[str, Any]]:
         """Return only explicit parent duration data; evaluator defaults stay implicit."""
 
-        _, parent, _ = self._current_baseline(run_id, trip_id)
         result: dict[str, dict[str, Any]] = {}
         for row in parent.get("selected_stops") or ():
             if not isinstance(row, dict):
@@ -1080,14 +1161,10 @@ class ProductService(PlacesServiceMixin, CopilotServiceMixin):
             }
         return result
 
-    def parent_time_window_by_stop(
-        self,
-        run_id: str,
-        trip_id: str | None = None,
-    ) -> dict[str, dict[str, Any] | None]:
+    @staticmethod
+    def _parent_time_window_by_stop(parent: dict[str, Any]) -> dict[str, dict[str, Any] | None]:
         """Return only trip-owned required windows, never place opening hours."""
 
-        _, parent, _ = self._current_baseline(run_id, trip_id)
         result: dict[str, dict[str, Any] | None] = {}
         for row in parent.get("selected_stops") or ():
             if not isinstance(row, dict):
@@ -1097,10 +1174,10 @@ class ProductService(PlacesServiceMixin, CopilotServiceMixin):
                 result[stop_id] = deepcopy(row.get("time_window_constraint"))
         return result
 
-    def parent_role_by_stop(self, run_id: str, trip_id: str | None = None) -> dict[str, dict[str, Any]]:
+    @staticmethod
+    def _parent_role_by_stop(parent: dict[str, Any]) -> dict[str, dict[str, Any]]:
         """Return trip-owned itinerary roles without inferring place categories."""
 
-        _, parent, _ = self._current_baseline(run_id, trip_id)
         result: dict[str, dict[str, Any]] = {}
         for row in parent.get("selected_stops") or ():
             if not isinstance(row, dict):
@@ -1113,14 +1190,11 @@ class ProductService(PlacesServiceMixin, CopilotServiceMixin):
                 }
         return result
 
-    def role_constraints_by_stop(
-        self,
-        run_id: str,
-        trip_id: str | None = None,
-    ) -> dict[str, tuple[dict[str, Any], ...]]:
+    @staticmethod
+    def _role_constraints_by_stop(parent: dict[str, Any]) -> dict[str, tuple[dict[str, Any], ...]]:
         """Return only active STOP/POI constraints explicitly scoped to role."""
 
-        evidence = self.workspace_view(run_id, trip_id)["role_constraint_evidence"]
+        evidence = build_role_constraint_evidence(parent)
         grouped: dict[str, list[dict[str, Any]]] = {}
         for row in evidence["constraints"]:
             target = row["target_stop_id"]
@@ -1134,43 +1208,41 @@ class ProductService(PlacesServiceMixin, CopilotServiceMixin):
             )
         return {target: tuple(rows) for target, rows in grouped.items()}
 
+    def draft_domain(self, session: ProductSession) -> dict[str, Any]:
+        """Validate one edit against one accepted plan. Re-read it on every request."""
+        compiler = self.compiler_for_session(session)
+        parent = compiler.parent_plan if compiler else self._bundles[session.run_id].parent_plan
+        candidates = compiler.candidate_choices() if compiler else []
+        return {
+            "parent_targets": set(compiler.parent_stop_ids) if compiler else set(),
+            "candidate_ids": {row["candidate_id"] for row in candidates},
+            "candidate_replacements": {
+                row["candidate_id"]: row["replaces_stop_id"] for row in candidates if row["replaces_stop_id"]
+            },
+            "day_count": self.accepted_day_count(session),
+            "route_leg_ids": self.valid_segments_for_plan(
+                session.run_id, session.accepted_plan_id, trip_id=session.trip_id
+            ),
+            "protected_stop_ids": self._protected_stop_ids(parent),
+            "parent_day_by_stop": self._parent_day_by_stop(parent),
+            "parent_order_by_day": self._parent_order_by_day(parent),
+            "parent_duration_by_stop": self._parent_duration_by_stop(parent),
+            "parent_time_window_by_stop": self._parent_time_window_by_stop(parent),
+            "parent_role_by_stop": self._parent_role_by_stop(parent),
+            "role_constraints_by_stop": self._role_constraints_by_stop(parent),
+        }
+
     def validate_session_draft(self, session: ProductSession) -> None:
         """Fail closed when a restored draft no longer matches its registered artifacts."""
 
-        _, view = self.load(session.run_id)
+        self._load_bundle(session.run_id)
         # Accepted runtime children have no staged draft and their geography is
         # loaded from the committed snapshot, not the registered-demo inventory.
         # Authentication and accepted-pointer reconciliation happen at the API
         # boundary; there are no draft-domain route requirements to validate.
         if not session.draft:
             return
-        capabilities = self.workspace_view(session.run_id, trip_id=session.trip_id)["draft_capabilities"]
-        candidate_rows = [
-            row
-            for row in capabilities.get("candidate_choices") or ()
-            if isinstance(row, dict) and row.get("candidate_id")
-        ]
-        self.workspace.validate_draft_domain(
-            session.draft,
-            parent_targets=set(capabilities.get("parent_targets") or ()),
-            candidate_ids={str(row["candidate_id"]) for row in candidate_rows},
-            candidate_replacements={
-                str(row["candidate_id"]): str(row["replaces_stop_id"])
-                for row in candidate_rows
-                if row.get("replaces_stop_id")
-            },
-            day_count=int(view["trip"]["day_count"]),
-            route_leg_ids=self.valid_segments_for_plan(
-                session.run_id, session.accepted_plan_id, trip_id=session.trip_id
-            ),
-            protected_stop_ids=self.protected_stop_ids(session.run_id, trip_id=session.trip_id),
-            parent_day_by_stop=self.parent_day_by_stop(session.run_id, trip_id=session.trip_id),
-            parent_order_by_day=self.parent_order_by_day(session.run_id, trip_id=session.trip_id),
-            parent_duration_by_stop=self.parent_duration_by_stop(session.run_id, trip_id=session.trip_id),
-            parent_time_window_by_stop=self.parent_time_window_by_stop(session.run_id, trip_id=session.trip_id),
-            parent_role_by_stop=self.parent_role_by_stop(session.run_id, trip_id=session.trip_id),
-            role_constraints_by_stop=self.role_constraints_by_stop(session.run_id, trip_id=session.trip_id),
-        )
+        self.workspace.validate_draft_domain(session.draft, **self.draft_domain(session))
 
     def select(
         self,
@@ -1256,7 +1328,7 @@ class ProductService(PlacesServiceMixin, CopilotServiceMixin):
 
         self.workspace.expect_revision(session, expected_revision)
         self.validate_session_draft(session)
-        bundle, _ = self.load(session.run_id)
+        bundle = self._load_bundle(session.run_id)
         impact_parent = (
             self.acceptance.plan_repository.load(session.accepted_plan_id).to_record(include_content_hash=True)
             if session.accepted_plan_id != bundle.parent_plan.get("plan_id")
@@ -1309,6 +1381,10 @@ class ProductService(PlacesServiceMixin, CopilotServiceMixin):
                 tier = "draft_only"
                 executable = False
                 codes = ["duration_mode_evaluation_not_supported"]
+            elif kind in self.workspace.CONFIRMED_MAP_OPERATIONS and compiler is not None:
+                executable = self.map_stop_draft_previewable(session)
+                tier = "evaluated" if executable else "draft_only"
+                codes = [] if executable else ["map_stop_requires_separate_draft"]
             elif kind in EVALUATED_TYPED_EDIT_OPERATIONS or kind in executable_legacy:
                 tier = "evaluated"
                 executable = True
@@ -1349,7 +1425,7 @@ class ProductService(PlacesServiceMixin, CopilotServiceMixin):
         mixed = bool(present_direct_types) and (
             len(present_direct_types) != 1 or any(row["type"] not in present_direct_types for row in rows)
         )
-        combinations = compiler.capabilities()["executable_combinations"] if compiler else ()
+        combinations = compiler.capabilities()["executable_combinations"] if mixed and compiler else ()
         combination_unsupported = mixed and not any(
             {row["type"] for row in rows}.issubset(set(combination["operations"]))
             and len(rows) <= combination["cardinality"]
@@ -1379,7 +1455,7 @@ class ProductService(PlacesServiceMixin, CopilotServiceMixin):
         }
 
     def valid_alternatives(self, run_id: str) -> set[str]:
-        self.load(run_id)
+        self._load_bundle(run_id)
         return {
             str(plan.get("plan_id") or "")
             for plan in self._geographies[run_id].get("plans", [])
@@ -1445,7 +1521,7 @@ class ProductService(PlacesServiceMixin, CopilotServiceMixin):
                 return deepcopy(existing)
         if not revalidate_cached_role:
             self.workspace.expect_revision(session, expected_revision)
-        self.load(session.run_id)
+        self._load_bundle(session.run_id)
         if not session.draft:
             raise WorkspaceError("draft_is_empty")
         compiler = self.compiler_for_session(session)
@@ -1544,6 +1620,8 @@ class ProductService(PlacesServiceMixin, CopilotServiceMixin):
                 for collection_name in ("stops", "route_path", "validated_legs", "gaps"):
                     for feature in geography_plan[collection_name]["features"]:
                         feature["properties"]["role"] = "draft_preview"
+        # A map-stop draft is evaluated on its own, so a combined "also replace"
+        # fix could never run; the message points to the other routes instead.
         unsafe_stop_fixes = (
             _unsafe_stop_fixes(certificate, compiler.parent_plan, compiler._candidates, compiled.operations)
             if compiled.state == "ineligible"

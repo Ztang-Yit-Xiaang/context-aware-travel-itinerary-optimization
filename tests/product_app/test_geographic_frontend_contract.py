@@ -24,7 +24,7 @@ def test_app_delegates_to_the_focused_geographic_renderer() -> None:
     assert 'role="application"' not in source
     assert 'class="accessible-stop-list"' in source
     assert "function textualRouteEvidence(plan, daySummary)" in source
-    assert "Route continuity: after Day 3 at" in source
+    assert "Day ${day} starts with a verified drive" in source
     assert "Booking impact:" in source
     assert "Eligibility:" in source
 

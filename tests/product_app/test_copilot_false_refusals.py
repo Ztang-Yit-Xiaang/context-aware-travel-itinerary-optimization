@@ -5,6 +5,7 @@ Found by the 2026-11-26 message probe (.duck/reports/2026-11-26-probe.md).
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -13,6 +14,7 @@ from itinerary_system.product_app.copilot import (
     CopilotIntentV1,
     CopilotInterpretationV1,
     DeterministicCopilotAdapter,
+    explicit_visit_change,
     is_stop_removal_request,
     known_place_clarification,
     request_semantic_guard,
@@ -84,7 +86,142 @@ def test_single_removal_becomes_one_remove_stop_intent(context, message):
     assert [(intent.type, intent.target_stop_id) for intent in guarded.intents] == [
         ("remove_stop", "stanford_university_main_quad")
     ]
-    assert "nothing is saved until you accept" in guarded.assistant_message
+    assert "Your trip changes only after you accept" in guarded.assistant_message
+
+
+@pytest.mark.parametrize(
+    "message",
+    (
+        "Not visit Yosemite",
+        "Don't visit Yosemite",
+        "Let's not go to Yosemite",
+        "优胜美地不去",
+        "不要去優勝美地",
+        "不去优胜美地国家公园",
+        "Skip day 3 stop 1",
+        "第3天第1站不去",
+    ),
+)
+def test_skip_visit_uses_the_named_day_even_when_another_day_is_open(context, message):
+    guarded = request_semantic_guard(replace(context, selected_day=5), message)
+    assert [(i.type, i.target_stop_id) for i in guarded.intents] == [("remove_stop", "yosemite_national_park")]
+    assert "3" in guarded.assistant_message
+
+
+@pytest.mark.parametrize("message", ("斯坦福不去", "Skip Stanford", "别去斯坦福大学了", "史丹佛大學不去"))
+def test_skip_campus_by_short_name(context, message):
+    result = explicit_visit_change(context, message)
+    assert [(i.type, i.target_stop_id) for i in result.intents] == [("remove_stop", "stanford_university_main_quad")]
+
+
+@pytest.mark.parametrize(
+    "message",
+    (
+        "那斯坦福也不去了",
+        "我这次就不去斯坦福了",
+        "帮我把斯坦福从行程里删掉吧",
+        "Let's skip Stanford too",
+        "I'd rather skip Stanford",
+        "Also skip Stanford",
+    ),
+)
+def test_follow_up_preserves_the_other_skip(context, message):
+    previous = {"type": "remove_stop", "target": "yosemite_national_park", "parameters": {}}
+    result = explicit_visit_change(replace(context, draft_operations=(previous,)), message)
+    assert [(i.type, i.target_stop_id) for i in result.intents] == [
+        ("remove_stop", "yosemite_national_park"),
+        ("remove_stop", "stanford_university_main_quad"),
+    ]
+
+
+@pytest.mark.parametrize(
+    "message",
+    (
+        "优胜美地还是去吧",
+        "把优胜美地加回来",
+        "Actually, keep Yosemite",
+        "Don't skip Yosemite",
+    ),
+)
+def test_changing_mind_revises_only_the_named_visit(context, message):
+    draft = tuple(
+        {"type": "remove_stop", "target": target, "parameters": {}}
+        for target in ("stanford_university_main_quad", "yosemite_national_park")
+    )
+    result = explicit_visit_change(replace(context, draft_operations=draft), message)
+    assert [(i.type, i.target_stop_id) for i in result.intents] == [
+        ("remove_stop", "stanford_university_main_quad"),
+        ("keep_stop", "yosemite_national_park"),
+    ]
+
+
+def test_change_of_mind_preserves_chosen_weather_swap(context):
+    draft = (
+        {"type": "remove_stop", "target": "yosemite_national_park", "parameters": {}},
+        {
+            "type": "replace_nearby",
+            "target": "bixby_creek_bridge_viewpoint",
+            "parameters": {"candidate_id": "pfeiffer_big_sur_state_park"},
+        },
+    )
+    result = explicit_visit_change(replace(context, draft_operations=draft), "优胜美地还是去吧")
+    assert [(i.type, i.target_stop_id, i.candidate_id) for i in result.intents] == [
+        ("keep_stop", "yosemite_national_park", None),
+        ("replace_nearby", "bixby_creek_bridge_viewpoint", "pfeiffer_big_sur_state_park"),
+    ]
+    assert "Pfeiffer" in result.assistant_message
+
+
+def test_mixed_visit_decisions_are_atomic(context):
+    for message in ("斯坦福不去，优胜美地保留", "Skip Stanford but keep Yosemite"):
+        result = explicit_visit_change(context, message)
+        assert [i.type for i in result.intents] == ["remove_stop", "keep_stop"]
+    for message in ("Skip Yosemite but keep Yosemite", "斯坦福不去，保留斯坦福"):
+        assert explicit_visit_change(context, message).state == "clarification_required"
+    for message in ("斯坦福不去，酒店也换了吧", "Skip Stanford and keep nowhere", "我还没想好要不要去斯坦福"):
+        assert explicit_visit_change(context, message) is None
+
+
+@pytest.mark.parametrize(
+    "message",
+    (
+        "Skip Stanford and Yosemite",
+        "Skip Stanford, Yosemite",
+        "斯坦福和优胜美地都不去",
+        "斯坦福不去，优胜美地也不去",
+    ),
+)
+def test_skip_two_visits_as_one_request(context, message):
+    result = explicit_visit_change(context, message)
+    assert [(i.type, i.target_stop_id) for i in result.intents] == [
+        ("remove_stop", "stanford_university_main_quad"),
+        ("remove_stop", "yosemite_national_park"),
+    ]
+
+
+def test_explicit_skip_rejects_ambiguous_or_partial_targets(context):
+    for message in ("Don't skip Yosemite", "别删优胜美地", "不要跳过斯坦福"):
+        assert explicit_visit_change(context, message).intents[0].type == "keep_stop"
+    for message in (
+        "Skip Yosemite if it rains",
+        "如果下雨就不去斯坦福",
+        "Skip Stanford and unknown",
+        "Not visit Yosemite on day 2",
+        "Don't visit Yosemite for 45 minutes",
+        "不去优胜美地的话会省多久",
+        "Skip day 3 stop 9",
+        "Skip this stop",
+    ):
+        result = explicit_visit_change(replace(context, selected_stop_id=None), message)
+        assert result is None or result.state == "clarification_required"
+    current = replace(context, selected_stop_id="yosemite_national_park")
+    assert explicit_visit_change(current, "Skip this stop").intents[0].target_stop_id == current.selected_stop_id
+    duplicate = dict(next(row for row in context.known_places if row["place_id"] == "stanford_university_main_quad"))
+    duplicate["aliases"] = ("Yosemite",)
+    assert (
+        explicit_visit_change(replace(context, known_places=(*context.known_places, duplicate)), "Skip Yosemite")
+        is None
+    )
 
 
 @pytest.mark.parametrize(

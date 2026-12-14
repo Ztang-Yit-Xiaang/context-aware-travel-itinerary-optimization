@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from typing import Any
+
+from ..daily_limits import normalize_pace
 
 
 class PlannerContextMode(StrEnum):
@@ -32,7 +34,13 @@ class ContextEvaluationRequirements:
     excluded_stop_ids: tuple[str, ...] = ()
     closed_route_ids: tuple[str, ...] = ()
     unavailable_lodging_ids: tuple[str, ...] = ()
-    max_day_minutes: float | None = None
+    # Driving minutes per day (traveller tolerance), not a cap on the whole day.
+    max_daily_travel_minutes: float | None = None
+    # The traveller's chosen pace profile; it keys the daily limits
+    # (daily_limits.DAILY_LIMITS_BY_PACE). None: no pace chosen, so no pace limits apply.
+    pace: str | None = None
+    # Confirmed cross-day moves: stop id -> destination day (PlanEvaluatorConfig.moved_stop_days).
+    moved_stop_days: dict[str, int] = field(default_factory=dict)
 
 
 def confirmed_constraints(request: Any) -> dict[str, Any]:
@@ -119,7 +127,7 @@ def context_evaluation_requirements(request: Any) -> ContextEvaluationRequiremen
         request,
     )
     selection = context_selection_requirements(request, stop_records, mode=PlannerContextMode.AWARE)
-    max_day = _first_float(
+    max_travel = _first_float(
         constraints.get("reduced_driving_tolerance_minutes"),
         getattr(request, "tolerance_profile", {}).get("max_daily_travel_minutes")
         if isinstance(getattr(request, "tolerance_profile", {}), Mapping)
@@ -130,8 +138,24 @@ def context_evaluation_requirements(request: Any) -> ContextEvaluationRequiremen
         excluded_stop_ids=selection.excluded_stop_ids,
         closed_route_ids=tuple(sorted(_string_values(constraints.get("closed_route_ids")))),
         unavailable_lodging_ids=tuple(sorted(_string_values(constraints.get("unavailable_lodging_ids")))),
-        max_day_minutes=max_day,
+        max_daily_travel_minutes=max_travel,
+        pace=_request_pace(request, constraints),
+        moved_stop_days=_moved_stop_days(constraints),
     )
+
+
+def _moved_stop_days(constraints: Mapping[str, Any]) -> dict[str, int]:
+    """The request's confirmed moves; a malformed destination day is an error, never dropped."""
+    raw = constraints.get("move_stops") or {}
+    if not isinstance(raw, Mapping):
+        raise ValueError("move_stops must map stop ids to destination days")
+    return {str(stop_id).strip(): int(day) for stop_id, day in raw.items() if str(stop_id).strip()}
+
+
+def _request_pace(request: Any, constraints: Mapping[str, Any]) -> str | None:
+    tolerance = getattr(request, "tolerance_profile", {})
+    raw = constraints.get("pace") or (tolerance.get("pace") if isinstance(tolerance, Mapping) else None)
+    return normalize_pace(raw)  # an unknown pace is an error, never a silent default
 
 
 def context_burden(record: Mapping[str, Any]) -> float:

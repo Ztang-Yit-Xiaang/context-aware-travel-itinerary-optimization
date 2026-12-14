@@ -12,7 +12,9 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
+from ..daily_limits import daily_limit_fields
 from ..evaluation import PlanEvaluator, PlanEvaluatorConfig
+from ..pipeline_runner import _daily_limits_for_request
 from ..plans.attribute_ownership import attribute_ownership_rows
 from ..plans.diff import PlanDiffBuilder
 from ..repair.context import context_evaluation_requirements
@@ -45,6 +47,7 @@ from .draft_types import (  # noqa: F401  (re-exported: callers import these fro
     ExecutableCandidate,
 )
 from .draft_verification import DraftVerificationMixin
+from .evaluated_map_stops import MAP_STOP_OPERATIONS
 from .evaluated_stop_edits import (
     ROLE_SOURCE,
     EvaluatedStopOrderCompiler,
@@ -170,8 +173,9 @@ class FrozenDraftCompiler(DraftVerificationMixin, OperationCompilersMixin):
             compiler._route_evidence = deepcopy(inherited)
         return compiler
 
-    def capabilities(self) -> dict[str, Any]:
-        choices = [
+    def candidate_choices(self) -> list[dict[str, Any]]:
+        """Return registered targets without projecting every candidate's route on every day."""
+        return [
             {
                 "candidate_id": candidate.candidate_id,
                 "label": candidate.label,
@@ -181,6 +185,8 @@ class FrozenDraftCompiler(DraftVerificationMixin, OperationCompilersMixin):
             for candidate in sorted(self._candidates.values(), key=lambda item: item.candidate_id)
             if candidate.candidate_id not in self.parent_stop_ids
         ]
+
+    def capabilities(self) -> dict[str, Any]:
         capabilities = {
             "schema_version": "draft-capabilities-v1",
             "operations": {
@@ -196,7 +202,7 @@ class FrozenDraftCompiler(DraftVerificationMixin, OperationCompilersMixin):
                 for name in sorted(LEGACY_CAPABILITY_OPERATIONS)
             },
             "parent_targets": sorted(self.parent_stop_ids),
-            "candidate_choices": choices,
+            "candidate_choices": self.candidate_choices(),
             "executable_combinations": [
                 {
                     "operations": sorted(
@@ -275,7 +281,12 @@ class FrozenDraftCompiler(DraftVerificationMixin, OperationCompilersMixin):
                     }
                 )
         if self._coherent_product and self.planning_state_root is not None:
+            baseline = self._planning_baseline_bundle or {}
+            profile = baseline.get("effective_parameters", baseline.get("parameters", {}))
             capabilities["operations"]["replan_trip"] = {
+                "accepted_profile": {
+                    key: profile[key] for key in ("pace", "max_daily_drive_minutes", "locked_nights") if key in profile
+                },
                 "enabled": True,
                 "preview_executable": True,
                 "status": "fetch_road_and_official_evidence_then_solve",
@@ -325,10 +336,9 @@ class FrozenDraftCompiler(DraftVerificationMixin, OperationCompilersMixin):
                     code = "route_geometry_missing"
                 elif any(
                     len(point) != 2
-                    or any(
-                        not isinstance(value, (int, float)) or isinstance(value, bool) or not math.isfinite(value)
-                        for value in point
-                    )
+                    # Bounds reject NaN and infinities. Exact numeric types exclude booleans.
+                    or type(point[0]) not in (int, float)
+                    or type(point[1]) not in (int, float)
                     or not (-90 <= point[0] <= 90 and -180 <= point[1] <= 180)
                     for point in cell.geometry
                 ):
@@ -398,6 +408,10 @@ class FrozenDraftCompiler(DraftVerificationMixin, OperationCompilersMixin):
             and len(normalized) != 1
         ):
             raise WorkspaceError("stop_removal_requires_separate_draft", 409)
+        if any(row["type"] in MAP_STOP_OPERATIONS for row in normalized):
+            if refresh_expired:
+                raise WorkspaceError("trip_planning_refresh_requires_replan", 409)
+            return self._compile_map_stops(normalized, read_only=read_only)
         if any(row["type"] == "replan_trip" for row in normalized):
             from .trip_replanner import compile_trip_replan
 
@@ -616,14 +630,7 @@ class FrozenDraftCompiler(DraftVerificationMixin, OperationCompilersMixin):
 
     def _prepare_day_routes(self, operations: tuple[dict[str, Any], ...], *, read_only: bool) -> FrozenDraftCompiler:
         """Fetch absent directed roads once, then replay the exact additive evidence."""
-        import json
-        from dataclasses import fields
-
-        from ..routing.provider import RouteLegRequest
-        from .persistence import LocalStateLayout
-        from .routing_runtime import RuntimeRoutingError, RuntimeRoutingService
-
-        matrix, config, _ = self._runtime_inputs()
+        _, config, _ = self._runtime_inputs()
         day_compiler = self._day_phase_compiler(operations)
         day_config = day_compiler._runtime_inputs()[1]
         day_rows = tuple(row for row in operations if row["type"] in {"move_day", "set_stop_day"})
@@ -641,7 +648,40 @@ class FrozenDraftCompiler(DraftVerificationMixin, OperationCompilersMixin):
             for day, stops in days.items():
                 path = [route_config.start_anchor_by_day[day], *stops, route_config.end_anchor_by_day[day]]
                 required.update((a, b) for a, b in zip(path, path[1:], strict=False) if a != b)
-        missing = sorted(required - matrix.cells.keys())
+        return self._prepare_route_pairs(required, read_only=read_only)
+
+    def _prepare_route_pairs(self, required: set[tuple[str, str]], *, read_only: bool) -> FrozenDraftCompiler:
+        import json
+        from dataclasses import fields
+
+        from ..routing.provider import RouteLegRequest
+        from .persistence import LocalStateLayout
+        from .route_delta import DRIVING_ACCESS, at_parking
+        from .routing_runtime import RUNTIME_ROUTING_PROVIDERS, RuntimeRoutingError, RuntimeRoutingService
+
+        matrix, _, _ = self._runtime_inputs()
+        missing = set(required - matrix.cells.keys())
+        # When a new leg uses parking, connect the original return leg at
+        # the same lot. Do not change unrelated days or the registered plan.
+        parking = {}
+        for node, (original, _) in DRIVING_ACCESS.items():
+            adjacent = [
+                (pair, matrix.cells[pair], 0 if pair[0] == node else -1)
+                for pair in required
+                if node in pair and pair in matrix.cells
+            ]
+            checked = next(
+                (
+                    tuple(cell.geometry[i])
+                    for _, cell, i in adjacent
+                    if cell.provider in RUNTIME_ROUTING_PROVIDERS and at_parking(node, cell.geometry[i])
+                ),
+                None,
+            )
+            if checked:
+                parking[node] = checked
+                missing.update(pair for pair, cell, i in adjacent if tuple(cell.geometry[i]) == original)
+        missing = sorted(missing)
         if not missing or self.planning_state_root is None:
             return self
         identity = stable_content_hash(
@@ -668,6 +708,12 @@ class FrozenDraftCompiler(DraftVerificationMixin, OperationCompilersMixin):
                     if len(cell.geometry) >= 2 and cell.road_validated and not cell.fallback_used:
                         points[cell.origin_id] = cell.geometry[0]
                         points[cell.destination_id] = cell.geometry[-1]
+                if parking:
+                    for pair in missing:
+                        for node in pair:
+                            if node in DRIVING_ACCESS and tuple(points.get(node, ())) == DRIVING_ACCESS[node][0]:
+                                points[node] = DRIVING_ACCESS[node][1]
+                points.update(parking)
                 router = self.planning_router or RuntimeRoutingService(
                     base_url=self.planning_routing_url or "http://127.0.0.1:5000"
                 )
@@ -921,6 +967,7 @@ class FrozenDraftCompiler(DraftVerificationMixin, OperationCompilersMixin):
             end_anchor_by_day=dict(day_config.end_anchor_by_day),
             require_lodging_assignments=bool(child.lodging_assignments),
             include_schedule_metrics=True,
+            **daily_limit_fields(day_config),
         )
         if requirements is not None:
             config = replace(
@@ -929,7 +976,7 @@ class FrozenDraftCompiler(DraftVerificationMixin, OperationCompilersMixin):
                 excluded_stop_ids=requirements.excluded_stop_ids,
                 closed_route_ids=requirements.closed_route_ids,
                 unavailable_lodging_ids=requirements.unavailable_lodging_ids,
-                max_day_minutes=min(config.max_day_minutes, requirements.max_day_minutes or config.max_day_minutes),
+                **_daily_limits_for_request(config, requirements),
             )
         if groups["set_stop_duration"]:
             child = allocate_duration_minutes(
@@ -1100,7 +1147,7 @@ class FrozenDraftCompiler(DraftVerificationMixin, OperationCompilersMixin):
                 except (ValueError, TypeError, KeyError):
                     raise WorkspaceError("invalid_trip_planning_parameters", 422) from None
                 continue
-            if operation_type in {"keep_stop", "lock_stop", "mark_flexible", "remove_stop"}:
+            if operation_type in {"keep_stop", "lock_stop", "mark_flexible"}:
                 if parameters:
                     raise WorkspaceError("draft_operation_parameters_invalid", 409)
             elif operation_type == "remove_stop":
@@ -1143,6 +1190,10 @@ class FrozenDraftCompiler(DraftVerificationMixin, OperationCompilersMixin):
                 duration = parameters.get("duration")
                 if not isinstance(duration, dict):
                     raise WorkspaceError("invalid_stop_duration", 422)
+                if any(
+                    stop.get("excursion") and _stop_id(stop) == target for stop in self.parent_plan["selected_stops"]
+                ):
+                    raise WorkspaceError("island_excursion_fixed_duration", 422)
             elif operation_type == "replace_nearby":
                 if set(parameters) != {"candidate_id"}:
                     raise WorkspaceError("draft_operation_parameters_invalid", 409)

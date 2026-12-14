@@ -653,3 +653,33 @@ test("a public trial needs no sign-in and sends API calls to the API origin with
     config: {...CONFIG, public_trial: "yes"}, location: new URL(PAGE), fetch: async () => json({}),
   }), /sign-in configuration is invalid/);
 });
+
+test("username registration binds API calls to this account and revokes the token on sign-out", async () => {
+  const config = {...CONFIG, username_accounts: true, public_trial: true};
+  const account = {username: "tester", account_id: "481793b2-8028-4577-b629-bf75297e59d4", access_token: "trip_" + "a".repeat(43)};
+  const h = harness({config, respond: () => Promise.resolve(json(account))});
+  const ready = h.client.ensureHostedLogin();
+  h.descendants(h.screen).find(el => el.textContent === "Create an account").listeners.get("click")();
+  h.document.getElementById("hosted-sign-in-text").value = "tester";
+  h.document.getElementById("hosted-sign-in-password").value = "sample-passphrase";
+  await h.screen.children[0].submit();
+  await ready;
+  assert.equal(h.calls[0].input, CONFIG.api_origin + "/account/register");
+  assert.equal(h.client.workspaceAccountScope(), account.account_id);
+  const restored = harness({config, storage: h.storage});
+  await restored.client.ensureHostedLogin();
+  assert.equal(restored.client.accountName(), "tester");
+  await restored.client.productFetch("/api/sessions");
+  assert.equal(new Headers(restored.calls[0].options.headers).get("Authorization"), "Bearer " + account.access_token);
+  await restored.client.signOutHosted();
+  assert.equal(restored.calls[1].input, CONFIG.api_origin + "/account/logout");
+  assert.equal(restored.client.workspaceAccountScope(), null);
+  assert.equal(savedKey(restored), undefined);
+  const visitor = harness({config, storage: h.storage});
+  const opened = visitor.client.ensureHostedLogin();
+  visitor.descendants(visitor.screen).find(el => el.textContent === "Continue as guest").listeners.get("click")();
+  await opened;
+  assert.equal(visitor.client.workspaceAccountScope(), "");
+  await visitor.client.productFetch("/api/sessions");
+  assert.equal(new Headers(visitor.calls[0].options.headers).has("Authorization"), false);
+});

@@ -1072,7 +1072,12 @@ def _valid_v5_change_row(
     if applicable != expected_applicable:
         return False
     strength_weights = ownership_policy["constraint_strength_weights"]
+    # Whole-day owners are recorded on the typed change, outside stop-level relations.
     owner_strength = ""
+    if change_kind in {"road_change", "lodging_change"}:
+        owner_strength = expected["owner_strength"]
+        if owner_strength and owner_strength not in ConstraintStrength:
+            return False
     if applicable:
         owner_strength = max(
             (str(constraints_by_id[constraint_id]["strength"]) for constraint_id in applicable),

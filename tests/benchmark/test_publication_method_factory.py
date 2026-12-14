@@ -171,7 +171,8 @@ def test_non_exact_adapters_retain_expected_physical_infeasibility_evidence(tmp_
         method
         for method in build_publication_benchmark_method_adapters(
             parent_plan=parent_plan(),
-            route_matrix=matrix(duration_s=2700),
+            # 95-minute legs: even a one-stop day drives 190 minutes, over the 180-minute driving cap.
+            route_matrix=matrix(duration_s=5700),
             config_path=config_path,
             output_root=tmp_path / "pipeline_runs",
             day_route_config=route_config(),
@@ -194,9 +195,17 @@ def test_non_exact_adapters_retain_expected_physical_infeasibility_evidence(tmp_
 
     rows = [json.loads(line) for line in result.metrics_path.read_text(encoding="utf-8").splitlines()]
     assert len(rows) == 4
-    assert all(row["status"] == "failed" for row in rows)
-    assert all(row["benchmark_ranking_eligible"] is False for row in rows)
-    assert all(row["output_plan_id"] == "" for row in rows)
+    # No two-stop day fits. Progressive repair may drop one optional stop, so on the road
+    # closure (no driving cap) it keeps one stop and completes; a one-stop day still drives
+    # over the reduced cap, and the heuristic never drops a stop.
+    completed = [row for row in rows if row["status"] == "completed"]
+    failed = [row for row in rows if row["status"] == "failed"]
+    assert [(row["method_id"], row["family"]) for row in completed] == [
+        ("progressive_sequential_lexicographic_repair", "road_closure")
+    ]
+    assert len(failed) == 3
+    assert all(row["benchmark_ranking_eligible"] is False for row in failed)
+    assert all(row["output_plan_id"] == "" for row in failed)
     assert all(row["benchmark_method_provenance_valid"] for row in rows)
 
     dashboard_records = [

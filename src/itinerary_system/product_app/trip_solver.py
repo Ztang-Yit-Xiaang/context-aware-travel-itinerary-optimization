@@ -4,12 +4,85 @@ from __future__ import annotations
 
 import math
 import time
+from functools import lru_cache
+from itertools import permutations
 
 import numpy as np
 from scipy.optimize import Bounds, LinearConstraint, milp
 from scipy.sparse import coo_matrix
 
+from ..daily_limits import REST_DAY_MAX_DRIVING_MINUTES
 from .workspace import WorkspaceError
+
+
+def _compact_map_route(stops, nights, minutes, max_drive, max_day, max_stops_per_day, time_limit):
+    """Exact daily paths for small, mandatory-only trips without rest-day quotas.
+
+    Every day consumes at least one visit, so with two extra visits at most
+    three can occur on any day. For a given visited subset and overnight,
+    only the cheapest prefix can improve a subsequent day.
+    """
+    began = time.monotonic()
+    names = sorted(stops)
+    bits = {p: 1 << i for i, p in enumerate(names)}
+    days = len(nights) - 1
+    max_count = min(len(names) - days + 1, max_stops_per_day or len(names))
+    travel = lru_cache(None)(minutes)
+
+    @lru_cache(None)
+    def options(origin, destinations, size):
+        best = {}
+        for sequence in permutations(names, size):
+            mask = sum(bits[p] for p in sequence)
+            visit = sum(float(stops[p].get("visit_duration_minutes", 45)) for p in sequence)
+            prefix = travel(origin, sequence[0]) + sum(
+                travel(u, v) for u, v in zip(sequence, sequence[1:], strict=False)
+            )
+            for dest in destinations:
+                drive = prefix + travel(sequence[-1], dest)
+                if not math.isfinite(drive) or drive > max_drive or drive + visit > max_day:
+                    continue
+                key = mask, dest
+                if key not in best or drive < best[key][0]:
+                    best[key] = drive, sequence
+        return [(mask, dest, cost, seq) for (mask, dest), (cost, seq) in best.items()]
+
+    start = nights[0][0]
+    layer = {(0, start): (0.0, ())}
+    for day, destinations in enumerate(nights[1:], 1):
+        following = {}
+        for (used, origin), (cost, path) in layer.items():
+            if time.monotonic() - began > time_limit:
+                raise WorkspaceError("trip_planning_solver_timeout", 409)
+            remaining = len(names) - used.bit_count()
+            minimum = max(1, remaining - (days - day) * max_count)
+            maximum = min(max_count, remaining - (days - day))
+            for count in range(minimum, maximum + 1):
+                for mask, dest, drive, seq in options(origin, destinations, count):
+                    if used & mask:
+                        continue
+                    key = used | mask, dest
+                    total = cost + drive
+                    if key not in following or total < following[key][0]:
+                        following[key] = total, (*path, (origin, seq, dest))
+        layer = following
+    if not layer:
+        raise WorkspaceError("trip_planning_constraints_infeasible", 409)
+    total, path = min(layer.values())
+    return {
+        "days": [
+            {"day": d, "start_anchor_id": u, "stop_ids": list(seq), "end_anchor_id": v}
+            for d, (u, seq, v) in enumerate(path, 1)
+        ],
+        "solver_backend": "daily_path_dp",
+        "status": "OPTIMAL",
+        "objective": "road travel minutes with all visits required",
+        "objective_value": total,
+        "best_bound": total,
+        "optimality_gap": 0.0,
+        "runtime_seconds": time.monotonic() - began,
+        "scope": "Finite validated California candidate catalog, selected hotel bases and stated constraints",
+    }
 
 
 def solve_trip(
@@ -26,13 +99,22 @@ def solve_trip(
     time_limit=12,
     max_stops_per_day=None,
     fixed_days=None,
+    map_replan=False,
+    locked_nights=None,
+    rest_days_required=0,
+    rest_day_max_drive=None,
 ):
     """Minimize road minutes plus a declared 15-minute penalty per new stop.
 
     Every day has a path from one selected overnight base to the next, at
     least one unique visit, and separate drive/day limits. Positive elapsed
-    time on each selected arc eliminates disconnected stop cycles.
+    time on each selected arc eliminates disconnected stop cycles. At least
+    ``rest_days_required`` days are rest days (daily_limits.rest_days): the
+    day starts and ends at the same hotel, drives at most ``rest_day_max_drive``
+    minutes and holds no required stop.
     """
+    if rest_day_max_drive is None:
+        rest_day_max_drive = REST_DAY_MAX_DRIVING_MINUTES
     names = sorted(stops)
     if isinstance(days, bool) or not 1 <= days <= 21 or not required <= set(names) or len(names) < days or not hotels:
         raise WorkspaceError("trip_planning_constraints_infeasible", 409)
@@ -58,11 +140,28 @@ def solve_trip(
         cell.require_publication_eligible()
         return cell.require_duration_s() / 60
 
+    bases = tuple(sorted(hotels))
+    nights = [(start,), *([bases] * (days - 1)), (end,)]
+    for day, hotel in (locked_nights or {}).items():
+        if not 1 <= day < days or hotel not in hotels:
+            raise WorkspaceError("trip_planning_overnight_unavailable", 409)
+        nights[day] = (hotel,)
+    if (
+        map_replan
+        and fixed_days is None
+        and not rest_days_required
+        and len(required) == len(names)
+        and len(names) <= min(days + 2, 9)
+        and len(hotels) <= 9
+    ):
+        return _compact_map_route(stops, nights, minutes, max_drive, max_day, max_stops_per_day, time_limit)
+
     visits, arrivals, starts, ends, arcs, end_times = {}, {}, {}, {}, {}, {}
+    drive_by_day = {}
     for day in range(1, days + 1):
         fixed = fixed_days[day - 1] if fixed_days is not None else None
-        start_options = [fixed["start_anchor_id"]] if fixed else [start] if day == 1 else sorted(hotels)
-        end_options = [fixed["end_anchor_id"]] if fixed else [end] if day == days else sorted(hotels)
+        start_options = [fixed["start_anchor_id"]] if fixed else list(nights[day - 1])
+        end_options = [fixed["end_anchor_id"]] if fixed else list(nights[day])
         for point in start_options:
             starts[day, point] = variable()
         for point in end_options:
@@ -101,6 +200,15 @@ def solve_trip(
                 visit = float(stops[origin].get("visit_duration_minutes", 45))
                 constraint({target_time: 1, arrivals[day, origin]: -1, edge: -big_m}, low=visit + travel - big_m)
         constraint(drive_terms, high=max_drive)
+        # The elapsed-time rows imply this bound, but the aggregate also tightens the LP relaxation.
+        constraint(
+            {
+                **drive_terms,
+                **{visits[day, p]: float(stops[p].get("visit_duration_minutes", 45)) for p in names},
+            },
+            high=max_day,
+        )
+        drive_by_day[day] = drive_terms
         constraint({visits[day, p]: 1 for p in names}, low=1, high=max_stops_per_day or np.inf)
         for point in names:
             incoming = {index: 1 for (d, k, u, v), index in arcs.items() if d == day and v == point and k != "end"}
@@ -127,8 +235,26 @@ def solve_trip(
             )
     for point in names:
         constraint({visits[d, point]: 1 for d in range(1, days + 1)}, 1 if point in required else 0, 1)
+    if rest_days_required > 0:
+        rest = {}
+        for day in range(2, days + 1):
+            hotels_in = [h for (d, h) in starts if d == day and h in hotels]
+            if not hotels_in:
+                continue
+            rest[day] = variable()
+            for hotel in sorted(h for (d, h) in starts if d == day):
+                # Same hotel the night before (start) and the night after (end).
+                terms = {rest[day]: 1, starts[day, hotel]: 1}
+                if (day, hotel) in ends and hotel in hotels:
+                    terms[ends[day, hotel]] = -1
+                constraint(terms, high=1)
+            slack = max(float(max_drive), float(rest_day_max_drive)) - float(rest_day_max_drive)
+            constraint({**drive_by_day[day], rest[day]: slack}, high=max(float(max_drive), float(rest_day_max_drive)))
+            for point in sorted(required):
+                constraint({rest[day]: 1, visits[day, point]: 1}, high=1)
+        constraint(dict.fromkeys(rest.values(), 1), low=rest_days_required)
     for day in range(1, days):
-        for hotel in hotels:
+        for hotel in bases:
             terms = {
                 index: weight
                 for index, weight in ((ends.get((day, hotel)), 1), (starts.get((day + 1, hotel)), -1))
@@ -149,12 +275,24 @@ def solve_trip(
         integrality=np.asarray(integral),
         bounds=Bounds(np.zeros(len(upper)), np.asarray(upper)),
         constraints=LinearConstraint(a, np.asarray(lower_rows), np.asarray(upper_rows)),
-        options={"time_limit": float(time_limit), "mip_rel_gap": 0.0},
+        # On the directed two-day regression (seed 738) HiGHS with presolve reported
+        # a zero gap at 132 despite a valid 100-minute path. Keep the unreduced model.
+        options={"time_limit": float(time_limit), "mip_rel_gap": 0.0, "presolve": False},
     )
     elapsed = time.monotonic() - began
     if result.x is None:
         code = "trip_planning_constraints_infeasible" if result.status == 2 else "trip_planning_solver_timeout"
         raise WorkspaceError(code, 409)
+    if result.status not in (0, 1):
+        raise WorkspaceError("trip_planning_solver_result_invalid", 409)
+    # The first integer solution can be a cross-state zigzag when the search
+    # times out. Never offer a map edit with an unbounded or large search gap.
+    if (
+        map_replan
+        and result.status == 1
+        and (result.mip_gap is None or not math.isfinite(result.mip_gap) or not 0 <= result.mip_gap <= 0.10)
+    ):
+        raise WorkspaceError("trip_planning_solver_quality", 409)
     x = result.x
     if (
         np.max(np.abs(x[np.asarray(integral) == 1] - np.rint(x[np.asarray(integral) == 1]))) > 1e-6

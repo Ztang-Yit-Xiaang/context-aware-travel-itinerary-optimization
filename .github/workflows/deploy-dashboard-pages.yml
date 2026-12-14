@@ -5,6 +5,7 @@ on:
 
 permissions:
   contents: write
+  actions: read
 
 concurrency:
   group: pages
@@ -16,6 +17,25 @@ jobs:
     environment: github-pages
 
     steps:
+      # A manual dispatch can pick any branch or tag; only main is published.
+      - name: Require the main branch
+        run: |
+          if [ "$GITHUB_REF" != "refs/heads/main" ]; then
+            echo "Deploys run only from main, not $GITHUB_REF; refusing to deploy." >&2
+            exit 1
+          fi
+      # Never publish a commit whose quality run did not pass.
+      - name: Require a passing quality run for this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          passed=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow quality.yml \
+            --commit "$GITHUB_SHA" --status success --limit 1 --json databaseId --jq 'length')
+          if [ "$passed" -lt 1 ]; then
+            echo "No successful quality run for $GITHUB_SHA; refusing to deploy." >&2
+            exit 1
+          fi
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
@@ -36,10 +56,20 @@ jobs:
           API_ORIGIN: ${{ vars.HOSTED_API_ORIGIN }}
           SUPABASE_URL: ${{ vars.SUPABASE_URL }}
           PUBLIC_KEY: ${{ vars.SUPABASE_PUBLISHABLE_KEY }}
+          # Repository variable: "true" opens the public trial; unset or "false" keeps sign-in.
+          PUBLIC_TRIAL: ${{ vars.PUBLIC_TRIAL }}
+          USERNAME_ACCOUNTS: ${{ vars.HOSTED_USERNAME_ACCOUNTS }}
         run: |
+          set -euo pipefail
+          case "${PUBLIC_TRIAL:-}" in
+            true) trial=(--public-trial) ;;
+            "" | false) trial=() ;;
+            *) echo "PUBLIC_TRIAL must be true, false or unset, not '$PUBLIC_TRIAL'." >&2; exit 1 ;;
+          esac
+          if [[ "${USERNAME_ACCOUNTS:-}" == "true" ]]; then trial+=(--username-accounts); fi
           python scripts/export_product_pages.py \
             --api-origin "$API_ORIGIN" --supabase-url "$SUPABASE_URL" \
-            --publishable-key "$PUBLIC_KEY" --output /tmp/itinerary-pages
+            --publishable-key "$PUBLIC_KEY" --output /tmp/itinerary-pages "${trial[@]}"
       - name: Retain release receipt
         uses: actions/upload-artifact@v4
         with:

@@ -138,10 +138,11 @@ def test_one_day_candidates_are_rejected_and_joint_candidates_change_both_days()
     model = full_model(parent, matrix)
     results, candidates = _generate_candidates(model, matrix, day_route_config())
     assert {result.day for result in results} == {1, 2}
-    assert all(len(result.feasible_candidates) == 2 for result in results)
+    # Two replacements per day, plus progressive repair's one-stop drop of the overlong stop.
+    assert all(len(result.feasible_candidates) == 3 for result in results)
     singles = [candidate for candidate in candidates if not is_joint(candidate)]
     joints = [candidate for candidate in candidates if is_joint(candidate)]
-    assert (len(singles), len(joints)) == (4, 4)
+    assert (len(singles), len(joints)) == (6, 9)
     evaluator = TwoDayGateEvaluator()
     assert evaluator.evaluate(parent)["comparison_eligibility"] == "ineligible"
     for candidate in joints:

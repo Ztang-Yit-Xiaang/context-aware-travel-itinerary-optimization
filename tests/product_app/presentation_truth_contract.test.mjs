@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
+import { dayDriving, durationLabel, tripDifference, weatherReplacement } from "../../src/itinerary_system/product_app/static/js/trip-summary.js";
 import { recordedJson } from "./recorded-runtime-fixture.mjs";
 
 const source = readFileSync(new URL("../../src/itinerary_system/product_app/static/js/app.js", import.meta.url), "utf8");
@@ -11,8 +12,8 @@ const state = { workspace: captured.workspace, session: { selected_day: 5, propo
 const start = source.indexOf("function routeSummaryForPlan(");
 const end = source.indexOf("function activeDisplayedPlan(", start);
 assert.ok(start >= 0 && end > start);
-const functions = new Function("state", "formatMetric", "escapeHtml", "routeNamePair", `${source.slice(start, end)}\nreturn { routeSummaryForPlan, textualRouteEvidence, textRoutePanelHtml, planPresentationEvidence, planRouteMinutes };`)(
-  state, (value) => String(value), (value) => String(value), (leg) => ({ origin: leg.origin_id, destination: leg.destination_id }),
+const functions = new Function("state", "formatMetric", "escapeHtml", "routeNamePair", "durationLabel", `${source.slice(start, end)}\nreturn { routeSummaryForPlan, textualRouteEvidence, textRoutePanelHtml, planPresentationEvidence, planRouteMinutes };`)(
+  state, (value) => String(value), (value) => String(value), (leg) => ({ origin: leg.origin_id, destination: leg.destination_id }), durationLabel,
 );
 
 test("the original route never borrows registered-child eligibility", () => {
@@ -22,9 +23,19 @@ test("the original route never borrows registered-child eligibility", () => {
   assert.match(text, /Eligibility: Not evaluated/i);
 });
 
+test("the route description uses the selected day's own verified leg", () => {
+  const copy = structuredClone(original);
+  const leg = copy.validated_legs.features.find(row => row.properties.day === 5);
+  assert.match(functions.textualRouteEvidence(copy, ""), /Day 5 starts with a verified drive/);
+  leg.properties.fallback_used = true;
+  assert.match(functions.textualRouteEvidence(copy, ""), /No verified first drive is available for Day 5/);
+  assert.match(functions.textRoutePanelHtml(copy, original), /unverified/);
+});
+
 test("the original text panel identifies its exact unevaluated plan", () => {
   const html = functions.textRoutePanelHtml(original, original);
   assert.match(html, /Bixby Creek Bridge/);
+  assert.doesNotMatch(html, /Proposed route/);
   assert.doesNotMatch(html, /<dt>Eligibility<\/dt><dd>Eligible repair<\/dd>/i);
   assert.match(html, new RegExp(`data-plan-id="${original.plan_id}"`));
   assert.match(html, new RegExp(`data-plan-content-hash="${original.content_hash}"`));
@@ -172,4 +183,57 @@ test("assessment findings are text and native disclosures retain a 44px keyboard
   const css = readFileSync(new URL("../../src/itinerary_system/product_app/static/css/app.css", import.meta.url), "utf8");
   assert.match(css, /\.metric-details > summary \{[^}]*min-height: 44px/);
   assert.match(css, /\.metric-details > summary:focus-visible/);
+});
+
+test("a day with missing or mismatched road evidence has no total, unlike a recorded zero", () => {
+  const leg = (day, seconds) => ({properties: {day, duration_s: seconds, plan_id: "p", road_validated: true, fallback_used: false}});
+  const legs = [leg(1, 1540), leg(1, 2060), leg(2, 0), leg(3, 480), leg(4, null), leg(4, 180), leg(5, 120)];
+  legs.at(-1).properties.plan_id = "other";
+  const totals = dayDriving({plan_id: "p", validated_legs: {features: legs}, gaps: {features: [{properties: {day: 3}}]}});
+  assert.deepEqual([...totals.values()], [60, 0, null, null, null]);
+  assert.deepEqual([60, 0, null, 95.7].map(durationLabel), ["1 h", "0 min", "Unavailable", "1 h 36 min"]);
+});
+
+test("trip comparison rejects a crossed plan or version and leaves missing metrics unknown", () => {
+  const parent = {plan_id: "p", content_hash: "a", minutes: 123};
+  const child = {plan_id: "q", content_hash: "b", minutes: 94};
+  const assessment = {parent_plan_id: "p", parent_plan_content_hash: "a", plan_id: "q", plan_content_hash: "b",
+    weather: {comparable: false, mean: 0}, preservation: {preserved_stop_count: 7, reference_stop_count: 8}};
+  const difference = record => tripDifference(parent, child, record, p => p.minutes);
+  assert.equal(difference(assessment).minutes, -29);
+  assert.equal(difference(assessment).weather, null);
+  child.minutes = null;
+  assert.equal(difference(assessment).minutes, null);
+  for (const key of ["parent_plan_id", "parent_plan_content_hash", "plan_id", "plan_content_hash"]) {
+    assert.equal(difference({...assessment, [key]: "stale"}), null);
+  }
+});
+
+test("only a unique registered weather swap on the unchanged current trip offers a preview", () => {
+  const candidate = {child_plan_id: "q", replaces_stop_id: "old", candidate_id: "new"};
+  const workspace = {
+    accepted_plan_pointer: {accepted_plan_id: "p", accepted_plan_content_hash: "a"}, issue: {targets: ["Bridge"]},
+    draft_capabilities: {operations: {replace_nearby: {preview_executable: true}}, candidate_choices: [candidate]},
+  };
+  const difference = {
+    removed: [{day: 5, stop_id: "old", name: "Bridge", inspector_metadata: {weather_feasible: false}}],
+    added: [{day: 5, stop_id: "new"}],
+  };
+  const choice = extra => weatherReplacement(workspace, {accepted_plan_id: "p", draft: [], ...extra},
+    {plan_id: "p", content_hash: "a"}, {plan_id: "q"}, difference);
+  assert.equal(choice(), candidate);
+  assert.equal(choice({draft: [{}]}), null);
+  assert.equal(choice({proposal: {}}), null);
+  assert.equal(choice({accepted_plan_id: "other"}), null);
+  workspace.accepted_plan_pointer.accepted_plan_id = "foreign";
+  assert.equal(choice(), null);
+  workspace.accepted_plan_pointer.accepted_plan_id = "p";
+  workspace.draft_capabilities.candidate_choices.push(candidate);
+  assert.equal(choice(), null);
+  workspace.draft_capabilities.candidate_choices.pop();
+  difference.added[0].day++;
+  assert.equal(choice(), null);
+  difference.added[0].day--;
+  difference.removed[0].inspector_metadata.weather_feasible = null;
+  assert.equal(choice(), null);
 });

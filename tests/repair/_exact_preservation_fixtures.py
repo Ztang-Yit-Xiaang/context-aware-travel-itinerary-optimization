@@ -42,7 +42,7 @@ def oracle_feasibility(model, request, matrix, config, solution):
     """
     editable = tuple(sorted(model.neighborhood.editable_days))
     choices = _selection_day_choices(model, editable)
-    days = tuple(sorted(set(editable) | set(frozen_sequences(model))))
+    days = oracle_days(model, config)
     lodging_choices = _lodging_choices(model)
     lookup = _stop_lookup(model)
     selected = set(solution.selected_stop_ids)
@@ -66,12 +66,7 @@ def oracle_feasibility(model, request, matrix, config, solution):
         str(day): tuple(sid for sid in solution.selected_stop_ids if solution.day_assignments.get(sid) == day)
         for day in days
     }
-    expected_routes = _route_ids_for_sequences(
-        model,
-        matrix,
-        sequences,
-        closed_route_ids=set(model.metadata.get("context_closed_route_ids", ())),
-    )
+    expected_routes = oracle_route_ids(model, matrix, sequences)
     if solution.route_ids_by_day != expected_routes:
         violations.append("route_ids_outside_universe")
     travel = 0.0
@@ -100,6 +95,31 @@ def oracle_vector(model, solution, travel):
     return tuple(
         component.evaluate(values) for component in sorted(model.objective_components, key=lambda c: c.priority)
     ) + (travel,)
+
+
+def oracle_days(model, config):
+    """Every trip day: the neighbourhood, the parent's days and nights, and anchored days.
+
+    A day outside the neighbourhood still drives (an empty day from anchor to anchor) and
+    can rest, so the exact model and this oracle both count it.
+    """
+    parent = model.metadata["parent_plan"]
+    days = set(model.neighborhood.editable_days) | set(frozen_sequences(model))
+    days |= {int(row["day"]) for row in parent.ordered_days}
+    days |= {int(day) for day in parent.day_assignments.values()}
+    days |= {int(day) for day, hotel in parent.lodging_assignments.items() if str(hotel).strip()}
+    days |= set(config.start_anchor_by_day) & set(config.end_anchor_by_day)
+    return tuple(sorted(int(day) for day in days))
+
+
+def oracle_route_ids(model, matrix, sequences):
+    """Route ids of the modelled days; an empty day the parent drove without a route id has none."""
+    parent_days = {int(day) for day in model.metadata["parent_plan"].route_ids_by_day}
+    return {
+        day: route_id
+        for day, route_id in _route_ids_for_sequences(model, matrix, sequences).items()
+        if sequences[str(day)] or day in parent_days
+    }
 
 
 def frozen_sequences(model):
@@ -135,7 +155,7 @@ def oracle_feasible_solutions(model, request, matrix, config):
     """Yield (solution, travel) for every feasible assignment in the tiny universe."""
     frozen = frozen_sequences(model)
     choices = _selection_day_choices(model, tuple(sorted(model.neighborhood.editable_days)))
-    days = tuple(sorted(set(model.neighborhood.editable_days) | set(frozen)))
+    days = oracle_days(model, config)
     lodgings = _lodging_choices(model)
     for assignment in product(*choices.values()):
         day_assignments = {sid: day for sid, day in zip(choices, assignment, strict=True) if day is not None}
@@ -151,12 +171,7 @@ def oracle_feasible_solutions(model, request, matrix, config):
         ]
         for sequences in product(*per_day):
             day_sequences = {str(day): sequence for day, sequence in zip(days, sequences, strict=True)}
-            route_ids = _route_ids_for_sequences(
-                model,
-                matrix,
-                day_sequences,
-                closed_route_ids=set(model.metadata.get("context_closed_route_ids", ())),
-            )
+            route_ids = oracle_route_ids(model, matrix, day_sequences)
             for lodging_values in product(*lodgings.values()):
                 solution = RepairSolution(
                     selected_stop_ids=tuple(sid for sequence in sequences for sid in sequence),

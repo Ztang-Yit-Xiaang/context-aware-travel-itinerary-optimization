@@ -245,6 +245,45 @@ class PlanDiffTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "aliases disagree"):
             compute_plan_diff(parent, child, default_visit_minutes=45)
 
+    def test_owned_route_and_hotel_keep_their_costs_alongside_a_stop_relation(self):
+        parent = parent_plan()
+        owners = tuple(
+            OwnedConstraint(
+                constraint_id=f"protect_{target}",
+                origin=ConstraintOrigin.USER,
+                strength=ConstraintStrength.STRONG,
+                scope=scope,
+                target_id=target,
+                relation="protect",
+                value=True,
+                confirmed=True,
+                relaxation_policy=RelaxationPolicy.AUTO_WITH_PENALTY,
+            ).to_record()
+            for scope, target in [(ConstraintScope.ROUTE, "route_1"), (ConstraintScope.LODGING, "lodging:1")]
+        )
+        parent = replace(parent, owned_constraints=parent.owned_constraints + owners)
+        child = replace(
+            parent,
+            plan_id="child",
+            parent_plan_id=parent.plan_id,
+            selected_stops=parent.selected_stops[:2],
+            sequence=parent.sequence[:2],
+            day_assignments={"poi_a": 1, "poi_b": 1},
+            route_ids_by_day={1: "other_route", 2: "route_2"},
+            lodging_assignments={"1": "other_hotel", "2": "hotel_y"},
+        )
+        policy = OwnershipPolicy()
+        diff = compute_plan_diff(parent, child, policy)
+        evidence = {row["change_kind"]: row for row in diff.attribute_ownership_evidence["changes"]}
+        for kind in ("road_change", "lodging_change"):
+            self.assertEqual(evidence[kind]["owner_strength"], "strong")
+            self.assertEqual(evidence[kind]["selected_constraint_ids"], [])
+            self.assertEqual(
+                evidence[kind]["cost"], policy.weight_for_change(kind) * policy.weight_for_strength("strong")
+            )
+        self.assertEqual(diff.deleted_stops[0].owner_strength, "locked")
+        self.assertEqual(diff.weighted_edit_cost, sum(row["cost"] for row in evidence.values()))
+
     def test_diff_detects_typed_changes_and_weighted_costs(self):
         parent = parent_plan()
         child = replace(

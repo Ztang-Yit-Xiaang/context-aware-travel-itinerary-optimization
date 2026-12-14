@@ -12,6 +12,7 @@ from tempfile import TemporaryDirectory
 import pytest
 
 from itinerary_system.product_app.copilot import DeterministicCopilotAdapter
+from itinerary_system.product_app.copilot_prompt import _provider_context_record
 from itinerary_system.product_app.registry import ProductRunRegistry
 from itinerary_system.product_app.service import ProductService
 
@@ -56,7 +57,8 @@ def _current_service_context() -> dict[str, object]:
         service.workspace.select(
             session, {"expected_revision": 0, "selected_day": 5, "selected_stop_id": verifier.TARGET}
         )
-        context = json.loads(json.dumps(service.copilot_context(session).as_dict()))
+        # The provider receives the compact record, not the full local context.
+        context = json.loads(json.dumps(_provider_context_record(service.copilot_context(session))))
     context["session_id"] = SESSION_ID
     return context
 
@@ -279,6 +281,24 @@ def test_live_transport_binds_exact_authorized_request_and_one_attempt() -> None
         live._validate_transport([_record(forged_request)])
     with pytest.raises(live.LiveE2E1Error, match="e2e1_live_attempt_cap_invalid"):
         live._validate_transport([_record(), _record()])
+
+
+def test_current_live_request_refuses_a_discovery_only_place() -> None:
+    # The current compact record sends only places the provider can act on.
+    context = _context()
+    context["known_places"] = [
+        *context["known_places"],
+        {
+            "aliases": ["Redwood"],
+            "categories": ["statewide_discovery"],
+            "name": "Redwood National and State Parks",
+            "place_id": "ca_region_redwood",
+            "region_id": "redwood",
+            "route_status": "discovery_only_route_validation_required",
+        },
+    ]
+    with pytest.raises(live.LiveE2E1Error, match="e2e1_live_provider_context_place_invalid"):
+        live._validate_transport([_record(_request(context))], expected_session_id=SESSION_ID)
 
 
 def test_live_transport_guard_authorizes_only_one_provider_attempt() -> None:

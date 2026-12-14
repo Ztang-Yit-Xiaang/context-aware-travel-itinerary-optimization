@@ -1,10 +1,10 @@
 {
   "schema_version": "interest-exploration-manifest-v1",
   "file": "exploration_catalog.json",
-  "sha256": "aeea173fd2e68f4e52ec9bf38885a57e5c6767aa7ecb6a6ff88f60a1345139d1",
+  "sha256": "cf0177e5fae766ab09686e3967a385f2e2a2e61b1f6a21142490875e306afe9a",
   "source_file": "results\\outputs\\production_enriched_poi_catalog.csv",
   "source_sha256": "2cd06b29103a04fb7d52cadbad5786c9eed87b0953764fded6893e407608fb3d",
-  "count": 397,
+  "count": 409,
   "data_role": "existing_POI_metadata_not_user_feedback",
   "routing_status": "not_evaluated",
   "local_sources": [
@@ -31,6 +31,14 @@
       "attribution": "California State Parks and National Park Service",
       "license_url": null,
       "retrieved_at": "2026-11-11T22:09:45+00:00"
+    },
+    {
+      "file": "berkeley_places.json",
+      "sha256": "ed7535d68bc49701e871a1c024d07febea6cc8cd2781d7563af6a8f1ce9393d9",
+      "count": 12,
+      "attribution": "University of California, Berkeley",
+      "license_url": null,
+      "retrieved_at": "2026-12-13T23:56:35+00:00"
     }
   ],
   "visitor_areas": [

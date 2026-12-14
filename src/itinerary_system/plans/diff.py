@@ -639,8 +639,8 @@ def _attribute_cost_rows(
             )
         )
     for change in lodging_changes:
-        if attribute_ownership.activated and change.owner_strength:
-            raise ValueError("relation-specific attribute diff cannot bind legacy lodging ownership")
+        # A booked or owned hotel is a target-level owner; it prices the night's change as
+        # it does without relation rows (day_owner_strength).
         attribute_cost_changes.append(
             ownership_change_evidence(
                 change_kind="lodging_change",
@@ -651,11 +651,10 @@ def _attribute_cost_rows(
                 delta_scale=1.0,
                 before_value={"lodging": change.from_lodging_id},
                 after_value={"lodging": change.to_lodging_id},
+                target_owner_strength=change.owner_strength or None,
             )
         )
     for change in road_changes:
-        if attribute_ownership.activated and change.owner_strength:
-            raise ValueError("relation-specific attribute diff cannot bind legacy road ownership")
         attribute_cost_changes.append(
             ownership_change_evidence(
                 change_kind="road_change",
@@ -666,6 +665,7 @@ def _attribute_cost_rows(
                 delta_scale=1.0,
                 before_value={"road": change.from_route_id},
                 after_value={"road": change.to_route_id},
+                target_owner_strength=change.owner_strength or None,
             )
         )
     for change in role_changes:

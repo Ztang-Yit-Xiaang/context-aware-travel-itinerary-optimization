@@ -231,6 +231,9 @@ class _StoredSnapPreview:
 
 def _weekly_spend_budget(runtime_config: ProductRuntimeConfig) -> Any:
     """The shared weekly cap on paid model spend, or None when the configuration sets no cap."""
+    shared = getattr(runtime_config, "hosted_spend_budget", None)
+    if shared is not None:
+        return shared
     limit = getattr(runtime_config, "openai_weekly_budget_usd", None)
     if limit is None:
         return None

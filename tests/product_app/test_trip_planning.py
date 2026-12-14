@@ -18,7 +18,7 @@ from itinerary_system.product_app.openai_copilot import OpenAICopilotAdapter
 from itinerary_system.product_app.registry import ProductRunRegistry
 from itinerary_system.product_app.service import ProductService
 from itinerary_system.product_app.trip_planning import TripPlanParameters, validate_trip_parameters
-from itinerary_system.product_app.trip_replanner import _crosses_big_sur, _matrix_record
+from itinerary_system.product_app.trip_replanner import _crosses_big_sur, _matrix_record, _require_yosemite_access
 from itinerary_system.product_app.trip_solver import solve_trip
 from itinerary_system.product_app.workspace import WorkspaceError
 from itinerary_system.research_artifacts import PlanArtifactV2
@@ -969,6 +969,20 @@ def test_yosemite_three_day_orders_match_independent_directed_oracle():
     assert out["days"][-1]["stop_ids"] == ["old_7"]
     assert out["status"] == "FEASIBLE" and out["best_bound"] is None
     assert "no joint ten-day global optimum" in out["scope"]
+
+
+@pytest.mark.parametrize("access", ["open", "open_with_hazards"])
+def test_yosemite_extension_accepts_both_open_statuses(access):
+    _require_yosemite_access([{"source_id": "yosemite_conditions", "park_access": access}])
+
+
+@pytest.mark.parametrize("access", ["closed", "closed_or_unknown", "unknown", None])
+def test_yosemite_extension_requires_positive_access_evidence(access):
+    sources = [{"source_id": "redwood_conditions", "park_access": "open"}]
+    if access is not None:
+        sources.append({"source_id": "yosemite_conditions", "park_access": access})
+    with pytest.raises(WorkspaceError, match="trip_planning_official_access_unresolved"):
+        _require_yosemite_access(sources)
 
 
 def test_yosemite_extension_refuses_infeasible_day():

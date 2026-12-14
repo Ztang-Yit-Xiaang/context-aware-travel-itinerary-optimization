@@ -21,7 +21,7 @@ from itinerary_system.plans import (
 from itinerary_system.product_app.api import create_product_app
 from itinerary_system.product_app.draft_compiler import _plan_artifact
 from itinerary_system.product_app.registry import ProductRunRegistry
-from itinerary_system.product_app.route_delta import apply_edit_route_evidence, edit_route_evidence
+from itinerary_system.product_app.route_delta import DRIVING_ACCESS, apply_edit_route_evidence, edit_route_evidence
 from itinerary_system.product_app.routing_runtime import RuntimeRoutingError, RuntimeRoutingService
 from itinerary_system.product_app.service import ProductService
 from itinerary_system.product_app.workspace import WorkspaceError
@@ -330,7 +330,8 @@ def test_day_api_frontend_and_accepted_roads_survive_restart(tmp_path, roads):
         assert len(roads) == before
 
 
-def test_edit_route_evidence_rejects_rehashed_foreign_or_invalid_roads():
+@pytest.fixture
+def road_evidence():
     base = {
         "matrix_id": "base",
         "context_snapshot_id": "context",
@@ -357,6 +358,31 @@ def test_edit_route_evidence_rejects_rehashed_foreign_or_invalid_roads():
         "route_leg_id": "leg_a_b",
         "fallback_reason": None,
     }
+    return base, cell
+
+
+def test_pier_return_leg_must_connect_to_verified_parking_without_changing_the_original(road_evidence):
+    base, cell = road_evidence
+    pier, parking = DRIVING_ACCESS["stearns_wharf"]
+    hotel = [34.4113, -119.6911]
+    cell.update(origin_id="stearns_wharf", route_leg_id="leg_stearns_wharf_b", geometry=[list(pier), hotel])
+    base.update(entity_ids=["stearns_wharf", "b"], cells=[cell])
+    checked = {**cell, "geometry": [[parking[0] + 0.00001, parking[1]], hotel]}
+    derived = apply_edit_route_evidence(base, edit_route_evidence(base, [checked]))
+    assert derived["cells"] == [checked]
+    assert base["cells"][0]["geometry"][0] == list(pier)
+    for bad in (
+        {"geometry": [[parking[0] + 0.01, parking[1]], hotel]},
+        {"geometry": [list(parking), [34.42, -119.69]]},
+        {"provider": "openrouteservice"},
+        {"road_validated": False},
+    ):
+        with pytest.raises(WorkspaceError):
+            apply_edit_route_evidence(base, edit_route_evidence(base, [{**checked, **bad}]))
+
+
+def test_edit_route_evidence_rejects_rehashed_foreign_or_invalid_roads(road_evidence):
+    base, cell = road_evidence
     assert apply_edit_route_evidence(base, edit_route_evidence(base, [cell]))["cells"] == [cell]
     for patch in [
         {"context_snapshot_id": "foreign"},

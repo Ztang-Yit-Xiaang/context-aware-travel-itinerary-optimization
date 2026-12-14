@@ -155,16 +155,8 @@ def _interest_search_context(
     }
 
 
-def _exploration_places(
-    repository_root: Path,
-    discovered: dict,
-    parent_plan: dict,
-    geography: dict,
-    role: str | None,
-    search_context: dict | None = None,
-    place_cache: NearbyPlaceCache | None = None,
-    refresh_places: bool = False,
-) -> tuple[list, dict]:
+def load_exploration_catalog(repository_root: Path) -> tuple[list, dict]:
+    """Read the same integrity-checked places for a named map edit and radius exploration."""
     directory = repository_root / "configs" / "interest_regions"
     manifest = json.loads((directory / "exploration_manifest.json").read_text(encoding="utf-8"))
     if (
@@ -182,6 +174,20 @@ def _exploration_places(
     rows = data.get("places")
     if data.get("schema_version") != "interest-exploration-catalog-v1" or not isinstance(rows, list) or len(rows) > 500:
         raise ValueError("interest_exploration_catalog_invalid")
+    return rows, manifest
+
+
+def _exploration_places(
+    repository_root: Path,
+    discovered: dict,
+    parent_plan: dict,
+    geography: dict,
+    role: str | None,
+    search_context: dict | None = None,
+    place_cache: NearbyPlaceCache | None = None,
+    refresh_places: bool = False,
+) -> tuple[list, dict]:
+    rows, manifest = load_exploration_catalog(repository_root)
     if search_context is None:
         search_context = _interest_search_context(
             parent_plan, geography, discovered["context"]["day"], discovered["context"]["route_leg_id"], None, 5
@@ -248,6 +254,7 @@ def discover_interest_regions(
     search_area: str = "visitor_area",
     place_cache: NearbyPlaceCache | None = None,
     refresh_places: bool = False,
+    profile=None,
     **context,
 ) -> dict:
     discovered = discover_poi_candidates(
@@ -377,6 +384,12 @@ def discover_interest_regions(
                 "place_categories": row["place"]["place_categories"],
             }
         )
+    personalized = bool(profile and (profile.signals or profile.chat_scores or profile.ratings or profile.interests))
+    if personalized:
+        profile.personalize(predictions, prediction["draws"], manual_category=nature_preference != 0)
+        for point, draws in zip(predictions, prediction["draws"], strict=True):
+            point["interest_probability_mean"] = float(draws.mean())
+            point["interest_probability_interval"] = np.quantile(draws, [0.05, 0.95]).tolist()
     surface = {
         "status": "unavailable",
         "unavailable_reason": "no_optional_candidates",
@@ -409,6 +422,8 @@ def discover_interest_regions(
             surface["unavailable_reason"] = (
                 code if code.startswith("interest_") and len(code) < 100 else "interest_surface_invalid"
             )
+    if personalized:
+        predictions.sort(key=profile.ranking_key)
     return {
         "schema_version": "product-interest-regions-v1",
         "session_id": context["session_id"],
@@ -432,6 +447,7 @@ def discover_interest_regions(
         },
         "nature_preference": nature_preference,
         "model": model.metadata(),
+        **({"personalization": profile.summary()} if personalized else {}),
         "poi_predictions": predictions,
         "required_points": required,
         "surface": surface,

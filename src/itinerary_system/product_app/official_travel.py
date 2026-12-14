@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import http.client
 import re
 import urllib.error
 import urllib.request
@@ -61,6 +62,14 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         raise WorkspaceError("official_source_redirect_blocked", 409)
 
 
+def _from_marker(plain: str, marker: str, *, last: bool = False) -> str:
+    """Return the page text from a marker on; a missing marker means the page changed."""
+    position = plain.rfind(marker) if last else plain.find(marker)
+    if position < 0:
+        raise WorkspaceError("official_source_content_unrecognized", 409)
+    return plain[position:]
+
+
 def read_official_sources(
     *,
     big_sur: bool,
@@ -93,7 +102,7 @@ def read_official_sources(
                 raw = response.read(1_000_001)
                 if len(raw) > 1_000_000:
                     raise WorkspaceError("official_source_response_too_large", 409)
-        except (OSError, urllib.error.URLError, TimeoutError):
+        except (OSError, urllib.error.URLError, TimeoutError, http.client.HTTPException):
             raise WorkspaceError("official_source_unavailable", 409) from None
         parser = _Text()
         parser.feed(raw.decode("utf-8", errors="replace"))
@@ -141,7 +150,8 @@ def read_official_sources(
                 )
             )
         elif name == "golden_gate_parking":
-            section = plain.split("Access to Southeast Side Visitor Parking Lot", 1)[1][:1000]
+            marker = "Access to Southeast Side Visitor Parking Lot"
+            section = _from_marker(plain, marker)[len(marker) :][:1000]
             match = re.search(r"Parking lot hours are 7\s*am\s*[-–]\s*9\s*pm", section, re.I)
             if not match:
                 raise WorkspaceError("official_source_content_unrecognized", 409)
@@ -165,21 +175,21 @@ def read_official_sources(
         elif name == "redwood_lodging":
             if "Arcata Chamber of Commerce" not in plain:
                 raise WorkspaceError("official_source_content_unrecognized", 409)
-            evidence_text = plain[plain.index("Staying Near Redwood National and State Parks") :]
+            evidence_text = _from_marker(plain, "Staying Near Redwood National and State Parks")
         elif name == "redwood_walk":
             if not all(term in plain for term in ("Lady Bird Johnson", "Bald Hills", "45-60 Minutes")):
                 raise WorkspaceError("official_source_content_unrecognized", 409)
-            evidence_text = plain[plain.rindex("Walk the Lady Bird Johnson Grove") :]
+            evidence_text = _from_marker(plain, "Walk the Lady Bird Johnson Grove", last=True)
         elif name == "redwood_conditions":
             if not all(
                 term in plain for term in ("Bald Hills Road", "Trails", "park trails not listed below are open")
             ):
                 raise WorkspaceError("official_source_content_unrecognized", 409)
-            evidence_text = plain[plain.index("Roads & Day Use Areas") :]
+            evidence_text = _from_marker(plain, "Roads & Day Use Areas")
         elif name == "channel_islands_nps":
             if not all(term in plain for term in ("Island Packers", "Ventura Harbor", "1691 Spinnaker")):
                 raise WorkspaceError("official_source_content_unrecognized", 409)
-            evidence_text = plain[plain.index("Public Boat Transportation") :]
+            evidence_text = _from_marker(plain, "Public Boat Transportation")
         elif name == "channel_islands_operator":
             if not all(term in plain for term in ("From Ventura Harbor", "Scorpion Anchorage", "45 minutes")):
                 raise WorkspaceError("official_source_content_unrecognized", 409)
@@ -193,9 +203,9 @@ def read_official_sources(
             as_of = re.search(r"This highway information.*?(?:PM|AM)\.", plain, re.I)
             evidence_text = (as_of.group(0) if as_of else "") + " Central California SR 1: " + central.group(1)
         elif name == "big_sur_park":
-            evidence_text = plain[plain.index("Current Restrictions") :]
+            evidence_text = _from_marker(plain, "Current Restrictions")
         else:
-            evidence_text = plain[plain.index("Are tour reservations required") :]
+            evidence_text = _from_marker(plain, "Are tour reservations required")
         excerpt = " ".join(evidence_text.split()[:170])
         park_access = None
         if name == "grant_grove_roads":

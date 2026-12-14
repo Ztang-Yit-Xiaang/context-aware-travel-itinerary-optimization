@@ -64,3 +64,14 @@ def test_undo_requests_and_undo_targets() -> None:
         timeout=60,
     )
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_an_insertion_is_separate_from_the_weather_repair_on_another_day():
+    child = {"selected_stops": [*CHILD["selected_stops"], {"poi_id": "castle", "attraction_name": "Hearst Castle"}]}
+    diff = {
+        "added_stops": [{"stop_id": "castle", "day": 6}, {"stop_id": "pfeiffer_big_sur_state_park", "day": 5}],
+        "deleted_stops": [{"stop_id": "bixby_creek_bridge_viewpoint", "day": 5}],
+    }
+    assert _change_summary_text(diff, PARENT, child) == (
+        "Replaced Bixby Creek Bridge Viewpoint with Pfeiffer Big Sur State Park. Added Hearst Castle on Day 6."
+    )

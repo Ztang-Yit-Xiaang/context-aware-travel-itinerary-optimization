@@ -43,6 +43,91 @@ BASE_URL = os.environ.get("PRODUCT_E2E_BASE_URL")
 DISPOSABLE = os.environ.get("PRODUCT_E2E_MAP_RECOVERY_DISPOSABLE") == "1"
 
 
+@pytest.mark.skipif(not BASE_URL or not DISPOSABLE, reason="Requires a disposable local product app")
+def test_map_canvas_stays_connected_while_editing_and_opening_copilot():
+    with sync_playwright() as runtime:
+        browser = runtime.chromium.launch(
+            headless=True, **({"executable_path": str(CHROME)} if CHROME.is_file() else {})
+        )
+        page = browser.new_page(viewport={"width": 1580, "height": 900})
+        errors = []
+        page.on("pageerror", lambda error: errors.append(str(error)))
+        try:
+            page.goto(f"{BASE_URL}/app/map", wait_until="domcontentloaded")
+            ready = page.locator('#geographic-map[data-map-ready="true"]')
+            ready.wait_for(timeout=60_000)
+            page.locator("#map-day-select").select_option("5")
+            if page.locator("#map-interest-button").get_attribute("aria-pressed") != "true":
+                page.locator("#map-interest-button").click()
+            page.locator("#ask-nearby-pick").wait_for(timeout=45_000)
+            ready.wait_for(timeout=45_000)
+            page.evaluate("""() => {
+              const map = document.querySelector("#geographic-map");
+              const canvas = map.querySelector("canvas");
+              const stats = window.mapContinuity = {samples:0, detached:0, loading:0, replaced:0};
+              new MutationObserver(records => {
+                for (const record of records) for (const node of record.removedNodes) {
+                  if (node.contains(canvas) || node === map) stats.detached++;
+                }
+              }).observe(document.querySelector("#workspace-content"), {childList:true, subtree:true});
+              function tick() {
+                stats.samples++;
+                if (document.querySelector("#geographic-map canvas") !== canvas || !canvas.offsetWidth) stats.replaced++;
+                const status = document.querySelector("#map-render-status");
+                if (status?.offsetHeight && /loading|map loads/i.test(status.textContent)) stats.loading++;
+                requestAnimationFrame(tick);
+              }
+              requestAnimationFrame(tick);
+            }""")
+            for _ in range(6):
+                for mode in ("edit", "select"):
+                    page.locator(f"#map-{mode}-button").click()
+                    ready.wait_for(timeout=15_000)
+            page.locator("#open-copilot").click()
+            page.locator("#copilot-input").fill("Not visit Yosemite")
+            ready.wait_for(timeout=15_000)
+            width = page.locator("#geographic-map").evaluate("el => el.clientWidth")
+            for mode in ("edit", "select"):
+                page.locator(f"#map-{mode}-button").click()
+                ready.wait_for(timeout=15_000)
+                assert page.locator("#copilot-input").is_visible()
+                assert page.locator("#copilot-input").input_value() == "Not visit Yosemite"
+                assert page.locator("#geographic-map").evaluate("el => el.clientWidth") == width
+                if mode == "edit":
+                    assert page.locator("#finish-map-edit").is_visible()
+                    assert (
+                        page.locator("#repair-panel").bounding_box()["x"]
+                        < page.locator("#copilot-dock").bounding_box()["x"]
+                    )
+            page.wait_for_function("window.mapContinuity.samples >= 30")
+            ready.wait_for(timeout=15_000)
+            stats = page.evaluate("window.mapContinuity")
+            assert not errors
+            assert stats["detached"] == stats["replaced"] == stats["loading"] == 0, stats
+            # The coast and Yosemite can use the same archive but need different
+            # tiles. Keep the first view until the second one is ready to draw.
+            page.evaluate("""() => {
+              const host = document.querySelector("#geographic-map");
+              const stats = window.jump = {handoffs: 0, empty: 0};
+              new MutationObserver(() => {
+                const views = host.querySelectorAll(".map-render-surface");
+                if (views.length === 2 && [...views].every(view => view.inert)) stats.handoffs++;
+                if (!host.querySelector("canvas")) stats.empty++;
+              }).observe(host, {childList:true});
+            }""")
+            page.locator("#map-day-select").select_option("3")
+            page.locator(".interest-map-summary", has_text="Yosemite").wait_for(timeout=45_000)
+            page.wait_for_function(
+                """() => window.jump.handoffs > 0 &&
+                document.querySelector('#geographic-map[data-map-ready="true"] > .map-render-surface:only-child:not([inert])')""",
+                timeout=30_000,
+            )
+            assert page.evaluate("window.jump.empty") == 0
+            assert not errors
+        finally:
+            browser.close()
+
+
 @pytest.mark.skipif(
     not BASE_URL or not DISPOSABLE,
     reason="Set PRODUCT_E2E_BASE_URL and PRODUCT_E2E_MAP_RECOVERY_DISPOSABLE=1 for a fresh isolated app",

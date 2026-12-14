@@ -77,8 +77,10 @@ test("camera padding scales to the actual pane instead of consuming half a narro
   const construction = source.match(/new window\.maplibregl\.Map\((\{[\s\S]*?\n      \})\)/);
   assert.ok(construction, "Map construction must retain the canonical fit options");
   const fitOptions = options({clientWidth:204, clientHeight:334});
-  const initial = new Function("container", "basemap", "initialCamera", "fittedBounds", "fitBoundsOptions", `return (${construction[1]});`)(
-    {}, {style: "test-style"}, null, [-123, 34, -118, 39], fitOptions);
+  const surface = {};
+  const initial = new Function("container", "basemap", "initialCamera", "fittedBounds", "fitBoundsOptions", "surface", `return (${construction[1]});`)(
+    {}, {style: "test-style"}, null, [-123, 34, -118, 39], fitOptions, surface);
+  assert.equal(initial.container, surface, "Fit the same surface that the map displays");
   assert.equal(initial.fitBoundsOptions, fitOptions, "Initial fitting uses the same bounded options as refitting");
   assert.ok(source.includes("nextMap.fitBounds(fittedBounds, fitBoundsOptions)"));
   const observe = source.slice(source.indexOf("  function observeMapSize("), source.indexOf("  async function render("));

@@ -14,6 +14,7 @@ from collections.abc import Iterable, Mapping
 from copy import deepcopy
 from typing import Any
 
+from ..plans.diff_support import is_map_pass_through_visit
 from .island_excursion import island_geography
 from .route_coverage import RouteCoverageReportV1, audit_route_coverage
 
@@ -528,6 +529,9 @@ def _visit_duration_state(stop: Mapping[str, Any]) -> tuple[float | None, str]:
         if isinstance(value, bool) or not isinstance(value, (int, float)):
             raise GeographyV2Error("visit_duration_invalid")
         minutes = float(value)
+        if is_map_pass_through_visit(stop, value):
+            # A route-only waypoint is driven through: it is shown with its real 0 minutes.
+            return minutes, field
         if not math.isfinite(minutes) or not 15 <= minutes <= 480:
             raise GeographyV2Error("visit_duration_invalid")
         return minutes, field

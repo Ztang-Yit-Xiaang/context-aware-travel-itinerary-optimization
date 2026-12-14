@@ -48,7 +48,26 @@ from .proposal_evidence import (  # noqa: F401  (re-exported: callers import the
 from .workspace import WorkspaceError
 
 
+def _browser_json_value(value: Any) -> Any:
+    """Write whole-number floats as integers, as the browser's JSON does."""
+
+    if isinstance(value, float) and value.is_integer():
+        return int(value)
+    if isinstance(value, dict):
+        return {key: _browser_json_value(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_browser_json_value(item) for item in value]
+    return value
+
+
 def _draft_content_hash(operations: list[Any]) -> str:
+    """Hash the draft exactly as the page does, so the page can check the binding.
+
+    Map-stop operations carry router floats such as ``1200.0`` and a name the
+    user typed; Python's default JSON would write ``1200.0`` and escape non-ASCII
+    text, while the browser writes ``1200`` and raw UTF-8.
+    """
+
     records = []
     for operation in operations:
         raw = operation.as_dict() if hasattr(operation, "as_dict") else dict(operation)
@@ -62,7 +81,14 @@ def _draft_content_hash(operations: list[Any]) -> str:
                 "evidence_refs": list(raw.get("evidence_refs") or ()),
             }
         )
-    return stable_content_hash({"operations": records})
+    raw_json = json.dumps(
+        _browser_json_value({"operations": records}),
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=False,
+        default=str,
+    )
+    return hashlib.sha256(raw_json.encode("utf-8")).hexdigest()[:16]
 
 
 def _attach_role_proposal_integrity(

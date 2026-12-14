@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import re
 from calendar import month_name
 from datetime import date
@@ -10,6 +11,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from ..daily_limits import REST_DAY_MAX_DRIVING_MINUTES, daily_limits_for_pace, required_rest_days
 from .models import CopilotContextV2, CopilotIntentV1, CopilotIntentV2, CopilotInterpretationV1, CopilotInterpretationV2
 
 TRIP_REPLAN = "replan_trip"
@@ -199,7 +201,58 @@ class IndividualizedTripParameters(TripPlanParameters):
         return self
 
 
+class MapVisit(BaseModel):
+    """A requested visit. Only the router can supply the road access point."""
+
+    model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
+    name: str = Field(min_length=1, max_length=120)
+    latitude_e6: int = Field(ge=32_000_000, le=42_100_000)
+    longitude_e6: int = Field(ge=-125_000_000, le=-114_000_000)
+    minutes: int = Field(ge=15, le=480)
+    role: Literal["attraction", "activity", "meal", "rest_stop", "scenic_stop"]
+
+    @model_validator(mode="after")
+    def clean_label(self):
+        if self.name.strip() != self.name or not self.name.isprintable():
+            raise ValueError("invalid_map_visit_name")
+        return self
+
+    @property
+    def place_id(self):
+        key = f"{self.latitude_e6},{self.longitude_e6}".encode("ascii")
+        return "visit_" + hashlib.sha256(key).hexdigest()[:24]
+
+    @property
+    def point(self):
+        return self.latitude_e6 / 1_000_000, self.longitude_e6 / 1_000_000
+
+
+class MapTripParameters(TripPlanParameters):
+    map_visits: list[MapVisit] = Field(min_length=1, max_length=4)
+    locked_nights: list[int] = Field(default_factory=list, max_length=20)
+
+    @model_validator(mode="after")
+    def distinct_visits(self):
+        if self.locked_nights != sorted(set(self.locked_nights)) or any(not 1 <= d <= 20 for d in self.locked_nights):
+            raise ValueError("invalid_locked_nights")
+        if len({visit.place_id for visit in self.map_visits}) != len(self.map_visits):
+            raise ValueError("duplicate_map_visit")
+        return self
+
+
+class IndividualizedMapTripParameters(MapTripParameters, IndividualizedTripParameters):
+    """Preserve the personalized trip limits when a map visit joins a request."""
+
+
+class ResizedMapTripParameters(MapTripParameters):
+    """Change the number of days without implicitly choosing a new pace profile."""
+
+    map_days: int = Field(ge=1, le=21)
+
+
 def trip_day_count(parameters, parent):
+    if isinstance(parameters, ResizedMapTripParameters):
+        return parameters.map_days
     if isinstance(parameters, IndividualizedTripParameters):
         return parameters.total_days
     return max(s["day"] for s in parent["selected_stops"]) + getattr(parameters, "additional_yosemite_days", 0)
@@ -230,11 +283,18 @@ def resolve_trip_profile(requested, baseline, *, parent=None):
             return requested.model_copy(update=inherited)
         if "total_days" not in previous:
             return requested.model_copy(update=inherited)
-        return IndividualizedTripParameters.model_validate(
+        profile = (
+            IndividualizedMapTripParameters
+            if isinstance(requested, MapTripParameters)
+            else IndividualizedTripParameters
+        )
+        return profile.model_validate(
             {
-                **requested.model_dump(),
+                **requested.model_dump(exclude={"map_days"}),
                 **inherited,
-                "total_days": trip_day_count(requested, parent) if parent else previous["total_days"],
+                "total_days": trip_day_count(requested, parent)
+                if parent or isinstance(requested, ResizedMapTripParameters)
+                else previous["total_days"],
                 "pace": previous.get("pace", "balanced"),
                 "interests": previous.get("interests", []),
                 "profile_updates": updates,
@@ -249,7 +309,43 @@ def resolve_trip_profile(requested, baseline, *, parent=None):
         (set(previous.get("excluded_place_ids", [])) | set(requested.excluded_place_ids))
         - set(requested.required_place_ids)
     )
-    return IndividualizedTripParameters.model_validate({**requested.model_dump(), **inherited})
+    return type(requested).model_validate({**requested.model_dump(), **inherited})
+
+
+def pace_limits(parameters):
+    """The same driving and rest limits for the proposal, solver and independent check."""
+    if not isinstance(parameters, IndividualizedTripParameters):
+        return float(parameters.max_daily_drive_minutes), 0, REST_DAY_MAX_DRIVING_MINUTES
+    limits = daily_limits_for_pace(parameters.pace)
+    return (
+        min(float(parameters.max_daily_drive_minutes), limits.max_daily_travel_minutes),
+        required_rest_days(parameters.pace, parameters.total_days),
+        limits.rest_day_max_driving_minutes,
+    )
+
+
+def planning_limits_summary(parameters, accepted_profile, *, chinese):
+    requested = validate_trip_parameters(parameters)
+    effective = resolve_trip_profile(requested, {"effective_parameters": accepted_profile})
+    cap, rests, rest_cap = pace_limits(effective)
+    if chinese:
+        pace = {"balanced": "平衡", "relaxed": "輕鬆", "active": "緊湊"}[effective.pace]
+        text = f"{pace}節奏，每天開車最多 {cap:g} 分鐘。"
+        if rests:
+            text += f"其中至少 {rests} 天是休息日，當天開車最多 {rest_cap:g} 分鐘。"
+    else:
+        text = f"{effective.pace.capitalize()} pace, up to {cap:g} minutes of driving per day."
+        if rests:
+            text += (
+                f" At least {rests} rest day{'s' if rests != 1 else ''} with at most {rest_cap:g} driving minutes each."
+            )
+    if "max_daily_drive_minutes" in requested.profile_updates and cap < requested.max_daily_drive_minutes:
+        text += (
+            f"節奏限制比你設定的 {requested.max_daily_drive_minutes} 分鐘更嚴格。"
+            if chinese
+            else f" This pace sets a tighter limit than the {requested.max_daily_drive_minutes} minutes you requested."
+        )
+    return text
 
 
 def _number(text):
@@ -303,10 +399,55 @@ def validate_trip_parameters(parameters: Any) -> TripPlanParameters:
         if "total_days" in parameters
         else TripPlanParameters
     )
+    if "map_visits" in parameters:
+        model = IndividualizedMapTripParameters if "total_days" in parameters else MapTripParameters
+        if "map_days" in parameters:
+            model = ResizedMapTripParameters
     parsed = model.model_validate(parameters)
-    if parsed.model_dump() != parameters:
+    # Persisted map requests may predate night selection. Keep the original
+    # signed payload intact while requiring every other canonical field.
+    canonical = parsed.model_dump()
+    if isinstance(parsed, MapTripParameters) and "locked_nights" not in parameters:
+        canonical.pop("locked_nights")
+    if canonical != parameters:
         raise ValueError("trip_planning_parameters_incomplete")
     return parsed
+
+
+def validate_map_revision(previous, new):
+    """Retain pin identity and named requirements across explicit draft revisions."""
+    from .workspace import WorkspaceError
+
+    try:
+        before, after = validate_trip_parameters(previous), validate_trip_parameters(new)
+    except (TypeError, ValueError):
+        raise WorkspaceError("invalid_trip_planning_parameters", 422) from None
+    if not isinstance(after, MapTripParameters) or isinstance(
+        before, (DatedBigSurParameters, YosemiteExtensionParameters)
+    ):
+        raise WorkspaceError("trip_revision_mismatch", 409)
+    pins = {v.place_id: v for v in after.map_visits}
+    if (
+        any(
+            v.place_id not in pins or v.model_copy(update={"minutes": pins[v.place_id].minutes}) != pins[v.place_id]
+            for v in getattr(before, "map_visits", ())
+        )
+        or any(
+            not set(getattr(before, k)) <= set(getattr(after, k))
+            for k in ("required_place_ids", "excluded_place_ids", "avoid_regions")
+        )
+        or before.verify_official
+        and not after.verify_official
+        or before.start_city
+        and before.start_city != after.start_city
+        or before.coastal
+        and not after.coastal
+        or isinstance(before, IndividualizedTripParameters)
+        and not isinstance(after, IndividualizedTripParameters)
+        or isinstance(before, ResizedMapTripParameters)
+        and not isinstance(after, (ResizedMapTripParameters, IndividualizedTripParameters))
+    ):
+        raise WorkspaceError("trip_revision_mismatch", 409)
 
 
 def _reported_big_sur_closure(context: CopilotContextV2, message: str) -> CopilotInterpretationV1 | None:
@@ -379,6 +520,61 @@ def _reported_big_sur_closure(context: CopilotContextV2, message: str) -> Copilo
         assistant_message=copy,
         intents=(CopilotIntentV1(type="unsupported_request"),),
     )
+
+
+def _unknown_trip_destination(context, message):
+    """Do not turn an unrecognized destination into a duration-only California edit."""
+    names = {
+        "California",
+        "California coast",
+        "CA",
+        "SF",
+        "LA",
+        "Big Sur",
+        "加州",
+        "加利福尼亚",
+        "加利福尼亞",
+        "舊金山",
+        "旧金山",
+        "洛杉磯",
+        "洛杉矶",
+        "大蘇爾",
+        "大苏尔",
+        *CITY_ANCHORS,
+        *(alias for aliases in PLACE_ALIASES.values() for alias in aliases),
+        *(name for place in context.known_places for name in (place["name"], *place["aliases"])),
+    }
+    if re.search(
+        r"日本(?=\s*(?:玩|旅|度假|行程|\d|[一二三四五六七八九十]+天))|(?:\bjapan\b)(?=\s+(?:(?:road\s+)?trip|itinerary|vacation|tour|\d))",
+        message,
+        re.I,
+    ):
+        return True
+    # Match explicit trip destinations, not "change to ten days" or "go travelling".
+    targets = re.findall(
+        r"\b(?:trip|itinerary|holiday|vacation|travel(?:ling|ing)?|tour|journey|days?|weeks?)"
+        r"\s+(?:to|in|around|through|across|of)\s+(?:the\s+)?([^\n,.!?;]+)"
+        r"|\b(?:go to|fly to|visit)\s+(?:the\s+)?([^\n,.!?;]+)"
+        r"|(?:前往|去|到|目的地[是為为]?)\s*([^，。！？,.;!\s]+)"
+        r"|(?:在|^(?![^，。\s]*[去到在]))\s*([\u3400-\u9fff]{2,7})(?=玩\s*\d|旅[遊游行]\s*\d)",
+        message,
+        re.I,
+    )
+    for match in targets:
+        target = next(part for part in match if part)
+        for part in re.split(r"\s+(?:and|or|then)\s+|[/、和與与]", target, flags=re.I):
+            part = part.strip()
+            if not part or re.match(
+                r"^(?:\d|[一二兩两三四五六七八九十]+[天周週]|旅行|旅遊|旅游|玩|海岸|海边|海邊|"
+                r"(?:a|an|day|one|two|three|four|five|six|seven|eight|nine|ten|my|our|total|length|"
+                r"start|include|add|visit|drive|keep|make|avoid|prefer|focus|spend|i|we|with|nature|museums?|beaches?)\b)",
+                part,
+                re.I,
+            ):
+                continue
+            if not any(re.match(re.escape(name) + r"(?![a-z])", part, re.I) for name in names if name):
+                return True
+    return False
 
 
 def trip_request_interpretation(context: Any, message: str) -> CopilotInterpretationV1 | None:
@@ -618,6 +814,19 @@ def trip_request_interpretation(context: Any, message: str) -> CopilotInterpreta
             intents=(CopilotIntentV1(type="request_clarification", clarification_question=question),),
         )
 
+    if individualized and _unknown_trip_destination(context, message):
+        japan = bool(re.search(r"日本|\bjapan\b", message, re.I))
+        if chinese:
+            destination = "日本" if japan else "該目的地的"
+            text = f"{destination}行程規劃尚未實作，目前支援加州行程。"
+        else:
+            destination = "Japan" if japan else "that destination"
+            text = f"Trip planning for {destination} is not available yet. This planner currently supports California."
+        return CopilotInterpretationV1(
+            state="unsupported",
+            assistant_message=text,
+            intents=(CopilotIntentV1(type="unsupported_request"),),
+        )
     comparative_required = bool(
         re.search(
             r"\b(?:must|guarantee|ensure|required)\b.{0,40}(?:less|reduc|shorter|driv)|"
@@ -865,9 +1074,9 @@ def trip_request_interpretation(context: Any, message: str) -> CopilotInterpreta
         )
     if individualized:
         descriptions.append(
-            f"重新規劃總共 {parsed.total_days} 天；本次指定節奏：{parsed.pace if pace_specified else '沿用已接受偏好（首次預設平衡）'}，每日開車上限：{str(drive_limit) + ' 分鐘' if drive_match else '沿用已接受上限（首次預設 720 分鐘）'}；保留既有必去景點，以道路可達的候選景點補充，興趣為 {', '.join(interests) or '沿用既有安排'}，不會自動增加三天優勝美地"
+            f"重新規劃 {parsed.total_days} 天的加州行程，保留既有景點，優先考慮{', '.join(interests) or '既有偏好'}"
             if chinese
-            else f"plan exactly {parsed.total_days} days, {pace + ' pace' if pace_specified else 'retaining the accepted pace (balanced on the first plan)'}, {('at most ' + str(drive_limit) + ' driving minutes per day') if drive_match else 'retaining the accepted daily driving limit (720 minutes on the first plan)'}; preserve existing visits and prefer {', '.join(interests) or 'the existing trip interests'}; no automatic Yosemite extension"
+            else f"plan exactly {parsed.total_days} days in California, preserve existing visits and prefer {', '.join(interests) or 'the existing trip interests'}"
         )
     if extension:
         descriptions.append(

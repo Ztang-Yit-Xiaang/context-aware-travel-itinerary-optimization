@@ -3,12 +3,21 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
+from itertools import product
 from time import monotonic
-from typing import Protocol
+from typing import Any, Protocol
 
 import numpy as np
 from scipy.sparse import csr_matrix
 
+from ..daily_limits import (
+    BREAK_SOLVER_MARGIN_MINUTES,
+    MINUTES_PER_DAY,
+    anchors_at_own_hotels,
+    daily_limits_for_pace,
+    max_daily_active_minutes,
+    required_rest_days,
+)
 from ..plans import OwnershipPolicy, compute_plan_diff
 from ..research_artifacts import PlannerRun, stable_content_hash
 from ..routing import RouteMatrixError
@@ -20,6 +29,7 @@ from .day_route_solver import (
     _parse_minutes,
     _visit_duration,
     evaluate_route_sequence,
+    trip_days,
 )
 from .exact_baselines import (
     ExactBaselinePlanningResult,
@@ -32,7 +42,12 @@ from .exact_baselines import (
     _stop_lookup,
 )
 from .lexicographic import ObjectiveTolerances
-from .master_model import RepairSolution, build_repair_master_model, required_stop_lodging
+from .master_model import (
+    RepairSolution,
+    build_repair_master_model,
+    required_stop_lodging,
+    rest_day_fixed_stop_ids,
+)
 from .neighborhood import RepairRadius, build_repair_neighborhood
 from .progressive import _evaluate_child, _evaluation_eligible
 
@@ -148,7 +163,12 @@ def _build_assignments(program, model, days, choices, hotels):
             program.row({var: 1}, 0, 0)
     if model.metadata.get("context_conflict_stop_ids"):
         program.row({}, 1)
-    for key, required in (("context_required_stop_ids", 1), ("locked_stop_ids", 1), ("context_excluded_stop_ids", 0)):
+    for key, required in (
+        ("context_required_stop_ids", 1),
+        ("locked_stop_ids", 1),
+        ("booked_stop_ids", 1),
+        ("context_excluded_stop_ids", 0),
+    ):
         for sid in model.metadata.get(key, ()):
             program.row(selected.get(sid, {}), required, required)
     for constraint in model.constraints:
@@ -214,14 +234,21 @@ def _build_day_route(program, day, choices, data, matrix, config):
     day_active = program.var()
     program.row(_sum({stop_day[sid, day]: 1 for sid in stop_ids}, {day_active: -1}), lower=0)
     program.row(_sum({stop_day[sid, day]: 1 for sid in stop_ids}, {day_active: -max(1, stop_count)}), upper=0)
-    start = config.start_anchor_by_day.get(day)
-    end = config.end_anchor_by_day.get(day)
+    starts = _anchor_options(program, data, config, day, night=day - 1, start=True)
+    ends = _anchor_options(program, data, config, day, night=day, start=False)
     # Empty days still traverse anchors, so their leg must match the route evaluator.
-    empty_leg = _leg_duration(matrix, config, str(start or end), str(end or start)) if start or end else 0.0
-    if empty_leg is None or empty_leg > config.max_day_minutes:
-        program.row({day_active: 1}, 1, 1)
-    else:
-        travel = _sum(travel, {program.one: empty_leg, day_active: -empty_leg})
+    for (start, start_on), (end, end_on) in product(starts, ends):
+        empty_leg = _leg_duration(matrix, config, str(start or end), str(end or start)) if start or end else 0.0
+        # idle is 1 iff the day is empty and these anchors are chosen (both are 1 when static).
+        chosen = _sum(start_on, end_on, {program.one: -1})
+        if empty_leg is None or empty_leg > config.max_day_minutes:
+            program.row(_sum(chosen, {day_active: -1}), upper=0)
+        elif len(starts) == len(ends) == 1:
+            travel = _sum(travel, {program.one: empty_leg, day_active: -empty_leg})
+        else:
+            idle = program.var()
+            program.row(_sum({idle: 1}, _scale(chosen, -1), {day_active: 1}), lower=0)
+            travel = _sum(travel, {idle: empty_leg})
     times, positions = {}, {}
     for sid in stop_ids:
         duration = _visit_duration(lookup[sid], config.default_visit_minutes)
@@ -233,20 +260,25 @@ def _build_day_route(program, day, choices, data, matrix, config):
         data.positions[day, sid] = positions[sid]
         # The first stop sits at position 1 (positions are >= 1 when visited).
         program.row({positions[sid]: 1, first[day, sid]: stop_count}, upper=1 + stop_count)
-        inbound = _leg_duration(matrix, config, str(start), sid) if start else 0.0
-        outbound = _leg_duration(matrix, config, sid, str(end)) if end else 0.0
-        for var, cost in ((first[day, sid], inbound), (last[day, sid], outbound)):
-            if cost is None:
-                program.row({var: 1}, 0, 0)
-            else:
-                travel = _sum(travel, {var: cost})
-        if inbound is not None:
+        # One leg per anchor the day may start or end at (one unless the night's hotel options
+        # sit at different nodes); a leg counts iff the stop is first (last) and its anchor is chosen.
+        for start, start_on in starts:
+            inbound = _leg_duration(matrix, config, str(start), sid) if start else 0.0
+            used = _anchor_leg(program, first[day, sid], start_on, inbound)
+            if inbound is None:
+                continue
+            travel = _sum(travel, _scale(used, inbound))
             big_m = max(horizon, abs(inbound)) + 1
-            program.row({times[sid]: 1, first[day, sid]: -big_m}, lower=start_time + inbound - big_m)
-        if outbound is not None:
+            program.row(_sum({times[sid]: 1}, _scale(used, -big_m)), lower=start_time + inbound - big_m)
+        for end, end_on in ends:
+            outbound = _leg_duration(matrix, config, sid, str(end)) if end else 0.0
+            used = _anchor_leg(program, last[day, sid], end_on, outbound)
+            if outbound is None:
+                continue
+            travel = _sum(travel, _scale(used, outbound))
             big_m = horizon + abs(duration) + abs(outbound) + 1
             program.row(
-                {times[sid]: 1, last[day, sid]: big_m},
+                _sum({times[sid]: 1}, _scale(used, big_m)),
                 upper=start_time + config.max_day_minutes - duration - outbound + big_m,
             )
         opening, closing = _opening_window(lookup[sid])
@@ -280,14 +312,99 @@ def _build_day_route(program, day, choices, data, matrix, config):
         outgoing = {v: 1 for (d, i, _), v in arcs.items() if d == day and i == sid}
         program.row(_sum(incoming, {first[day, sid]: 1, stop_day[sid, day]: -1}), 0, 0)
         program.row(_sum(outgoing, {last[day, sid]: 1, stop_day[sid, day]: -1}), 0, 0)
+    # Per-day limits (daily_limits): driving minutes, and driving + visit minutes after rest.
+    if config.max_daily_travel_minutes is not None:
+        program.row(travel, upper=float(config.max_daily_travel_minutes))
+    visits = {stop_day[sid, day]: _visit_duration(lookup[sid], config.default_visit_minutes) for sid in stop_ids}
+    # Unscheduled breaks (only with a chosen pace): the evaluator counts floor((travel + 1e-6) / block)
+    # blocks (daily_limits.break_minutes). A row cannot be strict and the solver tolerates about
+    # 1e-7, so the row asks for BREAK_SOLVER_MARGIN_MINUTES more room: the MILP may count one block
+    # more than the evaluator in that margin below a boundary, never one fewer.
+    limits = daily_limits_for_pace(config.pace)
+    breaks = {}
+    if limits is not None:
+        blocks = program.var(0, MINUTES_PER_DAY, True)
+        block = limits.break_every_driving_minutes
+        program.row(_sum(_scale(travel, -1), {blocks: block}), lower=1e-6 + BREAK_SOLVER_MARGIN_MINUTES - block)
+        breaks = {blocks: limits.break_minutes_per_block}
+    program.row(_sum(travel, visits, breaks), upper=max_daily_active_minutes(config.min_daily_rest_minutes))
     return travel
 
 
+def _anchor_options(program, data, config, day, *, night, start):
+    """(anchor, indicator) pairs for one end of a day: the indicator is 1 iff that anchor is used.
+
+    With ``lodging_anchor_ids`` the anchor is the node of the hotel chosen for ``night``
+    (daily_limits.anchors_at_own_hotels). When every hotel option of that night sits at one
+    node (or none has a node) the anchor is fixed and the indicator is the constant 1.
+    """
+    configured = (config.start_anchor_by_day if start else config.end_anchor_by_day).get(day)
+    nodes = getattr(config, "lodging_anchor_ids", None) or {}
+    by_node: dict[Any, dict[int, float]] = {}
+    if configured is not None and nodes:
+        for (lodging_night, hotel), var in data.lodging.items():
+            if lodging_night == night:
+                by_node.setdefault(nodes.get(hotel, configured), {})[var] = 1
+    if len(by_node) <= 1:
+        anchor = next(iter(by_node), configured)
+        return ((anchor, {program.one: 1}),)
+    return tuple(sorted(by_node.items(), key=lambda item: str(item[0])))
+
+
+def _anchor_leg(program, endpoint, anchor_on, cost):
+    """An expression equal to 1 iff ``endpoint`` (first or last stop) is 1 and the anchor is used.
+
+    A missing leg forbids that combination instead.
+    """
+    if anchor_on == {program.one: 1}:
+        if cost is None:
+            program.row({endpoint: 1}, 0, 0)
+        return {endpoint: 1}
+    if cost is None:
+        program.row(_sum({endpoint: 1}, anchor_on), upper=1)
+        return {}
+    # Every row that uses the leg only gets harder as it grows, so its lower bound fixes its value.
+    used = program.var()
+    program.row(_sum({used: 1, endpoint: -1}, _scale(anchor_on, -1)), lower=-1)
+    return {used: 1}
+
+
+def _constrain_rest_days(program, model, data, hotels, travel_by_day, config):
+    """The pace's rest-day count (daily_limits.rest_days): rest[d] = 1 marks a rest day.
+
+    A rest day sleeps in the same hotel the night before and after, drives at most the
+    pace's rest-day limit and holds no fixed sight.
+    """
+    limits = daily_limits_for_pace(config.pace)
+    needed = required_rest_days(config.pace, len(set(data.days) | set(hotels)))
+    if needed <= 0:
+        return
+    fixed = rest_day_fixed_stop_ids(model)
+    big = max(float(config.max_day_minutes), limits.rest_day_max_driving_minutes)
+    rest = {}
+    for day in data.days:
+        if day - 1 not in hotels or day not in hotels:
+            continue
+        rest[day] = program.var()
+        for hotel in hotels[day - 1]:
+            after = data.lodging.get((day, hotel))
+            program.row(
+                _sum({rest[day]: 1, data.lodging[day - 1, hotel]: 1}, {after: -1} if after is not None else {}), upper=1
+            )
+        # Travel never exceeds the day window, so the row is slack on other days.
+        program.row(_sum(travel_by_day[day], {rest[day]: big - limits.rest_day_max_driving_minutes}), upper=big)
+        for sid in fixed:
+            if (sid, day) in data.stop_day:
+                program.row({rest[day]: 1, data.stop_day[sid, day]: 1}, upper=1)
+    program.row({var: 1 for var in rest.values()}, lower=needed)
+
+
 def _build_change_objectives(program, model, data, selected):
-    days, stop_day, lodging, arcs = data.days, data.stop_day, data.lodging, data.arcs
+    days, stop_day, lodging = data.days, data.stop_day, data.lodging
     changes, waivers = {}, {}
     parent = model.metadata["parent_plan"]
     closed = set(model.metadata.get("context_closed_route_ids", ()))
+    booked_nights = model.metadata.get("booked_lodging_nights", {})
     for change in model.variables.change_variables:
         kind, target = change.change_type.value, change.target_id
         expression = {}
@@ -306,24 +423,11 @@ def _build_change_objectives(program, model, data, selected):
             day = int(target)
             expression = {program.one: 1}
             if day in days and str(parent.route_ids_by_day.get(day) or "") not in closed:
-                sequence = tuple(sid for sid in parent.sequence if model.metadata["parent_day_by_stop"].get(sid) == day)
-                parent_route_columns = [stop_day.get((sid, day)) for sid in sequence]
-                parent_route_columns += [
-                    arcs.get((day, i, j)) for i, j in zip(sequence[:-1], sequence[1:], strict=True)
-                ]
-                if all(var is not None for var in parent_route_columns):
-                    # same is 1 iff all parent route columns are 1 and no other stop is on this day.
-                    same = program.var()
-                    extras = {var: 1 for (sid, d), var in stop_day.items() if d == day and sid not in sequence}
-                    for var in parent_route_columns:
-                        program.row({same: 1, var: -1}, upper=0)
-                    for var in extras:
-                        program.row({same: 1, var: 1}, upper=1)
-                    program.row(
-                        _sum({same: 1}, _scale(_sum(*({v: 1} for v in parent_route_columns)), -1), extras),
-                        lower=1 - len(parent_route_columns),
-                    )
+                same = _same_parent_route(program, model, data, day)
+                if same is not None:
                     expression = {program.one: 1, same: -1}
+        elif kind == "constraint_relaxation" and target in booked_nights:
+            expression = _booked_lodging_relaxation(program, data, *booked_nights[target])
         if kind == "order_change":
             expression = _order_change(program, data, selected, target, int(change.parent_value))
         elif kind == "replacement_waiver":
@@ -335,6 +439,54 @@ def _build_change_objectives(program, model, data, selected):
         for component in sorted(model.objective_components, key=lambda c: c.priority)
     ]
     return objectives
+
+
+def _booked_lodging_relaxation(program, data, hotel, nights):
+    """A variable that is 1 when a booked night leaves its hotel (master_model.implied_relaxed_constraint_ids)."""
+    relaxed = program.var()
+    for day in nights:
+        if not any(key[0] == day for key in data.lodging):
+            continue
+        var = data.lodging.get((day, hotel))
+        program.row({relaxed: 1, var: 1} if var is not None else {relaxed: 1}, lower=1)
+    return {relaxed: 1}
+
+
+def _same_parent_route(program, model, data, day):
+    """A variable that is 1 iff the day holds exactly the parent's stops in the parent's order."""
+    stop_day, arcs = data.stop_day, data.arcs
+    parent = model.metadata["parent_plan"]
+    sequence = tuple(sid for sid in parent.sequence if model.metadata["parent_day_by_stop"].get(sid) == day)
+    parent_route_columns = [stop_day.get((sid, day)) for sid in sequence]
+    parent_route_columns += [arcs.get((day, i, j)) for i, j in zip(sequence[:-1], sequence[1:], strict=True)]
+    if not all(var is not None for var in parent_route_columns):
+        return None
+    # same is 1 iff all parent route columns are 1 and no other stop is on this day.
+    same = program.var()
+    extras = {var: 1 for (sid, d), var in stop_day.items() if d == day and sid not in sequence}
+    for var in parent_route_columns:
+        program.row({same: 1, var: -1}, upper=0)
+    for var in extras:
+        program.row({same: 1, var: 1}, upper=1)
+    program.row(
+        _sum({same: 1}, _scale(_sum(*({v: 1} for v in parent_route_columns)), -1), extras),
+        lower=1 - len(parent_route_columns),
+    )
+    return same
+
+
+def _forbid_closed_parent_routes(program, model, data):
+    """A closed day may not keep the parent's sequence (exact_baselines._route_ids_for_sequences).
+
+    A closure leaves the route matrix unchanged, so the same sequence is the closed route.
+    """
+    parent = model.metadata["parent_plan"]
+    closed = set(model.metadata.get("context_closed_route_ids", ()))
+    for day in data.days:
+        if str(parent.route_ids_by_day.get(day) or "") in closed:
+            same = _same_parent_route(program, model, data, day)
+            if same is not None:
+                program.row({same: 1}, upper=0)
 
 
 def _order_change(program, data, selected, stop_id, parent_order):
@@ -375,19 +527,25 @@ def _build(model, request, matrix, config):
     choices = _selection_day_choices(model, editable)
     # Below full radius, days outside the neighbourhood keep the parent stops, order and
     # route. They are still modelled (fixed) so the child is a complete, rechecked plan.
+    # Every trip day is modelled, an empty one outside the neighbourhood included: its
+    # driving is then a constant (or follows an editable hotel night), and it gets a rest
+    # indicator like any other day, so the pace's rest-day count sees the whole trip.
     frozen = _frozen_day_sequences(model, editable)
-    days = tuple(sorted(set(editable) | set(frozen)))
+    days = tuple(sorted(set(editable) | set(frozen) | set(trip_days(model, config))))
     hotels = _lodging_choices(model)
     lookup = _stop_lookup(model)
     stop_day, selected, lodging = _build_assignments(program, model, days, choices, hotels)
     _constrain_lodging_and_budget(program, model, request, lookup, stop_day, selected, lodging)
     data = _BuildData(days=days, lookup=lookup, stop_day=stop_day, lodging=lodging, arcs={}, first={}, positions={})
-    travel = {}
+    travel, travel_by_day = {}, {}
     for day in days:
-        day_travel = _build_day_route(program, day, choices, data, matrix, config)
+        day_travel = travel_by_day[day] = _build_day_route(program, day, choices, data, matrix, config)
         travel = _sum(travel, day_travel)
+    if config.pace is not None:
+        _constrain_rest_days(program, model, data, hotels, travel_by_day, config)
     for day, sequence in frozen.items():
         _fix_day_sequence(program, data, day, sequence)
+    _forbid_closed_parent_routes(program, model, data)
     objectives = _build_change_objectives(program, model, data, selected)
     return program, objectives + [travel], data
 
@@ -434,21 +592,24 @@ def _extract(model, matrix, values, data):
         raise ValueError("MILP route does not cover selected stops")
     hotels = {str(day): hotel for (day, hotel), var in lodging.items() if values[var] > 0.5}
     candidate_id = f"{EXACT_PRESERVATION_FIRST_REPAIR}:{stable_content_hash({'days': sequences, 'lodging': hotels})}"
+    # A modelled day the parent drove without a route id and that stays empty gets none.
+    parent_route_days = {int(day) for day in model.metadata["parent_plan"].route_ids_by_day}
+    route_ids = {
+        day: route_id
+        for day, route_id in _route_ids_for_sequences(model, matrix, sequences).items()
+        if sequences[str(day)] or day in parent_route_days
+    }
     return RepairSolution(
         selected_stop_ids=ordered,
         day_assignments=assignments,
         lodging_assignments=hotels,
-        route_ids_by_day=_route_ids_for_sequences(
-            model,
-            matrix,
-            sequences,
-            closed_route_ids=set(model.metadata.get("context_closed_route_ids", ())),
-        ),
+        route_ids_by_day=route_ids,
         metadata={"candidate_id": candidate_id, "day_sequences": sequences},
     )
 
 
 def _recheck(model, request, matrix, config, solution, lookup):
+    config = anchors_at_own_hotels(config, solution.lodging_assignments)
     violations = list(model.validate_solution(solution))
     travel = 0.0
     for raw_day, sequence in solution.metadata["day_sequences"].items():

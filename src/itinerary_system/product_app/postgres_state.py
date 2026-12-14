@@ -111,7 +111,7 @@ class PostgresStateStore:
                 self._check_root()
                 if self.state_root.exists() and any(self.state_root.iterdir()):
                     raise PostgresStateError("postgres_state_root_must_be_fresh")
-                with self._connect() as connection:
+                with self.connect() as connection:
                     revision = self._lock_namespace(connection)
                     sizes = connection.execute(
                         "SELECT count(*), COALESCE(sum(octet_length(content)), 0), "
@@ -163,7 +163,7 @@ class PostgresStateStore:
                 if self._active:
                     raise PostgresStateError("postgres_state_nested_transaction")
                 self._active = True
-                with self._connect() as connection:
+                with self.connect() as connection:
                     revision = self._lock_namespace(connection)
                     if revision != self._revision:
                         raise PostgresStateError("postgres_state_stale_revision_restart_required")
@@ -215,7 +215,8 @@ class PostgresStateStore:
             raise exc from None
         raise PostgresStateError(code) from None
 
-    def _connect(self) -> Any:
+    def connect(self) -> Any:
+        """Open a private connection with the same TLS policy for accounts and workspaces."""
         if self._connect_factory is not None:
             # Injection is for task-owned local tests; it bypasses the TLS policy.
             return self._connect_factory(self._dsn)

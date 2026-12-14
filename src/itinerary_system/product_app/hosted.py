@@ -8,7 +8,10 @@ import http.client
 import json
 import os
 import re
+import sys
 import tempfile
+import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -26,6 +29,7 @@ from starlette.datastructures import MutableHeaders
 
 from .config import ProductConfigError, ProductRuntimeConfig
 from .models import ComponentHealthV1
+from .persistence import run_blocking_to_completion
 from .preview_diagnostics import (
     PREVIEW_CODE_HEADER,
     PREVIEW_ID_HEADER,
@@ -33,9 +37,128 @@ from .preview_diagnostics import (
     PreviewDiagnostic,
     is_preview_request,
 )
+from .provider_spend import WeeklySpendBudget
 from .runtime import PRODUCT_ID, ProductRuntime
 
 MAX_HOSTED_RESPONSE_BYTES = 16 * 1024 * 1024
+# EX_TEMPFAIL: a non-zero code, so the host's on-failure restart policy starts a fresh process.
+POISONED_STORE_EXIT_CODE = 75
+POISONED_STORE_EXIT_DELAY_SECONDS = 0.5
+# /healthz answers from memory; a deep store probe runs at most this often, and only when no
+# request holds or waits for the serial lock.
+HEALTH_PROBE_INTERVAL_SECONDS = 30.0
+# The core sets this request.state flag when it turns an unexpected exception into a handled
+# response (a stream error event inside HTTP 200). Its local state is then uncertain.
+UNEXPECTED_FAILURE_STATE = "unexpected_failure"
+
+
+def exit_for_restart() -> None:
+    """Stop the process after a poisoned owner store, so the host restarts it with a fresh restore."""
+    print(
+        "Hosted state store is poisoned; exiting with code "
+        f"{POISONED_STORE_EXIT_CODE} so the host restarts the service from the database.",
+        file=sys.stderr,
+        flush=True,
+    )
+    # The short delay lets the event loop send the 503 that is already queued. No cleanup is
+    # needed: the disk cache is disposable and the database keeps the last committed state.
+    asyncio.get_running_loop().call_later(POISONED_STORE_EXIT_DELAY_SECONDS, os._exit, POISONED_STORE_EXIT_CODE)
+
+
+def _commit_nothing(store: Any) -> None:
+    with store.transaction():
+        pass
+
+
+async def run_in_store_transaction(store: Any, body: Any) -> None:
+    """Run the blocking store transaction in a worker thread and the async body on the event loop.
+
+    The transaction's database calls and cache hashing then never block the event loop. The whole
+    transaction stays in one thread, so the store's thread lock and connection are used as before.
+    If the request is cancelled, the body is cancelled, the transaction rolls back and poisons, and
+    the cancellation propagates only after the worker has finished, so the caller's serial lock is
+    never released during a commit.
+    """
+    loop = asyncio.get_running_loop()
+    cancelled = threading.Event()
+    running: list[asyncio.Task] = []
+
+    async def tracked() -> None:
+        # Runs on the event loop, like the cancellation handler below, so the two cannot race:
+        # either the handler sees this task and cancels it, or this task sees the flag.
+        if cancelled.is_set():
+            raise RuntimeError("hosted_request_cancelled")
+        running.append(asyncio.current_task())
+        await body()
+
+    def run() -> None:
+        with store.transaction():
+            if cancelled.is_set():
+                raise RuntimeError("hosted_request_cancelled")
+            # Wait on the body task itself, never cancel this future: a cancelled future
+            # returns at once while the body may still be writing the cache. The body task
+            # is cancelled on the loop, and this returns only after it has really finished.
+            asyncio.run_coroutine_threadsafe(tracked(), loop).result()
+            if cancelled.is_set():
+                # The body swallowed its cancellation: its outcome is unknown, so roll back.
+                raise RuntimeError("hosted_request_cancelled")
+
+    worker = asyncio.ensure_future(asyncio.to_thread(run))
+    try:
+        await asyncio.shield(worker)
+    except asyncio.CancelledError:
+        cancelled.set()
+        for task in running:
+            task.cancel()
+        while not worker.done():
+            try:
+                await asyncio.shield(worker)
+            except asyncio.CancelledError:
+                continue
+            except Exception:
+                break
+        if not worker.cancelled():
+            worker.exception()  # Retrieved: the cancellation below is the outcome.
+        raise
+
+
+class SerialLock:
+    """The FIFO request lock, which also tells whether anyone holds it or waits for it."""
+
+    def __init__(self) -> None:
+        self._lock = asyncio.Lock()
+        self._users = 0
+
+    def busy(self) -> bool:
+        return self._users > 0
+
+    async def __aenter__(self) -> SerialLock:
+        self._users += 1
+        try:
+            await self._lock.acquire()
+        except BaseException:
+            self._users -= 1
+            raise
+        return self
+
+    async def __aexit__(self, *_exc: Any) -> None:
+        self._lock.release()
+        self._users -= 1
+
+
+@dataclass
+class HostedHealth:
+    """Cheap in-memory health evidence: when the owner store last proved itself."""
+
+    # Monotonic time of startup, the last committed owner request or the last good probe.
+    last_success: float = field(default_factory=time.monotonic)
+    # Monotonic time of the last deep probe; None until the first one runs.
+    last_probe: float | None = None
+
+    def probe_due(self, now: float) -> bool:
+        if self.last_probe is None:
+            return True
+        return min(now - self.last_probe, now - self.last_success) >= HEALTH_PROBE_INTERVAL_SECONDS
 
 
 def public_supabase_key(value: str) -> str:
@@ -88,6 +211,7 @@ class HostedSettings:
     # Paid model spend over any 7 days, shared by the owner and every visitor.
     openai_weekly_budget_usd: Decimal = Decimal("50")
     allow_signup: bool = False
+    username_accounts: bool = False
     allow_password_recovery: bool = False
 
     @classmethod
@@ -132,6 +256,7 @@ class HostedSettings:
             public_trial=os.environ.get("HOSTED_PUBLIC_TRIAL") == "true",
             openai_weekly_budget_usd=weekly_budget,
             allow_signup=os.environ.get("HOSTED_ALLOW_SIGNUP") == "true",
+            username_accounts=os.environ.get("HOSTED_USERNAME_ACCOUNTS") == "true",
             allow_password_recovery=os.environ.get("HOSTED_ALLOW_PASSWORD_RECOVERY") == "true",
         )
 
@@ -139,6 +264,7 @@ class HostedSettings:
 @dataclass(frozen=True)
 class HostedRuntimeConfig(ProductRuntimeConfig):
     frontend_origin: str = ""
+    hosted_spend_budget: WeeklySpendBudget | None = field(default=None, repr=False)
 
     @property
     def allowed_authorities(self) -> frozenset[str]:
@@ -255,12 +381,18 @@ class HostedBoundary:
         settings: HostedSettings,
         store: Any,
         auth: Any,
-        lock: asyncio.Lock,
+        lock: SerialLock,
         build: str,
         guest_workspace=None,
+        accounts=None,
+        owner_poisoned=None,
+        owner_committed=None,
     ) -> None:
         self.app, self.settings, self.store, self.auth, self.lock = app, settings, store, auth, lock
         self.guest_workspace = guest_workspace
+        self.accounts = accounts
+        self.owner_poisoned = owner_poisoned
+        self.owner_committed = owner_committed
         self.build = build
 
     async def __call__(self, scope, receive, send) -> None:
@@ -307,17 +439,15 @@ class HostedBoundary:
             return
         try:
             authorization = headers.get(b"authorization", "")
-            # A public trial serves every visitor from the owner's workspace without sign-in;
-            # each visitor's session has its own trip there. Otherwise sign-in decides the UID.
-            uid = (
-                self.settings.owner_id
-                if self.settings.public_trial
-                else await asyncio.to_thread(self.auth.verified_uid, authorization)
-                if self.guest_workspace is not None
-                else self.settings.owner_id
-                if await asyncio.to_thread(self.auth.verify, authorization)
-                else None
-            )
+            # Never downgrade an invalid private session to the shared trial.
+            if self.accounts is not None and authorization.startswith("Bearer trip_"):
+                uid = self.accounts.verified_uid(authorization)
+            elif self.settings.public_trial:
+                uid = None if authorization else self.settings.owner_id
+            elif self.settings.allow_signup:
+                uid = await asyncio.to_thread(self.auth.verified_uid, authorization)
+            else:
+                uid = self.settings.owner_id if await asyncio.to_thread(self.auth.verify, authorization) else None
         except Exception:
             await reject("hosted_auth_unavailable", 503)
             return
@@ -328,7 +458,12 @@ class HostedBoundary:
         # Only a timed-out preview can leave a worker still writing its cache. A Copilot timeout
         # (also 504) cancels the model call and leaves no writer, so it must not take the service
         # down: anyone could otherwise send a non-streaming chat request that times out.
-        poison_statuses = {499, 500, 504} if path.endswith("/preview") else {499, 500}
+        # A 499 is a handled refusal: the core raises it only after its worker has finished and
+        # before it publishes, like a 409, so the state on disk is complete and commits normally.
+        # A cancelled request (CancelledError) still poisons inside the store transaction.
+        # An unexpected exception poisons whatever the transport: a stream turns it into an
+        # error event inside HTTP 200, so the core flags the request state instead (see body).
+        poison_statuses = {500, 504} if path.endswith("/preview") else {500}
 
         async def buffer(message):
             nonlocal total
@@ -349,10 +484,18 @@ class HostedBoundary:
                 core, store = self.app, self.store
                 if uid != self.settings.owner_id:
                     core, store = await self.guest_workspace(uid)
-                with store.transaction():
+
+                async def body():
                     if diagnostic:
                         diagnostic.stage = "browser_build"
                     await core(scope, receive, buffer)
+                    if (scope.get("state") or {}).get(UNEXPECTED_FAILURE_STATE):
+                        # Raised inside the transaction, so the uncertain state rolls back.
+                        raise RuntimeError("hosted_handler_failed_restart_required")
+
+                await run_in_store_transaction(store, body)
+                if store is self.store and self.owner_committed is not None:
+                    self.owner_committed()
             except Exception:
                 # Store transactions poison a failed/stale runtime. Never acknowledge
                 # a mutation whose durable outcome is unknown, or expose DB credentials.
@@ -363,11 +506,16 @@ class HostedBoundary:
                     diagnostic.error("hosted_state_unavailable")
                 await reject("hosted_state_unavailable", 503)
                 return
+            finally:
+                # Also after a CancelledError, which the handler above does not catch: the
+                # cancelled transaction has poisoned the store, and the process must restart.
+                if self.owner_poisoned is not None:
+                    self.owner_poisoned()
         for message in messages:
             await send(message)
 
 
-def _hosted_workspace(settings, root, cache, *, store=None, router=None):
+def _hosted_workspace(settings, root, cache, *, store=None, router=None, spend_budget=None):
     if store is None:
         from .postgres_state import PostgresStateStore
 
@@ -388,7 +536,9 @@ def _hosted_workspace(settings, root, cache, *, store=None, router=None):
         openai_api_key=settings.openai_api_key,
         openai_model=settings.openai_model,
         openai_weekly_budget_usd=settings.openai_weekly_budget_usd,
+        hosted_spend_budget=spend_budget,
         isolate_session_trips=settings.public_trial,
+        account_preferences=not settings.public_trial,
     )
     runtime = HostedProductRuntime(config, router)
     from .api import create_product_app
@@ -406,8 +556,13 @@ def create_hosted_app(
     store: Any = None,
     auth: Any = None,
     router: Any = None,
+    on_owner_poisoned: Any = exit_for_restart,
 ) -> FastAPI:
-    """One worker and one resident guest workspace, with durable state per verified UID."""
+    """One worker and one resident guest workspace, with durable state per verified UID.
+
+    A poisoned owner store cannot recover in this process, so on_owner_poisoned runs once
+    (by default it exits the process for a restart). A poisoned guest store is rebuilt instead.
+    """
     settings = settings or HostedSettings.from_environment()
     root = (repository_root or Path(__file__).resolve().parents[3]).resolve()
     ephemeral = tempfile.TemporaryDirectory(prefix="itinerary-hosted-") if state_root is None else None
@@ -418,29 +573,54 @@ def create_hosted_app(
         "supabase_publishable_key": public_supabase_key(settings.supabase_publishable_key),
         "static_frontend": True,
     }
+    if settings.username_accounts:
+        public_settings["username_accounts"] = True
     if settings.allow_signup:
         public_settings["allow_signup"] = True
     if settings.allow_password_recovery:
         public_settings["allow_password_recovery"] = True
     if settings.public_trial:
         public_settings["public_trial"] = True
-    core, store, runtime = _hosted_workspace(settings, root, cache, store=store, router=router)
-    serial = asyncio.Lock()
+    spend_budget = WeeklySpendBudget(
+        cache / "provider_budget" / "openai-spend.json", limit_usd=settings.openai_weekly_budget_usd
+    )
+    core, store, runtime = _hosted_workspace(
+        settings, root, cache, store=store, router=router, spend_budget=spend_budget
+    )
+    # A guest request owns a different database transaction. Charge the shared
+    # ledger inside its own owner transaction, never before its manifest check.
+    # The request lock serializes both users of this file.
+    guest_budget = WeeklySpendBudget(
+        spend_budget.path, limit_usd=settings.openai_weekly_budget_usd, transaction=store.transaction
+    )
+    serial = SerialLock()
+    health = HostedHealth()
     guest_lifetime = AsyncExitStack()
     guest = None
+    owner_poison_reported = False
+
+    def owner_poisoned():
+        nonlocal owner_poison_reported
+        if store.poisoned and not owner_poison_reported:
+            owner_poison_reported = True
+            on_owner_poisoned()
 
     async def guest_workspace(uid):
         nonlocal guest
-        if guest is not None and guest[0] == uid:
+        # A poisoned store must not be reused: replace it with a fresh restore from the database.
+        if guest is not None and guest[0] == uid and not guest[2].poisoned:
             return guest[1:]
         guest = None
         await guest_lifetime.aclose()
         # The UID comes from Supabase's verified user endpoint. Each account
         # receives its own database namespace, disposable disk state and runtime.
-        guest_settings = replace(settings, owner_id=uid, copilot_adapter="deterministic", openai_api_key=None)
+        guest_settings = replace(settings, owner_id=uid, public_trial=False)
         async with AsyncExitStack() as loading:
             guest_cache = Path(loading.enter_context(tempfile.TemporaryDirectory(prefix="itinerary-guest-")))
-            guest_core, guest_store, _ = await asyncio.to_thread(_hosted_workspace, guest_settings, root, guest_cache)
+            # A cancellation waits for the build thread, so the directory is never deleted under it.
+            guest_core, guest_store, _ = await run_blocking_to_completion(
+                _hosted_workspace, guest_settings, root, guest_cache, spend_budget=guest_budget
+            )
             await loading.enter_async_context(guest_core.router.lifespan_context(guest_core))
             guest_lifetime.push_async_callback(loading.pop_all().aclose)
         guest = (uid, guest_core, guest_store)
@@ -450,8 +630,8 @@ def create_hosted_app(
     async def lifespan(_app):
         try:
             async with core.router.lifespan_context(core):
-                with store.transaction():
-                    pass
+                await asyncio.to_thread(_commit_nothing, store)
+                health.last_success = time.monotonic()
                 yield
         finally:
             await guest_lifetime.aclose()
@@ -467,14 +647,32 @@ def create_hosted_app(
             "window.PRODUCT_DEPLOYMENT = " + json.dumps(public_settings) + ";\n", media_type="text/javascript"
         )
 
+    def owner_committed():
+        health.last_success = time.monotonic()
+
     @app.get("/healthz")
     async def healthz():
-        try:
-            async with serial:
-                store.probe()
-            ready = runtime.health().core_ready
-        except Exception:
-            ready = False
+        # Never queue behind the serial lock: a slow request or a flood of unauthenticated
+        # health checks must not delay each other or real users. Answer from memory, and
+        # probe the store deeply only when the lock is idle and no recent success vouches for it.
+        ready = not store.poisoned
+        now = time.monotonic()
+        if ready and health.probe_due(now) and not serial.busy():
+            health.last_probe = now
+            try:
+                # Not busy: this enters without waiting, so it cannot delay any request.
+                async with serial:
+                    await run_blocking_to_completion(store.probe)
+                health.last_success = time.monotonic()
+            except Exception:
+                ready = False
+        if ready:
+            try:
+                ready = runtime.health().core_ready
+            except Exception:
+                ready = False
+        if not ready:
+            owner_poisoned()
         return JSONResponse(
             {"product_id": PRODUCT_ID, "build_id": runtime.build_id, "status": "ready" if ready else "unavailable"},
             200 if ready else 503,
@@ -520,6 +718,13 @@ def create_hosted_app(
         response.headers["Cache-Control"] = "no-store"
         return response
 
+    accounts = None
+    if settings.username_accounts:
+        from .hosted_accounts import TravelerAccounts
+
+        accounts = TravelerAccounts(store.connect, {settings.frontend_origin, settings.api_origin})
+        app.post("/account/{action}")(accounts.handle)
+
     app.mount("/", core)
     app.add_middleware(
         HostedBoundary,
@@ -528,7 +733,10 @@ def create_hosted_app(
         auth=auth or SupabaseOwnerAuth(settings),
         lock=serial,
         build=runtime.build_id,
-        guest_workspace=guest_workspace if settings.allow_signup else None,
+        guest_workspace=guest_workspace if settings.allow_signup or accounts else None,
+        accounts=accounts,
+        owner_poisoned=owner_poisoned,
+        owner_committed=owner_committed,
     )
     app.add_middleware(
         CORSMiddleware,

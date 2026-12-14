@@ -602,6 +602,10 @@ def derive_memory(context: CopilotContextV2, records: tuple[dict[str, Any], ...]
             conversation_memory=memory,
             **{name: binding[name] for name in binding if name.startswith("selected_")},
         )
+        if turn.get("preference_event"):
+            if turn["preference_event"].get("reset"):
+                memory["proposed_preferences"] = ()
+            continue
         preferences = _preferences(turn["user_message"])
         if preferences:
             prior = (
@@ -742,7 +746,16 @@ def validate_context_extensions(context: CopilotContextV2) -> None:
         require(tuple(row.get("stop_id") for row in positions if type(row) is dict) == context.allowed_stop_ids)
         per_day = {}
         for row in positions:
-            require(type(row) is dict and set(row) == {"stop_id", "day", "sequence_index"})
+            # visit_minutes is the stop's planned visit length as the map shows it (null when unknown);
+            # relative requests ("30 more minutes") are resolved from it.
+            require(
+                type(row) is dict
+                and set(row) - {"visit_minutes"} == {"stop_id", "day", "sequence_index"}
+                and (
+                    row.get("visit_minutes") is None
+                    or (type(row["visit_minutes"]) is int and 0 <= row["visit_minutes"] <= 1440)
+                )
+            )
             require(
                 type(row["day"]) is int and row["day"] in context.allowed_days and type(row["sequence_index"]) is int
             )
@@ -764,7 +777,12 @@ def validate_context_extensions(context: CopilotContextV2) -> None:
         identity = (row["candidate_id"], row["replaces_stop_id"])
         require(identity not in seen)
         seen.add(identity)
-    require(type(caps["candidate_day_readiness"]) is tuple and len(caps["candidate_day_readiness"]) <= 128)
+    # One row per (candidate, day) pair at most, so long trips get more rows; the
+    # provider prompt budget bounds what is sent.
+    require(
+        type(caps["candidate_day_readiness"]) is tuple
+        and len(caps["candidate_day_readiness"]) <= len(context.allowed_candidate_ids) * len(context.allowed_days)
+    )
     seen = set()
     for row in caps["candidate_day_readiness"]:
         require(type(row) is dict and set(row) == {"candidate_id", "day", "preview_executable", "blocking_code"})
@@ -869,4 +887,12 @@ def validate_context_extensions(context: CopilotContextV2) -> None:
                 and bool(evaluated.get("child_plan_id"))
                 and bool(evaluated.get("child_plan_content_hash"))
             )
-    require(len(json.dumps(caps, allow_nan=False)) <= 14000 and len(json.dumps(memory, allow_nan=False)) <= 8000)
+    # The capability size limit grows with the trip like the prompt budget does
+    # (readiness and stop positions have rows per day), up to the planner's longest trip.
+    from .copilot_prompt import BASE_CONTEXT_DAYS, CONTEXT_CHARACTERS_PER_EXTRA_DAY, PLANNER_MAX_TRIP_DAYS
+
+    extra_days = max(0, min(len(context.allowed_days), PLANNER_MAX_TRIP_DAYS) - BASE_CONTEXT_DAYS)
+    capability_limit = 14000 + CONTEXT_CHARACTERS_PER_EXTRA_DAY * extra_days
+    require(
+        len(json.dumps(caps, allow_nan=False)) <= capability_limit and len(json.dumps(memory, allow_nan=False)) <= 8000
+    )

@@ -3,11 +3,19 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
+from copy import copy
 from dataclasses import dataclass, field
 from math import isfinite
 from typing import Any
 
+from ..daily_limits import (
+    DEFAULT_MIN_DAILY_REST_MINUTES,
+    anchors_at_own_hotels,
+    daily_limit_violations,
+    required_rest_days,
+    rest_days,
+)
 from ..plans import ConstraintScope, ConstraintStrength, active_owned_constraints
 from ..plans.attribute_ownership import attribute_ownership_rows, canonical_attribute_value
 from ..plans.models import duration_satisfies
@@ -37,11 +45,20 @@ class PlanEvaluatorConfig:
 
     strict_routes: bool = True
     max_day_minutes: float = 480.0
+    # Driving cap per day (traveller tolerance) and the daily rest rule; see daily_limits.
+    max_daily_travel_minutes: float | None = None
+    min_daily_rest_minutes: float = DEFAULT_MIN_DAILY_REST_MINUTES
+    # The traveller's pace profile; when set, the trip needs that pace's rest days.
+    pace: str | None = None
     day_start_time: str | int | float = "09:00"
     default_visit_minutes: float = 60.0
     enforce_opening_windows: bool = True
     start_anchor_by_day: dict[int, str] = field(default_factory=dict)
     end_anchor_by_day: dict[int, str] = field(default_factory=dict)
+    # Hotel id -> route-matrix node. When set, each day starts and ends at the plan's own
+    # hotels (daily_limits.anchors_at_own_hotels), so a candidate's driving and rest days
+    # follow its own lodging, not the parent's.
+    lodging_anchor_ids: dict[str, str] = field(default_factory=dict)
     weather_warning_threshold: float | None = None
     budget_limit: float | None = None
     budget_metric_names: tuple[str, ...] = ("total_cost", "estimated_cost", "budget_cost")
@@ -49,9 +66,19 @@ class PlanEvaluatorConfig:
     excluded_stop_ids: tuple[str, ...] = ()
     closed_route_ids: tuple[str, ...] = ()
     unavailable_lodging_ids: tuple[str, ...] = ()
+    # Confirmed cross-day moves (request ``move_stops``): stop id -> destination day. A moved
+    # stop must stay in the plan, on that day (master_model fixes it the same way).
+    moved_stop_days: dict[str, int] = field(default_factory=dict)
+    # The request's booked-relaxation permission (master_model.allow_booked_relaxation). With
+    # it, a booked hotel the plan no longer holds is a priced change, recorded as a warning.
+    allow_booked_relaxation: bool = False
     require_lodging_assignments: bool = True
     include_schedule_metrics: bool = False
     official_visit_access: dict[str, dict[str, Any]] = field(default_factory=dict)
+    # Generated research instances use computed travel times, never road-validated legs.
+    # Only those runs set this: the missing road evidence becomes a recorded warning, and
+    # every schedule, closure and requirement check still decides eligibility.
+    allow_unvalidated_route_matrix: bool = False
 
 
 class PlanEvaluator:
@@ -75,6 +102,15 @@ class PlanEvaluator:
     def evaluate(self, plan: PlanArtifactV2) -> PlanEvaluationCertificate:
         return self.evaluate_final_plan(plan)
 
+    def _at_own_hotels(self, plan: PlanArtifactV2) -> PlanEvaluator:
+        """This evaluator with the day anchors at the plan's own hotels (see lodging_anchor_ids)."""
+        config = anchors_at_own_hotels(self.config, plan.lodging_assignments)
+        if config is self.config:
+            return self
+        evaluator = copy(self)
+        evaluator.config = config
+        return evaluator
+
     def evaluate_final_plan(
         self,
         plan: PlanArtifactV2,
@@ -84,6 +120,15 @@ class PlanEvaluator:
         expected_content_hash: str | None = None,
         expected_certificate: PlanEvaluationCertificate | None = None,
     ) -> PlanEvaluationCertificate:
+        own = self._at_own_hotels(plan)
+        if own is not self:
+            return own.evaluate_final_plan(
+                plan,
+                planner_run=planner_run,
+                route_matrix=route_matrix,
+                expected_content_hash=expected_content_hash,
+                expected_certificate=expected_certificate,
+            )
         failures: list[EvaluationFinding] = []
         warnings: list[EvaluationFinding] = []
         metrics: dict[str, float] = {
@@ -119,6 +164,7 @@ class PlanEvaluator:
             failures,
             metrics,
             stop_traces=stop_traces,
+            warnings=warnings,
         )
         self._check_owned_attribute_values(plan, attribute_rows, stop_traces, failures, warnings)
         if self.config.include_schedule_metrics:
@@ -183,6 +229,9 @@ class PlanEvaluator:
         route_matrix: RouteMatrix | None = None,
     ) -> dict[str, Any]:
         """Return evaluator-owned schedule accounting without certifying a plan."""
+        own = self._at_own_hotels(plan)
+        if own is not self:
+            return own.evaluate_schedule_accounting(plan, route_matrix=route_matrix)
 
         matrix = route_matrix or self.route_matrix
         stop_lookup = _stop_lookup(plan)
@@ -197,6 +246,7 @@ class PlanEvaluator:
             failures,
             metrics,
         )
+        failures = _schedule_failures(failures)
         missing_windows = tuple(
             sorted(
                 stop_id
@@ -236,6 +286,9 @@ class PlanEvaluator:
         route_matrix: RouteMatrix | None = None,
     ) -> dict[str, Any]:
         """Return evaluator-owned required-window accounting with stop traces."""
+        own = self._at_own_hotels(plan)
+        if own is not self:
+            return own.evaluate_time_window_schedule_accounting(plan, route_matrix=route_matrix)
 
         matrix = route_matrix or self.route_matrix
         stop_lookup = _stop_lookup(plan)
@@ -252,6 +305,7 @@ class PlanEvaluator:
             metrics,
             stop_traces=stop_traces,
         )
+        failures = _schedule_failures(failures)
         missing_windows = tuple(
             sorted(
                 stop_id
@@ -618,11 +672,18 @@ class PlanEvaluator:
                             )
                         )
             if constraint.scope == ConstraintScope.LODGING and constraint.target_id not in lodging_ids:
-                code = (
-                    "booked_lodging_missing"
-                    if constraint.strength == ConstraintStrength.BOOKED
-                    else "owned_lodging_missing"
-                )
+                booked = constraint.strength == ConstraintStrength.BOOKED
+                if booked and self.config.allow_booked_relaxation:
+                    warnings.append(
+                        _warning(
+                            "booked_lodging_relaxed",
+                            f"Booked lodging {constraint.constraint_id!r} was given up with the request's permission.",
+                            "soft",
+                            (constraint.constraint_id,),
+                        )
+                    )
+                    continue
+                code = "booked_lodging_missing" if booked else "owned_lodging_missing"
                 finding = _failure(
                     code,
                     f"Owned lodging constraint {constraint.constraint_id!r} is not satisfied.",
@@ -762,6 +823,20 @@ class PlanEvaluator:
                         (str(lodging_id), str(day)),
                     )
                 )
+        if self.config.moved_stop_days:
+            day_by_stop = {stop_id: day for day, stop_ids in _day_sequences(plan).items() for stop_id in stop_ids}
+            for stop_id, target_day in sorted(self.config.moved_stop_days.items()):
+                actual = day_by_stop.get(str(stop_id))
+                if actual != int(target_day):
+                    failures.append(
+                        _failure(
+                            "confirmed_move_unsatisfied",
+                            f"Stop {stop_id!r} was confirmed to move to day {target_day}; "
+                            + ("it is missing." if actual is None else f"it is on day {actual}."),
+                            "hard",
+                            (str(stop_id), str(target_day)),
+                        )
+                    )
 
     def _check_lodging(
         self,
@@ -850,6 +925,7 @@ class PlanEvaluator:
         metrics: dict[str, float],
         *,
         stop_traces: list[dict[str, Any]] | None = None,
+        warnings: list[EvaluationFinding] | None = None,
     ) -> dict[str, Any] | None:
         # A trip day without stops is still driven from its start to its end
         # anchor, so its leg and drive time are checked like any other day.
@@ -886,14 +962,25 @@ class PlanEvaluator:
             }
         )
         if not report.publication_ready:
-            failures.append(
-                _failure(
-                    "route_matrix_not_publication_ready",
-                    "Route matrix lacks complete road-validated evidence for the displayed plan.",
-                    "hard",
-                    tuple(report.errors),
+            if warnings is not None and self.config.allow_unvalidated_route_matrix and not self.config.strict_routes:
+                warnings.append(
+                    _warning(
+                        "route_matrix_not_road_validated",
+                        "Route matrix uses computed travel times without road-validated evidence.",
+                        "soft",
+                        tuple(report.errors),
+                    )
                 )
-            )
+            else:
+                failures.append(
+                    _failure(
+                        "route_matrix_not_publication_ready",
+                        "Route matrix lacks complete road-validated evidence for the displayed plan.",
+                        "hard",
+                        tuple(report.errors),
+                    )
+                )
+        driving_by_day: dict[int, tuple[float, tuple[str, ...]]] = {}
         for day, sequence in sorted(day_sequences.items()):
             day_metrics = self._check_day_schedule(
                 day,
@@ -903,9 +990,34 @@ class PlanEvaluator:
                 failures,
                 stop_traces=stop_traces,
             )
+            driving_by_day[int(day)] = (float(day_metrics["travel_minutes"]), tuple(sequence))
             if self.config.include_schedule_metrics:
                 metrics.update({f"day_{day}_{name}": value for name, value in day_metrics.items()})
+        if self.config.pace is not None:
+            self._check_rest_days(plan, driving_by_day, failures)
         return report.to_record()
+
+    def _check_rest_days(
+        self,
+        plan: PlanArtifactV2,
+        driving_by_day: dict[int, tuple[float, tuple[str, ...]]],
+        failures: list[EvaluationFinding],
+    ) -> None:
+        lodging = {int(day): str(hotel) for day, hotel in plan.lodging_assignments.items()}
+        trip_days = len(set(driving_by_day) | set(lodging))
+        needed = required_rest_days(self.config.pace, trip_days)
+        found = rest_days(
+            driving_by_day, lodging, rest_day_fixed_stop_ids(plan, self.config.required_stop_ids), self.config.pace
+        )
+        if len(found) < needed:
+            failures.append(
+                _failure(
+                    "rest_days_insufficient",
+                    f"A {trip_days}-day {self.config.pace} trip needs {needed} rest days; it has {len(found)}.",
+                    "hard",
+                    tuple(str(day) for day in found),
+                )
+            )
 
     def _check_day_schedule(
         self,
@@ -1084,6 +1196,20 @@ class PlanEvaluator:
             failures.append(
                 _failure("day_time_exceeded", f"Day {day} exceeds the configured time limit.", "hard", (str(day),))
             )
+        limit_messages = {
+            "daily_travel_exceeded": f"Day {day} drives longer than the daily driving limit.",
+            "daily_rest_violated": f"Day {day} leaves less than the daily rest time.",
+        }
+        for violation in daily_limit_violations(
+            day,
+            travel_minutes=travel_minutes,
+            visit_minutes=visit_minutes,
+            max_daily_travel_minutes=self.config.max_daily_travel_minutes,
+            min_daily_rest_minutes=self.config.min_daily_rest_minutes,
+            pace=self.config.pace,
+        ):
+            code = violation.split(":", 1)[0]
+            failures.append(_failure(code, limit_messages[code], "hard", (str(day),)))
         return {
             "travel_minutes": float(travel_minutes),
             "visit_minutes": float(visit_minutes),
@@ -1094,6 +1220,33 @@ class PlanEvaluator:
             "slack_minutes": float(slack),
             "overrun_minutes": float(overrun),
         }
+
+
+# Trip-level daily limits (daily_limits.py). They fail the evaluation as findings, but the
+# schedule-accounting artifacts describe the timed schedule only, and their readers
+# re-derive blocking codes from the stop traces and the day overrun.
+DAILY_LIMIT_FINDING_CODES = frozenset({"daily_travel_exceeded", "daily_rest_violated", "rest_days_insufficient"})
+
+
+def _schedule_failures(failures: list[EvaluationFinding]) -> list[EvaluationFinding]:
+    return [finding for finding in failures if finding.code not in DAILY_LIMIT_FINDING_CODES]
+
+
+def rest_day_fixed_stop_ids(plan: PlanArtifactV2, required_stop_ids: Iterable[str] = ()) -> set[str]:
+    """Required, locked or booked stops: a rest day holds none of them (daily_limits.rest_days)."""
+
+    fixed = {str(stop_id) for stop_id in required_stop_ids}
+    try:
+        constraints = active_owned_constraints(plan.owned_constraints)
+    except ValueError:  # malformed constraints already fail the ownership check
+        constraints = ()
+    for constraint in constraints:
+        if constraint.scope in {ConstraintScope.STOP, ConstraintScope.POI} and constraint.strength in {
+            ConstraintStrength.LOCKED,
+            ConstraintStrength.BOOKED,
+        }:
+            fixed.add(str(constraint.target_id))
+    return fixed
 
 
 def _quality_metrics(reference: PlanArtifactV2, plan: PlanArtifactV2) -> dict[str, float]:
