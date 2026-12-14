@@ -1,9 +1,9 @@
 import {
   createGeographicMapController,
   synchronizeMapCameras,
-} from "./map-controller-v2.js?v=253066bcae8804f1";
+} from "./map-controller-v2.js?v=9be02b4a26411f11";
 
-import { durationLabel, tripDifference } from "./trip-summary.js?v=253066bcae8804f1";
+import { durationLabel, tripDifference } from "./trip-summary.js?v=9be02b4a26411f11";
 
 let activeCompare = null;
 let compareGeneration = 0;
