@@ -13,6 +13,7 @@ from fastapi.testclient import TestClient
 
 from itinerary_system.product_app.api import create_product_app
 from itinerary_system.product_app.candidate_discovery import _haversine_m
+from itinerary_system.product_app.config import ProductRuntimeConfig
 from itinerary_system.product_app.runtime import ProductRuntime
 
 sys.path.insert(0, str(Path(__file__).parent))
@@ -40,13 +41,16 @@ class StraightLineRouter(FakeRouter):
 
 @pytest.fixture
 def app_client(tmp_path: Path) -> tuple[TestClient, ProductRuntime]:
-    app = create_product_app(
+    config = ProductRuntimeConfig.from_environment(
         repository_root=ROOT,
         registry_path=REGISTRY,
         state_root=tmp_path / "state",
         additional_allowed_authorities=("testserver",),
     )
-    return TestClient(app), app.state.product_runtime
+    # The planner captures its router during initialization. Inject it before
+    # creating the app so snapping and later route edits both stay offline.
+    runtime = ProductRuntime(config, routing=StraightLineRouter())  # type: ignore[arg-type]
+    return TestClient(create_product_app(runtime=runtime)), runtime
 
 
 def _session(client: TestClient) -> tuple[dict[str, Any], dict[str, str], dict[str, Any]]:
@@ -65,7 +69,7 @@ def _add_map_stop(
     replace_id: str | None = None,
     route_only: bool = False,
 ) -> dict[str, Any]:
-    runtime.routing = StraightLineRouter()  # type: ignore[assignment]
+    assert isinstance(runtime.routing, StraightLineRouter)
     workspace = client.get(f"/api/sessions/{session['session_id']}", headers=headers).json()["workspace"]
     plan = next(row for row in workspace["geography"]["plans"] if row["plan_id"] == session["accepted_plan_id"])
     leg = plan["validated_legs"]["features"][leg_index]
