@@ -68,7 +68,7 @@ def baseline(monkeypatch):
     service = object.__new__(ProductService)
     service._accepted_compiler_lock = RLock()
     service._accepted_planning_validation = None
-    service.load = lambda run: (SimpleNamespace(parent_plan={"plan_id": "original"}), {})
+    service._load_bundle = lambda run: SimpleNamespace(parent_plan={"plan_id": "original"})
     service.registry = SimpleNamespace(get=lambda run: SimpleNamespace(trip_id="trip"))
     service.acceptance = SimpleNamespace(
         load_pointer=lambda trip: {

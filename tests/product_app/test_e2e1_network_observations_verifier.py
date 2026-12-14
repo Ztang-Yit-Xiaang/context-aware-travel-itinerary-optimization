@@ -1405,7 +1405,7 @@ def test_cleanup_accepts_only_actual_known_evidence_route_views(mode):
     app = core.ROOT / "src/itinerary_system/product_app/static/js/app.js"
     node = r"""
       const fs=require('node:fs');const source=fs.readFileSync(process.argv[1],'utf8');
-      const code=source.slice(source.indexOf('function renderEvidence()'),source.indexOf('function renderRepairHistory()'));
+      const code=source.slice(source.indexOf('function visitChecksHtml('),source.indexOf('function renderRepairHistory()'));
       const content={innerHTML:''};const back={addEventListener(){}};
       const normal=process.argv[2]==='eligible';
       const resolution=normal?{state:'selected',evidenceExact:true,option:{method_label:'Selected fixture'},

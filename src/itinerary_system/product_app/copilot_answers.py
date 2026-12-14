@@ -1364,6 +1364,21 @@ def demo_visit_turn(context, history, message):
                 query.casefold() == p["name"].casefold() for p in context.known_places
             ):
                 return None
+        # An exact registered alternative already has route evidence for this stop.
+        # A different target or a custom duration still requires map review.
+        if minutes is None:
+            candidates = {
+                row["candidate_id"]
+                for row in context.capabilities.get("candidate_replacements", ())
+                if row["replaces_stop_id"] == target
+            }
+            matches = [
+                place["place_id"]
+                for place in context.known_places
+                if place["place_id"] in candidates and place["name"].casefold() == query.casefold()
+            ]
+            if len(matches) == 1:
+                action, query = "replace_registered", matches[0]
     return TravelTurn(
         answer="",
         stop_ids=[target],

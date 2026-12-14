@@ -670,7 +670,7 @@ class CopilotServiceMixin:
         if not request:
             return self._visit_offer(context, view, message)
         facts = await run_blocking_to_completion(self._copilot_trip_facts, session, view, context)
-        if request.action == "remove":
+        if request.action in ("remove", "replace_registered"):
             return dialogue_edit(context, request, facts, message), None
         answer, offer = await run_blocking_to_completion(
             self._dialogue_visit,

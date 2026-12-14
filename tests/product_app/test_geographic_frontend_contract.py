@@ -151,7 +151,7 @@ def test_w3_exposes_every_stop_and_enables_typed_draft_controls() -> None:
     assert "candidate.properties?.stop_id === state.session.selected_stop_id" in app
     assert 'alreadyAdded ? "Added to draft" : "Add to draft"' in copilot
     assert "await restore({ announce: false })" in copilot
-    assert "The parent plan is unchanged" in app
+    assert 'if (source !== "copilot") toast("Change added to draft. Your saved trip is unchanged.")' in app
 
 
 def test_map_candidate_and_full_selection_context_are_synchronized_to_copilot() -> None:

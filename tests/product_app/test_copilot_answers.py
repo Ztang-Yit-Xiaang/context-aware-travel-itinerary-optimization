@@ -22,6 +22,8 @@ from itinerary_system.product_app.copilot_answers import (
     answer_plan_question,
     answered,
     build_trip_facts,
+    demo_visit_turn,
+    dialogue_edit,
     local_answer,
     looks_like_plan_question,
 )
@@ -84,6 +86,19 @@ def test_questions_are_routed_to_answers(message):
 )
 def test_edit_requests_stay_on_the_edit_pipeline(message):
     assert not looks_like_plan_question(message)
+
+
+def test_named_demo_swap_uses_the_registered_route_only_for_the_matching_stop(workspace):
+    context, facts = workspace
+    message = "Replace Bixby Creek Bridge Viewpoint with Pfeiffer Big Sur State Park"
+    request = demo_visit_turn(context, (), message)
+    proposal = dialogue_edit(context, request, facts, message)
+    assert proposal.state == "proposal_ready"
+    assert proposal.intents[0].type == "replace_nearby"
+    assert proposal.intents[0].candidate_id in context.allowed_candidate_ids
+    assert demo_visit_turn(context, (), message + " for 60 minutes").action == "replace_visit"
+    other = message.replace("Bixby Creek Bridge Viewpoint", "Golden Gate Bridge")
+    assert demo_visit_turn(context, (), other).action == "replace_visit"
 
 
 def test_facts_cover_every_day_with_drive_and_budget(workspace):
