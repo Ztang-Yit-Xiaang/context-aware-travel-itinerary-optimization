@@ -8,6 +8,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from copilot_fixture import travel_turn
 from openai.lib._pydantic import to_strict_json_schema
 
 from itinerary_system.product_app.copilot import DeterministicCopilotAdapter
@@ -91,6 +92,8 @@ class FakeClient:
     async def parse(self, **kwargs):
         self.calls.append(kwargs)
         schema = kwargs["text_format"]
+        if schema.__name__ == "TravelTurn":
+            return SimpleNamespace(output=[], output_parsed=travel_turn("edit_request"))
         output = {
             **self.response,
             "schema_version": "copilot-interpretation-v2"

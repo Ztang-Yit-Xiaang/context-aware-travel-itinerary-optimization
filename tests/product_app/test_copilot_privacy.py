@@ -10,18 +10,13 @@ from uuid import uuid4
 from zipfile import ZipFile
 
 import pytest
+from copilot_fixture import travel_turn
 from fastapi.testclient import TestClient
 
 from itinerary_system.product_app import openai_copilot
 from itinerary_system.product_app.api import create_product_app
-from itinerary_system.product_app.models import (
-    ComponentHealthV1,
-    CopilotContextV1,
-    CopilotHighlightsV1,
-    CopilotIntentV1,
-    CopilotInterpretationV1,
-    CopilotTurnV1,
-)
+from itinerary_system.product_app.copilot_answers import TravelTurn
+from itinerary_system.product_app.models import ComponentHealthV1
 from itinerary_system.product_app.openai_copilot import (
     OpenAICopilotAdapter,
     OpenAIHighlightsSchemaV1,
@@ -128,6 +123,10 @@ class _FakeResponses:
 
     async def parse(self, **kwargs: Any) -> Any:
         self.calls.append(kwargs)
+        if kwargs["text_format"] is TravelTurn:
+            turn = travel_turn("edit_request")
+            self.outputs.append(turn.model_dump(mode="json"))
+            return SimpleNamespace(output_parsed=turn, output=[])
         schema = OpenAIInterpretationSchemaV1 if self.legacy_schema else OpenAIInterpretationSchemaV2
         intent_schema = OpenAIIntentSchemaV1 if self.legacy_schema else OpenAIIntentSchemaV2
         parsed = schema(
@@ -146,46 +145,29 @@ class _FakeOpenAIClient:
         self.responses = _FakeResponses(legacy_schema=legacy_schema)
 
 
-class _ProviderFailure(RuntimeError):
-    code = "openai_timeout"
-    status_code = 504
+class _FailingAdapter(OpenAICopilotAdapter):
+    def __init__(self):
+        super().__init__(model="gpt-test", api_key="unused", client=SimpleNamespace(responses=self))
+
+    async def parse(self, **kwargs: Any):
+        raise TimeoutError("RAW_PROVIDER_DETAIL_SENTINEL C:\\private\\provider-payload.json")
 
 
-class _FailingAdapter:
-    provider_name = "openai"
-    model = "gpt-test"
-
-    async def interpret(self, **kwargs: Any) -> CopilotInterpretationV1:
-        del kwargs
-        raise _ProviderFailure("RAW_PROVIDER_DETAIL_SENTINEL C:\\private\\provider-payload.json")
-
-
-class _RevisionChangingAdapter:
-    provider_name = "openai"
-    model = "gpt-test"
-
-    def __init__(self, service: Any) -> None:
+class _RevisionChangingResponses(_FakeResponses):
+    def __init__(self, service: Any, session_id: str):
+        super().__init__()
         self.service = service
+        self.session_id = session_id
 
-    async def interpret(
-        self,
-        *,
-        context: CopilotContextV1,
-        history: tuple[CopilotTurnV1, ...],
-        message: str,
-    ) -> CopilotInterpretationV1:
-        del history, message
-        current = self.service.workspace.get(context.session_id)
-        self.service.workspace.select(
-            current,
-            {"expected_revision": current.revision, "selected_day": 2},
-        )
-        return CopilotInterpretationV1(
-            state="proposal_ready",
-            assistant_message="Review this typed request.",
-            intents=(CopilotIntentV1(type="review_registered_repair"),),
-            highlights=CopilotHighlightsV1(day_ids=(2,)),
-        )
+    async def parse(self, **kwargs: Any):
+        response = await super().parse(**kwargs)
+        if kwargs["text_format"] is OpenAIInterpretationSchemaV2:
+            current = self.service.workspace.get(self.session_id)
+            self.service.workspace.select(
+                current,
+                {"expected_revision": current.revision, "selected_day": 2},
+            )
+        return response
 
 
 def test_deterministic_adapter_never_constructs_openai_or_uses_network(api, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -239,8 +221,15 @@ def test_openai_outbound_payload_uses_only_public_context_and_bounded_history(
         encoding="utf-8",
     )
     assert response.status_code == (502 if legacy_schema else 200), response.text
-    assert len(fake_client.responses.calls) == 1
-    outbound = fake_client.responses.calls[0]
+    dialogue, outbound = fake_client.responses.calls
+    assert dialogue["text_format"] is TravelTurn
+    facts = _section(dialogue["input"], "trip_facts")
+    assert facts["days"] and "session_id" not in facts
+    recent = _section(dialogue["input"], "recent_conversation")
+    assert len(recent) == 6
+    assert all(set(row) == {"user", "assistant"} and all(len(value) <= 600 for value in row.values()) for row in recent)
+    assert dialogue["store"] is False
+    assert dialogue["tools"] == []
     assert outbound["text_format"] is OpenAIInterpretationSchemaV2
     if legacy_schema:
         assert response.json() == {"detail": "openai_invalid_structured_output"}
@@ -260,7 +249,7 @@ def test_openai_outbound_payload_uses_only_public_context_and_bounded_history(
     assert all(set(item) == {"content", "role"} for item in history)
     assert outbound["store"] is False
     assert outbound["tools"] == []
-    serialized = json.dumps(outbound, default=str)
+    serialized = json.dumps(fake_client.responses.calls, default=str)
     for prohibited in (
         headers["X-Session-Token"],
         "OUTBOUND_API_KEY_SENTINEL",
@@ -340,7 +329,11 @@ def test_failed_provider_turn_persists_only_stable_safe_failure(api) -> None:
 def test_stale_post_provider_revision_preserves_completed_turn_without_activation(api) -> None:
     client, service, _ = api
     session, headers = _session(client)
-    service.copilot = _RevisionChangingAdapter(service)
+    service.copilot = OpenAICopilotAdapter(
+        model="gpt-test",
+        api_key="unused",
+        client=SimpleNamespace(responses=_RevisionChangingResponses(service, session["session_id"])),
+    )
 
     response = _send(client, session, headers, "Review the current repair")
     conversation = client.get(

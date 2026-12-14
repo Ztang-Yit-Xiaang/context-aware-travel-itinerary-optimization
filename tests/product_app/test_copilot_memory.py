@@ -10,6 +10,7 @@ from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
+from copilot_fixture import travel_turn
 
 from itinerary_system.product_app.copilot import (
     CopilotContractError,
@@ -68,20 +69,7 @@ class FakeClient:
         if schema.__name__ == "TravelTurn":
             return SimpleNamespace(
                 output=[],
-                output_parsed=schema(
-                    answer="I can explain the route and prepare a change for review.",
-                    action=self.action,
-                    tastes=[],
-                    stop_ids=[],
-                    day_ids=[],
-                    target_stop_id=None,
-                    destination_day=None,
-                    place_name=None,
-                    minutes=None,
-                    radius_km=None,
-                    requested_topic=None,
-                    another=False,
-                ),
+                output_parsed=travel_turn(self.action, "I can explain the route and prepare a change for review."),
             )
         output = {
             **self.output,
