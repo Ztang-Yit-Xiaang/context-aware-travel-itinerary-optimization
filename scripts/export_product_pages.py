@@ -96,6 +96,9 @@ def export_pages(
     )
     (output / "index.html").write_text(html, encoding="utf-8")
     (output / "static/index.html").unlink()
+    # Each Pages deploy replaces the branch, including the standalone tour.
+    (output / "demo").mkdir()
+    shutil.copyfile(root / "docs/portfolio-previews/california-coast.html", output / "demo/index.html")
     (output / ".nojekyll").touch()
     receipt = {
         "schema_version": "hosted-pages-release-v1",
