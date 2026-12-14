@@ -1,5 +1,5 @@
 <p align="center">
-  <a href="https://ztang-yit-xiaang.github.io/context-aware-travel-itinerary-optimization/">
+  <a href="https://ztang-yit-xiaang.github.io/context-aware-travel-itinerary-optimization/demo/">
     <img src="docs/assets/readme/coast.svg" width="100%" alt="Change one stop. Keep the trip. A seven-day drive from San Francisco to Los Angeles. Open the California demo.">
   </a>
 </p>
@@ -11,7 +11,8 @@
 </p>
 
 <p align="center">
-  <a href="https://ztang-yit-xiaang.github.io/context-aware-travel-itinerary-optimization/"><strong>Try demo →</strong></a> ·
+  <a href="https://ztang-yit-xiaang.github.io/context-aware-travel-itinerary-optimization/demo/"><strong>Explore the interactive demo →</strong></a> ·
+  <a href="https://ztang-yit-xiaang.github.io/context-aware-travel-itinerary-optimization/">Try the planner</a> ·
   <a href="#open-the-itinerary-repair-copilot">Watch the walkthrough (16s)</a> ·
   <a href="#quick-start">Run locally</a>
 </p>
@@ -21,7 +22,7 @@
 Each preview skips one park and keeps the same overnight stops. Follow the original route on the left and the shorter route on the right. Both maps use the same scale and clock.
 
 <p align="center">
-  <a href="https://ztang-yit-xiaang.github.io/context-aware-travel-itinerary-optimization/">
+  <a href="https://ztang-yit-xiaang.github.io/context-aware-travel-itinerary-optimization/demo/#compare">
     <picture>
       <source media="(prefers-reduced-motion: reduce)" srcset="docs/assets/readme/route-comparisons.png">
       <img src="docs/portfolio-previews/day-five.gif" width="100%" alt="Two side-by-side route comparisons. Skipping Yosemite on day 3 saves about 180 km. Skipping Kings Canyon on day 4 while keeping Sequoia saves about 295 km.">
@@ -32,7 +33,7 @@ Each preview skips one park and keeps the same overnight stops. Follow the origi
 - **Day 3 · Mariposa → Oakhurst** — Driving directly instead of visiting Yosemite cuts the drive from **4 h 10 min to 44 min**.
 - **Day 4 · Oakhurst → Three Rivers** — Keeping Sequoia and skipping Kings Canyon cuts the drive from **10 h 04 min to 4 h 44 min**.
 
-[Download the interactive tour (HTML)](https://github.com/Ztang-Yit-Xiaang/context-aware-travel-itinerary-optimization/raw/refs/heads/main/docs/portfolio-previews/california-coast.html) · [View both route comparisons](docs/assets/readme/route-comparisons.png) · [How the demos were made](#product-walkthrough) · Maps by [Protomaps](https://protomaps.com/) with data from [© OpenStreetMap contributors](https://www.openstreetmap.org/copyright)
+[Scroll through both routes](https://ztang-yit-xiaang.github.io/context-aware-travel-itinerary-optimization/demo/#compare) · [View both route comparisons](docs/assets/readme/route-comparisons.png) · [How the demos were made](#product-walkthrough) · Maps by [Protomaps](https://protomaps.com/) with data from [© OpenStreetMap contributors](https://www.openstreetmap.org/copyright)
 
 ## Open the Itinerary Repair Copilot
 

@@ -126,4 +126,6 @@ def test_readme_local_links_resolve_and_pages_links_use_the_current_repository()
     assert [target for target in local if not (REPO_ROOT / target).exists()] == []
     pages = [target for target in targets if "github.io" in target or "github.com/Ztang-Yit-Xiaang/" in target]
     assert pages
+    tour = "https://ztang-yit-xiaang.github.io/context-aware-travel-itinerary-optimization/demo/"
+    assert tour in pages and tour + "#compare" in pages
     assert [target for target in pages if "context-aware-travel-itinerary-optimization" not in target] == []

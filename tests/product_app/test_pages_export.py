@@ -58,6 +58,9 @@ def test_pages_export_preserves_subpath_routes_and_public_build_contract(tmp_pat
     assert requests == [("https://api.example.test/healthz", {"timeout": 20})]
     assert receipt["build_id"] == "build-123"
     assert (tmp_path / "pages/.nojekyll").exists()
+    assert (tmp_path / "pages/demo/index.html").read_bytes() == (
+        ROOT / "docs/portfolio-previews/california-coast.html"
+    ).read_bytes()
     config = (tmp_path / "pages/static/js/deployment.js").read_text(encoding="utf-8")
     assert json.loads(config.removeprefix("window.PRODUCT_DEPLOYMENT = ").strip().removesuffix(";")) == {
         "api_origin": "https://api.example.test",
