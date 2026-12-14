@@ -150,18 +150,40 @@ button::before,
 
 .loading-screen { min-height: 100vh; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; color: var(--muted); padding: 24px; }
 .direct-file-help { display: none; }
-.spinner { width: 36px; height: 36px; margin: 0 auto; border: 3px solid var(--line); border-top-color: var(--teal); border-radius: 50%; animation: spin .8s linear infinite; }
+.loading-screen .opening-trip::before { content: ""; display: block; margin-bottom: 14px; }
+.spinner, .opening-trip::before { width: 36px; height: 36px; margin: 0 auto; border: 3px solid var(--line); border-top-color: var(--teal); border-radius: 50%; animation: spin .8s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
 .recovery-screen { background: linear-gradient(145deg, #eef6f3, #fdf8f2); }
 .recovery-card { width: min(620px, calc(100vw - 32px)); padding: 30px; border: 1px solid var(--line); border-radius: 18px; background: white; box-shadow: var(--shadow); text-align: left; }
 .recovery-card h1 { margin: 7px 0 9px; color: var(--ink); font-size: clamp(25px, 4vw, 34px); }
 .recovery-card > p:not(.eyebrow) { margin: 0 0 18px; line-height: 1.55; }
 .recovery-card > code { display: block; width: fit-content; margin: 14px 0; padding: 7px 9px; border-radius: 7px; background: var(--wash); color: var(--ink); }
-.loading-screen .hosted-login { width: min(100%, 400px); max-height: none; overflow: visible; padding: 24px; }
+.loading-screen .hosted-login { width: min(100%, 400px); margin-block: auto; flex-shrink: 0; max-height: none; overflow: visible; padding: 24px; }
 .hosted-login .eyebrow { color: var(--teal); margin: 0 0 12px; }
 .hosted-login button[type="button"] { width: 100%; margin-top: 10px; }
-.hosted-login button.guest-entry { border: none; color: var(--muted); background: transparent; }
-.hosted-login button.guest-entry:hover { background: var(--wash); color: var(--teal); }
+.loading-screen:has(.hosted-login) {
+  height: 100dvh; min-height: 0; overflow-y: auto; justify-content: flex-start;
+  background: linear-gradient(155deg, #e3f1ed, #fff6e9);
+}
+
+.hosted-login .guest-cover {
+  margin: -24px -24px 18px; min-height: 152px; padding: 22px 24px;
+  display: flex; flex-direction: column; justify-content: flex-end; gap: 6px;
+  background: linear-gradient(0deg, #062e37ed, #07394005 95%), url("california.svg") center / cover #164953;
+  border-radius: 17px 17px 0 0; color: white;
+}
+.guest-cover h1 { margin: 0; font: 700 clamp(24px, 7.6vw, 32px)/1.1 Georgia, serif; color: inherit; }
+.guest-cover p { margin: 0; font-size: 14px; font-weight: 600; }
+.hosted-login .guest-cover + p { margin-bottom: 0; }
+@media (max-width: 400px) {
+  .loading-screen:has(.hosted-login) { padding: 12px; }
+  .hosted-login .guest-cover { min-height: 126px; }
+}
+.hosted-login button.guest-entry { margin-top: 12px; }
+.hosted-login > p.returning-traveler:not(.eyebrow) {
+  border-top: 1px solid var(--line); margin: 20px 0 0; padding-top: 16px;
+  font-size: 14px; color: var(--ink); font-weight: 700;
+}
 .top-actions .experiment-badge { max-width: 15ch; text-overflow: ellipsis; overflow: hidden; }
 #hosted-sign-out.guest-sign-in { --button-icon: "\eba7" / ""; }
 .hosted-login input:focus-visible { outline: 3px solid var(--teal); outline-offset: 2px; }

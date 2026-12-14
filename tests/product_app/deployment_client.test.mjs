@@ -677,7 +677,12 @@ test("username registration binds API calls to this account and revokes the toke
   assert.equal(savedKey(restored), undefined);
   const visitor = harness({config, storage: h.storage});
   const opened = visitor.client.ensureHostedLogin();
-  visitor.descendants(visitor.screen).find(el => el.textContent === "Continue as guest").listeners.get("click")();
+  const guest = visitor.descendants(visitor.screen).find(el => el.textContent === "Continue as guest");
+  assert.equal(visitor.document.focused, guest);
+  assert.match(visitor.screen.textContent, /California Coast.*No account needed/);
+  guest.listeners.get("click")();
+  assert.equal(visitor.screen.getAttribute("role"), "status");
+  assert.equal(visitor.screen.textContent, "Opening your California road trip…");
   await opened;
   assert.equal(visitor.client.workspaceAccountScope(), "");
   await visitor.client.productFetch("/api/sessions");
