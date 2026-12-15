@@ -1,4 +1,4 @@
-import { addInterestAreaLayers, addInterestPointLayers } from "./interest-regions.js?v=c2dc3cf1e3ebef13";
+import { addInterestAreaLayers, addInterestPointLayers } from "./interest-regions.js?v=4fa3eb4c24c093a1";
 
 const EXPECTED_GEOGRAPHY_SCHEMA = "product-geography-v2";
 const EXPECTED_MAP_SCHEMA = "product-map-configuration-v2";
@@ -1196,9 +1196,77 @@ export function createGeographicMapController({
   let visibilityCleanup = null;
   let resizeFrame = null;
   const cameraListeners = new Set();
+  let basemapInUse = null;
+  let surface = null;
+  let previousSurface = null;
+  let handoffTimeout = null;
+  let errorTimeout = null;
+  let layersReady = false;
+  let webglContextLost = false;
+  let removeWindowResize = null;
+  const subscriptions = [];
+  const track = subscription => subscriptions.push(subscription);
+  const sources = new Map();
+  const layers = new Map();
+
+  // Keep the basemap and its tile cache alive. Only product GeoJSON sources
+  // and the filters/paint of the itinerary overlays vary between renders.
+  function reconcileOverlays(target) {
+    const usedSources = new Set();
+    const usedLayers = new Set();
+    return {
+      getStyle: () => target.getStyle(),
+      queryRenderedFeatures: (...args) => target.queryRenderedFeatures(...args),
+      on: (...args) => track(target.on(...args)),
+      addSource(id, spec) {
+        usedSources.add(id);
+        const data = JSON.stringify(spec.data);
+        if (!sources.has(id)) target.addSource(id, spec);
+        else if (sources.get(id) !== data) target.getSource(id).setData(spec.data);
+        sources.set(id, data);
+      },
+      addLayer(spec) {
+        usedLayers.add(spec.id);
+        const previous = layers.get(spec.id);
+        if (!previous) {
+          const underRoute = spec.type === "fill" || spec.id === "interest-region-boundary";
+          target.addLayer(spec, underRoute && layers.has("v2-route-original") ? "v2-route-original" : undefined);
+        } else {
+          if (JSON.stringify(previous.filter) !== JSON.stringify(spec.filter)) target.setFilter(spec.id, spec.filter);
+          for (const [key, value] of Object.entries(spec.paint || {})) {
+            if (JSON.stringify(previous.paint?.[key]) !== JSON.stringify(value)) target.setPaintProperty(spec.id, key, value);
+          }
+        }
+        layers.set(spec.id, spec);
+      },
+      finish() {
+        for (const id of layers.keys()) if (!usedLayers.has(id)) {
+          target.removeLayer(id);
+          layers.delete(id);
+        }
+        for (const id of sources.keys()) if (!usedSources.has(id)) {
+          target.removeSource(id);
+          sources.delete(id);
+        }
+      },
+    };
+  }
 
   function emitStatus(payload) {
+    if (payload.state !== "loading") finishHandoff();
     onStatus({ pane_id: paneId, ...payload });
+  }
+
+  // A different archive or a distant camera jump needs new vector tiles.
+  // Leave the last view visible, but inert, until the new one passes tile checks.
+  // Only the current renderer can acknowledge the itinerary or handle clicks.
+  function finishHandoff() {
+    if (!previousSurface) return;
+    clearTimeout(handoffTimeout);
+    previousSurface.map.remove();
+    previousSurface.root.remove();
+    previousSurface = null;
+    if (surface) surface.inert = false;
   }
 
   function waitForVisibleContainer(renderGeneration) {
@@ -1246,13 +1314,13 @@ export function createGeographicMapController({
       };
       document.addEventListener("scroll", invalidateExposureOnScroll, true);
       clearExposure = () => document.removeEventListener("scroll", invalidateExposureOnScroll, true);
-      nextMap.on("move", () => {
+      track(nextMap.on("move", () => {
         if (renderGeneration !== generation || map !== nextMap) return;
         const current = JSON.stringify(camera());
         if (current !== cameraKey) cameraSequence += 1;
         cameraKey = current;
-      });
-      nextMap.on("idle", () => {
+      }));
+      track(nextMap.on("idle", () => {
         if (!coordinate || renderGeneration !== generation || map !== nextMap
             || !container.isConnected || resizeFrame !== null || nextMap.isMoving()) return;
         const rect = container.getBoundingClientRect();
@@ -1269,7 +1337,7 @@ export function createGeographicMapController({
           && [[0, 0], [-10, 0], [10, 0], [0, -10], [0, 10]].every(([dx, dy]) =>
             document.elementFromPoint(rect.left + point.x + dx, rect.top + point.y + dy) === nextMap.getCanvas());
         selectedExposure = {visible, cameraKey: JSON.stringify(camera()), cameraSequence, scrollKey: scrollKey()};
-      });
+      }));
     }
     const resize = () => {
       if (renderGeneration !== generation || map !== nextMap || !container.isConnected) return;
@@ -1356,7 +1424,9 @@ export function createGeographicMapController({
     selectedInterestId = null,
     initialCamera = null,
   }) {
-    disposeMap();
+    releaseView();
+    // Comparison panes are single-plan renders with independent camera links.
+    if (paneId !== "workspace-map") removeBasemap();
     const renderGeneration = generation;
     try {
       emitStatus({ state: "loading", code: "map_render_revalidation_pending" });
@@ -1420,34 +1490,59 @@ export function createGeographicMapController({
         || boundsForDay(selected.plans, selectedDay) || boundsForPlans(
         selected.plans, selected.fallbackBounds, draftWaypoints, checkedDraftRoutes,
       );
-      const basemap = await styleForRetainedCoverage(style, mapConfig.base_url, fittedBounds);
+      const basemap = initialCamera && basemapInUse ? basemapInUse
+        : await styleForRetainedCoverage(style, mapConfig.base_url, fittedBounds);
       if (renderGeneration !== generation || !container.isConnected) return null;
-      container.dataset.basemapDetail = basemap.overview ? "overview" : "detailed";
-      // A fixed 54px margin consumes over half a narrow Compare pane and can
-      // zoom beyond the local archive. Keep useful margins proportional to it.
       const fitBoundsOptions = {
         padding: Math.min(54, Math.min(container.clientWidth, container.clientHeight) / 8),
         maxZoom: 13,
         duration: 0,
       };
+      // A jump from the coast to Yosemite can expose grey tiles even with
+      // the same archive. Normal edits retain the camera and the WebGL context.
+      const destination = !initialCamera && surface && layersReady && !webglContextLost
+        ? map.cameraForBounds(fittedBounds, fitBoundsOptions) : null;
+      const distant = destination && (!map.getBounds().contains(destination.center)
+        || Math.abs(destination.zoom - map.getZoom()) >= 1);
+      if (map && (webglContextLost || distant || JSON.stringify(basemap.style.sources) !== JSON.stringify(basemapInUse.style.sources))) {
+        if (surface && layersReady && !webglContextLost && !previousSurface) {
+          surface.inert = true;
+          surface.style.zIndex = "1";
+          previousSurface = {root: surface, map};
+          handoffTimeout = setTimeout(finishHandoff, 4500);
+          surface = null;
+          map = null;
+        }
+        removeBasemap();
+      }
+      basemapInUse = basemap;
+      container.dataset.basemapDetail = basemap.overview ? "overview" : "detailed";
       invalidateMapReadiness(container);
-      const nextMap = new window.maplibregl.Map({
-        container,
+      if (!map && paneId === "workspace-map" && container.ownerDocument) {
+        surface = container.ownerDocument.createElement("div");
+        surface.className = "map-render-surface";
+        surface.inert = Boolean(previousSurface);
+        container.append(surface);
+      }
+      const nextMap = map || new window.maplibregl.Map({
+        container: surface || container,
         style: basemap.style,
         ...(initialCamera || { bounds: fittedBounds, fitBoundsOptions }),
         attributionControl: false,
         cooperativeGestures: true,
         maxPitch: 0,
       });
-      map = nextMap;
-      nextMap.getCanvasContainer().addEventListener("pointerdown", (event) => {
-        if (event.pointerType === "mouse" && event.button === 0
-            && event.target instanceof Element
-            && event.target.closest(".maplibregl-canvas, .draft-waypoint-marker")) {
-          event.target.setPointerCapture(event.pointerId);
-        }
-      });
-      let webglContextLost = false;
+      if (!map) {
+        map = nextMap;
+        nextMap.getCanvasContainer().addEventListener("pointerdown", (event) => {
+          if (event.pointerType === "mouse" && event.button === 0
+              && event.target instanceof Element
+              && event.target.closest(".maplibregl-canvas, .draft-waypoint-marker")) {
+            event.target.setPointerCapture(event.pointerId);
+          }
+        });
+        nextMap.once("load", () => { if (map === nextMap) layersReady = true; });
+      }
       const validateReady = () => {
         if (renderGeneration !== generation || map !== nextMap || webglContextLost) return false;
         const canvasViewportRatio = canvasViewportCoverage(container, nextMap);
@@ -1468,6 +1563,7 @@ export function createGeographicMapController({
             && container.dataset.renderedMapPlanId === renderDiagnostics.activePlanId
             && container.dataset.renderedGeometryHash === renderDiagnostics.activeGeometryHash
             && Number(container.dataset.mapTileCoverage) === readiness.tileCoverageRatio) return true;
+        clearTimeout(errorTimeout);
         const mapReadyAt = new Date().toISOString();
         container.dataset.mapReady = "true";
         container.dataset.mapReadyAt = mapReadyAt;
@@ -1494,27 +1590,34 @@ export function createGeographicMapController({
       };
       const selectedStop = stops.features.find(feature => feature.properties.stop_id === selectedStopId
         && feature.properties.plan_id === activePlanId);
-      const removeWindowResize = observeMapSize(nextMap, renderGeneration, validateReady, selectedStop);
+      removeWindowResize = observeMapSize(nextMap, renderGeneration, validateReady, selectedStop);
       hideVisualCanvas(nextMap);
-      nextMap.once("load", () => {
+      const draw = () => {
         if (renderGeneration !== generation || map !== nextMap) return;
-        addInterestAreaLayers(nextMap, currentInterest, interestMassLevel);
-        addRouteLayers(nextMap, routes, selectedRouteLegId, selectedDay, activePlanId);
-        addDraftRouteLayers(nextMap, checkedDraftRoutes);
+        const overlay = reconcileOverlays(nextMap);
+        addInterestAreaLayers(overlay, currentInterest, interestMassLevel);
+        addRouteLayers(overlay, routes, selectedRouteLegId, selectedDay, activePlanId);
+        addDraftRouteLayers(overlay, checkedDraftRoutes);
         addPointLayers(
-          nextMap, stops, anchors, resolvedGaps.markers, provisionalPin, selectedDay,
+          overlay, stops, anchors, resolvedGaps.markers, provisionalPin, selectedDay,
         );
-        nextMap.addSource("v2-marine-routes", {type:"geojson",data:marineRoutes});
-        nextMap.addLayer({id:"v2-marine-routes",type:"line",source:"v2-marine-routes",
+        overlay.addSource("v2-marine-routes", {type:"geojson",data:marineRoutes});
+        overlay.addLayer({id:"v2-marine-routes",type:"line",source:"v2-marine-routes",
           paint:{"line-color":"#7445b0","line-width":4,"line-dasharray":[2,2]}});
-        nextMap.addSource("v2-offshore-stops", {type:"geojson",data:offshoreStops});
-        nextMap.addLayer({id:"v2-offshore-stops",type:"circle",source:"v2-offshore-stops",
+        overlay.addSource("v2-offshore-stops", {type:"geojson",data:offshoreStops});
+        overlay.addLayer({id:"v2-offshore-stops",type:"circle",source:"v2-offshore-stops",
           paint:{"circle-radius":8,"circle-color":"#ffffff","circle-stroke-color":"#7445b0","circle-stroke-width":3}});
-        nextMap.addLayer({id:"v2-offshore-labels",type:"symbol",source:"v2-offshore-stops",
+        overlay.addLayer({id:"v2-offshore-labels",type:"symbol",source:"v2-offshore-stops",
           layout:{"text-field":["coalesce",["get","name"],"Island stop"],"text-font":["Noto Sans Regular"],"text-size":12,"text-anchor":"top","text-offset":[0,1],"text-max-width":18},
           paint:{"text-color":"#553078","text-halo-color":"#ffffff","text-halo-width":2}});
-        addPoiCandidateLayers(nextMap, candidatePoints, selectedCandidateId);
-        addInterestPointLayers(nextMap, currentInterest, selectedInterestId, onInterestSelect);
+        addPoiCandidateLayers(overlay, candidatePoints, selectedCandidateId);
+        // A nearby label can cover a trip marker. In Edit, the visit wins over
+        // the label and the incoming and outgoing roads beneath it.
+        const stopLayers = ["v2-stops-active", "v2-stops-original", "v2-stops-selected-day"];
+        const hitsEditStop = event => interactionMode === "edit"
+          && nextMap.queryRenderedFeatures(event.point, {layers: stopLayers}).length > 0;
+        addInterestPointLayers(overlay, currentInterest, selectedInterestId, onInterestSelect, hitsEditStop);
+        overlay.finish();
         customMarkers = addDraftWaypointMarkers({
           map: nextMap,
           waypoints: draftWaypoints,
@@ -1528,18 +1631,19 @@ export function createGeographicMapController({
         const hitsInterestPoint = event => currentInterest && nextMap.queryRenderedFeatures(event.point, {
           layers: interestHitLayers,
         }).length > 0;
+        const hitsPoint = event => hitsEditStop(event) || hitsInterestPoint(event);
         ["v2-route-active", "v2-route-original"].forEach((layerId) => {
-          nextMap.on("click", layerId, (event) => { if (!hitsInterestPoint(event)) exactRouteLegSelection(event, onRouteLegSelect); });
+          track(nextMap.on("click", layerId, (event) => { if (!hitsPoint(event)) exactRouteLegSelection(event, onRouteLegSelect); }));
         });
-        ["v2-stops-active", "v2-stops-original"].forEach((layerId) => {
-          nextMap.on("click", layerId, (event) => { if (!hitsInterestPoint(event)) exactStopSelection(event, onStopSelect); });
+        if (interactionMode !== "edit") ["v2-stops-active", "v2-stops-original"].forEach((layerId) => {
+          track(nextMap.on("click", layerId, (event) => { if (!hitsInterestPoint(event)) exactStopSelection(event, onStopSelect); }));
         });
-        nextMap.on("click", "v2-route-gap-markers", (event) => { if (!hitsInterestPoint(event)) exactGapSelection(event, onGapSelect); });
+        track(nextMap.on("click", "v2-route-gap-markers", (event) => { if (!hitsPoint(event)) exactGapSelection(event, onGapSelect); }));
         ["v2-poi-candidates", "v2-poi-access-points"]
-          .forEach((layerId) => nextMap.on(
-            "click", layerId, (event) => { if (!hitsInterestPoint(event)) exactCandidateSelection(event, onCandidateSelect); },
-          ));
-        nextMap.on("click", (event) => {
+          .forEach((layerId) => track(nextMap.on(
+            "click", layerId, (event) => { if (!hitsPoint(event)) exactCandidateSelection(event, onCandidateSelect); },
+          )));
+        track(nextMap.on("click", (event) => {
           if (interactionMode !== "edit") return;
           const occupied = nextMap.queryRenderedFeatures(event.point, {
             layers: [
@@ -1548,9 +1652,7 @@ export function createGeographicMapController({
               "v2-route-selected",
               "v2-route-selected-day",
               "v2-draft-route",
-              "v2-stops-original",
-              "v2-stops-active",
-              "v2-stops-selected-day",
+              ...stopLayers,
               "v2-route-anchors",
               "v2-route-gap-markers",
               "v2-exploratory-pin",
@@ -1559,55 +1661,72 @@ export function createGeographicMapController({
               ...interestHitLayers,
             ],
           });
+          const stop = occupied.find(feature => stopLayers.includes(feature.layer?.id));
+          if (stop) return exactStopSelection({features: [stop]}, onStopSelect);
           if (occupied.length > 0) return;
           onEmptyMapClick({
             longitude: event.lngLat.lng,
             latitude: event.lngLat.lat,
             validation_status: "raw_coordinate_only",
           });
-        });
-        nextMap.on("moveend", () => {
+        }));
+        track(nextMap.on("moveend", () => {
           if (suppressNextCameraEvent) {
             suppressNextCameraEvent = false;
             return;
           }
           const view = camera();
           cameraListeners.forEach((listener) => listener(view));
-        });
+        }));
         hideVisualCanvas(nextMap);
-        nextMap.on("movestart", () => {
+        track(nextMap.on("movestart", () => {
           if (renderGeneration !== generation || map !== nextMap) return;
           invalidateMapReadiness(container);
           emitStatus({ state: "loading", code: "map_camera_revalidation_pending" });
-        });
-        nextMap.on("idle", () => {
+        }));
+        track(nextMap.on("idle", () => {
           if (renderGeneration !== generation || map !== nextMap) return;
           validateReady();
-        });
+        }));
         nextMap.resize();
         if (!initialCamera) nextMap.fitBounds(fittedBounds, fitBoundsOptions);
-      });
-      nextMap.on("webglcontextlost", () => {
+        nextMap.triggerRepaint?.();
+      };
+      track(nextMap.on("webglcontextlost", () => {
         if (renderGeneration !== generation || map !== nextMap) return;
         webglContextLost = true;
         invalidateMapReadiness(container);
         emitStatus({ state: "failed", code: "map_webgl_context_lost", textual_fallback: true });
-      });
-      nextMap.on("webglcontextrestored", () => {
+      }));
+      track(nextMap.on("webglcontextrestored", () => {
         if (renderGeneration !== generation || map !== nextMap) return;
         webglContextLost = false;
         invalidateMapReadiness(container);
         emitStatus({ state: "loading", code: "map_webgl_context_restoring" });
-      });
-      nextMap.on("error", () => {
+      }));
+      track(nextMap.on("error", () => {
         if (renderGeneration !== generation || map !== nextMap) return;
         invalidateMapReadiness(container);
-        emitStatus({ state: "failed", code: "map_render_failed", textual_fallback: true });
-      });
-      nextMap.once("remove", removeWindowResize);
+        if (paneId !== "workspace-map") {
+          emitStatus({ state: "failed", code: "map_render_failed", textual_fallback: true });
+          return;
+        }
+        // Withdraw acceptance immediately. Transient tile retries often settle
+        // at the next idle event, before a fallback panel needs to open.
+        emitStatus({state: "loading", code: "map_render_revalidation_pending"});
+        clearTimeout(errorTimeout);
+        errorTimeout = setTimeout(() => {
+          if (renderGeneration === generation && map === nextMap && container.dataset.mapReady !== "true") {
+            emitStatus({state: "failed", code: "map_render_failed", textual_fallback: true});
+          }
+        }, 650);
+      }));
+      if (layersReady) draw();
+      else nextMap.once("load", draw);
       return nextMap;
     } catch (error) {
       if (renderGeneration === generation) {
+        removeBasemap();
         emitStatus({
           state: "failed",
           code: error?.message || "map_render_failed",
@@ -1653,8 +1772,12 @@ export function createGeographicMapController({
     return true;
   }
 
-  function disposeMap() {
+  function releaseView() {
+    clearTimeout(errorTimeout);
     generation += 1;
+    removeWindowResize?.();
+    removeWindowResize = null;
+    for (const subscription of subscriptions.splice(0)) subscription?.unsubscribe();
     visibilityCleanup?.();
     visibilityCleanup = null;
     resizeObserver?.disconnect();
@@ -1664,14 +1787,26 @@ export function createGeographicMapController({
     invalidateMapReadiness(container);
     customMarkers.forEach((marker) => marker.remove());
     customMarkers = [];
+  }
+
+  function removeBasemap() {
+    layersReady = false;
+    webglContextLost = false;
+    basemapInUse = null;
+    sources.clear();
+    layers.clear();
     if (map) {
       map.remove();
       map = null;
     }
+    surface?.remove();
+    surface = null;
   }
 
   function dispose() {
-    disposeMap();
+    releaseView();
+    finishHandoff();
+    removeBasemap();
     cameraListeners.clear();
     lastDiagnostics = null;
   }

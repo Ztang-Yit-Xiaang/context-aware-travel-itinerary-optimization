@@ -232,12 +232,24 @@ export function createDeploymentClient({
     let resolveLogin;
     loginPromise = new Promise(resolve => { resolveLogin = resolve; });
 
+    function openTrip(label) {
+      const loading = document.createElement("p");
+      loading.textContent = label;
+      loading.className = "opening-trip";
+      screen.setAttribute("role", "status");
+      screen.replaceChildren(loading);
+      if (message && typeof location.reload === "function") return location.reload();
+      loginPromise = null;
+      resolveLogin();
+    }
+
     function render(mode, notice = "", successful = false) {
       const form = document.createElement("form");
       form.className = "recovery-card dialog-card hosted-login";
       form.setAttribute("aria-labelledby", "hosted-sign-in-title");
       const byName = usernames && (mode === "signin" || mode === "signup");
-      if (byName) {
+      const offerTrial = byName && publicTrial && mode === "signin";
+      if (byName && !offerTrial) {
         const brand = document.createElement("p");
         brand.className = "eyebrow";
         brand.textContent = "Itinerary Repair Copilot";
@@ -246,7 +258,7 @@ export function createDeploymentClient({
       const heading = document.createElement("h1");
       heading.id = "hosted-sign-in-title";
       heading.textContent = {
-        signin: "Sign in to your workspace", signup: "Create an account",
+        signin: offerTrial ? "California Coast" : "Sign in to your trip", signup: "Create an account",
         recovery: "Reset your password", reset: "Choose a new password",
       }[mode];
       const copy = document.createElement("p");
@@ -256,7 +268,28 @@ export function createDeploymentClient({
       if (byName) copy.textContent = mode === "signin"
         ? "Return to your trip and the places you like. Your preferences carry over to new chats."
         : "Keep your trip and preferences across visits. Save your password somewhere safe. Email recovery is unavailable.";
-      form.append(heading, copy);
+      let guest;
+      if (offerTrial) {
+        const cover = document.createElement("header");
+        cover.className = "guest-cover";
+        const route = document.createElement("p");
+        route.textContent = "San Francisco → Los Angeles · 7 days";
+        cover.append(heading, route);
+        guest = document.createElement("button");
+        guest.type = "button";
+        guest.className = "primary guest-entry";
+        guest.textContent = "Continue as guest";
+        guest.addEventListener("click", () => {
+          if (submit.disabled) return;
+          remember({trial: true});
+          openTrip("Opening your California road trip…");
+        });
+        copy.textContent = "Explore the drive and try a different stop on Day 5. No account needed.";
+        const returning = document.createElement("p");
+        returning.className = "returning-traveler";
+        returning.textContent = "Sign in to keep your trip and preferences";
+        form.append(cover, copy, guest, returning);
+      } else form.append(heading, copy);
       const field = (name, label, autocomplete) => {
         const caption = document.createElement("label");
         const input = document.createElement("input");
@@ -323,20 +356,6 @@ export function createDeploymentClient({
       if (mode === "signin") {
         if (!byName && emailFlows.recovery) navigate("Forgot password?", "recovery");
         if (byName || emailFlows.signup) navigate("Create an account", "signup");
-        if (byName && publicTrial) {
-          const guest = document.createElement("button");
-          guest.type = "button";
-          guest.className = "secondary guest-entry";
-          guest.textContent = "Continue as guest";
-          guest.addEventListener("click", () => {
-            if (submit.disabled) return;
-            remember({trial: true});
-            if (message) return location.reload();
-            loginPromise = null;
-            resolveLogin();
-          });
-          form.append(guest);
-        }
       } else navigate("Back to sign in", "signin");
       // Replace the local loading copy and direct-file helper; never interpolate config or errors as HTML.
       screen.replaceChildren(form);
@@ -370,16 +389,7 @@ export function createDeploymentClient({
           }
           if (byName) await usernameLogin(mode, credentials);
           else await requestToken("password", credentials);
-          if (message && typeof location.reload === "function") {
-            location.reload();
-            return;
-          }
-          const loading = document.createElement("p");
-          loading.textContent = "Opening your workspace…";
-          screen.replaceChildren(loading);
-          screen.setAttribute("role", "status");
-          loginPromise = null;
-          resolveLogin();
+          openTrip(byName ? "Opening your trip…" : "Opening your workspace…");
         } catch (failure) {
           error.setAttribute("role", "alert");
           error.textContent = mode === "signin" ? SIGN_IN_ERROR : mode === "reset"
@@ -401,7 +411,7 @@ export function createDeploymentClient({
           form.removeAttribute("aria-busy");
         }
       });
-      (username ?? email ?? password).focus();
+      (guest && !notice ? guest : username ?? email ?? password).focus();
     }
     render(recoveryToken ? "reset" : "signin", message, successful);
     return loginPromise;
@@ -516,6 +526,35 @@ function browserClient() {
     defaultConfig = browser.PRODUCT_DEPLOYMENT;
   }
   return defaultClient;
+}
+
+// Only the initial, read-only health check may be replayed on a cold start.
+export async function loadTripHealth(api, status, hosted = globalThis.window?.PRODUCT_DEPLOYMENT?.static_frontend) {
+  if (!hosted) return api("/api/health");
+  const note = setTimeout(() => {
+    status("Waking up the trip server… The first visit can take 10–20 seconds.");
+  }, 1600);
+  try {
+    for (let attempt = 0; ; attempt++) {
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 20000);
+      try {
+        const health = await api("/api/health", {signal: controller.signal});
+        status("Opening your itinerary…");
+        return health;
+      } catch (error) {
+        const transient = controller.signal.aborted || error instanceof TypeError || [502, 503, 504].includes(error.status);
+        if (!transient || attempt >= 1) throw error;
+      } finally {
+        clearTimeout(timeout);
+      }
+      clearTimeout(note);
+      status("Still connecting… Trying once more.");
+      await new Promise(resolve => setTimeout(resolve, 1200));
+    }
+  } finally {
+    clearTimeout(note);
+  }
 }
 
 export function productFetch(input, options) {

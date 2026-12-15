@@ -145,11 +145,15 @@ export function addInterestAreaLayers(map, payload, level) {
   });
 }
 
-export function addInterestPointLayers(map, payload, selectedId, onSelect) {
+export function addInterestPointLayers(map, payload, selectedId, onSelect, ignoreClick = () => false) {
   if (!payload) return;
   const points = {type: "FeatureCollection", features: payload.poi_predictions.map(point => ({
     type: "Feature", geometry: {type: "Point", coordinates: [point.display_coordinate.longitude, point.display_coordinate.latitude]},
-    properties: {place_id: point.place_id, name: point.name, probability: point.interest_probability_mean},
+    // The offline label font covers Latin-1. Use its equivalents for smart
+    // punctuation only on the map. Place details retain the catalog spelling.
+    properties: {place_id: point.place_id, probability: point.interest_probability_mean,
+      name: point.name.replace(/[‘’]/g, "'").replace(/[“”]/g, '"').replace(/[–—]/g, "-")
+        .replace(/[\u2000-\u200a\u202f]/g, " ").replace(/…/g, "...")},
   }))};
   map.addSource("interest-pois", {type: "geojson", data: points});
   map.addLayer({id: "interest-pois", type: "circle", source: "interest-pois", paint: {
@@ -186,9 +190,10 @@ export function addInterestPointLayers(map, payload, selectedId, onSelect) {
   });
   ["interest-pois", "interest-required", ...(font ? ["interest-poi-labels"] : []),
     ...(font && selectedId ? ["interest-selected-label"] : [])].forEach(id => map.on("click", id, event => {
+    if (ignoreClick(event)) return;
     if (id !== "interest-required" && map.queryRenderedFeatures?.(event.point, {layers: ["interest-required"]})?.length) return;
     const placeId = event.features?.[0]?.properties?.place_id;
-    // Selection rebuilds the map; finish MapLibre's delegated event dispatch first.
+    // Finish MapLibre's delegated event dispatch before changing the overlays.
     if (placeId) queueMicrotask(() => onSelect(placeId));
   }));
 }

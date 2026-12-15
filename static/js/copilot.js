@@ -277,12 +277,54 @@ const LIFECYCLE_COPY = {
   failed: "Failed",
 };
 
+// A trip-wide chat suggestion can refine a map draft after a separate user click.
+// Coordinates come only from the current draft. The model cannot supply a pin.
+export function withMapVisits(base, suggestion) {
+  if (!base?.map_visits?.length || !suggestion || suggestion.map_visits || suggestion.locked_nights || suggestion.start_date
+      || base.locked_nights?.some(night => night >= suggestion.total_days)
+      || suggestion.additional_yosemite_days || base.start_date || base.additional_yosemite_days
+      || (base.start_city && suggestion.start_city && base.start_city !== suggestion.start_city)) return null;
+  const union = key => [...new Set([...(base[key] || []), ...(suggestion[key] || [])])];
+  const required = union("required_place_ids"), excluded = union("excluded_place_ids");
+  if (required.length > 8 || excluded.length > 8 || required.some(id => excluded.includes(id))) return null;
+  const result = { ...base, ...suggestion, required_place_ids: required, excluded_place_ids: excluded,
+    start_city: suggestion.start_city || base.start_city, avoid_regions: union("avoid_regions"),
+    verify_official: base.verify_official || suggestion.verify_official,
+    coastal: base.coastal || suggestion.coastal };
+  // A duration-only follow-up must not introduce the default pace's drive and rest limits.
+  // Any accepted profile is still applied by resolve_trip_profile on the server.
+  if (!base.total_days && suggestion.total_days && suggestion.pace === "balanced"
+      && !suggestion.profile_updates?.length && !suggestion.interests?.length) {
+    result.map_days = suggestion.total_days;
+    delete result.total_days;
+    delete result.profile_updates;
+    delete result.pace;
+    delete result.interests;
+    if (suggestion.max_daily_drive_minutes === 720) result.max_daily_drive_minutes = base.max_daily_drive_minutes;
+  } else if (result.total_days) {
+    delete result.map_days;
+    const updated = new Set(suggestion.profile_updates || []);
+    if (!suggestion.total_days && suggestion.max_daily_drive_minutes !== 720) updated.add("max_daily_drive_minutes");
+    result.profile_updates = union("profile_updates");
+    for (const field of ["pace", "interests", "max_daily_drive_minutes"]) {
+      if (!updated.has(field) && base[field] !== undefined) result[field] = base[field];
+    }
+    for (const field of ["max_daily_drive_minutes", "coastal"]) {
+      if ((field === "coastal" ? result.coastal : result[field] !== 720) && !result.profile_updates.includes(field)) {
+        result.profile_updates.push(field);
+      }
+    }
+  } else if (suggestion.max_daily_drive_minutes === 720) result.max_daily_drive_minutes = base.max_daily_drive_minutes;
+  return result;
+}
+
 export function createCopilotController({
   getState,
   api,
   streamMessage,
   selectContext,
   addDraft,
+  previewWithMapVisits = null,
   undoLastChange = null,
   settleSelection = null,
   previewDraft,
@@ -569,7 +611,10 @@ export function createCopilotController({
         const send = text => () => {
           if (lastConversation?.turns?.at(-1)?.turn_id === turn.turn_id) void startMessage(text);
         };
-        if (event.visit) {
+        if (event.visit?.nearby && showNearbyPick) {
+          actions.append(button("map", zh ? "在地圖確認停留" : "Review visit on map",
+            () => showNearbyPick(event.visit.nearby, event.visit), event.visit.plan_id !== getState().session?.accepted_plan_id));
+        } else if (event.visit) {
           const mapLabel = event.visit.manual_name ? (zh ? "在地圖選擇位置" : "Choose location on map")
             : (zh ? "在地圖檢查路線" : "Review route on map");
           actions.append(button("map", mapLabel, () => reviewVisit(event.visit),
@@ -582,7 +627,11 @@ export function createCopilotController({
               event.research.plan_id !== getState().session?.accepted_plan_id));
           }
         } else if (event.offer) {
-          if (showNearbyPick) actions.append(button("map", zh ? "地圖定位" : "Find on map", () => showNearbyPick(event.offer)));
+          if (showNearbyPick) {
+            actions.append(button("preview", zh ? "試排進行程" : "Try in my trip",
+              () => showNearbyPick(event.offer, {minutes: 60}), event.offer.plan_id !== getState().session?.accepted_plan_id));
+            actions.append(button("map", zh ? "地圖定位" : "Find on map", () => showNearbyPick(event.offer)));
+          }
           actions.append(
             button("done", zh ? "喜歡" : "Like", send((zh ? "我喜歡這個推薦。" : "I like this recommendation.") + " · " + event.offer.name)),
             button("blocked", zh ? "不喜歡" : "Dislike", send((zh ? "我不喜歡這個推薦。" : "I don't like this recommendation.") + " · " + event.offer.name)),
@@ -870,7 +919,8 @@ export function createCopilotController({
       const description = document.createElement("p");
       description.textContent = intentDescription(intent);
       const status = document.createElement("small");
-      status.textContent = "Suggestion only · no itinerary change has been applied.";
+      status.textContent = getState().session?.draft?.length && intentAlreadyDrafted(intent)
+        ? "In your draft" : "Suggested change";
       card.append(eyebrow, description, status);
       group.append(card);
     });
@@ -925,6 +975,10 @@ export function createCopilotController({
     let replaceIds = null;
     if (!target && session?.draft?.length && session.draft.every(row => row.source === "copilot" && row.operation_id)) {
       target = autoPreviewTarget(turn, { ...session, draft: [] });
+      // Never replace an unrelated edit just because the follow-up can run alone.
+      const edits = Array.isArray(target) ? target : [target];
+      if (edits.some(edit => ["remove_stop", "keep_stop"].includes(edit?.type))
+          && session.draft.some(row => !edits.some(edit => edit?.target_stop_id === row.target))) return;
       replaceIds = session.draft.map(row => row.operation_id);
     }
     if (!target) return;
@@ -963,7 +1017,45 @@ export function createCopilotController({
         actionability: copilotDraftability(intent, getState().workspace),
       }))
       .filter(({ intent }) => EDIT_INTENT_TYPES.has(intent.type));
-    if (editIntents.length > 1) {
+    // Reopening a checked route should never run the solver or stage the change again.
+    const reviewableRoute = () => {
+      const {session, workspace, undoPending, workspaceSyncPending, workspaceConflict, mutationRecovery} = getState();
+      const proposal = session.proposal;
+      if (!editIntents.length || undoPending || workspaceSyncPending || workspaceConflict || mutationRecovery?.blocked
+          || proposal?.state !== "eligible" || !proposal.acceptance_eligible) return null;
+      const preview = getPreviewState();
+      if (preview?.status !== "PREVIEW_RENDERED" || !preview.planId || !preview.contentHash
+          || preview.mapPlanId !== preview.planId || preview.planId !== proposal.child_plan_id
+          || preview.contentHash !== proposal.child_plan_content_hash) return null;
+      const match = editIntents.length > 1
+        ? copilotCombinedEligibility(interpretation.intents, workspace, session)
+        : copilotOneClickEligibility(editIntents[0].intent, workspace, session);
+      return match.allowed && match.alreadyStaged ? preview : null;
+    };
+    const ready = reviewableRoute();
+    // A weather fix can extend a skip request. In that case the original
+    // suggestion is already included, so do not offer to stage it again.
+    if (!ready && editIntents.length && editIntents.every(({ intent }) =>
+      ["remove_stop", "keep_stop"].includes(intent.type) && intentAlreadyDrafted(intent))) {
+      const result = buildPreviewResult();
+      if (result && ["PREVIEW_RUNNING", "PREVIEW_DATA_READY", "PREVIEW_RENDERED", "PREVIEW_INELIGIBLE"]
+          .includes(getPreviewState()?.status)) {
+        actions.replaceChildren(result);
+        return actions;
+      }
+    }
+    if (ready) {
+      const review = button("map", "Review route on map", () => {
+        const latest = originIsCurrent(origin) && reviewableRoute();
+        if (!latest || latest.planId !== ready.planId || latest.contentHash !== ready.contentHash) {
+          return toast("The route changed. Review the latest itinerary.", true);
+        }
+        close();
+        if (getState().route !== "/app/map") navigate("/app/map");
+      }, previewActionActive);
+      review.classList.add("copilot-primary-action");
+      actions.replaceChildren(review);
+    } else if (editIntents.length > 1) {
       const intents = interpretation.intents;
       const eligibility = copilotCombinedEligibility(intents, getState().workspace, getState().session);
       const canUse = current() || eligibility.alreadyStaged;
@@ -993,6 +1085,28 @@ export function createCopilotController({
       actionLabel.className = "copilot-action-target";
       actionLabel.textContent = actionTarget;
       row.append(actionLabel);
+      const draft = getState().session.draft[0];
+      if (current() && previewWithMapVisits && actionability.allowed && editIntents.length === 1
+          && intent.type === "replan_trip" && draft?.type === "replan_trip" && draft.parameters.map_visits) {
+        const combined = withMapVisits(draft.parameters, intent.parameters);
+        const places = draft.parameters.map_visits.map(v => v.name).join(", ");
+        if (combined?.map_days && intent.parameters.total_days) {
+          actionLabel.textContent = `Try ${combined.map_days} days with your current pace and driving limits`;
+        }
+        const note = document.createElement("p");
+        const nights = combined?.locked_nights;
+        const keep = nights?.length ? `Keep your hotel on ${nights.map(d => "night " + d).join(", ")}. ` : "";
+        note.textContent = combined ? `Keep your map visits to ${places}. ${keep}This replaces the draft preview only.`
+          : "This request conflicts with your map draft. Your places are unchanged.";
+        row.append(note);
+        if (combined) row.append(button("preview", "Preview with my places", guarded(async event => {
+          event.currentTarget.disabled = true;
+          close();
+          await previewWithMapVisits(combined, draft.operation_id);
+        }), previewActionActive));
+        actions.append(row);
+        return;
+      }
       const previewEligibility = copilotOneClickEligibility(intent, getState().workspace, getState().session);
       // Staging increments the revision. Preview consumes that exact server-owned
       // draft; it does not replay a stale suggestion or authorize another Add.
@@ -1026,7 +1140,7 @@ export function createCopilotController({
         } else if (alreadyAdded) {
           const note = document.createElement("p");
           note.className = "copilot-proposal-note";
-          note.textContent = "This exact suggestion is staged. Preview will run the deterministic repair and independent evaluation.";
+          note.textContent = "This exact suggestion is staged. Preview checks the roads and timing before you decide.";
           row.append(note);
         }
       } else {
@@ -1105,20 +1219,20 @@ export function createCopilotController({
     const title = document.createElement("strong");
     const description = document.createElement("p");
     if (preview.status === "PREVIEW_RUNNING") {
-      title.textContent = "Running evaluated preview";
-      description.textContent = "The accepted itinerary remains active while the repair is generated and checked.";
+      title.textContent = "Checking your route";
+      description.textContent = "You can keep exploring the map. Your saved trip stays the same.";
     } else if (preview.status === "PREVIEW_DATA_READY") {
-      title.textContent = "Evaluation complete";
-      description.textContent = "You can review the evaluated itinerary and scores while the map loads.";
+      title.textContent = "Route calculated";
+      description.textContent = "You can review the itinerary while the new route appears on the map.";
     } else if (preview.status === "PREVIEW_RENDERED" && preview.planId === preview.mapPlanId) {
       title.textContent = "Preview ready";
-      description.textContent = "The itinerary and map are displaying the same independently evaluated child plan. Nothing has been applied.";
+      description.textContent = "Review the new route on the map. Your saved trip stays the same until you accept.";
     } else if (preview.status === "PREVIEW_INELIGIBLE") {
-      title.textContent = "Preview not eligible";
-      description.textContent = preview.message || "The evaluated child did not pass the required checks. The accepted itinerary remains active.";
+      title.textContent = preview.fixLabel ? "Check the weather change" : "This route needs another change";
+      description.textContent = preview.message || "This route didn’t pass the trip checks. Your saved trip is unchanged.";
     } else if (["PREVIEW_BLOCKED", "PREVIEW_NOT_EVALUATED"].includes(preview.status)) {
-      title.textContent = preview.status === "PREVIEW_BLOCKED" ? "Preview blocked — not evaluated" : "No evaluated preview";
-      description.textContent = preview.message || "No child was evaluated. The accepted itinerary remains active.";
+      title.textContent = "We couldn’t check this route";
+      description.textContent = preview.message || "Try changing the stops or visit times. Your saved trip is unchanged.";
     } else if (preview.planId && ["MAP_IDENTITY_FAILED", "MAP_RENDER_FAILED"].includes(preview.status)) {
       title.textContent = "Evaluation complete · Map unavailable";
       description.textContent = preview.message;
@@ -1148,6 +1262,7 @@ export function createCopilotController({
 
   function syncPreviewLifecycle() {
     if (getState().mutationRecovery?.blocked) {
+      if (getState().mutationRecovery.status === "checking") return;
       setLifecycle("awaiting_confirmation", "The saved action has not been confirmed. Use Check saved action, Retry saved action or Cancel pending action before making another edit.");
       return;
     }
@@ -1182,9 +1297,9 @@ export function createCopilotController({
     } else if (preview.status === "PREVIEW_DATA_READY") {
       setLifecycle("preview_rendering", "The evaluated itinerary is available while the map loads");
     } else if (preview.status === "PREVIEW_RENDERED" && preview.planId === preview.mapPlanId) {
-      setLifecycle("preview_rendered", "The itinerary and map show the same evaluated child");
+      setLifecycle("preview_rendered", "Review the route before accepting");
     } else if (preview.status === "PREVIEW_INELIGIBLE") {
-      setLifecycle("preview_ineligible", preview.message || "The accepted itinerary remains active");
+      setLifecycle("preview_ineligible", preview.fixLabel ? "Review the weather conflict" : preview.message || "Your saved trip is unchanged");
     } else if (["PREVIEW_BLOCKED", "PREVIEW_NOT_EVALUATED"].includes(preview.status)) {
       setLifecycle("failed", preview.message || "No child was evaluated; the accepted itinerary remains active");
     } else if (preview.planId && ["MAP_IDENTITY_FAILED", "MAP_RENDER_FAILED"].includes(preview.status)) {
@@ -1813,15 +1928,14 @@ export function createCopilotController({
     $("#copilot-form").addEventListener("submit", submit);
     $("#copilot-input").addEventListener("input", resizeInput);
     $("#copilot-input").addEventListener("keydown", (event) => {
-      if (
-        event.key === "Enter"
-        && !event.shiftKey
-        && !event.isComposing
-        && !requestActive
-      ) {
-        event.preventDefault();
-        $("#copilot-form").requestSubmit();
+      if (event.key !== "Enter" || event.shiftKey || event.isComposing) return;
+      event.preventDefault();
+      // The submit button means Stop during a reply. Keep the next message intact.
+      if (requestActive) {
+        if (event.currentTarget.value.trim()) toast("Message not sent yet. Press Enter again when the reply finishes.");
+        return;
       }
+      $("#copilot-form").requestSubmit();
     });
     $$(".quick-prompts button").forEach((control) => control.addEventListener("click", () => {
       $("#copilot-input").value = control.dataset.prompt;

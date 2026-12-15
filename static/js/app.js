@@ -3,24 +3,24 @@ import {
   normalizePoiCandidateResponse,
   reduceConfirmedMapDraftOperations,
   renderGeographicMap,
-} from "./map.js?v=c2dc3cf1e3ebef13";
+} from "./map.js?v=4fa3eb4c24c093a1";
 import {
   copilotOperationForIntent,
   createCopilotController,
   sameCopilotDraftOperation,
-} from "./copilot.js?v=c2dc3cf1e3ebef13";
+} from "./copilot.js?v=4fa3eb4c24c093a1";
 import {
   disposeCompareWorkspace,
   renderCompareWorkspace,
   resolveCompareSelection,
-} from "./compare.js?v=c2dc3cf1e3ebef13";
+} from "./compare.js?v=4fa3eb4c24c093a1";
 
-import { dayDriving, durationLabel, tripDifference, weatherReplacement } from "./trip-summary.js?v=c2dc3cf1e3ebef13";
-import { createMutationRecovery } from "./mutation-recovery.js?v=c2dc3cf1e3ebef13";
-import { interestPlacesInRegion, normalizeInterestResponse } from "./interest-regions.js?v=c2dc3cf1e3ebef13";
+import { dayDirectionsUrls, hasSeaCrossing, dayDriving, durationLabel, tripDifference, weatherReplacement } from "./trip-summary.js?v=4fa3eb4c24c093a1";
+import { createMutationRecovery } from "./mutation-recovery.js?v=4fa3eb4c24c093a1";
+import { interestPlacesInRegion, normalizeInterestResponse } from "./interest-regions.js?v=4fa3eb4c24c093a1";
 
-import { createWorkspaceStorage, restoreInterestPreferences } from "./workspace-storage.js?v=c2dc3cf1e3ebef13";
-import { productFetch as fetch, currentAppPath, appRouteUrl, ensureHostedLogin, signOutHosted, workspaceAccountScope, accountName } from "./deployment-client.js?v=c2dc3cf1e3ebef13";
+import { createWorkspaceStorage, restoreInterestPreferences } from "./workspace-storage.js?v=4fa3eb4c24c093a1";
+import { productFetch as fetch, currentAppPath, appRouteUrl, ensureHostedLogin, loadTripHealth, signOutHosted, workspaceAccountScope, accountName } from "./deployment-client.js?v=4fa3eb4c24c093a1";
 
 const state = {
   clientBuildId: document.querySelector('meta[name="product-build-id"]')?.content || "",
@@ -106,9 +106,10 @@ function saveInterestPreferences() {
   catch { toast("Interest settings could not be saved for reopening.", true); }
 }
 function scheduleInterestRefresh() {
-  if (!state.interestRegions.enabled || state.interestRegions.status !== "idle"
-      || interestRefreshRunning || pendingSelection || state.route !== "/app/map") return;
   clearTimeout(interestRefreshTimer);
+  if (!state.interestRegions.enabled || state.interestRegions.status !== "idle"
+      || interestRefreshRunning || pendingSelection || state.route !== "/app/map"
+      || state.previewRuntime?.status === "PREVIEW_RUNNING") return;
   interestRefreshTimer = setTimeout(() => { void fetchInterestRegions(); }, 0);
 }
 
@@ -121,6 +122,7 @@ const copilot = createCopilotController({
   streamMessage: streamCopilotMessage,
   selectContext,
   addDraft: addCopilotDraft,
+  previewWithMapVisits: previewMapPlan,
   undoLastChange: undoLastChangeFromChat,
   settleSelection: () => pendingSelection || Promise.resolve(true),
   previewDraft,
@@ -141,15 +143,18 @@ const copilot = createCopilotController({
     scheduleInterestRefresh();
   },
   reviewVisit,
-  async showNearbyPick(offer) {
-    if (offer.plan_id !== activeRenderPlan()?.plan_id) {
+  async showNearbyPick(offer, visit = null) {
+    if (offer.plan_id !== activeRenderPlan()?.plan_id || offer.plan_id !== state.session.accepted_plan_id) {
       return toast("This pick belongs to a different itinerary. Return to that route to locate it.", true);
     }
+    const origin = state.session.session_id;
     copilot.close();
     if (state.route !== "/app/map") navigate("/app/map");
     if (state.session.selected_day !== offer.day || state.session.selected_stop_id !== offer.focus) {
       if (!await selectMapStop({plan_id: offer.plan_id, selected_day: offer.day, selected_stop_id: offer.focus})) return;
     }
+    if (state.session.session_id !== origin || state.route !== "/app/map" || offer.plan_id !== activeRenderPlan()?.plan_id
+        || state.session.selected_day !== offer.day || state.session.selected_stop_id !== offer.focus) return;
     if (state.mapInteraction.selectionKind === "stop") state.mapInteraction.selectionKind = null;
     const view = state.interestRegions;
     view.enabled = true;
@@ -158,7 +163,7 @@ const copilot = createCopilotController({
     view.placeScope = "all";
     view.placeSearch = "";
     view.naturePreference = 0;
-    view.pendingPick = offer.place_id;
+    view.pendingPick = {offer, visit, session: origin};
     void fetchInterestRegions();
   },
 });
@@ -221,10 +226,12 @@ function renderMutationRecovery() {
   const recovery = state.mutationRecovery;
   const blocked = recovery.blocked || Boolean(state.workspaceConflict) || state.workspaceSyncPending;
   banner.hidden = !blocked;
-  $("#app-shell").classList.toggle("has-mutation-recovery", blocked);
+  const checking = recovery.status === "checking";
+  const progressOnly = recovery.blocked && checking && !recovery.unreadable;
+  banner.className = progressOnly ? "runtime-banner is-checking" : "runtime-banner";
+  $("#app-shell").classList.toggle("has-mutation-recovery", blocked && !progressOnly);
   updateMutationRecoveryLayout();
   if (!blocked) return;
-  const checking = recovery.status === "checking";
   if (!recovery.blocked && (state.workspaceConflict || state.workspaceSyncPending)) {
     if (state.workspaceConflict) state.workspaceConflict.shown = true;
     const conflict = state.workspaceConflict || { refreshing: true, message:"The trip changed in another tab. Waiting for the current action to finish before loading the saved workspace." };
@@ -240,8 +247,7 @@ function renderMutationRecovery() {
   } else {
     // While the app checks a just-sent action on its own, say so calmly; the
     // recovery buttons only matter once that check needs the traveler.
-    banner.classList.toggle("is-checking", checking);
-    banner.innerHTML = `<strong>${checking ? "Saving your change…" : "Action awaiting confirmation"}</strong>
+    banner.innerHTML = `<strong>${checking ? "Updating…" : "Action awaiting confirmation"}</strong>
       <span>${checking ? "This usually takes a few seconds. Please wait before making another edit." : `${escapeHtml(recovery.message || "Check the saved action before making another edit. Your message has not been sent.")} Cancellation leaves any already saved changes in place.`}</span>
       <button type="button" class="secondary" data-check-pending-mutation ${checking ? "disabled" : ""}>Check saved action</button>
       <button type="button" class="secondary" data-retry-pending-mutation ${checking ? "disabled" : ""}>Retry saved action</button>
@@ -251,7 +257,7 @@ function renderMutationRecovery() {
     banner.querySelector("[data-cancel-pending-mutation]").addEventListener("click", () => recoverPendingMutation(false, true));
   }
   updateMutationRecoveryLayout();
-  $$(".flow button, #map-edit-dialog button, #typed-edit-surface button, .copilot-proposal-actions button, [data-accept-action], #inline-undo, #inline-preview, #accept-repair, #copilot-submit[data-mode=send]")
+  $$(".flow button, #map-edit-dialog button, #typed-edit-surface button, .copilot-proposal-actions button, [data-accept-action], [data-skip-visit], #inline-undo, #inline-preview, #accept-repair, #copilot-submit[data-mode=send]")
     .filter(control => !control.disabled).forEach(control => {
       control.dataset.pendingMutationDisabled = "true";
       control.disabled = true;
@@ -2570,6 +2576,16 @@ async function normalizeTripPlanningExecution(value, proposal, draft) {
     ["highway_1", "https://roads.dot.ca.gov/roadscell.php?roadnumber=1"],
     ["hearst_castle", "https://hearstcastle.org/plan/faqs/"],
   ]);
+  if (!sameJson(bundle.parameters.map_visits || [], bundle.effective_parameters?.map_visits || [])) return null;
+  if (!sameJson(bundle.parameters.locked_nights || [], bundle.effective_parameters?.locked_nights || [])) return null;
+  for (const visit of bundle.parameters.map_visits || []) {
+    const pins = bundle.plan.selected_stops.filter(s =>
+      sameJson(s.road_access?.raw_point, [visit.latitude_e6 / 1e6, visit.longitude_e6 / 1e6]) &&
+      s.source_list === "traveler_map_visit");
+    if (pins.length !== 1 || pins[0].attraction_name !== visit.name || pins[0].itinerary_role !== visit.role
+        || pins[0].visit_duration_minutes !== visit.minutes || !bundle.required_stop_ids.includes(pins[0].poi_id)
+        || !bundle.days.some(d => d.day === pins[0].day && d.stop_ids.includes(pins[0].poi_id))) return null;
+  }
   if (bundle.parameters.start_date !== undefined) {
     sources.delete("big_sur_park");
     sources.delete("hearst_castle");
@@ -2602,6 +2618,15 @@ async function normalizeTripPlanningExecution(value, proposal, draft) {
       const route=bundle.days.find(d=>d.day===day);
       if (!route || !sameJson([...route.stop_ids].sort(),[...ids].sort())) return null;
     }
+  }
+  if (bundle.parameters.map_days !== undefined) {
+    const count = bundle.parameters.map_days;
+    const effective = bundle.effective_parameters;
+    if (!bundle.parameters.map_visits?.length || !Number.isInteger(count) || count < 1 || count > 21
+        || (effective?.map_days ?? effective?.total_days) !== count
+        || bundle.days?.length !== count
+        || bundle.days.some((day, index) => day.day !== index + 1 || !day.stop_ids?.length)
+        || new Set(bundle.plan.selected_stops.map(stop => stop.day)).size !== count) return null;
   }
   if (bundle.parameters.total_days !== undefined) {
     const count = bundle.parameters.total_days;
@@ -3648,6 +3673,13 @@ function currentUnsafeStopFixes() {
   return validUnsafeStopFixes(proposal.unsafe_stop_fixes, state.session.draft) ? proposal.unsafe_stop_fixes : [];
 }
 
+function skipWeatherMessage(fix) {
+  const skipped = state.session.draft.filter(row => row.type === "remove_stop")
+    .map(row => stopNameForId(row.target, acceptedPlan(state.workspace.geography)));
+  if (!skipped.length) return "";
+  return `Your draft skips ${skipped.join(" and ")}. Day ${fix.day} still has a weather conflict at ${fix.stop_name}. Try ${fix.candidate_name} there and keep your other changes?`;
+}
+
 function unsafeStopFixLabel(fixes) {
   return fixes.map(fix => `Also replace ${fix.stop_name} with ${fix.candidate_name}`).join(" and ");
 }
@@ -4065,6 +4097,12 @@ const API_ERROR_COPY = {
   trip_planning_constraints_infeasible: "No route satisfies the trip constraints together. Review the trip length, required stops and daily driving limit before trying again.",
   trip_planning_driving_limit_exceeded: "The validated driving route exceeds your daily driving limit. Increase the limit or change the stops.",
   trip_planning_solver_timeout: "The optimizer ran out of time before finding a feasible itinerary. Try a simpler draft or preview again.",
+  trip_planning_solver_quality: "The search stopped before it could rule out a much shorter route. We kept your saved trip. Retry or set a daily driving limit.",
+  trip_planning_overnight_unavailable: "That overnight is outside this trip or unavailable. Review the trip length and the nights you want to keep.",
+  trip_map_visit_access_unverified: "Choose a point within 50 m of a drivable road. Your saved trip is unchanged.",
+  trip_map_visit_already_present: "This pin is already on your trip. Edit the existing visit instead.",
+  trip_revision_mismatch: "The trip or its requirements changed. Review the current draft before trying again.",
+  trip_map_visit_mismatch: "The route could not be matched to your pin. Please run the preview again.",
   routing_timeout: "The road service took too long to verify the routes. Try again.",
   routing_rate_limited: "The road service is receiving too many requests. Wait a little, then run Preview again.",
   routing_minute_budget_exceeded: "The road service has reached its short-term request limit. Wait a minute, then run Preview again.",
@@ -4283,7 +4321,10 @@ async function streamCopilotMessage(
 
 async function boot() {
   try {
-    const health = await api("/api/health");
+    const health = await loadTripHealth(api, text => {
+      const label = $("#loading-screen > p");
+      if (label) label.textContent = text;
+    });
     if (health?.schema_version !== "product-health-v2" || health?.product_id !== "itinerary-repair-copilot") {
       throw new Error("invalid_product_health");
     }
@@ -4429,14 +4470,14 @@ function renderStartupFailure(error) {
   const code = full ? error.code : error?.message === "invalid_product_health" ? "invalid_product_health" : "health_unavailable";
   const copy = full
     ? ["Too many trips are open right now", "Every trip workspace on this server was used within the last hour, so a new one could not be started. Return to a tab that is already open, or try again later.", "Try again"]
-    : ["Copilot could not start", "The product health endpoint did not return a valid, matching readiness contract.", "Retry readiness check"];
+    : ["Copilot could not start", "Check your connection and try again in a moment.", "Try again"];
   $("#loading-screen").classList.add("recovery-screen");
   $("#loading-screen").innerHTML = `<section class="recovery-card" aria-labelledby="recovery-title">
     <span class="recovery-mark" aria-hidden="true">!</span>
-    <p class="eyebrow">Local product recovery</p>
+    <p class="eyebrow">California Coast</p>
     <h1 id="recovery-title">${copy[0]}</h1>
     <p>${copy[1]}</p>
-    <code>${code}</code>
+    <details><summary>Connection details</summary><code>${code}</code></details>
     <button class="primary" type="button" id="retry-runtime">${copy[2]}</button>
   </section>`;
   $("#retry-runtime").addEventListener("click", () => location.reload());
@@ -4456,7 +4497,10 @@ function applyRuntimeAvailability() {
   banner.hidden = unavailable.length === 0;
   $("#app-shell").classList.toggle("has-runtime-banner", unavailable.length > 0);
   if (unavailable.length) {
-    banner.innerHTML = `<strong>Limited local runtime</strong><span>${unavailable.map((item) => escapeHtml(componentMessage(item))).join(" ")}</span>${mapReady ? "" : '<button type="button" id="retry-map-runtime">Retry map</button>'}`;
+    const mapOnly = unavailable.every(item => item.name === "map");
+    const notice = mapOnly ? "Map offline · You can still review the route."
+      : `<strong>Limited local runtime</strong> ${unavailable.map(item => escapeHtml(componentMessage(item))).join(" ")}`;
+    banner.innerHTML = `<span>${notice}</span>${mapReady ? "" : '<button type="button" id="retry-map-runtime">Retry map</button>'}`;
     $("#retry-map-runtime")?.addEventListener("click", async () => {
       if (state.mapRecoveryPending) return;
       $("#retry-map-runtime").disabled = true;
@@ -4497,6 +4541,16 @@ function bindEvents() {
     location.reload();
   });
   $$("[data-route]").forEach((button) => button.addEventListener("click", () => navigate(button.dataset.route)));
+  $("#toggle-checks").addEventListener("click", event => {
+    const button = event.currentTarget;
+    button.setAttribute("aria-expanded", String(button.getAttribute("aria-expanded") !== "true"));
+  });
+  $("#jump-weather").addEventListener("click", () => {
+    const alert = $("#day-weather");
+    if (alert) alert.open = true;
+    $("#preview-weather")?.focus({preventScroll: true});
+    $("#repair-panel").scrollIntoView({block: "center"});
+  });
   copilot.bind();
   bindWorkspaceSynchronization();
   $("#copilot-input").addEventListener("input", savePendingMutationInput);
@@ -4630,7 +4684,9 @@ function renderAll() {
   syncMapModeButtons();
   const shell = $("#app-shell");
   shell.dataset.view = state.route.split("/").at(-1);
-  shell.classList.toggle("has-draft", Boolean(state.session.draft.length || state.session.proposal));
+  const reviewing = Boolean(state.session.draft.length || state.session.proposal);
+  shell.classList.toggle("has-draft", reviewing);
+  $("#toggle-checks").hidden = !["/app/itinerary", "/app/map"].includes(state.route);
   const candidates = Boolean(state.poiDiscovery.response?.candidates?.length);
   const layers = $("#layers-button");
   layers.querySelector("span").textContent = candidates ? "Candidates" : "Legend";
@@ -4695,6 +4751,7 @@ function activeProposalPlan() {
 
 function copilotPreviewState() {
   const plan = activeProposalPlan();
+  const fixes = state.previewRuntime.status === "PREVIEW_INELIGIBLE" ? currentUnsafeStopFixes() : [];
   const mapFailureMessage = {
     MAP_RENDER_FAILED: "The map could not be verified. Review the evaluated text route and scores. Acceptance stays disabled until a map retry succeeds.",
     MAP_IDENTITY_FAILED: plan
@@ -4706,9 +4763,9 @@ function copilotPreviewState() {
     planId: plan?.plan_id || state.session?.proposal?.child_plan_id || null,
     contentHash: plan?.content_hash || state.session?.proposal?.child_plan_content_hash || null,
     mapPlanId: state.acknowledgedPreviewPlanId,
-    message: mapFailureMessage || state.previewRuntime.message || state.session?.proposal?.message || null,
-    fixLabel: state.previewRuntime.status === "PREVIEW_INELIGIBLE" && currentUnsafeStopFixes().length
-      ? unsafeStopFixLabel(currentUnsafeStopFixes()) : null,
+    message: mapFailureMessage || state.previewRuntime.message || (fixes.length === 1 && skipWeatherMessage(fixes[0]))
+      || state.session?.proposal?.message || null,
+    fixLabel: fixes.length ? unsafeStopFixLabel(fixes) : null,
   };
 }
 
@@ -4840,7 +4897,7 @@ function renderTrip() {
     const day = Number(button.dataset.day);
     const selection = { plan_id: renderedPlan?.plan_id, selected_day: day, selected_stop_id: button.dataset.stop || null };
     const revision = state.navigationRevision;
-    const ok = await selectMapStop(selection);
+    const ok = await selectMapStop({ ...selection, focusDay: true });
     if (ok && state.navigationRevision === revision && state.route === "/app/itinerary"
         && window.matchMedia("(max-width: 820px)").matches) navigate("/app/map");
   }));
@@ -5060,6 +5117,53 @@ function textualRouteEvidence(plan, daySummary) {
   return `${daySummary} ${continuity} Eligibility: ${eligibility}; ${validatedCount}/${requiredCount} required route legs are road validated with no fallback. ${gapSummary} Booking impact: ${bookingImpact}`;
 }
 
+function savedDriveLink(plan, day) {
+  if (state.workspaceSyncPending || state.workspaceConflict || state.session.draft.length
+      || state.session.proposal || state.tripPreviewPlanId || plan?.plan_id !== state.session.accepted_plan_id
+      || planRouteMinutes(plan) === null) return "";
+  const urls = dayDirectionsUrls(plan, day, state.workspace.accepted_plan_pointer);
+  if (!urls) return "";
+  const parts = urls.map((url, i) => {
+    const label = urls.length > 1 ? ` · Part ${i + 1} of ${urls.length}` : "";
+    return `<a href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer">Day ${day} in Google Maps${label} <span aria-hidden="true">↗</span></a>`;
+  });
+  return `<div class="drive-link">
+    ${urls.length > 1 ? "<small>Open each part in order to keep all stops on mobile.</small>" : ""}
+    ${parts.join("<br>")}
+    <small>Google recalculates the drive. Check the stops before leaving.</small>
+  </div>`;
+}
+
+// The saved drive can still be read and edited if the basemap fails. Leave
+// incomplete routes and previews in the full review with all their warnings.
+function dayJourneyHtml(plan, routeLegs) {
+  if (state.session.proposal || state.session.draft.length || state.tripPreviewPlanId
+      || state.mapInteraction.mode !== "select" || plan?.plan_id !== state.session.accepted_plan_id
+      || planRouteMinutes(plan) === null || hasSeaCrossing(plan, state.session.selected_day)) return "";
+  const day = state.session.selected_day;
+  const legs = routeLegs.map(leg => leg.properties)
+    .filter(leg => leg.day === day).sort((a, b) => a.leg_index - b.leg_index);
+  if (!legs.length || legs.some((leg, i) => i && leg.origin_id !== legs[i - 1].destination_id)) return "";
+  const stops = new Map(plan.stops.features.filter(row => row.properties.day === day)
+    .map(({properties}) => [properties.stop_id, properties]));
+  const editable = state.workspace.draft_capabilities?.parent_targets || [];
+  const points = [legs[0].origin_id, ...legs.map(leg => leg.destination_id)];
+  const rows = points.map((id, i) => {
+    const stop = stops.get(id);
+    const label = i === 0 ? "Start" : i === legs.length ? "Finish" : "Stop";
+    const edit = stop && editable.includes(id)
+      ? `<div class="visit-actions"><button type="button" data-edit-visit="${escapeHtml(id)}" data-icon="edit" aria-label="Edit visit to ${escapeHtml(stop.name || id)}">Edit visit</button>
+        ${skipVisitButton(stop, plan)}</div>` : "";
+    const drive = legs[i] ? `<span class="journey-drive">${durationLabel(legs[i].duration_s / 60)} drive</span>` : "";
+    return `<li><div><div><small>${label}</small><strong>${escapeHtml(stopNameForId(id, plan))}</strong></div>${edit}</div>${drive}</li>`;
+  }).join("");
+  return `<section class="day-journey" aria-label="Daily drive">
+    <header><h2>Day ${escapeHtml(day)}</h2><span>${durationLabel(dayDriving(plan).get(day))} driving</span></header>
+    <ol>${rows}</ol>
+    ${savedDriveLink(plan, day)}
+  </section>`;
+}
+
 function textRoutePanelHtml(plan, originalPlan) {
   const selectedDay = Number(state.session.selected_day);
   const stops = (plan?.stops?.features || [])
@@ -5078,7 +5182,7 @@ function textRoutePanelHtml(plan, originalPlan) {
     : "Unavailable";
   const stopOrder = stops.length
     ? stops.map((feature, index) => `${index + 1}. ${feature.properties?.name || feature.properties?.stop_id}`).join(" → ")
-    : "Unavailable";
+    : legs.length && plan?.stops?.features ? "No sightseeing stops" : "Unavailable";
   const travelLegs = legs.length ? `<ol>${legs.map((feature) => {
     const properties = feature.properties || {};
     const names = routeNamePair(properties, plan);
@@ -5094,7 +5198,10 @@ function textRoutePanelHtml(plan, originalPlan) {
   const changedRoute = comparing ? `<dt>Original route</dt><dd>${escapeHtml(originalDay)}</dd>` : "";
   return `<section class="text-route-summary" data-plan-id="${escapeHtml(plan?.plan_id || "")}" data-plan-content-hash="${escapeHtml(plan?.content_hash || "")}" aria-label="Selected day route summary">
     <h3>Day ${escapeHtml(selectedDay)} route</h3>
-    <dl><dt>Stop order</dt><dd>${escapeHtml(stopOrder)}</dd><dt>Travel duration</dt><dd>${escapeHtml(duration)}</dd><dt>Disruption</dt><dd>${escapeHtml(state.workspace.issue.summary)}</dd>${changedRoute}<dt>Booking impact</dt><dd>${escapeHtml(bookingImpact)}</dd><dt>Eligibility</dt><dd>${escapeHtml(eligibility)}</dd></dl>
+    <dl><dt>Stop order</dt><dd>${escapeHtml(stopOrder)}</dd><dt>Travel duration</dt><dd>${escapeHtml(duration)}</dd>
+      ${plan?.plan_id === originalPlan?.plan_id && state.workspace.trip?.affected_days?.includes(selectedDay)
+        ? `<dt>Disruption</dt><dd>${escapeHtml(state.workspace.issue.summary)}</dd>` : ""}
+      ${changedRoute}<dt>Booking impact</dt><dd>${escapeHtml(bookingImpact)}</dd><dt>Eligibility</dt><dd>${escapeHtml(eligibility)}</dd></dl>
     <h3>Travel legs</h3>${travelLegs}
   </section>`;
 }
@@ -5325,10 +5432,14 @@ function interestPlaceListHtml(response) {
   const hasRegion = response.surface.status === "ready";
   return `<p role="status">${points.length} matching ${points.length === 1 ? "place" : "places"} · ${response.poi_predictions.length} nearby in this catalog.</p>
     ${points.length ? `<ol class="interest-place-list">${points.map(point => `<li><button type="button" data-interest-place="${escapeHtml(point.place_id)}" aria-pressed="${point.place_id === view.selectedId}">
-      <strong>${escapeHtml(point.name)}${point.feedback === 1 ? " · Liked" : point.feedback === -1 ? " · Disliked" : ""}</strong><span>${Math.round(point.interest_probability_mean * 100)}% estimated interest${Number.isFinite(point.distance_from_focus_km) ? ` · ${point.distance_from_focus_km.toFixed(1)} km away` : ""}</span>
-      <small>${escapeHtml((point.place_categories || []).map(humanLabel).join(", ") || "Category unavailable")} · ${hasRegion ? inside.has(point.place_id) ? "Inside selected boundary" : "Outside selected boundary" : "Boundary unavailable"}</small>
-      <small>90% model interval: ${point.interest_probability_interval.map(value => `${Math.round(value * 100)}%`).join("–")} · ${escapeHtml(humanLabel(point.feasibility_status))} · Locate on map</small>
-    </button></li>`).join("")}</ol>` : response.poi_predictions.length ? "<p>No catalog places match this filter. Try All nearby places or another search.</p>" : "<p>No nearby places are recorded for this route yet. Choose another day or route to explore.</p>"}`;
+      <strong>${escapeHtml(point.name)}${point.feedback === 1 ? " · Liked" : point.feedback === -1 ? " · Disliked" : ""}</strong>
+      <span>${escapeHtml((point.place_categories || []).map(humanLabel).join(" · ") || "Map location")}${Number.isFinite(point.distance_from_focus_km) ? ` · ${point.distance_from_focus_km.toFixed(1)} km from search center` : ""}</span>
+      ${point.description && !/^(Community-mapped place\.|California State Parks mapped park entry\.)/.test(point.description)
+        ? `<small>${escapeHtml(point.description.slice(0, 112))}${point.description.length > 112 ? "…" : ""}</small>` : ""}
+      <small>Locate on map · Check access before visiting</small>
+    </button><details><summary>Why this place?</summary>
+      <small>${hasRegion ? inside.has(point.place_id) ? "Inside selected boundary" : "Outside selected boundary" : "Boundary unavailable"} · ${Math.round(point.interest_probability_mean * 100)}% estimated interest · 90% model interval: ${point.interest_probability_interval.map(value => `${Math.round(value * 100)}%`).join("–")} · ${escapeHtml(humanLabel(point.feasibility_status))}</small>
+    </details></li>`).join("")}</ol>` : response.poi_predictions.length ? "<p>No catalog places match this filter. Try All nearby places or another search.</p>" : "<p>No nearby places are recorded for this route yet. Choose another day or route to explore.</p>"}`;
 }
 
 function interestPlaceDataHtml(data) {
@@ -5344,8 +5455,7 @@ function interestPlaceDataHtml(data) {
 }
 
 function interestLayerVisible() {
-  // The interest layer and its controls live on the Map view only; the Itinerary
-  // view shares the map but has no toggle and never requests estimates.
+  // Explore on the itinerary opens the Map view, where estimates are shown.
   return state.interestRegions.enabled && state.route === "/app/map";
 }
 
@@ -5354,8 +5464,30 @@ function interestMapSummaryHtml(response) {
   if (!interestLayerVisible() || ["exploratory", "custom_waypoint", "moving_waypoint"].includes(state.mapInteraction.selectionKind)) return "";
   if (state.mapInteraction.mode === "edit" && !view.selectedId) return "";
   if (!response) {
+    if (view.status === "empty_day") {
+      return `<aside class="interest-map-summary" aria-label="Interest places">
+        <strong>Day ${escapeHtml(state.session.selected_day)} has no sightseeing stops.</strong>
+        <span>Choose another day to see nearby places.</span></aside>`;
+    }
     const failed = view.status === "failed";
     const loading = view.status === "loading";
+    const frame = view.summaryFrame;
+    if (frame && (loading || view.status === "idle") && frame.session === state.session.session_id
+        && frame.plan === activeRenderPlan()?.content_hash && frame.day === state.session.selected_day
+        && frame.stop === state.session.selected_stop_id && frame.leg === state.session.selected_segment_id
+        && (!view.focusStopId || frame.focus === view.focusStopId)
+        && frame.radius === view.radiusKm && frame.area === view.searchArea) {
+      // Keep the controls in place. No previous predictions or actions survive a revision change.
+      return `<aside class="interest-map-summary" aria-label="Interest places" aria-busy="true">
+        <strong>Nearby places</strong><span>Around ${escapeHtml(frame.name)}</span>
+        <label>Nearby places<select disabled><option>Choose a place</option></select></label>
+        <label>Search radius <select disabled><option>${escapeHtml(frame.radius)} km</option></select></label>
+        ${frame.areaName ? `<label>Search area <select disabled><option>${escapeHtml(frame.areaName)}</option></select></label>` : ""}
+        <small>Straight-line distance from this search center</small>
+        <span role="status">Checking places along your route…</span>
+        <div class="nearby-actions"><button type="button" disabled>Browse places ↓</button>
+          ${frame.canAsk ? '<button type="button" disabled>Ask Copilot</button>' : ""}</div></aside>`;
+    }
     const message = view.error === "poi_route_matrix_invalid"
       ? "The route evidence could not be read. Retry to check again."
       : view.error || (loading ? "Finding nearby places for this route…"
@@ -5372,12 +5504,14 @@ function interestMapSummaryHtml(response) {
   return `<aside class="interest-map-summary" aria-label="Interest places"><strong>${response.poi_predictions.length} nearby ${response.poi_predictions.length === 1 ? "place" : "places"}</strong>
     <span>Around ${escapeHtml(search.name)}</span>
     ${response.personalization ? `<span class="interest-learning">Saved preferences${response.personalization.feedback_count ? ` · ${response.personalization.feedback_count} feedback signals` : ""}</span>` : ""}
-    ${response.poi_predictions.length ? `<label>Nearby places<select id="quick-interest-place" aria-label="Nearby places"><option value="">Choose a place</option>${response.poi_predictions.map(p => `<option value="${escapeHtml(p.place_id)}" ${p.place_id === view.selectedId ? "selected" : ""}>${escapeHtml(p.name)} · ${Math.round(p.interest_probability_mean*100)}%</option>`).join("")}</select></label>` : ""}
-    ${selected && response.plan_scope !== "evaluated_preview" ? '<button class="primary" type="button" id="check-nearby-stop">Check road access</button>' : ""}
+    ${response.poi_predictions.length ? `<label>Nearby places<select id="quick-interest-place" aria-label="Nearby places"><option value="">Choose a place</option>${response.poi_predictions.map(p => `<option value="${escapeHtml(p.place_id)}" ${p.place_id === view.selectedId ? "selected" : ""}>${escapeHtml(p.name)} · ${p.distance_from_focus_km.toFixed(1)} km</option>`).join("")}</select></label>` : ""}
     <label>Search radius <select id="interest-radius" aria-label="Nearby search radius">${[...new Set([1, 2, 5, 10, search.radius_km])].sort((a,b) => a-b).map(radius => `<option value="${radius}" ${radius === search.radius_km ? "selected" : ""}>${radius} km</option>`).join("")}</select></label>
     ${search.visitor_area ? `<label>Search area <select id="interest-search-area" aria-label="Nearby search area"><option value="visitor_area" ${view.searchArea === "visitor_area" ? "selected" : ""}>${escapeHtml(search.visitor_area.name)}</option><option value="itinerary_pin" ${view.searchArea === "itinerary_pin" ? "selected" : ""}>Original itinerary pin</option></select></label>` : ""}
     <small>Straight-line distance from this search center</small>
-    ${selected ? `<span>${escapeHtml(selected.name)} · ${selected.distance_from_focus_km.toFixed(1)} km away</span><small>${Math.round(selected.interest_probability_mean * 100)}% estimated interest · 90% interval ${selected.interest_probability_interval.map(value => `${Math.round(value * 100)}%`).join("–")}</small>` : required ? `<span>Must-go: ${escapeHtml(required.name)}</span><small>Confirmed itinerary constraint</small>` : response.poi_predictions.length ? "<span>Click a blue point or browse the place list.</span>" : "<span>No nearby places are recorded within this radius. Try a larger radius.</span>"}
+    ${selected ? `<span>${escapeHtml(selected.name)} · ${selected.distance_from_focus_km.toFixed(1)} km away</span>
+      ${selected.description ? `<small>${escapeHtml(selected.description.slice(0, 138))}${selected.description.length > 138 ? "…" : ""}</small>` : ""}
+      ${response.plan_scope !== "evaluated_preview" ? '<button class="primary" type="button" id="check-nearby-stop">Try in my trip</button>' : ""}
+      <details><summary>Why this place?</summary><small>${Math.round(selected.interest_probability_mean * 100)}% estimated interest · 90% interval ${selected.interest_probability_interval.map(value => `${Math.round(value * 100)}%`).join("–")} · Estimate only. Road access and opening hours need separate checks.</small></details>` : required ? `<span>Must-go: ${escapeHtml(required.name)}</span><small>Confirmed itinerary constraint</small>` : response.poi_predictions.length ? "<span>Click a blue point or browse the place list.</span>" : "<span>No nearby places are recorded within this radius. Try a larger radius.</span>"}
     ${response.poi_predictions.length && response.surface.status !== "ready" ? '<small role="status">Continuous shading is unavailable for this route. You can still inspect the listed places.</small>' : ""}
     <div class="nearby-actions"><button type="button" id="browse-interest-places">Browse places ↓</button>
       ${response.plan_scope !== "evaluated_preview" && response.poi_predictions.length ? '<button type="button" id="ask-nearby-pick">Ask Copilot</button>' : ""}</div>
@@ -5386,7 +5520,7 @@ function interestMapSummaryHtml(response) {
 
 function interestExplorerHtml() {
   const view = state.interestRegions;
-  if (!interestLayerVisible()) return "";
+  if (!interestLayerVisible() || view.status === "empty_day") return "";
   const response = currentInterestResponse();
   const points = response?.poi_predictions || [];
   const selected = points.find(point => point.place_id === view.selectedId);
@@ -5406,12 +5540,12 @@ function interestExplorerHtml() {
   const percent = value => `${Math.round(value * 100)}%`;
   return `<section class="interest-region-panel" aria-labelledby="interest-region-heading"${response ? ` data-plan-id="${escapeHtml(response.exploration_plan_id)}" data-plan-content-hash="${escapeHtml(response.exploration_plan_content_hash)}" data-route-leg-id="${escapeHtml(response.context.route_leg_id)}" data-day="${escapeHtml(response.context.day)}"` : ""}>
     <header><div><span class="eyebrow">Explore places</span><h2 id="interest-region-heading">Your interest region</h2></div><button type="button" id="close-interest-regions">Hide interest layer</button></header>
-    ${response ? `<p>Searching within ${response.search_context.radius_km} km of <strong>${escapeHtml(response.search_context.name)}</strong>. Distances are straight-line distances from the displayed search center. Your itinerary stops are unchanged.</p>` : ""}
+    ${response ? `<p>${points.length === 1 ? "1 place" : points.length + " places"} within ${response.search_context.radius_km} km of <strong>${escapeHtml(response.search_context.name)}</strong> in a straight line. Driving distances may be longer.</p>` : ""}
     ${preferences ? `<p class="interest-learning">Saved preferences · ${tastes.join(" · ")}. ${view.naturePreference ? "Manual category selected." : "Personalized ranking."}</p>` : ""}
     ${!previewExploration ? `<details class="interest-help"><summary>How to personalize these places</summary>
       <p>Tell Copilot what you enjoy, such as “I like coastal walks and prefer to avoid museums.” Ask for a nearby pick, then use Like or Dislike. Your ratings guide future picks. Open Travel preferences in Copilot to review or clear them.</p>
       <p>Say “Reset travel preferences” to clear this ranking history. Your messages stay in the conversation.</p></details>` : ""}
-    ${previewExploration ? '<p class="interest-region-caveat">Exploring the evaluated preview. This itinerary has not been accepted. Place browsing is read only. Road and official-source evidence may have aged; accepting the trip still requires current evidence.</p>' : ""}
+    ${previewExploration ? '<p class="interest-region-caveat">Browsing near the preview route. Your saved trip is unchanged. Road and travel updates may be out of date.</p>' : ""}
     <div class="interest-region-legend" aria-label="Interest layer legend"><span><i class="interest-density-swatch" aria-hidden="true"></i>Lower → higher model density</span><span><i class="interest-required-swatch" aria-hidden="true"></i>Confirmed must-go</span></div>
     <div class="interest-region-controls">
       <label>Stated preference<select id="interest-preference"><option value="1" ${view.naturePreference === 1 ? "selected" : ""}>More nature</option><option value="0" ${view.naturePreference === 0 ? "selected" : ""}>${response?.personalization ? "Use chat preferences" : "Balanced"}</option><option value="-1" ${view.naturePreference === -1 ? "selected" : ""}>More culture</option></select></label>
@@ -5420,14 +5554,20 @@ function interestExplorerHtml() {
       <button type="button" id="refresh-interest-place-data" ${view.status === "loading" ? "disabled" : ""}>Refresh online places</button>
     </div>
     ${response?.place_data ? interestPlaceDataHtml(response.place_data) : ""}
-    <div class="interest-region-status" role="status">${view.status === "loading" ? "Estimating interest for this route context…" : view.error ? escapeHtml(view.error) : response ? `${response.personalization ? "Personalized estimate" : response.model.evidence_mode === "prior_only" ? "Prior estimate" : "Feedback-based estimate"} · not calibrated · ${points.length} places · ${response.candidate_universe.route_checked_candidate_count} route-checked candidates. ${region ? `Boundary contains ${percent(region.properties.achieved_mass)} of the model distribution.` : points.length ? `Continuous region unavailable: ${humanLabel(response.surface.unavailable_reason)}. Places remain inspectable.` : "No nearby places are recorded for this route yet. Choose another day or route to explore."}` : "Route context changed. Select a validated route leg and refresh."}</div>
-    ${response ? `<p class="interest-region-caveat">${escapeHtml(response.surface.support_note || "Geographic support is unavailable.")} ${response.surface.excluded_candidate_count || 0} places excluded from the land-supported density. The boundary percentage describes model mass, not the chance that every place is suitable.</p>` : ""}
+    ${view.status === "loading" || view.error || !response || !points.length ? `<p role="status">${view.status === "loading" ? "Finding places nearby…" : view.error ? escapeHtml(view.error) : response ? "No places here yet. Try a wider search or another stop." : "Select part of the route to find places nearby."}</p>` : ""}
+    ${response ? `<details class="interest-help"><summary>How these places were picked</summary>
+      <div class="interest-region-status">${response.personalization ? "Personalized estimate" : response.model.evidence_mode === "prior_only" ? "Prior estimate" : "Feedback-based estimate"} · not calibrated · ${points.length} places · ${response.candidate_universe.route_checked_candidate_count} route-checked candidates. ${region ? `Boundary contains ${percent(region.properties.achieved_mass)} of the model distribution.` : points.length ? `Continuous region unavailable: ${humanLabel(response.surface.unavailable_reason)}. Places remain inspectable.` : "No nearby places are recorded for this route yet. Choose another day or route to explore."}</div>
+      <p class="interest-region-caveat">${escapeHtml(response.surface.support_note || "Geographic support is unavailable.")} ${response.surface.excluded_candidate_count || 0} places excluded from the land-supported density. The boundary percentage describes model mass, not the chance that every place is suitable.</p>
+    </details>` : ""}
     ${points.length ? `<label>Inspect a place<select id="interest-place-selector"><option value="">Choose a place (${points.length})</option>${points.map(point => `<option value="${escapeHtml(point.place_id)}" ${point.place_id === view.selectedId ? "selected" : ""}>${escapeHtml(point.name)}</option>`).join("")}</select></label>` : ""}
-    ${selected ? `<article class="interest-place-detail"><h3>${escapeHtml(selected.name)}</h3><p>Estimated interest: <strong>${percent(selected.interest_probability_mean)}</strong> · 90% model uncertainty interval: ${selected.interest_probability_interval.map(percent).join("–")}.</p>
+    ${selected ? `<article class="interest-place-detail"><h3>${escapeHtml(selected.name)}</h3>
+      <p>${escapeHtml((selected.place_categories || []).map(humanLabel).join(" · "))} · ${selected.distance_from_focus_km.toFixed(1)} km from the search center</p>
       ${selected.description ? `<p>${escapeHtml(selected.description)}</p>` : ""}
-      <p>${escapeHtml((selected.place_categories || []).map(humanLabel).join(", "))} · ${selected.display_coordinate.latitude.toFixed(5)}, ${selected.display_coordinate.longitude.toFixed(5)}</p>
+      <details><summary>Interest estimate, location and sources</summary>
+      <p>Estimated interest: <strong>${percent(selected.interest_probability_mean)}</strong> · 90% model uncertainty interval: ${selected.interest_probability_interval.map(percent).join("–")}.</p>
+      <p>${selected.display_coordinate.latitude.toFixed(5)}, ${selected.display_coordinate.longitude.toFixed(5)}</p>
       <p>Sources: ${(selected.source_refs || []).map(source => safeExternalLink(source, source)).join(" · ") || "Unavailable"}</p>
-      <p>Route status: ${escapeHtml(humanLabel(selected.feasibility_status))}. ${selected.candidate?.burden?.recommended === true ? "Existing evaluator recommendation is available." : "No automatic recommendation."}</p><button type="button" id="explore-interest-place" ${!previewExploration ? "" : 'disabled aria-describedby="interest-edit-hint"'}>Check this place on the map</button>${previewExploration ? '<p id="interest-edit-hint">Accept this evaluated itinerary before creating a stop draft on its routes.</p>' : ""}<p>Review the route and visit length before adding a stop to your draft. Preview the full trip to check whether it fits.</p></article>` : ""}
+      <p>Route status: ${escapeHtml(humanLabel(selected.feasibility_status))}. ${selected.candidate?.burden?.recommended === true ? "Existing evaluator recommendation is available." : "No automatic recommendation."}</p></details><button type="button" id="explore-interest-place" ${!previewExploration ? "" : 'disabled aria-describedby="interest-edit-hint"'}>Check this place on the map</button>${previewExploration ? '<p id="interest-edit-hint">Accept this evaluated itinerary before creating a stop draft on its routes.</p>' : ""}<p>Choose a visit length and keep the selected day, or let the planner find a day. Preview the full trip before saving.</p></article>` : ""}
     ${selectedRequired ? `<article class="interest-place-detail"><h3>Must-go: ${escapeHtml(selectedRequired.name)}</h3><p>${selectedRequired.conflict_status === "satisfied" ? "Confirmed constraint is satisfied by the accepted itinerary." : `Conflict: ${escapeHtml(humanLabel(selectedRequired.conflict_status))}`}</p><p>Estimated interest: ${selectedRequired.interest_probability_mean == null ? "insufficient model features" : percent(selectedRequired.interest_probability_mean)}. Its darkest color represents the confirmed constraint, not a probability of 100%.</p></article>` : ""}
     <details ${required.length ? "open" : ""}><summary>Confirmed must-go points (${required.length})</summary>${required.length ? `<ul>${required.map(point => `<li><button type="button" data-interest-place="${escapeHtml(point.place_id)}" aria-pressed="${point.place_id === view.selectedId}">Must-go: ${escapeHtml(point.name)}</button> · ${point.conflict_status === "satisfied" ? "present in accepted itinerary" : `Conflict: ${escapeHtml(humanLabel(point.conflict_status))}`}${point.coordinate ? "" : " · coordinate unavailable"}</li>`).join("")}</ul>` : "<p>No confirmed hard existence constraints for this day. Map selection alone does not create one.</p>"}</details>
     ${response ? `<h3>Browse specific places</h3><div class="interest-region-controls">
@@ -5682,6 +5822,7 @@ function mapInspectorHtml(geography, displayedPlan) {
           <button type="button" class="primary" id="inspect-edit-stop" ${acceptedTarget ? "" : "disabled"}>Edit visit time</button>
           <button type="button" id="inspect-edit-day" ${acceptedTarget ? "" : "disabled"}>Move or reorder</button>
           <button type="button" id="prepare-replacement-candidates" ${acceptedTarget ? "" : "disabled"}>Find a replacement</button>
+          ${acceptedTarget && feature ? skipVisitButton(properties, stopPlan) : ""}
         </div>
         <p>To add a new stop, click an empty spot on the map.</p>
       </section>`;
@@ -5719,8 +5860,15 @@ function mapInspectorHtml(geography, displayedPlan) {
       state.destinationDetails = {selectionKey, tab: "overview", expanded: false};
     }
     const information = destinationInformationHtml(properties, stop.name);
+    const mapVisit = properties.source_list === "traveler_map_visit" || recordedSource === "traveler_map_visit"
+      || /^visit_[a-f0-9]{24}$/.test(stop.id);
+    const pinOverview = mapVisit
+      ? `You picked this stop on the map.${Number.isFinite(properties.visit_duration_minutes) && properties.day
+        ? ` Your plan allows ${durationLabel(properties.visit_duration_minutes)} on day ${properties.day}.` : ""}
+        The route leads to a nearby road. Check the visitor entrance, hours and weather before you go.`
+      : "";
     const panels = {
-      overview: `<p>${escapeHtml(properties.description || properties.guide?.intro || "A description has not been recorded for this destination.")}</p>${information.overview}`,
+      overview: `<p>${escapeHtml(properties.description || properties.guide?.intro || pinOverview || "A description has not been recorded for this destination.")}</p>${information.overview}`,
       visit: `<dl><dt>Itinerary role</dt><dd>${escapeHtml(unavailable(properties.itinerary_role, humanLabel))}</dd>
         <dt>Role source</dt><dd>${escapeHtml(unavailable(properties.itinerary_role_source, humanLabel))}</dd>
         <dt>Place categories</dt><dd>${escapeHtml(unavailable(
@@ -5748,7 +5896,7 @@ function mapInspectorHtml(geography, displayedPlan) {
         <dt>Place link</dt><dd>${placeLink}</dd></dl>${information.sources}`,
     };
     const labels = {overview: "Overview", visit: "Visit details", photos: "Photos", reviews: "Reviews", sources: "Sources"};
-    const collapsed = state.destinationCollapsed === true && !state.destinationDetails.expanded;
+    const collapsed = (state.destinationCollapsed ?? interaction.focusDay) && !state.destinationDetails.expanded;
     return `<section class="map-context-card destination-details ${state.destinationDetails.expanded ? "is-expanded" : ""}${collapsed ? " is-collapsed" : ""}" aria-labelledby="map-context-title">
       <header class="destination-heading"><div>
       <span class="status-pill">${selectedPlanId === displayedPlan?.plan_id ? "Selected stop" : "Original plan stop"}</span>
@@ -5816,7 +5964,42 @@ function mapInspectorHtml(geography, displayedPlan) {
       : preview ? "No route through this point. Choose a road segment or move the pin and try again."
       : interaction.snapState === "failed" ? "Road check failed. Try again or move the pin."
       : "Check the road connection before adding this point.";
-    const customForm = pin.intent === "possible_stop" ? `<div class="visit-settings">
+    const visit = !isRelocation && pin.intent === "possible_stop";
+    const canChooseDay = confirmable && visit && !pin.replaceId && !preview.confirmation_required
+      && Number.isFinite(preview.snap_distance_m) && preview.snap_distance_m <= 50 && Boolean(mapPlanBase());
+    const tripDraft = state.session?.draft?.[0]?.type === "replan_trip";
+    const blocked = tripDraft && !canChooseDay;
+    const flexible = canChooseDay && (tripDraft || pin.flexible);
+    const scope = canChooseDay && !tripDraft ? `<fieldset class="pin-scope">
+      <legend>When would you like to go?</legend>
+      <label><input type="radio" name="pin-scope" value="day" ${flexible ? "" : "checked"}><span>Day ${state.session.selected_day}</span></label>
+      <label><input type="radio" name="pin-scope" value="trip" ${flexible ? "checked" : ""}><span>Find a day</span></label>
+    </fieldset>` : "";
+    const pinOptions = `${isRelocation ? "" : `<label for="exploratory-meaning">Use this pin as</label>
+      <select id="exploratory-meaning">
+        <option value="possible_stop" ${pin.intent === "possible_stop" ? "selected" : ""}>Stop with a visit</option>
+        <option value="route_waypoint" ${routeOnly ? "selected" : ""}>Drive-through waypoint</option>
+        <option value="explore_only" ${pin.intent === "explore_only" ? "selected" : ""}>Explore only</option>
+      </select>`}
+      ${!isRelocation && pin.intent === "possible_stop" && visits.length ? `<label for="pin-placement">Change on Day ${state.session.selected_day}</label>
+      <select id="pin-placement" ${checking ? "disabled" : ""}>
+        <option value="">Add a stop · keep all visits</option>
+        ${visits.map(row => `<option value="${escapeHtml(row.stop_id)}" ${row === replaced ? "selected" : ""}>Replace ${escapeHtml(row.name)}</option>`).join("")}
+      </select>` : ""}`;
+    const customForm = visit ? `<div id="waypoint-duration-fields">${durationInputRows("exact")}</div>
+      <div class="duration-presets" aria-label="Quick duration">
+        ${[15,30,60,90].map(minutes => `<button type="button" data-visit-minutes="${minutes}">${minutes} min</button>`).join("")}
+      </div>` : "";
+    const confirmForm = confirmable && !blocked ? `<form id="confirm-map-waypoint-form" data-preview="${escapeHtml(preview.snap_preview_id)}">
+      ${isRelocation ? `<p>Moving ${escapeHtml(pin.retainedName || pin.targetWaypointId)} keeps its name, role, duration and day.</p>`
+        : `<label for="waypoint-name">${routeOnly ? "Waypoint label" : "Stop name"}</label>
+        <input id="waypoint-name" name="waypoint-name" type="text" placeholder="${routeOnly ? "e.g. Coast Road" : "e.g. Scenic overlook"}" value="${escapeHtml(pin.placeName || "")}" minlength="1" maxlength="120" required>
+        ${customForm}
+        ${canChooseDay ? overnightOptions([...(mapPlanBase().locked_nights || []), pin.lockedNight].filter(Boolean)) : ""}
+        <details class="pin-options" ${replaced || routeOnly || pin.optionsOpen ? "open" : ""}>
+          <summary>${replaced ? "Replacement options" : "More options"}</summary>
+          <div data-day-options>${pinOptions}</div>
+          ${visit ? `<div class="visit-settings">
       <label>Stop type
         <select id="waypoint-role" required>
           ${["attraction", "activity", "meal", "rest_stop", "scenic_stop"].map(
@@ -5830,54 +6013,50 @@ function mapInspectorHtml(geography, displayedPlan) {
             mode => `<option value="${mode}">${escapeHtml(humanLabel(mode))}</option>`,
           ).join("")}
         </select>
-      </label></div>
-      <div id="waypoint-duration-fields">${durationInputRows("exact")}</div>
-      <div class="duration-presets" aria-label="Quick duration">
-        ${[15,30,60,90].map(minutes => `<button type="button" data-visit-minutes="${minutes}">${minutes} min</button>`).join("")}
-      </div>` : "";
-    const confirmForm = confirmable ? `<form id="confirm-map-waypoint-form" data-preview="${escapeHtml(preview.snap_preview_id)}">
-      ${isRelocation ? `<p>Moving ${escapeHtml(pin.retainedName || pin.targetWaypointId)} keeps its name, role, duration and day.</p>`
-        : `<label for="waypoint-name">${routeOnly ? "Waypoint label" : "Stop name"}</label>
-        <input id="waypoint-name" name="waypoint-name" type="text" placeholder="${routeOnly ? "e.g. Coast Road" : "e.g. Scenic overlook"}" value="${escapeHtml(pin.placeName || "")}" minlength="1" maxlength="120" required>
-        ${customForm}`}
+      </label></div>` : ""}
+        </details>`}
       ${preview.confirmation_required ? `<label class="snap-warning-ack"><input id="snap-warning-ack" type="checkbox" required> Use the road ${escapeHtml(Math.round(Number(preview.snap_distance_m)))} m from my pin.</label>` : ""}
     </form>` : "";
     return `<section class="map-context-card exploratory" aria-labelledby="map-context-title">
-      <h3 id="map-context-title">${isRelocation ? "Move a stop" : escapeHtml(pin.placeName || (routeOnly ? "Add a waypoint" : pin.intent === "explore_only" ? "Explore a point" : "Add a stop"))}</h3>
+      <h3 id="map-context-title">${isRelocation ? "Move a stop" : replaced ? "Replace a stop" : routeOnly ? "Add a waypoint" : pin.intent === "explore_only" ? "Explore a point" : "Add a stop"}</h3>
       ${pin.note ? `<p>${escapeHtml(pin.note)}</p>` : ""}
-      <div class="road-check ${confirmable ? "verified" : checking ? "checking" : "attention"}" role="status">
+      ${scope}
+      ${canChooseDay && tripDraft ? "<strong>Find a day in your current draft</strong>" : ""}
+      <div class="road-check ${confirmable && !blocked ? "verified" : checking ? "checking" : "attention"}" role="status">
         <strong>${escapeHtml(description)}</strong>
-        ${confirmable ? `<p>${replaced ? `Replace ${escapeHtml(replaced.name)}` : "Insert"} ${escapeHtml(insertionSlotLabel(preview))}.</p><p>Preview checks daily limits and saved weather. New pins have no forecast or opening hours.</p>${preview.affected_route_legs?.some(leg => [leg.origin_id, leg.destination_id].includes("stearns_wharf")) ? "<p>Stearns Wharf · drive to the Garden Street lot, then walk to the pier. Allow extra walking time.</p>" : ""}${preview.affected_route_legs?.some(leg => [leg.origin_id, leg.destination_id].includes("griffith_observatory")) ? "<p>Griffith Observatory · park near the Greek Theatre. Allow time for the shuttle or walk uphill.</p>" : ""}${preview.affected_route_legs?.some(leg => ["griffith_observatory", "los_angeles_international_airport"].includes(leg.destination_id)) ? "<p>On this airport route, allow time for the shuttle from LAX Economy Parking to the terminal.</p>" : ""}` : ""}
+        ${blocked && !checking ? "<p>This point can’t join your current trip draft. Try another point or finish the draft first.</p>" : ""}
+        ${confirmable && !blocked ? `<p data-day-hint>${replaced ? `Replace ${escapeHtml(replaced.name)}` : "Insert"} ${escapeHtml(insertionSlotLabel(preview))}.</p>${preview.affected_route_legs?.some(leg => [leg.origin_id, leg.destination_id].includes("stearns_wharf")) ? "<p>Stearns Wharf · drive to the Garden Street lot, then walk to the pier. Allow extra walking time.</p>" : ""}${preview.affected_route_legs?.some(leg => [leg.origin_id, leg.destination_id].includes("griffith_observatory")) ? "<p>Griffith Observatory · park near the Greek Theatre. Allow time for the shuttle or walk uphill.</p>" : ""}${preview.affected_route_legs?.some(leg => ["griffith_observatory", "los_angeles_international_airport"].includes(leg.destination_id)) ? "<p>On this airport route, allow time for the shuttle from LAX Economy Parking to the terminal.</p>" : ""}` : ""}
+        ${canChooseDay ? "<p data-trip-hint hidden>We’ll choose a day. Other stops and overnight stays may move. Stops with weather conflicts may be skipped.</p>" : ""}
       </div>
-      ${isRelocation ? "" : `<label for="exploratory-meaning">Use this pin as</label>
-      <select id="exploratory-meaning">
-        <option value="possible_stop" ${pin.intent === "possible_stop" ? "selected" : ""}>Stop with a visit</option>
-        <option value="route_waypoint" ${routeOnly ? "selected" : ""}>Drive-through waypoint</option>
-        <option value="explore_only" ${pin.intent === "explore_only" ? "selected" : ""}>Explore only</option>
-      </select>`}
-      ${!isRelocation && pin.intent === "possible_stop" && visits.length ? `<label for="pin-placement">Change on Day ${state.session.selected_day}</label>
-      <select id="pin-placement" ${checking ? "disabled" : ""}>
-        <option value="">Add a stop · keep all visits</option>
-        ${visits.map(row => `<option value="${escapeHtml(row.stop_id)}" ${row === replaced ? "selected" : ""}>Replace ${escapeHtml(row.name)}</option>`).join("")}
-      </select>` : ""}
-      ${confirmForm}
+      ${confirmForm || (!tripDraft && !checking ? pinOptions : "")}
+      ${confirmable && !isRelocation && !blocked ? "<small>New pins have no forecast or opening hours.</small>" : ""}
       <details class="pin-coordinates"><summary>Location details</summary>
+        <p>Preview checks the whole trip, including weather. Only stops with available weather data can be assessed.</p>
         <p>Pin · ${pin.longitude.toFixed(5)}, ${pin.latitude.toFixed(5)}</p>
         ${snappedLabel ? `<p>Nearest road · ${escapeHtml(snappedLabel)}</p>` : ""}
       </details>
       <div class="pin-actions">
-        ${confirmable ? `<button type="submit" class="primary" form="confirm-map-waypoint-form">${isRelocation ? "Move in draft" : replaced ? "Replace in draft" : "Add to draft"}</button>` :
+        ${confirmable && !blocked ? `<button type="submit" class="primary" data-confirm-pin form="confirm-map-waypoint-form">${isRelocation ? "Move in draft" : replaced ? "Replace in draft" : "Add to draft"}</button>` : blocked ? "" :
           `<button type="button" id="check-road-access" ${checking ? "disabled" : ""}>${checking ? "Checking…" : "Check road access"}</button>`}
         <button type="button" id="cancel-exploratory">Cancel point</button>
       </div>
     </section>`;
   }
   if (interaction.mode === "edit") {
+    // Exploring a park can center the map on a valley far from its road stop.
+    const visits = (displayedPlan?.stops?.features || [])
+      .map(feature => feature.properties)
+      .filter(stop => stop.day === state.session.selected_day && stop.stop_id
+        && displayedPlan.plan_id === state.session.accepted_plan_id
+        && state.workspace.draft_capabilities?.parent_targets?.includes(stop.stop_id))
+      .map(stop => `<button type="button" data-geo-stop="${escapeHtml(stop.stop_id)}"
+        data-geo-day="${escapeHtml(stop.day)}" data-geo-plan="${escapeHtml(displayedPlan.plan_id)}">${escapeHtml(stop.name || stop.stop_id)}</button>`).join("");
     return `<section class="map-context-card edit-start" aria-labelledby="map-context-title">
       <h3 id="map-context-title">Edit your route</h3>
       <p>Choose a point on the map. Changes stay in a draft until you accept them.</p>
       <ol><li><strong>Add a stop</strong>Click empty map space. We'll check the road and show where the stop fits.</li>
-      <li><strong>Change a visit</strong>Choose an existing stop to edit its timing, order or role.</li>
+      <li><strong>Change a visit</strong>Select a stop to change its timing, move it, swap it or skip it.
+        ${visits ? `<div class="map-context-actions">${visits}</div>` : ""}</li>
       <li><strong>Inspect a drive</strong>Select a route line for alternatives and road details.</li></ol>
     </section>`;
   }
@@ -5886,6 +6065,20 @@ function mapInspectorHtml(geography, displayedPlan) {
     <h3 id="map-context-title">Inspect the itinerary</h3>
     <p>Click a stop or route leg for details, or ask the Copilot to change the trip.</p>
   </section>`;
+}
+
+function overnightOptions(locked, disabled = false) {
+  const draft = state.session.draft[0]?.parameters;
+  const saved = state.workspace?.timeline?.length || 0;
+  const count = Math.min(saved, draft?.total_days || draft?.map_days || saved, 21) - 1;
+  if (count < 1) return "";
+  return `<details class="hotel-choice" ${locked.length ? "open" : ""}>
+    <summary>Keep specific hotels</summary>
+    <small>Choose the nights that must stay at your saved hotels.</small>
+    <div>${Array.from({length: count}, (_, i) => `<label>
+      <input id="keep-night-${i+1}" type="checkbox" name="keep-night" value="${i+1}"
+        ${locked.includes(i+1) ? "checked" : ""} ${disabled ? "disabled" : ""}>Night ${i+1}</label>`).join("")}</div>
+  </details>`;
 }
 
 const YOSEMITE_SOURCE_URLS = {"yosemite_lower_fall": "https://www.nps.gov/yose/planyourvisit/lowerfalltrail.htm", "yosemite_cooks_meadow": "https://www.nps.gov/yose/planyourvisit/cooksmeadowtrail.htm", "yosemite_glacier_point": "https://www.nps.gov/yose/planyourvisit/glacierpoint.htm", "yosemite_sentinel_dome": "https://www.nps.gov/places/000/sentinel-dome-and-taft-point-trailhead.htm", "yosemite_mariposa_grove": "https://www.nps.gov/yose/planyourvisit/mg.htm", "yosemite_wawona_history": "https://www.nps.gov/yose/learn/historyculture/historycenter.htm", "yosemite_conditions": "https://www.nps.gov/yose/planyourvisit/conditions.htm"};
@@ -5920,6 +6113,51 @@ function yosemiteGuideHtml(planId) {
   return `<section class="yosemite-guide" id="yosemite-guide" aria-label="新增三天優勝美地圖文"><h2>新增三天 · 優勝美地圖文導覽</h2><p>三天使用不同景點與主題；共同進出道路可能重疊。照片與個人遊記均附來源，飯店、季節道路和接駁須按實際日期再確認。</p><div class="yosemite-guide-grid">${guides.map(stop=>{const g=stop.guide;return `<article class="yosemite-guide-card" data-yosemite-stop="${escapeHtml(stop.poi_id)}"><p class="eyebrow">Day ${stop.day} · ${escapeHtml(g.theme)}</p><h3>${escapeHtml(stop.attraction_name)}</h3><figure><img src="${escapeHtml(g.photo.url)}" alt="${escapeHtml(g.photo.alt)}" referrerpolicy="no-referrer"><figcaption>${escapeHtml(g.photo.caption_and_credit || g.photo.alt)}<br>${escapeHtml(g.photo.credit)} · ${safeExternalLink(g.photo.source_url,"照片原頁")}</figcaption></figure><p>${escapeHtml(g.intro)}</p><p><strong>預留 ${stop.visit_duration_minutes} 分鐘</strong> · 車程終點：${escapeHtml(g.access_name)}</p><h4>遊客分享</h4>${g.visitor_reviews.length?g.visitor_reviews.map(r=>`<blockquote><p>${escapeHtml(r.summary)}</p><footer>${escapeHtml(r.author)} · ${escapeHtml(r.date_label)} · ${safeExternalLink(r.source_url,"閱讀原始遊記")}</footer></blockquote>`).join(""):"<p>目前未取得可核實的遊客評論。</p>"}<p class="truth-note">${escapeHtml(g.review_disclosure)}</p><p>${safeExternalLink(stop.official_url,"NPS 官方簡介")}</p><button type="button" data-yosemite-day="${stop.day}" data-yosemite-stop-id="${escapeHtml(stop.poi_id)}">在地圖查看 ${escapeHtml(stop.attraction_name)}</button></article>`}).join("")}</div></section>`;
 }
 
+// The preview and its confirmation compare the same child with the saved trip.
+function mapVisitImpact(proposal, displayed, parent) {
+  const before = planRouteMinutes(parent);
+  const after = planRouteMinutes(displayed);
+  const delta = Number.isFinite(before) && Number.isFinite(after) ? Math.round(after - before) : null;
+  const diff = proposal.plan_diff || proposal.runtime_execution?.plan_diff;
+  const skipped = (diff?.deleted_stops || []).map(s => stopNameForId(s.stop_id, parent));
+  const bundle = proposal.runtime_execution?.planning_bundle;
+  const locks = bundle?.parameters?.locked_nights || [];
+  const hotels = new Map((bundle?.place_sources || []).map(row => [row.entity_id, row.name]));
+  const oldDays = dayDriving(parent).size;
+  const newDays = bundle?.days?.length;
+  // The artifact also stores a lodging ID on the departure day. The last
+  // leg that day goes to the airport, so it never represents another night.
+  const changedNights = (diff?.lodging_changes || [])
+    .filter(row => !oldDays || !newDays || row.day < Math.min(oldDays, newDays))
+    .map(row => {
+      const from = hotels.get(row.from_lodging_id);
+      const to = hotels.get(row.to_lodging_id);
+      return from && to ? `Night ${row.day} · ${from} → ${to}` : `Night ${row.day}`;
+    });
+  for (let day = Math.min(oldDays, newDays); oldDays && newDays && day < Math.max(oldDays, newDays); day++) {
+    const hotel = hotels.get(bundle.days[day - 1]?.end_anchor_id);
+    changedNights.push(newDays > oldDays ? `Night ${day} added${hotel ? " · " + hotel : ""}` : `Night ${day} removed`);
+  }
+  const count = changedNights.length;
+  const longest = Number.isFinite(after) && [...dayDriving(displayed)]
+    .filter(([, minutes]) => Number.isFinite(minutes))
+    .sort((a, b) => b[1] - a[1] || a[0] - b[0])[0];
+  return {
+    driving: delta === null ? "Driving time unavailable." : delta === 0 ? "Same total driving time."
+      : `${durationLabel(Math.abs(delta))} ${delta > 0 ? "more" : "less"} driving than your saved trip.`,
+    moreDriving: delta > 0,
+    longest: longest ? `Most driving on Day ${longest[0]} · ${durationLabel(Math.round(longest[1]))} total.` : "",
+    removed: skipped.length ? `No longer visiting ${skipped.join(", ")}.` : "",
+    lodging: count ? `${count} overnight ${count === 1 ? "stay changes" : "stays change"}.` : "",
+    changedNights,
+    lengthHint: delta > 0 && oldDays && newDays > oldDays
+      ? `Each day needs a stop. To compare, try ${oldDays} days again with the same visits.` : "",
+    kept: locks.length ? "Keeping your hotel on " + locks.map(d => "night " + d).join(", ") + "." : "",
+    limited: proposal.runtime_execution?.planning_bundle?.solver?.status === "FEASIBLE"
+      ? "A shorter route may be possible." : "",
+  };
+}
+
 function mapPreviewSummaryHtml(proposal, displayed, parent) {
   const diff = proposal?.plan_diff || proposal?.runtime_execution?.plan_diff;
   if (proposal?.state !== "eligible" || !displayed?.plan_id
@@ -5933,6 +6171,7 @@ function mapPreviewSummaryHtml(proposal, displayed, parent) {
     </section>`;
   }
   const days = diffChangedDays(diff) || [];
+  const visits = proposal.runtime_execution?.planning_bundle?.parameters?.map_visits;
   const rows = days.map(day => {
     const changes = [];
     const removed = (diff.deleted_stops || []).filter(row => row.day === day)
@@ -5944,32 +6183,59 @@ function mapPreviewSummaryHtml(proposal, displayed, parent) {
       if (removed.length) changes.push(`Removed: ${removed.join(", ")}`);
       if (added.length) changes.push(`Added: ${added.join(", ")}`);
     }
-    for (const [key, label] of [["day_moves", "Day changed"], ["reorder_changes", "Stop order changed"],
+    for (const move of diff.day_moves || []) {
+      if (move.to_day === day) changes.push(`${stopNameForId(move.stop_id, displayed)} moved from Day ${move.from_day}`);
+      if (move.from_day === day) changes.push(`${stopNameForId(move.stop_id, parent)} moved to Day ${move.to_day}`);
+    }
+    for (const [key, label] of [["reorder_changes", "Stop order changed"],
       ["duration_changes", "Visit duration changed"], ["time_window_changes", "Visit time changed"],
       ["role_changes", "Visit role changed"], ["time_shifts", "Schedule changed"],
       ["lodging_changes", "Lodging changed"], ["road_changes", "Route changed"]]) {
+      if (visits && key === "lodging_changes") continue;
       if ((diff[key] || []).some(row => [row.day, row.from_day, row.to_day].includes(day))) changes.push(label);
     }
     return `<li><strong>Day ${escapeHtml(day)}</strong>: ${escapeHtml(changes.join(" · ") || "Evaluated changes")}</li>`;
   }).join("");
   const list = `<ul>${rows}</ul>`;
+  const impact = visits ? mapVisitImpact(proposal, displayed, parent) : null;
+  const visitSummary = visits ? `<p>${plannedVisits(proposal).map(s =>
+    `<strong>Day ${s.day} · ${escapeHtml(s.attraction_name)}</strong> · ${durationLabel(s.visit_duration_minutes)}`
+  ).join("<br>")}</p><p>${impact.moreDriving ? `<strong class="drive-increase">${escapeHtml(impact.driving)}</strong>` : escapeHtml(impact.driving)}
+    ${escapeHtml(impact.limited)}
+    ${impact.longest ? `<strong>${escapeHtml(impact.longest)}</strong>` : ""}
+    ${impact.removed ? `<strong>${escapeHtml(impact.removed)}</strong>` : ""}
+    ${impact.lengthHint ? `<span class="trip-length-hint">${escapeHtml(impact.lengthHint)}</span>` : ""}
+    ${escapeHtml(impact.kept)}
+    Check entrance, hours and weather before visiting.</p>
+    ${impact.lodging ? `<details class="night-changes" ${impact.changedNights.length === 1 ? "open" : ""}>
+      <summary>${escapeHtml(impact.lodging)}</summary>
+      <ul>${impact.changedNights.map(text => `<li>${escapeHtml(text)}</li>`).join("")}</ul>
+    </details>` : ""}` : "";
   return `<section class="map-preview-summary" aria-label="Preview changes" data-plan-id="${escapeHtml(displayed.plan_id)}" data-plan-content-hash="${escapeHtml(displayed.content_hash)}">
     <strong>Evaluated preview · not accepted</strong>
+    ${visitSummary}
     ${days.length > 3 ? `<details><summary>${days.length} changed days</summary>${list}</details>` : list}
-    <p>Review the changes below. Saving requires a verified map and your confirmation.</p>
+    ${!visits && proposal.parent_plan_content_hash && proposal.geography_plan
+      ? `<p class="drive-impact">${escapeHtml(previewRouteSummary(proposal))}</p>` : ""}
+    ${visits ? "" : "<p>Your trip stays the same until you confirm.</p>"}
   </section>`;
 }
 
 function renderMap() {
   const regions = state.interestRegions;
-  if (regions?.enabled && regions.status === "ready" && regions.response?.session_revision !== state.session.revision) {
+  if (regions?.enabled && (
+    (regions.status === "ready" && regions.response?.session_revision !== state.session.revision)
+    || (regions.status === "empty_day" && activeRenderPlan()?.stops?.features?.some(
+      row => row.properties.day === state.session.selected_day
+    ))
+  )) {
     resetInterestRegions();
   }
   scheduleInterestRefresh();
   const interestButton = $("#map-interest-button");
   if (interestButton) {
-    interestButton.classList.toggle("is-active", state.interestRegions.enabled);
-    interestButton.setAttribute("aria-pressed", String(state.interestRegions.enabled));
+    interestButton.classList.toggle("is-active", interestLayerVisible());
+    interestButton.setAttribute("aria-pressed", String(interestLayerVisible()));
     interestButton.title = "Explore nearby places for the displayed itinerary and day. Viewing does not create a draft.";
   }
   // Restoring the same checked point must not wipe edits when the interest layer refreshes.
@@ -5988,6 +6254,8 @@ function renderMap() {
   // disabled until the map has drawn this exact preview; acceptance still
   // asks for explicit confirmation.
   const inlineAcceptReady = proposalEligible && state.session.proposal?.acceptance_eligible === true;
+  const weatherFixes = state.previewRuntime.status === "PREVIEW_INELIGIBLE" ? currentUnsafeStopFixes() : [];
+  const weatherFix = weatherFixes.length === 1 ? weatherFixes[0] : null;
   const selectedAlternative = geographyReady ? geography.plans?.find(
     (plan) => plan.plan_id === activeAlternativeId() && plan.plan_id !== accepted?.plan_id,
   ) : null;
@@ -6006,6 +6274,7 @@ function renderMap() {
   const dayRouteDescription = routeSummaryForPlan(displayed);
   const routeDescription = textualRouteEvidence(displayed, dayRouteDescription);
   const routeLegs = validatedRouteFeatures(displayed);
+  const journey = routeLegs.length ? dayJourneyHtml(displayed, routeLegs) : "";
   const routeGaps = routeGapFeatures(displayed);
   const islandTrips = displayed?.marine_routes?.features || [];
   const islandNote = islandTrips.length ? `<p class="truth-note"><strong>Channel Islands · Day ${escapeHtml(islandTrips[0].properties.day)}</strong>: Drive to Ventura Harbor · Island Packers (1691 Spinnaker Dr), then passenger ferry to Santa Cruz Island / Scorpion Anchorage and back. Purple dashed line = schematic sea route. 480-minute allowance; sailing schedule, tickets and landing conditions remain unverified.</p>` : "";
@@ -6045,14 +6314,33 @@ function renderMap() {
   }).join("");
   const draftCount = state.session.draft.length;
   const interest = currentInterestResponse();
+  if (interest && regions) {
+    const search = interest.search_context;
+    regions.summaryFrame = {
+      session: state.session.session_id, plan: displayed.content_hash, day: state.session.selected_day,
+      stop: state.session.selected_stop_id, leg: state.session.selected_segment_id,
+      focus: search.stop_id, radius: search.radius_km, area: search.area_mode, name: search.name,
+      areaName: search.visitor_area && (regions.searchArea === "visitor_area" ? search.visitor_area.name : "Original itinerary pin"),
+      canAsk: interest.plan_scope !== "evaluated_preview" && interest.poi_predictions.length > 0,
+    };
+  }
   const routeCheckedOnly = hasRouteCheckedOnlyDraft();
   const impactSummary = state.typedImpact.response?.summary;
   const impactCurrent = state.typedImpact.response?.session_revision === state.session.revision;
   const evaluatedPreviewReady = impactCurrent && impactSummary?.can_run_evaluated_preview === true;
+  const impactNote = impactCurrent && impactSummary
+    ? impactSummary.draft_only_count
+      ? `${impactSummary.draft_only_count} of ${draftCount} changes need review before previewing.`
+      : `${impactSummary.evaluated_executable_count} ready to preview. Check driving time and stops before saving.`
+    : "Checking what this change affects…";
   const impactBlockerLabel = impactSummary?.blocking_codes?.length
     ? `Preview blocked: ${impactSummary.blocking_codes.map(humanLabel).join(", ")}.`
     : null;
-  $("#workspace-content").innerHTML = `${yosemiteGuide ? '<button type="button" id="open-yosemite-guide">查看新增三天圖文</button>' : ""}<div class="map-stage geographic-map-stage" data-preview-state="${escapeHtml(state.previewRuntime.status)}" data-preview-request-epoch="${escapeHtml(state.previewRuntime.epoch)}" data-preview-request-id="${escapeHtml(state.previewRuntime.requestId || "")}">
+  const workspace = $("#workspace-content");
+  const stage = $(".geographic-map-stage:not(.compare-map-stage)");
+  const canvas = stage?.querySelector(":scope > .geographic-canvas");
+  const template = canvas ? document.createElement("template") : workspace;
+  template.innerHTML = `${yosemiteGuide ? '<button type="button" id="open-yosemite-guide">查看新增三天圖文</button>' : ""}<div class="map-stage geographic-map-stage" data-preview-state="${escapeHtml(state.previewRuntime.status)}" data-preview-request-epoch="${escapeHtml(state.previewRuntime.epoch)}" data-preview-request-id="${escapeHtml(state.previewRuntime.requestId || "")}">
     ${mapPreviewSummaryHtml(state.session.proposal, displayed, accepted)}
     <div class="geographic-canvas"><div id="geographic-map" class="geographic-map" aria-hidden="true"></div></div>
     <div class="map-note">${islandTrips.length ? `<strong>Ventura ↔ Channel Islands · Day ${escapeHtml(islandTrips[0].properties.day)}</strong><br>Purple dashed sea route · schematic; sailing unverified.<br>` : ""}<strong>Day ${escapeHtml(state.session.selected_day)} highlighted</strong><br>${displayed?.plan_id === original?.plan_id && state.workspace.trip?.affected_days?.includes(state.session.selected_day)
@@ -6061,14 +6349,16 @@ function renderMap() {
         .map(row => row.properties.name).join(" · ") || "No scheduled visits")}</div>
     <div class="map-accessibility-panel">
     <div id="map-render-status" class="map-render-status" role="status">
-      ${geographyReady ? "Loading verified local geography…" : "Geographic evidence is unavailable. Use the text route description."}
+      ${geographyReady ? "Loading your map…" : "Geographic evidence is unavailable. Use the text route description."}
     </div>
     ${proposalEligible && selectedAlternative ? `<div id="preview-map-recovery" class="preview-map-recovery" hidden>
       <button type="button" id="retry-preview-map">Retry map</button>
       ${state.route === "/app/itinerary" ? '<button type="button" id="explore-preview-interest">Explore interest region</button>' : ""}
     </div>` : ""}
     <details class="textual-map-alternative" ${textRouteOpen ? "open" : ""}>
-      <summary>Text route description</summary>
+      ${journey ? "<summary>Stops &amp; driving times</summary>" : "<summary>Text route description</summary>"}
+      ${journey}
+      ${journey ? '<details class="full-route"><summary>All stops and route checks</summary>' : ""}
       ${textRoutePanelHtml(displayed, original)}
       <p>${escapeHtml(routeDescription)}</p>
       ${islandNote}
@@ -6076,6 +6366,7 @@ function renderMap() {
       ${routeButtons ? `<h3>Validated route legs</h3><ol class="accessible-route-list">${routeButtons}</ol>` : ""}
       ${customWaypointItems ? `<h3>Confirmed custom draft waypoints</h3><ol class="accessible-draft-waypoint-list">${customWaypointItems}</ol>` : ""}
       ${gapItems ? `<div class="route-gap-summary" role="alert"><h3>Required route gaps</h3><ul>${gapItems}</ul></div>` : ""}
+      ${journey ? "</details>" : ""}
     </details>
     </div>
     <div class="map-legend" aria-label="Map legend">
@@ -6094,16 +6385,34 @@ function renderMap() {
     ${interestMapSummaryHtml(interest)}
     <div class="draft-bar${draftCount || state.previewRuntime.status === "PREVIEW_RUNNING" ? "" : " is-idle"}">
       <strong>${draftCount} draft ${draftCount === 1 ? "change" : "changes"}</strong>
+      ${state.previewRuntime.status === "PREVIEW_RUNNING"
+        ? '<p class="preview-progress" role="status"><progress aria-label="Checking your route"></progress>Change prepared · Checking roads and timing…</p>' : ""}
       ${draftCount && state.previewRuntime.status === "PREVIEW_INELIGIBLE" && state.session.proposal?.state === "ineligible"
-        ? `<p class="draft-blocker" role="status">${escapeHtml(state.session.proposal.message || "Preview blocked. Review the evaluation details in Evidence.")}</p>` : ""}
-      <span>${state.previewRuntime.status === "PREVIEW_RUNNING" ? "Checking the change on real roads and the weather. Your current trip stays on the map until the check finishes." : routeCheckedOnly ? "This draft can combine map stops and weather replacements. Undo incompatible edits before previewing." : proposalEligible ? `<span data-preview-claim>${escapeHtml(previewClaimText())}</span>` : draftCount && impactCurrent ? impactBlockerLabel ? escapeHtml(impactBlockerLabel) : `${impactSummary.evaluated_executable_count} evaluated-preview capable · ${impactSummary.draft_only_count} draft only · not certified.` : draftCount ? "Checking what this change affects…" : state.mapInteraction.mode === "edit" ? "Map clicks remain exploratory until road checking and explicit confirmation." : "Pick a stop or route on the map, or ask the Copilot for a change."}</span>
-      ${state.previewRuntime.status === "PREVIEW_INELIGIBLE" && currentUnsafeStopFixes().length
-        ? `<button type="button" class="primary" data-unsafe-stop-fix>${escapeHtml(unsafeStopFixLabel(currentUnsafeStopFixes()))}</button>` : ""}
+        ? `<p class="draft-blocker" role="status">${weatherFix
+          ? escapeHtml(skipWeatherMessage(weatherFix) || `Day ${weatherFix.day} · Weather conflict at ${weatherFix.stop_name}. Keep your draft and try ${weatherFix.candidate_name} instead?`)
+          : escapeHtml(state.session.proposal.message || "Preview blocked. Review the evaluation details in Evidence.")}</p>` : ""}
+      <span>${state.previewRuntime.status === "PREVIEW_RUNNING" ? "Your trip stays the same while we check." : routeCheckedOnly ? "This draft can combine map stops and weather replacements. Undo incompatible edits before previewing." : proposalEligible ? `<span data-preview-claim>${escapeHtml(previewClaimText())}</span>` : draftCount ? escapeHtml(impactCurrent && impactBlockerLabel || impactNote) : state.mapInteraction.mode === "edit" ? "Map clicks remain exploratory until road checking and explicit confirmation." : "Pick a stop or route on the map, or ask the Copilot for a change."}</span>
+      ${weatherFixes.length
+        ? `<button type="button" class="primary" data-unsafe-stop-fix>${weatherFix ? "Preview with swap" : escapeHtml(unsafeStopFixLabel(weatherFixes))}</button>` : ""}
       <button type="button" id="inline-undo" ${draftCount && !state.undoPending ? "" : "disabled"}>Undo latest draft</button>
       <button type="button" id="inline-preview" class="${inlineAcceptReady ? "" : "primary"}" ${draftCount && evaluatedPreviewReady && state.previewRuntime.status !== "PREVIEW_RUNNING" ? "" : `disabled title="${state.previewRuntime.status === "PREVIEW_RUNNING" ? "Preview request in progress" : draftCount ? escapeHtml(impactBlockerLabel || "This draft includes non-executable or not-yet-classified operations") : "Add a draft before preview"}"`}>${state.previewRuntime.status === "PREVIEW_RUNNING" ? "Preview running…" : "Preview repair"}</button>
       ${inlineAcceptReady ? `<button type="button" id="inline-accept" class="primary" aria-describedby="map-render-status" ${previewCanBeAccepted() ? "" : 'disabled title="Waiting for the map to show this change"'}>Accept change…</button>` : ""}
     </div>
   </div>${yosemiteGuide}${interestExplorerHtml()}`;
+  // The WebGL canvas must stay connected even while the controls are rebuilt.
+  if (canvas) {
+    const next = template.content.querySelector(".geographic-map-stage");
+    const slot = next.querySelector(".geographic-canvas");
+    for (const child of [...workspace.children]) if (child !== stage) child.remove();
+    for (const child of [...stage.children]) if (child !== canvas) child.remove();
+    Object.assign(stage.dataset, next.dataset);
+    while (next.firstElementChild !== slot) stage.insertBefore(next.firstElementChild, canvas);
+    slot.remove();
+    stage.append(...next.childNodes);
+    while (template.content.firstElementChild !== next) workspace.insertBefore(template.content.firstElementChild, stage);
+    next.remove();
+    workspace.append(template.content);
+  }
   if (state.mapInteraction.mode === "edit") {
     const editor = $("#repair-panel");
     const inspector = mapInspectorHtml(geography, displayed);
@@ -6128,6 +6437,16 @@ function renderMap() {
     if (!previousForm || previousForm.dataset.preview !== $("#confirm-map-waypoint-form")?.dataset.preview) editor.scrollTop = 0;
   }
   $("#open-yosemite-guide")?.addEventListener("click",()=>$("#yosemite-guide")?.scrollIntoView({block:"start"}));
+  $$("#workspace-content [data-skip-visit], #repair-panel .edit-stop [data-skip-visit]").forEach(button => button.addEventListener("click", previewSkipVisit));
+  $$("[data-edit-visit]").forEach(button => button.addEventListener("click", async () => {
+    const stop = button.dataset.editVisit;
+    const revision = state.navigationRevision;
+    const ok = await selectMapStop({ plan_id: displayed.plan_id, selected_day: state.session.selected_day, selected_stop_id: stop });
+    if (ok && revision === state.navigationRevision && !pendingSelection
+        && state.session.selected_stop_id === stop && activeRenderPlan()?.content_hash === displayed.content_hash) {
+      await openMapEdit("time");
+    }
+  }));
   $$('[data-yosemite-day]').forEach(button=>button.addEventListener("click",async()=>{await selectMapStop({plan_id:displayed.plan_id,selected_day:Number(button.dataset.yosemiteDay),selected_stop_id:button.dataset.yosemiteStopId}); $("#workspace-content").scrollTop=0;}));
   $$('[data-geo-stop]').forEach((button) => button.addEventListener("click", () => selectMapStop({
     plan_id: button.dataset.geoPlan || null,
@@ -6180,7 +6499,7 @@ function renderMap() {
   });
   $("#collapse-destination-details")?.addEventListener("click", event => {
     // The choice carries over to the next selected stop, so the map stays clear.
-    state.destinationCollapsed = state.destinationCollapsed !== true;
+    state.destinationCollapsed = event.currentTarget.getAttribute("aria-expanded") === "true";
     $(".destination-details").classList.toggle("is-collapsed", state.destinationCollapsed);
     event.currentTarget.setAttribute("aria-expanded", String(!state.destinationCollapsed));
     event.currentTarget.textContent = state.destinationCollapsed ? "Show" : "Hide";
@@ -6241,9 +6560,7 @@ function renderMap() {
   for (const id of ["#explore-interest-place", "#check-nearby-stop"]) $(id)?.addEventListener("click", () => {
     const point = currentInterestResponse()?.poi_predictions.find(row => row.place_id === state.interestRegions.selectedId);
     if (!point || currentInterestResponse().plan_scope === "evaluated_preview") return;
-    state.mapInteraction.mode = "edit";
-    syncMapModeButtons();
-    createExploratoryPin(point.display_coordinate, point.name);
+    reviewInterestPlace(point);
   });
   $("#relocate-custom-waypoint")?.addEventListener("click", () => {
     beginCustomWaypointRelocation(state.mapInteraction.selectedWaypointId);
@@ -6285,11 +6602,14 @@ function renderMap() {
   });
 
   if (proposalEligible && !selectedAlternative) {
+    disposeGeographicMap();
     updateGeographicMapStatus({ state: "failed", code: "evaluated_preview_geography_unavailable" });
     return;
   }
   const container = $("#geographic-map");
   let mapAcknowledgementTimer = null;
+  container.cancelMapAcknowledgement?.();
+  container.cancelMapAcknowledgement = () => clearTimeout(mapAcknowledgementTimer);
   const reportStatus = (status) => {
     if (!container.isConnected) return;
     if (status.state !== "loading") {
@@ -6341,10 +6661,12 @@ function bindPinEditor(previousForm) {
   for (const select of $$("#exploratory-meaning, #pin-placement")) select.addEventListener("change", () => {
     const pin = state.mapInteraction.exploratoryPin;
     const fields = Object.fromEntries(Array.from($("#confirm-map-waypoint-form")?.elements || [])
-      .filter(field => field.id && field.type !== "checkbox").map(field => [field.id, field.value]));
+      .filter(field => field.id.startsWith("waypoint-")).map(field => [field.id, field.value]));
     state.mapInteraction.exploratoryPin = {
       ...pin,
       fields: { ...pin.fields, ...fields },
+      optionsOpen: true,
+      flexible: false,
       intent: $("#exploratory-meaning").value,
       replaceId: $("#exploratory-meaning").value === "possible_stop" ? $("#pin-placement")?.value : null,
     };
@@ -6356,6 +6678,8 @@ function bindPinEditor(previousForm) {
   $("#cancel-exploratory")?.addEventListener("click", cancelExploratoryPin);
   const currentForm = $("#confirm-map-waypoint-form");
   if (previousForm?.dataset?.preview && previousForm.dataset.preview === currentForm?.dataset?.preview) {
+    const options = currentForm.querySelector(".pin-options");
+    if (options) options.open = previousForm.querySelector(".pin-options")?.open || false;
     const mode = previousForm.querySelector("#waypoint-duration-mode")?.value;
     if (mode) $("#waypoint-duration-fields").innerHTML = durationInputRows(mode);
     for (const field of previousForm.querySelectorAll("input[id], select[id]")) {
@@ -6371,6 +6695,38 @@ function bindPinEditor(previousForm) {
       if (fields[field.id] != null && field.type !== "checkbox") field.value = fields[field.id];
     }
   }
+  if (!currentForm) return;
+  const pin = state.mapInteraction.exploratoryPin;
+  const submit = $("[data-confirm-pin]");
+  const choice = $(".pin-scope");
+  const tripHint = $("[data-trip-hint]");
+  const initialMinutes = $("#waypoint-duration-preferred");
+  if (initialMinutes && !previousForm && !pin.fields?.["waypoint-duration-preferred"]) initialMinutes.value = "60";
+  const updateScope = () => {
+    if (!tripHint) return;
+    const rule = $("#waypoint-duration-mode");
+    const exact = rule.value === "exact";
+    if (choice) {
+      choice.querySelector('[value="trip"]').disabled = !exact;
+      if (!exact) choice.querySelector('[value="day"]').checked = true;
+    }
+    pin.flexible = !choice || choice.querySelector('[value="trip"]').checked;
+    rule.disabled = pin.flexible;
+    rule.closest("label").hidden = pin.flexible;
+    $("[data-day-options]").hidden = pin.flexible;
+    $("[data-day-hint]").hidden = pin.flexible;
+    tripHint.hidden = !pin.flexible;
+    const hotels = currentForm.querySelector(".hotel-choice");
+    if (hotels) hotels.hidden = !pin.flexible;
+    const autoPreview = !pin.flexible && !state.session.draft.length
+      && mapEditCapability("add_custom_waypoint")?.preview_executable === true;
+    submit.dataset.previewDay = String(autoPreview);
+    submit.id = pin.flexible ? "plan-map-visit" : "add-day-visit";
+    submit.textContent = pin.flexible ? "Preview full trip"
+      : autoPreview ? `Preview Day ${state.session.selected_day}` : "Add to draft";
+  };
+  choice?.addEventListener("change", updateScope);
+  updateScope();
   const updateDuration = () => {
     const input = $("#waypoint-duration-preferred");
     const presets = $(".duration-presets");
@@ -6384,6 +6740,7 @@ function bindPinEditor(previousForm) {
     const value = $("#waypoint-duration-preferred")?.value;
     $("#waypoint-duration-fields").innerHTML = durationInputRows(event.currentTarget.value);
     if (value) $("#waypoint-duration-preferred").value = value;
+    updateScope();
     updateDuration();
   });
   $("#waypoint-duration-fields")?.addEventListener("input", updateDuration);
@@ -6392,7 +6749,12 @@ function bindPinEditor(previousForm) {
     updateDuration();
   }));
   updateDuration();
-  $("#confirm-map-waypoint-form")?.addEventListener("submit", confirmMapWaypoint);
+  currentForm.addEventListener("submit", event => {
+    if (!pin.flexible || !tripHint) return confirmMapWaypoint(event);
+    event.preventDefault();
+    if (submit.disabled || planningVisit) return;
+    void planMapVisit(submit);
+  });
 }
 
 // The pin has not moved. A road response or a change of purpose only needs
@@ -6403,8 +6765,8 @@ function refreshPinEditor() {
   const focused = document.activeElement?.id;
   card.outerHTML = mapInspectorHtml(activeGeography(), activeRenderPlan());
   bindPinEditor(null);
-  if (focused === "exploratory-meaning" || focused === "check-road-access") {
-    ($("#exploratory-meaning") || $("#cancel-exploratory"))?.focus({preventScroll: true});
+  if (["exploratory-meaning", "pin-placement", "check-road-access", "map-context-title"].includes(focused)) {
+    ($("#waypoint-name") || $("#exploratory-meaning") || $("#cancel-exploratory"))?.focus({preventScroll: true});
   }
 }
 
@@ -6550,12 +6912,17 @@ function updateGeographicMapStatus(status, expectedPlan = activeRenderPlan()) {
   element.hidden = false;
   element.classList.add(status.state === "loading" ? "is-warning" : "is-error");
   if (status.state === "loading") {
+    // A live canvas stays usable while its size or overlays are rechecked.
+    // The acceptance gate above still waits for this exact render.
+    element.hidden = Boolean($(".geographic-map canvas")?.isConnected);
     element.textContent = proposalPlan && !previewRunning
       ? "Evaluation complete. Review the text route and scores while the map loads."
       : "Loading the current itinerary map…";
   } else {
+    const dailyDrive = stage?.querySelector?.(".day-journey");
     element.textContent = proposalPlan && !previewRunning
       ? "Map unavailable. Review the evaluated text route and scores. Accept requires a verified map."
+      : dailyDrive ? "Showing the saved route while the map is offline."
       : "Map unavailable. Follow the route below or retry the map.";
     showTextReview();
   }
@@ -6667,6 +7034,7 @@ function evaluatedEditEvidenceHtml(proposal) {
     : `<span class="status-pill warning">Evaluated ineligible</span><p>Blocking reason: ${escapeHtml(humanLabel(proposal.reason || "Unavailable"))}</p>`;
   return `<details class="evaluated-edit-evidence">
     <summary>Evaluated edit evidence (advanced)</summary>
+    <p>The parent plan is unchanged. These checks describe the proposed route.</p>
     <div class="evaluated-edit-evidence-grid">
       <section><h4>Requested draft</h4><ol>${operationRows || "<li>Unavailable</li>"}</ol><p>Draft hash <code>${escapeHtml(proposal.draft_content_hash)}</code></p></section>
       <section><h4>Child and diff</h4><dl>
@@ -6866,6 +7234,7 @@ function normalizeAcceptanceAction(value, expectedDecisionType) {
 
 function previewCanBeAccepted() {
   const proposal = state.session?.proposal;
+  if (state.visitEdit && state.visitEdit.operation === state.session?.draft?.[0]?.operation_id) return false;
   return !pendingSelection && !state.workspaceSyncPending && !state.workspaceConflict && proposal?.state === "eligible" && proposal.acceptance_eligible === true
     && state.previewRuntime.status === "PREVIEW_RENDERED"
     && state.acknowledgedPreviewPlanId === proposal.child_plan_id;
@@ -6877,10 +7246,15 @@ function previewClaimText() {
   const proposal = state.session?.proposal;
   const status = state.previewRuntime.status;
   if (status === "PREVIEW_RENDERED" && state.acknowledgedPreviewPlanId === proposal?.child_plan_id) {
+    if (proposal?.runtime_execution?.planning_bundle?.parameters?.map_visits?.length) {
+      return "Route shown on the map. Check which stops and overnight stays changed before saving.";
+    }
+    const drive = proposal?.acceptance_eligible && proposal.geography_plan && state.workspace?.geography
+      ? previewRouteSummary(proposal) : "";
     return proposal?.acceptance_eligible === true
       ? proposal?.plan_diff?.added_stops?.some(change => change.stop_id?.startsWith("waypoint_"))
         ? mapVisitComparison(proposal)
-        : `The route is shown on the map. ${previewCaution(proposal) || "Accept it to update your trip."}`
+        : [drive, `The route is shown on the map. ${previewCaution(proposal) || "Accept it to update your trip."}`].filter(Boolean).join(" ")
       : "The route is shown on the map.";
   }
   if (["MAP_RENDER_FAILED", "MAP_IDENTITY_FAILED"].includes(status)) {
@@ -6890,6 +7264,22 @@ function previewClaimText() {
     return `The preview is not ready. ${state.previewRuntime.message || "Run the preview again."}`;
   }
   return "Route calculated. Drawing it on the map…";
+}
+
+function previewRouteSummary(proposal) {
+  const parent = acceptedPlan(state.workspace.geography);
+  const child = proposal.geography_plan;
+  const diff = proposal.plan_diff || proposal.runtime_execution?.plan_diff;
+  if (!parent?.content_hash || parent.content_hash !== proposal.parent_plan_content_hash
+      || parent.plan_id !== proposal.parent_plan_id || !child?.content_hash
+      || child.plan_id !== proposal.child_plan_id || child.content_hash !== proposal.child_plan_content_hash
+      || !diff?.diff_id || diff.diff_id !== proposal.diff_id
+      || diff.parent_plan_id !== parent.plan_id || diff.child_plan_id !== child.plan_id) return "";
+  const impact = mapVisitImpact(proposal, child, parent);
+  const sameNights = diff.lodging_changes?.length === 0 && dayDriving(parent).size === dayDriving(child).size
+    && Number.isFinite(planRouteMinutes(parent)) && Number.isFinite(planRouteMinutes(child));
+  return [impact.driving, impact.lodging || (sameNights ? "Same overnight stays." : "Check overnight stays.")]
+    .join(" ");
 }
 
 function previewCaution(proposal) {
@@ -6923,7 +7313,8 @@ function syncInlineAccept() {
   const inlineAccept = $("#inline-accept");
   if (!inlineAccept) return;
   inlineAccept.disabled = !previewCanBeAccepted();
-  inlineAccept.title = inlineAccept.disabled ? "Waiting for the map to show this change" : "";
+  inlineAccept.title = !inlineAccept.disabled ? "" : state.visitEdit && state.visitEdit.operation === state.session?.draft?.[0]?.operation_id
+    ? "Update the preview or reset your visit times first." : "Waiting for the map to show this change";
 }
 
 function updateAcceptanceControl() {
@@ -6956,23 +7347,37 @@ async function submitAcceptance(decisionType, { targetDecisionId = null, undo = 
   const conversationId = state.session.conversation_id;
   const childPlanId = state.session.proposal?.child_plan_id;
   const childContentHash = state.session.proposal?.child_plan_content_hash;
+  const mapTrip = acceptRepair && state.session.proposal?.runtime_execution?.planning_bundle?.parameters?.map_visits?.length;
   const description = $("#acceptance-summary");
   if (description) {
     description.textContent = acceptRepair ? state.session.proposal?.repair?.result || "" : "";
     const addedPin = acceptRepair && state.session.draft.some(row => row.type === "add_custom_waypoint");
     if (addedPin) description.textContent += " " + mapVisitComparison(state.session.proposal);
+    if (acceptRepair && !addedPin && !mapTrip && state.session.proposal?.geography_plan) {
+      const impact = previewRouteSummary(state.session.proposal);
+      if (impact) description.textContent += "\n" + impact;
+    }
+    if (mapTrip) {
+      const proposal = state.session.proposal;
+      const impact = mapVisitImpact(proposal, proposal.geography_plan, acceptedPlan(state.workspace.geography));
+      const places = plannedVisits(proposal).map(stop =>
+        `Day ${stop.day} · ${stop.attraction_name} · ${durationLabel(stop.visit_duration_minutes)}`);
+      description.textContent = [...places, impact.driving, impact.longest, impact.limited, impact.removed,
+        impact.lodging, ...impact.changedNights, impact.kept]
+        .filter(Boolean).join("\n");
+    }
     if (acceptRepair && !addedPin) {
       const caution = previewCaution(state.session.proposal);
       if (caution) description.textContent += " " + caution;
     }
     description.hidden = !description.textContent;
   }
-  $("#acceptance-message").textContent = acceptRepair
+  $("#acceptance-message").textContent = mapTrip ? "Save this preview as your trip?" : acceptRepair
     ? "Save this route as your current itinerary?"
     : rollback ? "Undo your last accepted change and go back to the trip you had before it?"
     : undo ? "Undo your last accepted change and go back to the original trip?"
     : "Keep the immutable original plan as the durable trip plan?";
-  $("#acceptance-confirm").textContent = acceptRepair ? "Accept repair" : undo || rollback ? "Undo change" : "Keep original";
+  $("#acceptance-confirm").textContent = mapTrip ? "Save trip" : acceptRepair ? "Accept repair" : undo || rollback ? "Undo change" : "Keep original";
   dialog.dataset.decision = acceptRepair ? "accept" : "keep";
   dialog.returnValue = "cancel";
   dialog.dataset.submitting = "true";
@@ -7016,8 +7421,8 @@ async function submitAcceptance(decisionType, { targetDecisionId = null, undo = 
     state.typedImpact = { status: "idle", response: null, error: null };
     renderAll();
     toast(acceptRepair
-      ? "Evaluated repair accepted. Your updated trip is saved."
-      : undo || rollback ? "Your last accepted change was undone. The decision was recorded."
+      ? "Trip saved. You can review or undo this change in your itinerary."
+      : undo || rollback ? "Change undone. Your previous trip is back."
       : "Original plan kept. The durable decision was recorded.");
     return true;
   } catch (error) {
@@ -7109,14 +7514,32 @@ async function previewWeatherChoice(button, choice) {
   button.textContent = "Checking route…";
   const { candidate_id, replaces_stop_id } = current.candidate;
   const sessionId = state.session.session_id;
+  const navigation = state.navigationRevision;
   try {
+    // A traveler can start the swap while reading a different day's route.
+    const day = current.difference.removed[0].day;
+    if (state.session.selected_day !== day) {
+      const selected = await selectMapStop({
+        plan_id: parent.plan_id, selected_day: day, selected_stop_id: replaces_stop_id,
+      });
+      if (!selected || pendingSelection || navigation !== state.navigationRevision
+          || sessionId !== state.session.session_id || state.session.selected_day !== day
+          || acceptedPlan(state.workspace.geography)?.content_hash !== parent.content_hash
+          || registeredWeatherChoice(parent)?.alternative.content_hash !== current.alternative.content_hash) return;
+    }
     if (!await addDraft("replace_nearby", { candidate_id }, replaces_stop_id)) return;
     const [op] = state.session.draft;
     if (sessionId !== state.session.session_id || parent.plan_id !== state.session.accepted_plan_id
         || state.session.draft.length !== 1 || op.type !== "replace_nearby"
         || op.target !== replaces_stop_id || op.parameters?.candidate_id !== candidate_id
         || pendingSelection || !canRunEvaluatedPreview()) return;
+    // The day list moves below the workspace once a draft is staged.
+    if (window.matchMedia("(max-width: 820px)").matches) document.scrollingElement.scrollTop = 0;
     await previewDraft();
+    if (navigation === state.navigationRevision && state.session.session_id === sessionId
+        && state.session.proposal && window.matchMedia("(max-width: 820px)").matches) {
+      document.scrollingElement.scrollTop = 0;
+    }
   } finally {
     if (button.isConnected) {
       button.disabled = false;
@@ -7130,29 +7553,88 @@ function weatherChoiceHtml({ difference }, inspecting) {
   const time = minutes == null ? "Unknown" : minutes === 0 ? "Same drive time"
     : `${minutes > 0 ? "+" : "−"}${durationLabel(Math.abs(minutes))} driving`;
   return `<section class="weather-choice">
-    <div class="weather-heading"><span class="eyebrow">Day ${stop.day} · Weather conflict</span>
+    <div class="weather-heading"><span class="eyebrow">Day ${stop.day} · Weather alert</span>
       <h2 id="repair-heading">${escapeHtml(stop.name)}</h2>
-      <p>This stop failed the saved weather check. Conditions are simulated.</p>
+      <p>The demo weather makes this stop unsuitable. Try a different stop on the same day.</p>
     </div>
     <div class="swap-details">
       <span class="eyebrow">${inspecting ? "Viewing alternative" : "Suggested replacement"}</span>
       <h3>${escapeHtml(next.name)}</h3>
       <div class="swap-values"><strong>${escapeHtml(time)}</strong>
         <span>${kept.preserved_stop_count} of ${kept.reference_stop_count} stops kept</span></div>
-      <div class="weather-values">Trip exposure <strong>${weather ? `${weather.reference_mean.toFixed(4)} → ${weather.mean.toFixed(4)}` : "Not comparable"}</strong></div>
-      <p class="truth-note">Saved weather index · Lower is better</p>
+      <details class="weather-index">
+        <summary>${weather ? weather.mean < weather.reference_mean ? "Lower weather exposure" : weather.mean > weather.reference_mean ? "Higher weather exposure" : "Same weather exposure" : "Weather comparison unavailable"}</summary>
+        <p>${weather ? `Trip average ${weather.reference_mean.toFixed(4)} → ${weather.mean.toFixed(4)}. Lower is better. These are simulated scores, not a forecast.` : "The saved scores could not be compared."}</p>
+      </details>
     </div>
     <div class="action-stack">
       <button type="button" class="primary" id="preview-weather" data-icon="preview">Preview replacement</button>
       <button type="button" id="compare-repair">Compare alternatives</button>
     </div>
-    <p class="truth-note">Preview checks the new route. Your trip stays unchanged until you confirm.</p>
+    <p class="truth-note">Preview first. Your trip stays the same until you confirm.</p>
     <div class="weather-secondary">
       ${inspecting ? '<button type="button" id="return-to-accepted">Show current trip</button>' : ""}
-      <button type="button" id="review-evidence">Review evidence</button>
+      <button type="button" id="review-evidence">See trip checks</button>
       <button type="button" id="keep-original">Keep original</button>
     </div>
   </section>`;
+}
+
+function skipVisitButton(stop, plan) {
+  const capability = state.workspace.draft_capabilities?.operations?.remove_stop;
+  if (!capability?.preview_executable || !capability.enabled || plan?.plan_id !== state.session.accepted_plan_id
+      || !stop.stop_id || state.session.draft.length || state.previewRuntime.status === "PREVIEW_RUNNING"
+      || !state.workspace.draft_capabilities.parent_targets.includes(stop.stop_id)
+      || ["origin", "destination", "lodging"].includes(stop.itinerary_role)) return "";
+  return `<button type="button" data-skip-visit="${escapeHtml(stop.stop_id)}" aria-label="Preview skipping ${escapeHtml(stop.name)}">Skip this stop</button>`;
+}
+
+async function previewSkipVisit(event) {
+  const target = event.currentTarget.dataset.skipVisit;
+  if (pendingSelection || state.session.draft.length || state.workspaceSyncPending || state.undoPending) return;
+  const parent = state.session.accepted_plan_id;
+  $$("[data-skip-visit]").forEach(control => { control.disabled = true; });
+  try {
+    const staged = await addDraft("remove_stop", {}, target);
+    const draft = state.session.draft;
+    if (staged && parent === state.session.accepted_plan_id && draft.length === 1
+        && draft[0].type === "remove_stop" && draft[0].target === target && canRunEvaluatedPreview()) {
+      if (state.mapInteraction.mode === "edit" && state.session.selected_stop_id === target) {
+        setMapInteractionMode("select");
+      }
+      await previewDraft();
+    }
+  } finally {
+    $$("[data-skip-visit]").forEach(control => { control.disabled = false; });
+  }
+}
+
+function dayActionsHtml(acceptedBaseline, day, extra = "") {
+  const stops = acceptedBaseline.stops.features.map(f => f.properties)
+    .filter(s => s.day === day).sort((a, b) => a.sequence_index - b.sequence_index);
+  const minutes = dayDriving(acceptedBaseline).get(day);
+  return `<section class="day-actions">
+    <span class="eyebrow">Day ${day}${Number.isFinite(minutes) ? ` · ${durationLabel(minutes)} driving` : ""}</span>
+    <h2 id="repair-heading">Plan this day</h2>
+    <ul>${stops.map(s => `<li><strong>${escapeHtml(s.name)}</strong>
+      ${Number.isFinite(s.visit_duration_minutes) ? `<small>${durationLabel(s.visit_duration_minutes)} visit</small>` : ""}
+      ${skipVisitButton(s, acceptedBaseline)}</li>`).join("")}</ul>
+    <div class="action-stack">
+      <button type="button" class="primary" id="day-add-stop">Add a stop on the map</button>
+      <button type="button" id="day-nearby">Explore nearby places</button>
+    </div>
+    ${savedDriveLink(acceptedBaseline, day)}
+    ${extra}
+  </section>`;
+}
+
+function bindDayActions() {
+  $$("#repair-panel [data-skip-visit]").forEach(button => button.addEventListener("click", previewSkipVisit));
+  $("#day-add-stop").addEventListener("click", () => {
+    state.mapInteraction.selectionKind = null;
+    setMapInteractionMode("edit");
+  });
+  $("#day-nearby").addEventListener("click", () => $("#map-interest-button").click());
 }
 
 function renderRepair() {
@@ -7163,9 +7645,22 @@ function renderRepair() {
   const registered = proposal?.state === "eligible" && proposal?.provenance === "registered_fixture_artifacts";
   const unevaluated = proposal?.schema_version === "draft-preview-v1" && !evaluated && !registered;
   const acceptedBaseline = acceptedPlan(state.workspace.geography);
-  const choice = !proposal && acceptedBaseline && state.workspace.draft_capabilities && registeredWeatherChoice(acceptedBaseline);
+  const choice = !proposal && !state.session.draft?.length && acceptedBaseline && state.workspace.draft_capabilities && registeredWeatherChoice(acceptedBaseline);
   if (choice) {
-    $("#repair-panel").innerHTML = weatherChoiceHtml(choice, Boolean(state.tripPreviewPlanId));
+    const stop = choice.difference.removed[0];
+    $("#jump-weather").innerHTML = `<span>Day ${escapeHtml(stop.day)} · Weather alert<strong>${escapeHtml(stop.name)}</strong></span><span>See option ↓</span>`;
+    const weather = weatherChoiceHtml(choice, Boolean(state.tripPreviewPlanId));
+    const day = state.session.selected_day;
+    const showDay = day && day !== stop.day && !state.tripPreviewPlanId;
+    if (showDay) {
+      $("#repair-panel").innerHTML = dayActionsHtml(acceptedBaseline, day,
+        `<details id="day-weather"><summary>Day ${stop.day} · Weather alert</summary>
+          ${weather.replace('id="repair-heading"', 'id="weather-heading"')}
+        </details>`);
+      bindDayActions();
+    } else {
+      $("#repair-panel").innerHTML = weather;
+    }
     $("#preview-weather").addEventListener("click", event => previewWeatherChoice(event.currentTarget, choice));
     $("#compare-repair").addEventListener("click", () => navigate("/app/compare"));
     $("#review-evidence").addEventListener("click", async () => {
@@ -7183,6 +7678,8 @@ function renderRepair() {
     && acceptedBaseline?.content_hash === state.workspace.accepted_plan_pointer.accepted_plan_content_hash
     && planPresentationEvidence(acceptedBaseline).certificateId;
   const acceptedChild = !proposal && hasAcceptedRepair && activeRenderPlan()?.plan_id === acceptedBaseline.plan_id;
+  const continuePlanning = acceptedChild && !state.session.draft.length && state.session.selected_day
+    && !state.workspaceSyncPending && state.workspace.draft_capabilities && state.route === "/app/itinerary";
   // The issue is resolved once none of its target stops is in the accepted trip.
   const acceptedStopNames = new Set((acceptedBaseline?.stops?.features || []).map((feature) => feature.properties?.name));
   const issueResolved = Boolean(hasAcceptedRepair) && Array.isArray(issue?.targets) && issue.targets.length > 0
@@ -7191,6 +7688,7 @@ function renderRepair() {
   const hasRenderedRepair = hasAcceptedRepair || (eligible && displayed?.plan_id === proposal.child_plan_id
     && displayed?.content_hash === proposal.child_plan_content_hash);
   const canAccept = eligible && previewCanBeAccepted();
+  const showMapPlan = eligible && proposal?.runtime_execution?.planning_bundle?.parameters?.map_visits;
   const datedDetails = evaluated && proposal.runtime_execution?.official_visit_schedule
     ? datedRepairDetailsHtml(proposal, acceptedBaseline) : "";
   const repair = evaluated || registered ? proposal.repair : state.workspace.repair;
@@ -7199,13 +7697,16 @@ function renderRepair() {
   const repairFacts = (evaluated || registered) && repairPlan?.plan_id === proposal?.child_plan_id
     && repairPlan?.content_hash === proposal?.child_plan_content_hash ? planPresentationEvidence(repairPlan) : null;
   const assessment = repairFacts?.assessment;
-  const statusLabel = eligible ? "Route checked" : evaluated ? "Checked · cannot be accepted" : unevaluated ? "Not checked" : acceptedChild ? "Your accepted trip" : registered ? "Registered fixture proposal" : "Preview needed";
-  const repairTitle = eligible ? "Evaluated draft repair" : evaluated ? "No eligible draft repair" : unevaluated ? "Preview did not produce an evaluated child" : acceptedChild ? "Accepted repair is displayed" : registered ? "Registered repair fixture" : "Recommendation — not applied";
-  const repairBody = unevaluated
+  const checking = state.previewRuntime?.status === "PREVIEW_RUNNING";
+  const statusLabel = checking ? "Checking the route…" : eligible ? "Route checked" : evaluated ? "Checked · cannot be accepted" : unevaluated ? "Not checked" : acceptedChild ? "Your accepted trip" : registered ? "Registered fixture proposal" : "Preview needed";
+  const repairTitle = checking ? "Checking your change" : eligible ? "What changes" : evaluated ? "No eligible draft repair" : unevaluated ? "Preview did not produce an evaluated child" : acceptedChild ? "Accepted repair is displayed" : registered ? "Registered repair fixture" : "Proposed change";
+  const repairBody = checking
+    ? '<p role="status">Checking roads and visit times. Your saved trip stays in place.</p>'
+    : unevaluated
     ? `<ul>${(proposal.blocking_findings || []).map((finding) => `<li>${escapeHtml(humanLabel(finding.code))}: ${escapeHtml(finding.origin_id || "")} ${finding.destination_id ? `→ ${escapeHtml(finding.destination_id)}` : ""}. ${escapeHtml(finding.corrective_action)}</li>`).join("")}</ul><p>The staged draft is retained. The accepted itinerary and map have not been replaced.</p>`
     : acceptedChild ? `<p>This is your accepted trip. Its numbers come from the saved check that was done when you accepted it.</p>`
     : !evaluated && !registered
-    ? `<p>${state.session.draft?.length ? "Review the staged changes in Repairs. Preview will check the route and schedule." : "Compare available options or ask Copilot to suggest a change."}</p>`
+    ? `<p>${state.session.draft?.length ? "Preview the route to see how this affects your day." : "Compare available options or ask Copilot to suggest a change."}</p>`
     : repair ? `
       <p>${escapeHtml(repair.result)}</p>
       <ul class="change-list">
@@ -7213,31 +7714,41 @@ function renderRepair() {
         ${repair.permissions.booked_change_count || repair.permissions.locked_change_count
           ? `<li>${repair.permissions.booked_change_count} booked and ${repair.permissions.locked_change_count} locked stop${repair.permissions.booked_change_count + repair.permissions.locked_change_count === 1 ? "" : "s"} changed</li>`
           : "<li>No booked or locked stop changed</li>"}
-        <li>${assessment ? `Saved weather mean change: ${assessment.weather.comparable
+        ${assessment?.weather?.comparable ? `<li>${assessment.weather.mean_change < 0 ? "Less exposure to bad weather" : assessment.weather.mean_change > 0 ? "More exposure to bad weather" : "Same weather exposure"} in this scenario</li>` : ""}
+      </ul>
+      <details class="decision-detail"><summary>Weather calculation</summary>
+        <p>${assessment ? `Saved weather mean change: ${assessment.weather.comparable
           ? `${assessment.weather.mean_change > 0 ? "+" : ""}${Number(assessment.weather.mean_change.toFixed(4))}`
           : "Unavailable; saved coverage or reference context is not comparable"}`
           : repairFacts && !repairFacts.certificateId ? "Weather risk change: Unavailable"
-          : `Weather risk change: ${formatMetric(repair.tradeoffs.weather_risk_delta)}`}</li>
-      </ul>` : `<p>The evaluated draft produced no eligible child. Reason: ${escapeHtml(proposal?.reason || "Unavailable")}</p>`;
+          : `Weather risk change: ${formatMetric(repair.tradeoffs.weather_risk_delta)}`}</p>
+      </details>` : `<p>The evaluated draft produced no eligible child. Reason: ${escapeHtml(proposal?.reason || "Unavailable")}</p>`;
   const issueCard = `<article class="issue-card">
     <h3>${issueResolved ? "Original issue · resolved" : hasRenderedRepair ? "Original repair context" : "Issue detected"}</h3>
     ${issueResolved ? `<p>Resolved in your accepted trip: ${escapeHtml(issue.targets.join(", "))} ${issue.targets.length === 1 ? "is" : "are"} no longer on it.</p><p class="truth-note">Original issue: ${escapeHtml(issue.summary)}</p>` : `<p>${escapeHtml(issue.summary)}</p>`}
   </article>`;
   $("#repair-panel").innerHTML = `
-    <span class="eyebrow">Trip changes</span>
-    <h2 id="repair-heading">Review the change</h2>
+    ${continuePlanning ? dayActionsHtml(acceptedBaseline, state.session.selected_day) +
+      '<details class="decision-detail"><summary>Saved trip details and undo</summary>' :
+      `<span class="eyebrow">Trip changes</span>
+      <h2 id="repair-heading">${showMapPlan ? "Your trip preview" : "Review the change"}</h2>`}
     <span class="status-pill ${eligible || registered ? "success" : "warning"}">${escapeHtml(statusLabel)}</span>
-    ${datedDetails ? "" : issueCard}
-    <article class="repair-card">
+    ${showMapPlan
+      ? mapPreviewSummaryHtml(proposal, displayed, acceptedBaseline) : ""}
+    ${state.session.draft?.[0]?.parameters?.map_visits ? mapVisitEditorHtml() : ""}
+    ${datedDetails || showMapPlan || eligible || checking ? "" : issueCard}
+    ${showMapPlan
+      ? '<details class="repair-card"><summary>Route checks and full comparison</summary>' : '<article class="repair-card">'}
       ${datedDetails || `<h3>${repairTitle}</h3>
       ${proposal?.message && !eligible ? `<p class="truth-note">${escapeHtml(proposal.message)}</p>` : ""}
       ${!eligible && currentUnsafeStopFixes().length ? `<button type="button" class="primary" data-unsafe-stop-fix>${escapeHtml(unsafeStopFixLabel(currentUnsafeStopFixes()))}</button>` : ""}
       ${eligible ? `<p data-panel-preview-claim>${escapeHtml(previewClaimText())}</p>` : ""}
       ${repairBody}
       ${evaluatedEditEvidenceHtml(proposal)}`}
-    </article>
+    ${showMapPlan ? "</details>" : "</article>"}
+    ${showMapPlan ? "<details class=\"decision-detail\"><summary>Other options</summary>" : ""}
     <div class="action-stack">
-      <button class="primary" id="accept-repair" ${canAccept ? "" : "disabled"} ${eligible ? "" : "hidden"}>Accept evaluated repair</button>
+      <button class="primary" id="accept-repair" ${canAccept ? "" : "disabled"} ${eligible && !showMapPlan ? "" : "hidden"}>Review &amp; confirm…</button>
       <button id="compare-repair">Compare alternatives</button>
       <button id="review-evidence">${datedDetails ? "View repair details and visit times" : "Review evidence"}</button>
       <button id="keep-original">Keep original</button>
@@ -7245,11 +7756,16 @@ function renderRepair() {
         ? '<button id="undo-accepted">Undo last accepted change</button>' : ""}
     </div>
     ${datedDetails ? `${issueCard}${evaluatedEditEvidenceHtml(proposal)}` : ""}
-    <p class="truth-note">Accepting a change or keeping the original always asks you to confirm first, and you can roll a decision back later.</p>
-    <details class="decision-detail"><summary>How decisions are saved</summary><p>Each confirmed change creates a new entry in your trip history. You can undo it without losing the previous plan.</p></details>`;
+    ${eligible && !showMapPlan && !datedDetails ? `<details class="decision-detail"><summary>Why this trip needed a change</summary>${issueCard}</details>` : ""}
+    <p class="truth-note">You can undo a saved change later.</p>
+    ${showMapPlan ? "</details>" : ""}
+    <details class="decision-detail"><summary>How decisions are saved</summary><p>Each confirmed change creates a new entry in your trip history. You can undo it without losing the previous plan.</p></details>
+    ${continuePlanning ? "</details>" : ""}`;
+  if (continuePlanning) bindDayActions();
   $("#compare-repair").addEventListener("click", () => navigate("/app/compare"));
   $("#review-evidence").addEventListener("click", () => navigate("/app/evidence"));
   $("#accept-repair").addEventListener("click", () => submitAcceptance("accept_repair"));
+  if (state.session.draft?.[0]?.parameters?.map_visits) bindMapVisitEditor();
   $("#keep-original").addEventListener("click", () => submitAcceptance("keep_original"));
   $("#undo-accepted")?.addEventListener("click", () => { void undoLastAcceptedChange(); });
 }
@@ -7265,6 +7781,7 @@ function renderContextPanel() {
 }
 
 function renderMapContextPanel() {
+  if (state.session.draft[0]?.parameters?.map_visits) return renderRepair();
   const stop = findSelectedStop();
   const leg = state.mapInteraction.selectedRouteLeg;
   const selected = stop
@@ -7433,6 +7950,7 @@ function renderMetrics() {
         cost.components.map(row => `${readable(row.kind)}: ${row.count} changes · ${formatMetric(row.cost)} points`))];
   }
   const strip = $("#metric-strip");
+  $("#toggle-checks").textContent = evaluationStatus === "FAILED" ? "Trip checks · Review issues" : "Route, weather and trip checks";
   // Compare and Evidence render their own selected-artifact summaries. Keep
   // the Trip summary from appearing as an unlabeled competing plan there.
   strip.hidden = state.route === "/app/compare" || state.route === "/app/evidence";
@@ -7838,7 +8356,7 @@ function renderEvidence() {
 function renderRepairHistory() {
   const proposal = state.session.proposal;
   $("#workspace-content").innerHTML = `<div class="route-view">
-    <header class="route-heading"><div><span class="eyebrow">Your changes</span><h2>Repairs and drafts</h2>
+    <header class="route-heading"><div><span class="eyebrow">Your changes</span><h2>Drafts and history</h2>
       <p>${state.session.draft.length ? "Preview the changes together. Your current trip stays in place until you confirm." : "Your draft is empty. Select a stop on the map or ask Copilot to change your trip."}</p></div>
       <button class="secondary" id="repairs-back">Back to trip</button></header>
     <div class="evidence-grid">
@@ -8413,7 +8931,7 @@ function draftImpactRequestIsCurrent(request) {
     && Object.entries(request).every(([key, value]) => state.session?.[key] === value));
 }
 
-async function loadDraftImpactPreview({ render = true } = {}) {
+async function loadDraftImpactPreview({ render = true, included = null } = {}) {
   if (!state.session?.session_id) return null;
   const request = Object.fromEntries(
     ["session_id", "trip_id", "run_id", "revision", "accepted_plan_id"].map(key => [key, state.session[key]]),
@@ -8422,6 +8940,13 @@ async function loadDraftImpactPreview({ render = true } = {}) {
   state.typedImpact.status = "loading";
   state.typedImpact.response = null;
   state.typedImpact.error = null;
+  const checked = included && normalizeDraftImpactPreview(included);
+  if (checked) {
+    state.typedImpact.status = "ready";
+    state.typedImpact.response = checked;
+    if (render) renderAll();
+    return checked;
+  }
   const controller = new AbortController();
   let deadline;
   try {
@@ -8490,7 +9015,11 @@ function resetInterestRegions({hide = false} = {}) {
   state.interestRegions.controller?.abort();
   state.interestRegions.controller = null;
   state.interestRegions.generation += 1;
-  if (hide) { state.interestRegions.enabled = false; saveInterestPreferences(); }
+  if (hide) {
+    state.interestRegions.enabled = false;
+    state.interestRegions.summaryFrame = null;
+    saveInterestPreferences();
+  }
   state.interestRegions.status = "idle";
   state.interestRegions.response = null;
   state.interestRegions.selectedId = null;
@@ -8555,6 +9084,16 @@ async function loadInterestRegions({refreshPlaces = false} = {}) {
   const parent = acceptedPlan(activeGeography());
   if (!displayed || !parent) return false;
   const stops = displayed.stops?.features?.filter(feature => feature.properties.day === state.session.selected_day) || [];
+  // The last visit can be skipped while the drive between hotels remains.
+  // Nearby searches require a visit as their center, even on a valid route.
+  const view = state.interestRegions;
+  if (!view.enabled) return false;
+  if (Array.isArray(displayed.stops?.features) && !stops.length) {
+    resetInterestRegions();
+    view.status = "empty_day";
+    if (state.route === "/app/map") renderMap();
+    return false;
+  }
   const focusedStopId = stops.find(feature => feature.properties.stop_id === state.session.selected_stop_id)?.properties.stop_id
     || stops.find(feature => feature.properties.stop_id === state.interestRegions.focusStopId)?.properties.stop_id;
   const route = interestRouteForDay(displayed);
@@ -8567,8 +9106,6 @@ async function loadInterestRegions({refreshPlaces = false} = {}) {
   if (route.route_leg_id === state.session.selected_segment_id && !state.mapInteraction.selectedRouteLeg) {
     state.mapInteraction.selectedRouteLeg = { ...route, plan_id: displayed.plan_id };
   }
-  const view = state.interestRegions;
-  if (!view.enabled) return false;
   view.radiusKm ??= 5;
   view.focusStopId = focusedStopId || stops.find(feature => feature.properties.stop_id === route.destination_id)?.properties.stop_id
     || stops[0]?.properties.stop_id || null;
@@ -8604,10 +9141,16 @@ async function loadInterestRegions({refreshPlaces = false} = {}) {
     view.response = normalizeInterestResponse(raw, expected);
     view.status = "ready";
     if (view.pendingPick) {
-      const pick = view.pendingPick;
+      const {offer, visit, session} = view.pendingPick;
       view.pendingPick = null;
-      if (view.response.poi_predictions.some(p => p.place_id === pick) && state.route === "/app/map") {
-        selectInterestPlace(pick);
+      const response = currentInterestResponse();
+      const point = response?.poi_predictions.find(p => p.place_id === offer.place_id && p.name === offer.name);
+      if (point && session === expected.sessionId && state.route === "/app/map"
+          && offer.plan_id === expected.explorationPlanId && offer.day === expected.day
+          && offer.focus === expected.focusStopId && offer.search_area === expected.searchArea
+          && offer.radius_km === expected.radiusKm && response.plan_scope !== "evaluated_preview") {
+        if (visit) reviewInterestPlace(point, visit);
+        else selectInterestPlace(point.place_id);
         return true;
       }
       toast("This place is no longer in the nearby results. Try another pick.", true);
@@ -8801,7 +9344,7 @@ function setMapInteractionMode(mode) {
   state.mapInteraction.mode = mode;
   if (mode !== "edit") state.mapInteraction.pendingVisit = null;
   if (mode === "edit") {
-    if (!$("#copilot-dock").hidden) copilot.close();
+    if (!$("#copilot-dock").hidden && window.matchMedia("(max-width: 820px)").matches) copilot.close();
     const textRoute = $(".textual-map-alternative");
     if (textRoute) textRoute.open = false;
   }
@@ -8824,6 +9367,7 @@ function selectMapStop(selection) {
   if (!stopId && !Number.isInteger(selection?.selected_day)) return Promise.resolve(false);
   resetPoiDiscovery({ keepReplacementTarget: false });
   state.mapInteraction.selectionKind = stopId ? "stop" : null;
+  state.mapInteraction.focusDay = selection.focusDay === true;
   state.mapInteraction.selectedStopPlanId = selection.plan_id || null;
   state.mapInteraction.selectedRouteLeg = null;
   state.mapInteraction.selectedWaypointId = null;
@@ -8918,6 +9462,21 @@ function beginCustomWaypointDragPreview(raw) {
   void requestExploratorySnapPreview();
 }
 
+function reviewInterestPlace(point, visit = null) {
+  const base = mapPlanBase();
+  if (visit?.locked_night && (!base || visit.locked_night >= (base.total_days || base.map_days || Infinity))) {
+    return toast("Review the current draft before keeping this overnight.", true);
+  }
+  state.interestRegions.selectedId = point.place_id;
+  state.mapInteraction.mode = "edit";
+  syncMapModeButtons();
+  createExploratoryPin({
+    latitude: point.display_coordinate.latitude, longitude: point.display_coordinate.longitude,
+    minutes: visit?.minutes || 60, flexible: Boolean(visit && base), lockedNight: visit?.locked_night,
+    note: "From nearby places · Check the entrance and opening hours before visiting.",
+  }, point.name);
+}
+
 async function reviewVisit(offer) {
   const point = state.mapConfig?.coast_visits?.[offer.place_id] ?? offer.pin;
   if ((!point && !offer.manual_name) || offer.plan_id !== state.session.accepted_plan_id) {
@@ -8976,6 +9535,8 @@ function createExploratoryPin(raw, placeName = null) {
     longitude,
     latitude,
     placeName: typeof placeName === "string" ? placeName.trim().slice(0, 120) : "",
+    flexible: raw.flexible === true,
+    lockedNight: raw.lockedNight || null,
     replaceId: raw.replace_id || null,
     note: raw.note || "",
     fields: raw.minutes ? { "waypoint-duration-preferred": String(raw.minutes) } : null,
@@ -8984,11 +9545,14 @@ function createExploratoryPin(raw, placeName = null) {
   };
   state.mapInteraction.snapPreview = null;
   state.mapInteraction.snapState = "idle";
-  if (!$("#copilot-dock").hidden) copilot.close();
+  if (!$("#copilot-dock").hidden && window.matchMedia("(max-width: 820px)").matches) copilot.close();
   void requestExploratorySnapPreview();
   requestAnimationFrame(() => {
-    const meaning = $("#exploratory-meaning");
-    meaning?.focus({ preventScroll: true });
+    const heading = $("#repair-panel .exploratory #map-context-title");
+    if (heading) {
+      heading.tabIndex = -1;
+      heading.focus({ preventScroll: true });
+    }
     if (window.matchMedia("(max-width: 820px)").matches) {
       $("#repair-panel")?.scrollIntoView({ block: "start" });
     }
@@ -9105,8 +9669,175 @@ function durationFromConfirmationForm() {
   return null;
 }
 
+function mapPlanBase() {
+  const capability = state.workspace?.draft_capabilities?.operations?.replan_trip;
+  if (!capability?.preview_executable) return null;
+  const draft = state.session.draft;
+  if (!draft.length) return {
+    start_city: null, coastal: false, required_place_ids: [], excluded_place_ids: [],
+    avoid_regions: [], verify_official: false, max_daily_drive_minutes: capability.accepted_profile?.max_daily_drive_minutes ?? 720,
+    locked_nights: capability.accepted_profile?.locked_nights || [],
+  };
+  const p = draft[0].parameters;
+  return draft.length === 1 && draft[0].type === "replan_trip" && !p.start_date && !p.additional_yosemite_days
+    && (p.map_visits?.length || 0) < 4 ? p : null;
+}
+
+function plannedVisits(proposal) {
+  const bundle = proposal?.runtime_execution?.planning_bundle;
+  return (bundle?.plan?.selected_stops || []).filter(s => (bundle.parameters.map_visits || []).some(v =>
+    sameJson(s.road_access?.raw_point, [v.latitude_e6 / 1e6, v.longitude_e6 / 1e6])
+  ));
+}
+
+function mapVisitEditorHtml() {
+  const draft = state.session.draft[0];
+  const visits = draft?.parameters?.map_visits;
+  if (!visits) return "";
+  const edit = state.visitEdit?.operation === draft.operation_id ? state.visitEdit : null;
+  const running = state.previewRuntime.status === "PREVIEW_RUNNING";
+  const drive = edit?.drive ?? draft.parameters.max_daily_drive_minutes;
+  const length = edit?.length ?? draft.parameters.map_days ?? draft.parameters.total_days;
+  const limits = [...new Set([180, 240, 300, 360, 420, 480, 720, drive, draft.parameters.max_daily_drive_minutes])].sort((a,b) => a-b);
+  return `<form id="revise-map-plan" class="map-plan-choice">
+    <strong>Adjust this trip</strong>
+    ${state.previewRuntime.status === "PREVIEW_FAILED"
+      ? `<p role="alert">${escapeHtml(state.previewRuntime.message)} You can change the time or retry the preview.</p>` : ""}
+    ${visits.map((v, i) => `<label>${escapeHtml(v.name)} · minutes
+      <input type="number" name="visit-${i}" min="15" max="480" step="1" required ${running ? "disabled" : ""} value="${escapeHtml(edit?.minutes[i] ?? v.minutes)}"></label>`).join("")}
+    ${length ? `<label>Trip length
+      <select name="trip-days" ${running ? "disabled" : ""}>
+        ${Array.from({length: 21}, (_, i) => `<option value="${i+1}" ${length === i+1 ? "selected" : ""}>${i+1} ${i ? "days" : "day"}</option>`).join("")}
+      </select></label>` : ""}
+    <label>Daily driving limit
+      <select name="drive-limit" ${running ? "disabled" : ""}>
+        ${limits.map(n => `<option value="${n}" ${n === drive ? "selected" : ""}>${n === 720 ? "Use trip limits" : durationLabel(n) + " or less"}</option>`).join("")}
+      </select>
+    </label>
+    ${overnightOptions(edit?.nights ?? draft.parameters.locked_nights ?? [], running)}
+    <small role="status" hidden>Preview your changes before saving.</small>
+    <button type="submit" hidden>Update preview</button>
+    <button type="reset" hidden>Reset changes</button>
+    ${running ? '<small role="status">Finding a route…</small>' : ""}
+  </form>`;
+}
+
+function bindMapVisitEditor() {
+  const form = $("#revise-map-plan");
+  const draft = state.session.draft[0];
+  const inputs = [...form.querySelectorAll('input[type="number"]')];
+  const savedNights = draft.parameters.locked_nights || [];
+  const limit = form.elements.namedItem("drive-limit");
+  const days = form.elements.namedItem("trip-days");
+  const initialDays = draft.parameters.map_days ?? draft.parameters.total_days;
+  const sync = () => {
+    const minutes = inputs.map(input => input.value);
+    const nights = [...form.querySelectorAll('[name="keep-night"]:checked')].map(input => Number(input.value));
+    const drive = Number(limit.value);
+    const length = days ? Number(days.value) : undefined;
+    if (days) days.setCustomValidity(nights.some(n => n >= length)
+      ? "This trip ends before a hotel night you want to keep. Choose more days or uncheck that night." : "");
+    const dirty = length !== initialDays || drive !== draft.parameters.max_daily_drive_minutes || !sameJson(nights, savedNights)
+      || minutes.some((value, i) => Number(value) !== draft.parameters.map_visits[i].minutes);
+    state.visitEdit = dirty ? {operation: draft.operation_id, minutes, nights, drive, length} : null;
+    for (const control of form.querySelectorAll('button, small[role="status"]')) {
+      control.hidden = !dirty || inputs[0].disabled;
+    }
+    updateAcceptanceControl();
+  };
+  form.addEventListener("input", sync);
+  form.addEventListener("reset", event => {
+    event.preventDefault();
+    inputs.forEach((input, i) => { input.value = draft.parameters.map_visits[i].minutes; });
+    limit.value = String(draft.parameters.max_daily_drive_minutes);
+    if (days) days.value = String(initialDays);
+    for (const box of form.querySelectorAll('[name="keep-night"]')) box.checked = savedNights.includes(Number(box.value));
+    sync();
+    inputs[0].focus();
+  });
+  form.addEventListener("submit", reviseMapMinutes);
+  sync();
+}
+
+function reviseMapMinutes(event) {
+  event.preventDefault();
+  const draft = state.session.draft[0];
+  const fields = new FormData(event.currentTarget);
+  const visits = draft.parameters.map_visits.map((v, i) => ({ ...v, minutes: Number(fields.get(`visit-${i}`)) }));
+  const nights = fields.getAll("keep-night").map(Number);
+  const drive = Number(fields.get("drive-limit"));
+  const parameters = { ...draft.parameters, map_visits: visits, locked_nights: nights, max_daily_drive_minutes: drive };
+  if (fields.has("trip-days")) parameters[parameters.map_days ? "map_days" : "total_days"] = Number(fields.get("trip-days"));
+  if (drive !== draft.parameters.max_daily_drive_minutes && parameters.total_days) {
+    const updates = new Set(parameters.profile_updates);
+    if (drive === 720) updates.delete("max_daily_drive_minutes");
+    else updates.add("max_daily_drive_minutes");
+    parameters.profile_updates = [...updates];
+  }
+  if (!sameJson(parameters, draft.parameters)) void previewMapPlan(parameters, draft.operation_id);
+}
+
+async function planMapVisit(submit) {
+  const base = mapPlanBase();
+  const { exploratoryPin: pin, snapPreview: preview } = state.mapInteraction;
+  if (!base || !pin || pin.replaceId || !roadCheckedPreviewCanConfirm(preview) || preview.confirmation_required
+      || !Number.isFinite(preview.snap_distance_m) || preview.snap_distance_m > 50
+      || preview.operation_intent !== "add_custom_waypoint") return toast("Check road access again before planning.", true);
+  if (!$("#confirm-map-waypoint-form").reportValidity()) return;
+  const duration = durationFromConfirmationForm();
+  const name = $("#waypoint-name").value.trim();
+  if (!name || duration?.mode !== "exact") return toast("Give the place a name and select Exact for its visit length.", true);
+  const visit = { name, role: $("#waypoint-role").value, minutes: duration.preferred_minutes,
+    latitude_e6: Math.round(pin.latitude * 1e6), longitude_e6: Math.round(pin.longitude * 1e6) };
+  const visits = base.map_visits || [];
+  if (visits.some(v => v.latitude_e6 === visit.latitude_e6 && v.longitude_e6 === visit.longitude_e6)) {
+    return toast("This place is already in the draft. You can change the visit length there.");
+  }
+  submit.disabled = true;
+  submit.textContent = "Finding a day…";
+  try {
+    const nights = new FormData($("#confirm-map-waypoint-form")).getAll("keep-night").map(Number);
+    await previewMapPlan({ ...base, map_visits: [...visits, visit], locked_nights: nights }, state.session.draft[0]?.operation_id);
+  } finally {
+    if (submit.isConnected) {
+      submit.disabled = false;
+      submit.textContent = "Preview full trip";
+    }
+  }
+}
+
+let planningVisit = false;
+async function previewMapPlan(parameters, reviseTripId) {
+  if (planningVisit || state.previewRuntime.status === "PREVIEW_RUNNING" || state.workspaceSyncPending
+      || state.session.draft[0]?.operation_id !== reviseTripId) return false;
+  const sessionId = state.session.session_id;
+  const revision = state.navigationRevision;
+  planningVisit = true;
+  try {
+    toast(reviseTripId ? "Updating your draft and checking the route. Your saved trip is unchanged."
+      : "Finding a day for your visit. Your saved trip is unchanged.");
+    if (!await addDraft("replan_trip", parameters, "trip", "map", { reviseTripId })) return false;
+    if (sessionId !== state.session.session_id || revision !== state.navigationRevision
+        || !sameJson(state.session.draft[0]?.parameters, parameters)) return false;
+    setMapInteractionMode("select");
+    if (state.route !== "/app/itinerary") navigate("/app/itinerary");
+    const navigation = state.navigationRevision;
+    const done = await previewDraft();
+    if (!done || sessionId !== state.session.session_id || navigation !== state.navigationRevision
+        || !sameJson(state.session.draft[0]?.parameters, parameters)) return false;
+    if (state.session.proposal?.state === "eligible" && window.matchMedia("(max-width: 820px)").matches) {
+      document.querySelector("#workspace-content .map-preview-summary")?.scrollIntoView({block: "start"});
+    }
+    return true;
+  } finally {
+    planningVisit = false;
+  }
+}
+
 async function confirmMapWaypoint(event) {
   event.preventDefault();
+  const autoPreview = event.submitter?.dataset?.previewDay === "true";
+  const navigation = state.navigationRevision;
   const preview = state.mapInteraction.snapPreview;
   const pin = state.mapInteraction.exploratoryPin;
   if (!pin || !roadCheckedPreviewCanConfirm(preview)
@@ -9146,10 +9877,10 @@ async function confirmMapWaypoint(event) {
     });
   }
   try {
-    if (event.submitter) event.submitter.disabled = true;
     if (!relocation && draftCombinationBlocker([...state.session.draft, {type: preview.operation_intent, replaceId: pin?.replaceId}])) {
       return toast("Finish or undo your existing draft first. The checked point has not been added.", true);
     }
+    if (event.submitter) event.submitter.disabled = true;
     const payload = await api(`/api/sessions/${state.session.session_id}/map/snap-previews/${encodeURIComponent(preview.snap_preview_id)}/confirm`, {
       method: "POST",
       body,
@@ -9175,7 +9906,15 @@ async function confirmMapWaypoint(event) {
       }
     });
     await impactPending;
-    if (draftImpactRequestIsCurrent(impactRequest)) renderAll();
+    if (!draftImpactRequestIsCurrent(impactRequest)) return;
+    if (autoPreview && navigation === state.navigationRevision && canRunEvaluatedPreview()
+        && state.mapInteraction.selectedWaypointId === payload.operation?.target
+        && state.mapInteraction.selectionKind === "custom_waypoint") {
+      setMapInteractionMode("select");
+      await previewDraft();
+    } else {
+      renderAll();
+    }
   } catch (error) {
     toast(error.message, true);
   } finally {
@@ -9406,13 +10145,15 @@ async function addDraft(type, parameters, explicitTarget, source = "map", outcom
     toast("Finish or undo your current draft before replanning the trip. Your draft is unchanged.", true);
     return false;
   }
-  if (draftCombinationBlocker(replaceIds ? operations : [...state.session.draft, ...operations])) {
+  const reviseTripId = source === "map" && outcome?.reviseTripId;
+  if (draftCombinationBlocker(replaceIds || reviseTripId ? operations : [...state.session.draft, ...operations])) {
     toast("This combination cannot be evaluated. Nothing was added. Preview and accept, or undo, the current draft before adding a different edit family.", true);
     return false;
   }
   try {
-    const payload = await submitDraftMutation("operations", Array.isArray(type) || replaceIds ? {
+    const payload = await submitDraftMutation("operations", Array.isArray(type) || replaceIds || reviseTripId ? {
       ...(replaceIds ? { copilot_draft_ids: replaceIds } : {}),
+      ...(reviseTripId ? { revise_trip_id: reviseTripId } : {}),
       operations: operations.map(operation => ({ ...operation, source })),
     } : {
       type, target: target || "selected_route", parameters, source,
@@ -9422,13 +10163,12 @@ async function addDraft(type, parameters, explicitTarget, source = "map", outcom
     state.tripPreviewPlanId = null;
     state.acknowledgedPreviewPlanId = null;
     resetPoiDiscovery({ keepReplacementTarget: false });
-    const impactPending = loadDraftImpactPreview({ render: false });
+    const impactPending = loadDraftImpactPreview({ render: false, included: payload.draft_impact });
     const impactRequest = state.typedImpact.request;
-    toast(source === "copilot"
-      ? "Copilot suggestion staged. Run Preview repair to compute and display any map change."
-      : "Change added to draft. The parent plan is unchanged.");
+    if (source !== "copilot") toast("Change added to draft. Your saved trip is unchanged.");
     renderAll();
     if ($("#map-edit-dialog").open) refreshMapEditDialog();
+    if (state.typedImpact.status === "ready") return true;
     await impactPending;
     if (!draftImpactRequestIsCurrent(impactRequest)) return true;
     renderAll();
@@ -9501,7 +10241,7 @@ async function undoDraftOperations(copilotIds) {
       state.mapInteraction.selectionKind = null;
       state.mapInteraction.selectedWaypointId = null;
     }
-    const impactPending = loadDraftImpactPreview({ render: false });
+    const impactPending = loadDraftImpactPreview({ render: false, included: payload.draft_impact });
     const impactRequest = state.typedImpact.request;
     toast(copilotIds ? "Chat draft removed." : "Latest draft operation removed.");
     renderAll();
@@ -9546,7 +10286,7 @@ async function previewDraft(options = null) {
     return false;
   }
   if (hasRouteCheckedOnlyDraft()) {
-    toast("This map stop is route-checked, but it can be previewed only in a draft of map stops alone. Undo the other changes first.", true);
+    toast("Road access is checked. Keep only compatible map stops and weather replacements in this draft to preview it.", true);
     return false;
   }
   if (!canRunEvaluatedPreview()) {
@@ -9605,6 +10345,7 @@ async function previewDraft(options = null) {
     if (normalized.proposal.state === "eligible") {
       resetInterestRegions();
       state.mapInteraction.selectedStopPlanId = normalized.proposal.child_plan_id;
+      state.mapInteraction.focusDay = Boolean(normalized.proposal.runtime_execution?.planning_bundle?.parameters?.map_visits);
       state.mapInteraction.selectedRouteLeg = null;
       state.mapInteraction.selectionKind = state.session.selected_stop_id ? "stop" : null;
     }
@@ -9624,8 +10365,7 @@ async function previewDraft(options = null) {
     // child. The impact read already guards its own result against replacement.
     if (normalized.session.revision !== expected.revision) void loadDraftImpactPreview();
     $("#map-edit-dialog").close();
-    if (normalized.proposal.state === "eligible") toast("Preview evaluated. You can review the itinerary while the map loads.");
-    else if (state.route !== "/app/map") toast(normalized.proposal.message, true);
+    if (state.route !== "/app/map" && normalized.proposal.state !== "eligible") toast(normalized.proposal.message, true);
     renderAll();
     copilot.previewStateChanged();
     if (state.route === "/app/map" && normalized.proposal.state === "ineligible") {
