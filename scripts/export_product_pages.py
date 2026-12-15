@@ -65,7 +65,7 @@ def export_pages(
         source = module.read_text(encoding="utf-8")
         updated = re.sub(r'(from "\./[\w-]+\.js)(?:\?v=[\w-]+)?"', rf'\1?v={build}"', source)
         if updated != source:
-            module.write_text(updated, encoding="utf-8")
+            module.write_text(updated, encoding="utf-8", newline="\n")
     config = {"api_origin": api, "supabase_url": auth, "supabase_publishable_key": key, "static_frontend": True}
     if username_accounts:
         config["username_accounts"] = True
@@ -77,7 +77,7 @@ def export_pages(
         # Must match a backend started with HOSTED_PUBLIC_TRIAL=true: visitors skip sign-in.
         config["public_trial"] = True
     (output / "static/js/deployment.js").write_text(
-        "window.PRODUCT_DEPLOYMENT = " + json.dumps(config) + ";\n", encoding="utf-8"
+        "window.PRODUCT_DEPLOYMENT = " + json.dumps(config) + ";\n", encoding="utf-8", newline="\n"
     )
     html = (static / "index.html").read_text(encoding="utf-8")
     html = html.replace("__PRODUCT_BUILD_ID__", build).replace('"/static/', '"./static/')
@@ -94,7 +94,7 @@ def export_pages(
         + policy
         + '">',
     )
-    (output / "index.html").write_text(html, encoding="utf-8")
+    (output / "index.html").write_text(html, encoding="utf-8", newline="\n")
     (output / "static/index.html").unlink()
     # Each Pages deploy replaces the branch, including the standalone tour.
     (output / "demo").mkdir()
@@ -107,7 +107,7 @@ def export_pages(
         "api_origin": api,
         "backend_health": "ready",
     }
-    (output / "release.json").write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
+    (output / "release.json").write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8", newline="\n")
     return receipt
 
 

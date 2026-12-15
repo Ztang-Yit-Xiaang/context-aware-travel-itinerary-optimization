@@ -57,6 +57,8 @@ def test_pages_export_preserves_subpath_routes_and_public_build_contract(tmp_pat
     assert "connect-src 'self' https://api.example.test https://project.supabase.co" in page
     assert requests == [("https://api.example.test/healthz", {"timeout": 20})]
     assert receipt["build_id"] == "build-123"
+    for name in ("index.html", "release.json", "static/js/deployment.js", "static/js/app.js", "static/js/map.js"):
+        assert b"\r\n" not in (tmp_path / "pages" / name).read_bytes(), name
     assert (tmp_path / "pages/.nojekyll").exists()
     assert (tmp_path / "pages/demo/index.html").read_bytes() == (
         ROOT / "docs/portfolio-previews/california-coast.html"

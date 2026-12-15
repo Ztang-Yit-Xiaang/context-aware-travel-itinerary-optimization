@@ -8,6 +8,7 @@ import re
 import shutil
 import subprocess
 import textwrap
+from functools import cache
 from pathlib import Path
 
 import pytest
@@ -20,12 +21,19 @@ def _workflow(name: str) -> str:
     return (WORKFLOWS / name).read_text(encoding="utf-8").replace("\r\n", "\n")
 
 
+@cache
 def _gnu_bash() -> str:
     bash = shutil.which("bash")
+    # Windows' WSL launcher can report GNU bash but lose "$@" and the native
+    # environment when running a multiline command. Prefer Git for Windows.
+    if os.name == "nt" and (git := shutil.which("git")):
+        native = Path(git).resolve().parents[1] / "bin" / "bash.exe"
+        if native.is_file():
+            bash = str(native)
     if bash is None:
         pytest.skip("bash is not available")
-    version = subprocess.run([bash, "--version"], capture_output=True, text=True, check=False).stdout
-    if not version.startswith("GNU bash"):
+    version = subprocess.run([bash, "--version"], capture_output=True, check=False).stdout
+    if not version.startswith(b"GNU bash"):
         pytest.skip("bash on PATH is not GNU bash")
     return bash
 
@@ -36,6 +44,8 @@ def test_product_build_id_matches_across_git_line_endings(tmp_path: Path) -> Non
     if not (REPO_ROOT / ".git").exists():
         pytest.skip("Testing Git checkout filters requires a working copy")
     paths = [path.relative_to(REPO_ROOT).as_posix() for path in _build_candidates(REPO_ROOT)]
+    tour = "docs/portfolio-previews/california-coast.html"
+    paths.append(tour)
     builds = []
     for autocrlf in ("false", "true"):
         checkout = tmp_path / autocrlf
@@ -53,6 +63,7 @@ def test_product_build_id_matches_across_git_line_endings(tmp_path: Path) -> Non
             input=("\0".join(paths) + "\0").encode(),
             check=True,
         )
+        assert b"\r\n" not in (checkout / tour).read_bytes()
         builds.append(product_build_id(checkout))
     assert builds[0] == builds[1]
 
