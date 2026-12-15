@@ -22,18 +22,25 @@ export function dayDriving(plan) {
   return totals;
 }
 
-// Share only the road access points for one complete, saved day. Mobile Maps
-// supports three intermediate stops. Never truncate a longer or mixed-mode day.
-export function dayDirectionsUrl(plan, day, pointer) {
+export function hasSeaCrossing(plan, day) {
+  return [plan?.marine_routes, plan?.offshore_stops].some(collection => collection != null
+    && (!Array.isArray(collection.features) || collection.features.some(feature => {
+      const crossing = feature?.properties?.day;
+      return !Number.isInteger(crossing) || crossing < 1 || crossing === day;
+    })));
+}
+
+// Validate the entire saved drive before exposing any part of it.
+export function dayDirectionsUrls(plan, day, pointer) {
   if (!plan?.plan_id || !plan.content_hash || pointer?.accepted_plan_id !== plan.plan_id
       || pointer.accepted_plan_content_hash !== plan.content_hash || !Number.isInteger(day) || day < 1
-      || plan.marine_routes?.features?.length || plan.coverage?.complete !== true
+      || hasSeaCrossing(plan, day) || plan.coverage?.complete !== true
       || plan.coverage.gap_count !== 0 || plan.gaps?.features?.length
       || plan.validated_legs?.features?.length !== plan.coverage.required_leg_count
       || plan.coverage.road_validated_leg_count !== plan.coverage.required_leg_count) return null;
   const legs = (plan.validated_legs?.features || []).filter(f => f.properties?.day === day)
     .sort((a, b) => a.properties.leg_index - b.properties.leg_index);
-  if (!legs.length || legs.length > 4) return null;
+  if (!legs.length) return null;
   const points = [];
   for (const [i, {geometry, properties: p}] of legs.entries()) {
     const previous = legs[i - 1]?.properties;
@@ -47,6 +54,16 @@ export function dayDirectionsUrl(plan, day, pointer) {
   }
   if (points.some(p => !Array.isArray(p) || !Number.isFinite(p[0]) || !Number.isFinite(p[1])
       || Math.abs(p[0]) > 180 || Math.abs(p[1]) > 90)) return null;
+  // Mobile Maps accepts three waypoints. Share each boundary as both
+  // the destination of one link and the origin of the next.
+  const urls = [];
+  for (let i = 0; i < legs.length; i += 4) {
+    urls.push(dayDirectionsUrl(points.slice(i, i + 5)));
+  }
+  return urls;
+}
+
+function dayDirectionsUrl(points) {
   const coords = points.map(([lon, lat]) => `${lat},${lon}`);
   const params = new URLSearchParams({api: "1", origin: coords[0], destination: coords.at(-1), travelmode: "driving"});
   if (coords.length > 2) params.set("waypoints", coords.slice(1, -1).join("|"));

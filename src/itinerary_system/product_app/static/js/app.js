@@ -15,7 +15,7 @@ import {
   resolveCompareSelection,
 } from "./compare.js?v=20260813-w5-accept1";
 
-import { dayDirectionsUrl, dayDriving, durationLabel, tripDifference, weatherReplacement } from "./trip-summary.js";
+import { dayDirectionsUrls, hasSeaCrossing, dayDriving, durationLabel, tripDifference, weatherReplacement } from "./trip-summary.js";
 import { createMutationRecovery } from "./mutation-recovery.js";
 import { interestPlacesInRegion, normalizeInterestResponse } from "./interest-regions.js";
 
@@ -5118,11 +5118,17 @@ function savedDriveLink(plan, day) {
   if (state.workspaceSyncPending || state.workspaceConflict || state.session.draft.length
       || state.session.proposal || state.tripPreviewPlanId || plan?.plan_id !== state.session.accepted_plan_id
       || planRouteMinutes(plan) === null) return "";
-  const url = dayDirectionsUrl(plan, day, state.workspace.accepted_plan_pointer);
-  return url ? `<div class="drive-link">
-    <a href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer">Day ${day} in Google Maps <span aria-hidden="true">↗</span></a>
+  const urls = dayDirectionsUrls(plan, day, state.workspace.accepted_plan_pointer);
+  if (!urls) return "";
+  const parts = urls.map((url, i) => {
+    const label = urls.length > 1 ? ` · Part ${i + 1} of ${urls.length}` : "";
+    return `<a href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer">Day ${day} in Google Maps${label} <span aria-hidden="true">↗</span></a>`;
+  });
+  return `<div class="drive-link">
+    ${urls.length > 1 ? "<small>Open each part in order to keep all stops on mobile.</small>" : ""}
+    ${parts.join("<br>")}
     <small>Google recalculates the drive. Check the stops before leaving.</small>
-  </div>` : "";
+  </div>`;
 }
 
 // The saved drive can still be read and edited if the basemap fails. Leave
@@ -5130,7 +5136,7 @@ function savedDriveLink(plan, day) {
 function dayJourneyHtml(plan, routeLegs) {
   if (state.session.proposal || state.session.draft.length || state.tripPreviewPlanId
       || state.mapInteraction.mode !== "select" || plan?.plan_id !== state.session.accepted_plan_id
-      || planRouteMinutes(plan) === null || plan.marine_routes?.features?.length) return "";
+      || planRouteMinutes(plan) === null || hasSeaCrossing(plan, state.session.selected_day)) return "";
   const day = state.session.selected_day;
   const legs = routeLegs.map(leg => leg.properties)
     .filter(leg => leg.day === day).sort((a, b) => a.leg_index - b.leg_index);

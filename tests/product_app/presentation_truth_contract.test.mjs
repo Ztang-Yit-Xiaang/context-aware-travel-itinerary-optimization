@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { dayDirectionsUrl, dayDriving, durationLabel, tripDifference, weatherReplacement } from "../../src/itinerary_system/product_app/static/js/trip-summary.js";
+import { dayDirectionsUrls, dayDriving, durationLabel, tripDifference, weatherReplacement } from "../../src/itinerary_system/product_app/static/js/trip-summary.js";
 import { recordedJson } from "./recorded-runtime-fixture.mjs";
 
 const source = readFileSync(new URL("../../src/itinerary_system/product_app/static/js/app.js", import.meta.url), "utf8");
@@ -14,7 +14,9 @@ test("Maps links use only road endpoints in travel order from the exact saved tr
   const legs = plan.validated_legs.features.filter(f => f.properties.day === 4);
   assert.equal(legs.length, 3);
   plan.validated_legs.features.reverse();
-  const url = new URL(dayDirectionsUrl(plan, 4, pointer));
+  const links = dayDirectionsUrls(plan, 4, pointer);
+  assert.equal(links.length, 1);
+  const url = new URL(links[0]);
   const coords = ([lon, lat]) => `${lat},${lon}`;
   assert.equal(url.origin + url.pathname, "https://www.google.com/maps/dir/");
   assert.deepEqual(Object.fromEntries(url.searchParams), {
@@ -22,9 +24,9 @@ test("Maps links use only road endpoints in travel order from the exact saved tr
     waypoints: legs.slice(0, -1).map(leg => coords(leg.geometry.coordinates.at(-1))).join("|"),
     destination: coords(legs.at(-1).geometry.coordinates.at(-1)),
   });
-  assert.equal(dayDirectionsUrl(plan, 4, {...pointer, accepted_plan_content_hash: "another"}), null);
-  assert.equal(dayDirectionsUrl(plan, 4, {...pointer, accepted_plan_id: "another"}), null);
-  assert.equal(dayDirectionsUrl(plan, 8, pointer), null);
+  assert.equal(dayDirectionsUrls(plan, 4, {...pointer, accepted_plan_content_hash: "another"}), null);
+  assert.equal(dayDirectionsUrls(plan, 4, {...pointer, accepted_plan_id: "another"}), null);
+  assert.equal(dayDirectionsUrls(plan, 8, pointer), null);
   for (const corrupt of [
     p => { p.coverage.complete = false; },
     p => { p.marine_routes = {features: [{}]}; },
@@ -38,11 +40,40 @@ test("Maps links use only road endpoints in travel order from the exact saved tr
   ]) {
     const changed = structuredClone(original);
     corrupt(changed, changed.validated_legs.features.find(f => f.properties.day === 4));
-    assert.equal(dayDirectionsUrl(changed, 4, pointer), null);
+    assert.equal(dayDirectionsUrls(changed, 4, pointer), null);
   }
-  const longDay = structuredClone(original);
-  longDay.validated_legs.features.forEach(f => { f.properties.day = 1; });
-  assert.equal(dayDirectionsUrl(longDay, 1, pointer), null);
+  for (const key of ["offshore_stops", "marine_routes"]) {
+    const island = structuredClone(original);
+    island[key] = {features: [{properties: {day: 6}}]};
+    assert.equal(dayDirectionsUrls(island, 6, pointer), null);
+    assert.deepEqual(dayDirectionsUrls(island, 4, pointer), links);
+  }
+});
+
+test("a long driving day keeps every stop in order even on mobile", () => {
+  const plan = structuredClone(original);
+  const pointer = {accepted_plan_id: plan.plan_id, accepted_plan_content_hash: plan.content_hash};
+  const legs = plan.validated_legs.features;
+  legs.forEach((leg, i) => {
+    Object.assign(leg.properties, {day: 1, leg_index: i, origin_id: "s" + i, destination_id: "s" + (i+1)});
+    leg.geometry.coordinates = [[-121, 34 + i/100], [-121, 34 + (i+1)/100]];
+  });
+  const links = dayDirectionsUrls(plan, 1, pointer);
+  assert.ok(links.length > 1);
+  const points = ["34,-121"];
+  for (const url of links) {
+    const params = new URL(url).searchParams;
+    assert.equal(params.get("origin"), points.at(-1));
+    const via = params.get("waypoints")?.split("|") || [];
+    assert.ok(via.length <= 3);
+    points.push(...via, params.get("destination"));
+  }
+  assert.deepEqual(points, Array.from({length: legs.length + 1}, (_, i) => `${34 + i/100},-121`));
+  legs[4].properties.origin_id = "broken";
+  assert.equal(dayDirectionsUrls(plan, 1, pointer), null);
+  legs[4].properties.origin_id = "s4";
+  legs.at(-1).properties.fallback_used = true;
+  assert.equal(dayDirectionsUrls(plan, 1, pointer), null);
 });
 
 const state = { workspace: captured.workspace, session: { selected_day: 5, proposal: null, accepted_plan_id: original.plan_id } };
