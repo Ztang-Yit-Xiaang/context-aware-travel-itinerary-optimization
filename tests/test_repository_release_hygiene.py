@@ -124,7 +124,7 @@ def test_quality_ci_separates_quick_reviews_from_complete_release_checks():
     assert {"pull_request", "schedule", "workflow_dispatch"} <= events.keys()
     concurrency = workflow["concurrency"]
     assert concurrency["cancel-in-progress"] == "true"
-    assert all(key in concurrency["group"] for key in ("github.ref", "full", "quick"))
+    assert all(key in concurrency["group"] for key in ("github.ref", "nightly", "full", "quick"))
     steps = workflow["jobs"]["test-and-lint"]["steps"]
     fast = next(step for step in steps if "python -m pytest" in step.get("run", ""))
     assert "pull_request" in fast["if"] and "push" in fast["if"]
