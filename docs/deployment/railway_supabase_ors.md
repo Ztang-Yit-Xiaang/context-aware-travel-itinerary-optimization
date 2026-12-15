@@ -2,7 +2,10 @@
 
 ## Updating the existing app
 
-1. Use the exact merged `main` commit with a passing `quality` run. In a fresh
+1. On the exact merged `main` commit, wait for the fast `quality` push checks
+   and run `gh workflow run quality.yml --ref main` for full regression and
+   coverage. Both must pass before publication. The nightly run is independent
+   of the fast PR gate. In a fresh
    checkout, run `git lfs pull`, then run `python -m pytest tests/test_repository_release_hygiene.py tests/product_app/test_hosted_packaging.py tests/product_app/test_pages_export.py`.
    A pointer file in place of the frozen road data will fail validation.
 2. Build the root Dockerfile and deploy that checkout to the existing

@@ -30,12 +30,16 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          passed=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow quality.yml \
-            --commit "$GITHUB_SHA" --status success --limit 1 --json databaseId --jq 'length')
-          if [ "$passed" -lt 1 ]; then
-            echo "No successful quality run for $GITHUB_SHA; refusing to deploy." >&2
-            exit 1
-          fi
+          # Require both the fast main check and full coverage on this exact commit.
+          for event in push workflow_dispatch; do
+            passed=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow quality.yml \
+              --branch main --event "$event" --commit "$GITHUB_SHA" --status success \
+              --limit 1 --json databaseId --jq 'length')
+            if [ "$passed" -lt 1 ]; then
+              echo "Missing successful quality run ($event) for $GITHUB_SHA on main." >&2
+              exit 1
+            fi
+          done
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:

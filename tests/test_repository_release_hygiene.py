@@ -104,6 +104,25 @@ def test_pages_deploy_passes_independent_trial_and_account_flags(
         assert not result.stdout
 
 
+def test_quality_ci_separates_quick_reviews_from_complete_release_checks():
+    import yaml
+
+    workflow = yaml.load(_workflow("quality.yml"), Loader=yaml.BaseLoader)
+    events = workflow["on"]
+    assert events["push"]["branches"] == ["main"]
+    assert {"pull_request", "schedule", "workflow_dispatch"} <= events.keys()
+    concurrency = workflow["concurrency"]
+    assert concurrency["cancel-in-progress"] == "true"
+    assert all(key in concurrency["group"] for key in ("github.ref", "full", "quick"))
+    steps = workflow["jobs"]["test-and-lint"]["steps"]
+    fast = next(step for step in steps if "python -m pytest" in step.get("run", ""))
+    assert "pull_request" in fast["if"] and "push" in fast["if"]
+    assert "test_frontend_node_suites.py" in fast["run"] and "test_map_trip_planning.py" in fast["run"]
+    full = next(step for step in steps if "coverage run" in step.get("run", ""))
+    assert "schedule" in full["if"] and "workflow_dispatch" in full["if"]
+    assert full["run"] == "coverage run -m pytest --durations=30 --basetemp=tmp/p"
+
+
 def test_quality_ci_runs_every_postgres_test_against_a_local_database_and_fails_on_skips() -> None:
     workflow = _workflow("quality.yml")
     job = workflow[workflow.index("  postgres-integration:\n") :]
@@ -137,6 +156,8 @@ def test_pages_deploy_refuses_a_commit_without_a_passing_quality_run() -> None:
     workflow = (REPO_ROOT / ".github" / "workflows" / "deploy-dashboard-pages.yml").read_text(encoding="utf-8")
     gate = workflow.index("gh run list")
     gate_step = workflow[gate : workflow.index("- uses: actions/checkout", gate)]
+    assert "for event in push workflow_dispatch" in workflow[:gate]
+    assert '--branch main --event "$event"' in gate_step
     for required in ("--workflow quality.yml", '--commit "$GITHUB_SHA"', "--status success", "exit 1"):
         assert required in gate_step
     assert re.search(r"^permissions:\n(?:  .+\n)*  actions: read$", workflow.replace("\r\n", "\n"), re.M)
