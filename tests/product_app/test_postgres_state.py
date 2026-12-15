@@ -735,6 +735,52 @@ def local_postgres(tmp_path):
             connection.execute("DELETE FROM itinerary_private.state_namespaces WHERE namespace = %s", (namespace,))
 
 
+def test_postgres_integration_account_session_restart_revocation_and_expiry(local_postgres):
+    import asyncio
+    import secrets
+
+    from itinerary_system.product_app.hosted_accounts import TravelerAccounts
+
+    first, connect, dsn, _ = local_postgres
+    migrations = Path(__file__).resolve().parents[2] / "deploy/supabase"
+    with connect(dsn) as connection:
+        for migration in ("002_traveler_accounts.sql", "003_traveler_sessions.sql", "003_traveler_sessions.sql"):
+            connection.execute((migrations / migration).read_text(encoding="utf-8"), prepare=False)
+    accounts = TravelerAccounts(first("first").connect, set())
+    name = "road_" + uuid4().hex[:12]
+    tokens = ["trip_" + secrets.token_urlsafe(32) for _ in range(2)]
+    password = secrets.token_urlsafe(24)
+    digests = [hashlib.sha256(t.encode()).digest() for t in tokens]
+    with pytest.raises(Exception, match="traveler_sessions_token_digest_check"):
+        accounts._authenticate("register", name, password, b"bad")
+    uid = accounts._authenticate("register", name, password, digests[0])
+    assert uid
+    try:
+        assert accounts._authenticate("login", name, password, digests[1]) == uid
+        with connect(dsn) as connection:
+            rows = connection.execute(
+                "SELECT token_digest FROM itinerary_private.traveler_sessions WHERE account_id = %s", (uid,)
+            ).fetchall()
+            assert {row[0] for row in rows} == set(digests)
+            assert connection.execute(
+                "SELECT relrowsecurity FROM pg_class WHERE oid = 'itinerary_private.traveler_sessions'::regclass"
+            ).fetchone() == (True,)
+        restarted = TravelerAccounts(first("restart").connect, set())
+        first_auth, second_auth = ["Bearer " + t for t in tokens]
+        assert asyncio.run(restarted.verified_uid(first_auth)) == uid
+        asyncio.run(restarted.verified_uid(first_auth, revoke=True))
+        assert asyncio.run(accounts.verified_uid(first_auth)) is None
+        assert asyncio.run(accounts.verified_uid(second_auth)) == uid
+        with connect(dsn) as connection:
+            connection.execute(
+                "UPDATE itinerary_private.traveler_sessions SET expires_at = now() WHERE account_id = %s", (uid,)
+            )
+        assert asyncio.run(restarted.verified_uid(second_auth)) is None
+    finally:
+        with connect(dsn) as connection:
+            connection.execute("DELETE FROM itinerary_private.traveler_accounts WHERE account_id = %s", (uid,))
+
+
 def test_postgres_integration_restore_delta_rollback_and_schema_security(local_postgres):
     new_store, connect, dsn, namespace = local_postgres
     first = new_store("first")

@@ -1,5 +1,29 @@
 # Interactive app: Railway, Supabase and OpenRouteService
 
+## Updating the existing app
+
+1. On the exact merged `main` commit, wait for the fast `quality` push checks
+   and run `gh workflow run quality.yml --ref main` for full regression and
+   coverage. Both must pass before publication. The nightly run is independent
+   of the fast PR gate. In a fresh
+   checkout, run `git lfs pull`, then run `python -m pytest tests/test_repository_release_hygiene.py tests/product_app/test_hosted_packaging.py tests/product_app/test_pages_export.py`.
+   A pointer file in place of the frozen road data will fail validation.
+2. Build the root Dockerfile and deploy that checkout to the existing
+   `itinerary-api` service. Keep the existing service variables, database and
+   one-worker configuration. The declaration in `.railway/railway.ts` is for
+   provisioning a new unpaid instance. Applying it to the live service would
+   reset the Copilot mode. Never upload a working directory containing keys or
+   local sessions.
+3. Check `/healthz` for readiness. Run **deploy interactive app pages** on
+   that same `main` commit. It checks the live build ID before writing Pages.
+   Match `PUBLIC_TRIAL` and `HOSTED_USERNAME_ACCOUNTS` to the backend's
+   `HOSTED_PUBLIC_TRIAL` and `HOSTED_USERNAME_ACCOUNTS` respectively.
+4. Compare the published `release.json` build ID with the backend. Check guest
+   access, account sign-in, preview, confirmation and reload. If the site and
+   API diverge, restore the last verified matching pair.
+
+## Historical deployment notes and initial setup
+
 <!-- AUTH-ORIGINAL-LIVE-UPDATE-20261106 -->
 **Live owner Auth update:** fresh owner login was observed in the independent browser; authenticated reload preserved the rendered original plan ID/hash. Actual Sign out returned to the login form, and reload stayed signed out. [Browser evidence](../reports/hosted_acceptance_20261106/auth-original-browser-check-01.json). This passes the original-plan context only. Accepted-child Auth and actual iPhone keyboard footage remain pending; no acceptance/restore actions were performed.
 
@@ -305,7 +329,7 @@ Git, browser configuration, an issue, a report, or a chat message.
 4. Create a free HeiGIT/ORS account and obtain a Standard key. Do not assume
    eligibility for the higher-quota Collaborative plan. Put the key only in
    Railway's private service variables.
-5. Create a Railway Free project and connect this repository's release branch.
+5. For a new service, connect this repository's `main` branch.
    The root Dockerfile packages the three registered immutable demo runs and
    required route evidence, without notebooks, local sessions, OSRM or PMTiles.
    Do not add a Railway database or volume: Supabase is the state authority.
@@ -326,7 +350,7 @@ Git, browser configuration, an issue, a report, or a chat message.
    a configured adapter and mocked contract tests do not prove real credentials,
    provider access or regional route availability. Do not enable paid OpenAI as
    part of this free-hosting smoke test.
-9. In GitHub repository or `github-pages` environment variables, set only
+9. In GitHub repository or `github-pages` environment variables, set
    `HOSTED_API_ORIGIN`, `SUPABASE_URL`, and `SUPABASE_PUBLISHABLE_KEY`. Select the
    same source revision used by Railway and manually run **deploy interactive app
    pages**. The existing Pages branch setting remains `gh-pages` at `/`.
@@ -338,7 +362,7 @@ Git, browser configuration, an issue, a report, or a chat message.
 ## Username accounts alongside guest access
 
 Run [the account migration](../../deploy/supabase/002_traveler_accounts.sql) as
-the server role after the state schema migration. Keep `itinerary_private` off
+the server role after the state schema migration. Apply [the session migration](../../deploy/supabase/003_traveler_sessions.sql) before deploying the server. Keep `itinerary_private` off
 the Data API. Set `HOSTED_USERNAME_ACCOUNTS=true` in Railway and pass
 `--username-accounts` to the Pages exporter. Set the same repository variable
 for the Pages workflow. With `HOSTED_PUBLIC_TRIAL=true`, export `--public-trial`
@@ -347,15 +371,18 @@ as guests. Leave the Supabase email signup flag off in this mode.
 
 Username registration uses Argon2id and a server-generated workspace UUID.
 Keep the password in a password manager. This mode has no email reset.
-Sign-out revokes the current session. A service restart or a 12-hour timeout
-requires signing in again. The account, preferences and latest 100 place ratings
+Only the session token digest is stored in PostgreSQL. Sign-out revokes that
+session across restarts. Tokens expire after 12 hours. Users with an older
+memory-only login must sign in once after this upgrade. The account, preferences and latest 100 place ratings
 stay in PostgreSQL. A new chat clears the conversation context and keeps the
 account preferences. Guests have separate session trips with no account memory.
 
 The same model configuration applies to every account. Paid calls require
 `PRODUCT_COPILOT_ADAPTER=openai`, `HOSTED_ENABLE_PAID_OPENAI=true` and the
 existing server-only key. All accounts share the original rolling seven-day
-usage ledger. The nearby-place ranking is a contextual bandit. Catalog lookup
+usage ledger. The worker keeps up to two private workspaces warm in addition to
+the public workspace. Different accounts can read and edit concurrently. A paid
+chat still shares the public workspace lock to protect the ledger. The nearby-place ranking is a contextual bandit. Catalog lookup
 and direct feedback can complete without a paid call.
 
 ## Recovery and practical limits

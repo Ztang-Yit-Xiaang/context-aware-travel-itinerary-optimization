@@ -2,6 +2,7 @@
 // synthetic health/config responses and captured accepted-session artifacts.
 // This does not claim browser tile coverage, real network, or provider testing.
 import assert from "node:assert/strict";
+import { loadTripHealth } from "../../src/itinerary_system/product_app/static/js/deployment-client.js";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { recordedJson } from "./recorded-runtime-fixture.mjs";
@@ -80,7 +81,7 @@ function harness({ configs = [readyConfig()], mapHealth = "ready" } = {}) {
   let startupError = null;
   let functions;
   const dependencies = {
-    state, $: element,
+    state, $: element, loadTripHealth,
     api: async (path, options = {}) => {
       requests.push({ path, method: options.method || "GET" });
       if (path === "/api/health") {

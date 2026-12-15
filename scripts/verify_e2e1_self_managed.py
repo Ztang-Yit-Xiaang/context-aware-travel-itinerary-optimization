@@ -1043,7 +1043,7 @@ def combined_conflict_control_receipt(read, *, name):
 def _conversation(root, run_id, process, nodes, *, cases=None):
     from openai.lib._pydantic import to_strict_json_schema
 
-    from itinerary_system.product_app.openai_copilot import OpenAIInterpretationSchemaV2
+    from itinerary_system.product_app.copilot_answers import TravelTurn
 
     base = root / "conversation"
     cases = CONVERSATION_CASES if cases is None else cases
@@ -1341,9 +1341,9 @@ def _conversation(root, run_id, process, nodes, *, cases=None):
                     and request["text"]["format"]
                     == {
                         "type": "json_schema",
-                        "name": "OpenAIInterpretationSchemaV2",
+                        "name": "TravelTurn",
                         "strict": True,
-                        "schema": to_strict_json_schema(OpenAIInterpretationSchemaV2),
+                        "schema": to_strict_json_schema(TravelTurn),
                     },
                     "fake_real_sdk_schema_invalid",
                 )

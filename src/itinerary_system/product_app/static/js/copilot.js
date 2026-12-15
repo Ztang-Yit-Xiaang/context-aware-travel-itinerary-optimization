@@ -1017,9 +1017,25 @@ export function createCopilotController({
         actionability: copilotDraftability(intent, getState().workspace),
       }))
       .filter(({ intent }) => EDIT_INTENT_TYPES.has(intent.type));
+    // Reopening a checked route should never run the solver or stage the change again.
+    const reviewableRoute = () => {
+      const {session, workspace, undoPending, workspaceSyncPending, workspaceConflict, mutationRecovery} = getState();
+      const proposal = session.proposal;
+      if (!editIntents.length || undoPending || workspaceSyncPending || workspaceConflict || mutationRecovery?.blocked
+          || proposal?.state !== "eligible" || !proposal.acceptance_eligible) return null;
+      const preview = getPreviewState();
+      if (preview?.status !== "PREVIEW_RENDERED" || !preview.planId || !preview.contentHash
+          || preview.mapPlanId !== preview.planId || preview.planId !== proposal.child_plan_id
+          || preview.contentHash !== proposal.child_plan_content_hash) return null;
+      const match = editIntents.length > 1
+        ? copilotCombinedEligibility(interpretation.intents, workspace, session)
+        : copilotOneClickEligibility(editIntents[0].intent, workspace, session);
+      return match.allowed && match.alreadyStaged ? preview : null;
+    };
+    const ready = reviewableRoute();
     // A weather fix can extend a skip request. In that case the original
     // suggestion is already included, so do not offer to stage it again.
-    if (editIntents.length && editIntents.every(({ intent }) =>
+    if (!ready && editIntents.length && editIntents.every(({ intent }) =>
       ["remove_stop", "keep_stop"].includes(intent.type) && intentAlreadyDrafted(intent))) {
       const result = buildPreviewResult();
       if (result && ["PREVIEW_RUNNING", "PREVIEW_DATA_READY", "PREVIEW_RENDERED", "PREVIEW_INELIGIBLE"]
@@ -1028,7 +1044,18 @@ export function createCopilotController({
         return actions;
       }
     }
-    if (editIntents.length > 1) {
+    if (ready) {
+      const review = button("map", "Review route on map", () => {
+        const latest = originIsCurrent(origin) && reviewableRoute();
+        if (!latest || latest.planId !== ready.planId || latest.contentHash !== ready.contentHash) {
+          return toast("The route changed. Review the latest itinerary.", true);
+        }
+        close();
+        if (getState().route !== "/app/map") navigate("/app/map");
+      }, previewActionActive);
+      review.classList.add("copilot-primary-action");
+      actions.replaceChildren(review);
+    } else if (editIntents.length > 1) {
       const intents = interpretation.intents;
       const eligibility = copilotCombinedEligibility(intents, getState().workspace, getState().session);
       const canUse = current() || eligibility.alreadyStaged;
@@ -1113,7 +1140,7 @@ export function createCopilotController({
         } else if (alreadyAdded) {
           const note = document.createElement("p");
           note.className = "copilot-proposal-note";
-          note.textContent = "This exact suggestion is staged. Preview will run the deterministic repair and independent evaluation.";
+          note.textContent = "This exact suggestion is staged. Preview checks the roads and timing before you decide.";
           row.append(note);
         }
       } else {

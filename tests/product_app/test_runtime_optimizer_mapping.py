@@ -514,6 +514,7 @@ def test_accepted_runtime_session_restores_same_identity_selection_and_conversat
             },
         )
         assert staged.status_code == 200, staged.text
+        assert staged.json()["session"]["selected_stop_id"] == TARGET
         preview = client.post(
             f"{session_url}/preview",
             headers=headers,
@@ -524,6 +525,7 @@ def test_accepted_runtime_session_restores_same_identity_selection_and_conversat
         assert preview.status_code == 200, preview.text
         preview_session = preview.json()["session"]
         child_id = preview.json()["proposal"]["child_plan_id"]
+        assert preview_session["accepted_plan_id"] == session["accepted_plan_id"]
         assert preview_session["selected_stop_id"] == "pfeiffer_big_sur_state_park"
         accepted = client.post(
             f"{session_url}/accept",
@@ -536,6 +538,8 @@ def test_accepted_runtime_session_restores_same_identity_selection_and_conversat
         )
         assert accepted.status_code == 200, accepted.text
         accepted_session = accepted.json()["session"]
+        assert accepted_session["accepted_plan_id"] == child_id
+        assert accepted_session["selected_stop_id"] == "pfeiffer_big_sur_state_park"
         assert accepted_session["draft"] == []
         assert accepted_session["proposal"] is None
 

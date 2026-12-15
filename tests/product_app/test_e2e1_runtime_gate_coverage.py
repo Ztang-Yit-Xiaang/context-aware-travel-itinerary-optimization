@@ -361,6 +361,15 @@ def test_all_current_literal_dynamic_and_responsive_bindings_have_exact_explicit
     assert all(row["required_execution_selectors"] == [row["source_selector"]] for row in recovery.values())
     dynamic = [row for row in mapped if row["source_selector"] is None]
     assert len(dynamic) == 23
+    by_id = {row["binding_id"]: row for row in mapped}
+    assert by_id["evidence_back_exact"]["anchor_occurrence"] == 4
+    assert by_id["map_day_select"]["required_execution_selectors"] == ["#map-day-select"]
+    assert by_id["exploratory_meaning"]["required_execution_selectors"] == ["#exploratory-meaning", "#pin-placement"]
+    assert by_id["interest_place_explore"]["required_execution_selectors"] == [
+        "#explore-interest-place",
+        "#check-nearby-stop",
+    ]
+    assert by_id["hosted_guest_entry"]["required_execution_selectors"] == [".guest-entry"]
     assert next(row for row in dynamic if row["binding_id"] == "compare_responsive")["kind"] == "responsive_lifecycle"
     assert next(row for row in mapped if row["binding_id"] == "navigate_global")["required_execution_selectors"] == [
         prefix + '[data-route="/app/' + route + '"]'

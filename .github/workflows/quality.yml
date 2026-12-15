@@ -2,7 +2,19 @@ name: quality
 
 on:
   push:
+    branches: [main]
   pull_request:
+  workflow_dispatch:
+  schedule:
+    - cron: "27 8 * * *"
+
+permissions:
+  contents: read
+
+# A quick main check must never cancel a release regression for the same ref.
+concurrency:
+  group: quality-${{ github.ref }}-${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 'full' || 'quick' }}
+  cancel-in-progress: true
 
 jobs:
   test-and-lint:
@@ -16,6 +28,14 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+          cache: pip
+          cache-dependency-path: |
+            pyproject.toml
+            deploy/requirements-hosted.txt
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
 
       - name: Install package and dev tools
         run: |
@@ -29,15 +49,35 @@ jobs:
       - name: Ruff lint
         run: ruff check .
 
-      - name: Tests
+      - name: Fast release, browser contract, planning and API checks
+        if: github.event_name == 'push' || github.event_name == 'pull_request'
+        run: |
+          python -m pytest -q --basetemp=tmp/p \
+            tests/test_repository_release_hygiene.py \
+            tests/product_app/test_pages_export.py \
+            tests/product_app/test_hosted_packaging.py \
+            tests/product_app/test_frontend_node_suites.py \
+            tests/product_app/test_copilot_dispatch_safety.py \
+            tests/product_app/test_map_trip_planning.py \
+            tests/product_app/test_hosted.py::test_registered_accounts_keep_separate_durable_workspaces \
+            tests/product_app/test_hosted.py::test_concurrent_logins_queue_without_bypassing_attempt_limits \
+            tests/product_app/test_hosted.py::test_username_account_revocation_and_trial_separation \
+            tests/product_app/test_hosted.py::test_registered_openai_uses_one_durable_budget_without_sharing_preferences \
+            tests/product_app/test_hosted_reliability_fixes.py::test_cancelled_guest_build_keeps_its_directory_until_the_thread_finishes
+          node --test tests/product_app/map_preview_lifecycle_contract.test.mjs
+
+      - name: Full regression
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
         env:
           COVERAGE_CORE: sysmon
-        run: coverage run -m pytest --basetemp=tmp/p
+        run: coverage run -m pytest --durations=30 --basetemp=tmp/p
 
       - name: Coverage report
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
         run: coverage report -m
 
       - name: Dead-code report
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
         run: python scripts/find_dead_code.py
         continue-on-error: true
 
@@ -72,6 +112,10 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+          cache: pip
+          cache-dependency-path: |
+            pyproject.toml
+            deploy/requirements-hosted.txt
 
       - name: Install package and the hosted database driver
         run: |

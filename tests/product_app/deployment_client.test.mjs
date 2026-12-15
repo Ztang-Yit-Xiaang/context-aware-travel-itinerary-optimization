@@ -1,8 +1,26 @@
 import assert from "node:assert/strict";
 import {test} from "node:test";
 import {
-  createDeploymentClient, productFetch, currentAppPath, appRouteUrl, ensureHostedLogin, signOutHosted,
+  createDeploymentClient, loadTripHealth, productFetch, currentAppPath, appRouteUrl, ensureHostedLogin, signOutHosted,
 } from "../../src/itinerary_system/product_app/static/js/deployment-client.js";
+
+test("cold startup retries only the health read once and leaves authorization and build failures alone", async () => {
+  for (const code of [401, 403, 409, 429, 502, 503, 504]) {
+    const calls = [];
+    const messages = [];
+    const request = async (path, {signal}) => {
+      calls.push(path);
+      assert.equal(signal.aborted, false);
+      if (code !== 502 || calls.length === 1) throw Object.assign(new Error("unavailable"), {status: code});
+      return {core_ready: true};
+    };
+    const result = loadTripHealth(request, text => messages.push(text), true);
+    if (code === 502) assert.deepEqual(await result, {core_ready: true});
+    else await assert.rejects(result, {status: code});
+    assert.deepEqual(calls, Array(code >= 502 ? 2 : 1).fill("/api/health"));
+    assert.equal(messages.some(m => m.includes("once more")), code >= 502);
+  }
+});
 
 const CONFIG = Object.freeze({
   api_origin: "https://api.example.test",
@@ -677,7 +695,12 @@ test("username registration binds API calls to this account and revokes the toke
   assert.equal(savedKey(restored), undefined);
   const visitor = harness({config, storage: h.storage});
   const opened = visitor.client.ensureHostedLogin();
-  visitor.descendants(visitor.screen).find(el => el.textContent === "Continue as guest").listeners.get("click")();
+  const guest = visitor.descendants(visitor.screen).find(el => el.textContent === "Continue as guest");
+  assert.equal(visitor.document.focused, guest);
+  assert.match(visitor.screen.textContent, /California Coast.*No account needed/);
+  guest.listeners.get("click")();
+  assert.equal(visitor.screen.getAttribute("role"), "status");
+  assert.equal(visitor.screen.textContent, "Opening your California road trip…");
   await opened;
   assert.equal(visitor.client.workspaceAccountScope(), "");
   await visitor.client.productFetch("/api/sessions");

@@ -30,6 +30,33 @@ def _gnu_bash() -> str:
     return bash
 
 
+def test_product_build_id_matches_across_git_line_endings(tmp_path: Path) -> None:
+    from itinerary_system.product_app.runtime import _build_candidates, product_build_id
+
+    if not (REPO_ROOT / ".git").exists():
+        pytest.skip("Testing Git checkout filters requires a working copy")
+    paths = [path.relative_to(REPO_ROOT).as_posix() for path in _build_candidates(REPO_ROOT)]
+    builds = []
+    for autocrlf in ("false", "true"):
+        checkout = tmp_path / autocrlf
+        subprocess.run(
+            [
+                "git",
+                "-c",
+                f"core.autocrlf={autocrlf}",
+                "checkout-index",
+                f"--prefix={checkout.as_posix()}/",
+                "-z",
+                "--stdin",
+            ],
+            cwd=REPO_ROOT,
+            input=("\0".join(paths) + "\0").encode(),
+            check=True,
+        )
+        builds.append(product_build_id(checkout))
+    assert builds[0] == builds[1]
+
+
 def test_pages_deploy_runs_only_from_main_before_any_other_step() -> None:
     workflow = _workflow("deploy-dashboard-pages.yml")
     steps = workflow.index("    steps:\n")
@@ -44,7 +71,7 @@ def test_pages_deploy_runs_only_from_main_before_any_other_step() -> None:
     ("value", "expected_trial", "expected_exit"),
     [(None, False, 0), ("", False, 0), ("false", False, 0), ("true", True, 0), ("yes", False, 1)],
 )
-@pytest.mark.parametrize("accounts", [None, "false", "true"])
+@pytest.mark.parametrize("accounts", [None, "", "false", "true", "yes"])
 def test_pages_deploy_passes_independent_trial_and_account_flags(
     value, expected_trial, expected_exit, accounts
 ) -> None:
@@ -65,6 +92,8 @@ def test_pages_deploy_passes_independent_trial_and_account_flags(
     if accounts is not None:
         env["USERNAME_ACCOUNTS"] = accounts
     result = subprocess.run([_gnu_bash(), "-c", stub + script], capture_output=True, text=True, env=env, check=False)
+    if accounts == "yes":
+        expected_exit = 1
     assert result.returncode == expected_exit, result.stderr
     if expected_exit == 0:
         arguments = result.stdout.split()
@@ -73,6 +102,25 @@ def test_pages_deploy_passes_independent_trial_and_account_flags(
         assert ("--username-accounts" in arguments) is (accounts == "true")
     else:
         assert not result.stdout
+
+
+def test_quality_ci_separates_quick_reviews_from_complete_release_checks():
+    import yaml
+
+    workflow = yaml.load(_workflow("quality.yml"), Loader=yaml.BaseLoader)
+    events = workflow["on"]
+    assert events["push"]["branches"] == ["main"]
+    assert {"pull_request", "schedule", "workflow_dispatch"} <= events.keys()
+    concurrency = workflow["concurrency"]
+    assert concurrency["cancel-in-progress"] == "true"
+    assert all(key in concurrency["group"] for key in ("github.ref", "full", "quick"))
+    steps = workflow["jobs"]["test-and-lint"]["steps"]
+    fast = next(step for step in steps if "python -m pytest" in step.get("run", ""))
+    assert "pull_request" in fast["if"] and "push" in fast["if"]
+    assert "test_frontend_node_suites.py" in fast["run"] and "test_map_trip_planning.py" in fast["run"]
+    full = next(step for step in steps if "coverage run" in step.get("run", ""))
+    assert "schedule" in full["if"] and "workflow_dispatch" in full["if"]
+    assert full["run"] == "coverage run -m pytest --durations=30 --basetemp=tmp/p"
 
 
 def test_quality_ci_runs_every_postgres_test_against_a_local_database_and_fails_on_skips() -> None:
@@ -108,6 +156,8 @@ def test_pages_deploy_refuses_a_commit_without_a_passing_quality_run() -> None:
     workflow = (REPO_ROOT / ".github" / "workflows" / "deploy-dashboard-pages.yml").read_text(encoding="utf-8")
     gate = workflow.index("gh run list")
     gate_step = workflow[gate : workflow.index("- uses: actions/checkout", gate)]
+    assert "for event in push workflow_dispatch" in workflow[:gate]
+    assert '--branch main --event "$event"' in gate_step
     for required in ("--workflow quality.yml", '--commit "$GITHUB_SHA"', "--status success", "exit 1"):
         assert required in gate_step
     assert re.search(r"^permissions:\n(?:  .+\n)*  actions: read$", workflow.replace("\r\n", "\n"), re.M)
@@ -128,4 +178,7 @@ def test_readme_local_links_resolve_and_pages_links_use_the_current_repository()
     assert pages
     tour = "https://ztang-yit-xiaang.github.io/context-aware-travel-itinerary-optimization/demo/"
     assert tour in pages and tour + "#compare" in pages
+    assert tour + "#walkthrough" in pages
+    tour_html = (REPO_ROOT / "docs/portfolio-previews/california-coast.html").read_text(encoding="utf-8")
+    assert "location.hash==='#walkthrough'" in tour_html and "openMedia(-1)" in tour_html
     assert [target for target in pages if "context-aware-travel-itinerary-optimization" not in target] == []
