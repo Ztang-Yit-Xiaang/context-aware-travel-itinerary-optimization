@@ -13,8 +13,16 @@ REGISTRY = ROOT / "configs" / "product_app_registry.json"
 def test_frontend_checks_health_before_map_configuration_and_session_creation() -> None:
     source = APP_JS.read_text(encoding="utf-8")
 
-    health = source.index('api("/api/health")')
-    core_gate = source.index("if (!health.core_ready)")
+    # Check the initial read in boot, not the later map retry's health request.
+    deployment = (STATIC / "js" / "deployment-client.js").read_text(encoding="utf-8")
+    loader = deployment.split("export async function loadTripHealth(", 1)[1].split("export function ", 1)[0]
+    assert 'return api("/api/health")' in loader
+    assert 'await api("/api/health", {signal: controller.signal})' in loader
+    boot = source.index("async function boot()")
+    health = source.index("const health = await loadTripHealth(api,", boot)
+    core_gate = source.index("if (!health.core_ready)", boot)
+    assert health < core_gate < source.index("restoreOrCreateSession()", boot)
+    assert core_gate < source.index("refreshMapRuntime(health)", boot)
     map_config = source.index('api("/api/map/config")')
     session = source.index('api("/api/sessions"')
     assert health < core_gate < map_config < session
