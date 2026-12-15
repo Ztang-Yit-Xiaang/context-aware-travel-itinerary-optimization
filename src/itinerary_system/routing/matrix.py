@@ -108,7 +108,9 @@ def _safe_bool(value: Any, default: bool = False) -> bool:
     return text in {"1", "true", "yes", "y", "validated", "road_validated"}
 
 
-def _parse_geometry(value: Any) -> tuple[tuple[float, float], ...]:
+def _parse_geometry(
+    value: Any, point_pool: dict[tuple[float, float], tuple[float, float]] | None = None
+) -> tuple[tuple[float, float], ...]:
     if isinstance(value, list | tuple):
         raw_points = value
     else:
@@ -126,7 +128,12 @@ def _parse_geometry(value: Any) -> tuple[tuple[float, float], ...]:
         lat = _safe_float(point[0])
         lon = _safe_float(point[1])
         if lat is not None and lon is not None:
-            points.append((lat, lon))
+            pair = (lat, lon)
+            # Different legs often follow the exact same road. Keep every point in
+            # order, sharing only identical tuples. Preserve the sign of zero.
+            if point_pool is not None and lat != 0.0 and lon != 0.0:
+                pair = point_pool.setdefault(pair, pair)
+            points.append(pair)
     return tuple(points)
 
 
@@ -488,18 +495,21 @@ def load_route_matrix_from_cache(
     *,
     source_bundle_id: str = "",
     expected_source_sha256: str = "",
+    share_points: bool = False,
 ) -> RouteMatrix:
     """Load a content-addressed RouteMatrix from route evidence."""
 
     matrix_path = Path(path)
     if not matrix_path.exists():
         raise RouteMatrixMissing(f"route matrix cache not found: {matrix_path}")
-    source_sha256 = hashlib.sha256(matrix_path.read_bytes()).hexdigest()
+    with matrix_path.open("rb") as stream:
+        source_sha256 = hashlib.file_digest(stream, "sha256").hexdigest()
     if expected_source_sha256 and source_sha256.lower() != str(expected_source_sha256).lower():
         raise RouteMatrixNotPublicationEligible("route cache SHA-256 does not match the frozen evidence manifest")
     matrix_id = (
         f"route_matrix_{_stable_hash({'source_sha256': source_sha256, 'context_snapshot_id': context_snapshot_id})}"
     )
+    point_pool = {} if share_points else None
     frame = pd.read_csv(matrix_path)
     if frame.empty:
         return RouteMatrix(
@@ -529,7 +539,7 @@ def load_route_matrix_from_cache(
             provider=provider,
             query_hash=_safe_str(row.get("query_hash")),
             context_snapshot_id=row_context,
-            geometry=_parse_geometry(row.get("geometry")),
+            geometry=_parse_geometry(row.get("geometry"), point_pool),
             routing_profile=_safe_str(row.get("routing_profile"), "driving"),
             routing_status=_safe_str(row.get("routing_status"), "ok"),
             geometry_source=_safe_str(row.get("geometry_source"), "route_matrix_geometry"),

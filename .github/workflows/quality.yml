@@ -56,6 +56,8 @@ jobs:
             tests/test_repository_release_hygiene.py \
             tests/product_app/test_pages_export.py \
             tests/product_app/test_hosted_packaging.py \
+            tests/product_app/test_config_runtime.py::test_fastapi_cache_cleanup_releases_closed_app_runtime \
+            tests/product_app/test_product_route_delta.py::test_real_api_accept_pfeiffer_add_point_lobos_accept_restart \
             tests/product_app/test_frontend_node_suites.py \
             tests/product_app/test_copilot_dispatch_safety.py \
             tests/product_app/test_map_trip_planning.py \

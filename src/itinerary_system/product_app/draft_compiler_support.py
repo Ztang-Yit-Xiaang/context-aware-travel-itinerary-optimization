@@ -103,7 +103,10 @@ def _route_matrix(record: dict[str, Any]) -> RouteMatrix:
     cells: dict[tuple[str, str], RouteMatrixCell] = {}
     for raw_cell in record.get("cells") or ():
         cell_record = dict(raw_cell)
-        cell_record["geometry"] = tuple(tuple(point) for point in cell_record.get("geometry") or ())
+        geometry = cell_record.get("geometry") or ()
+        if not isinstance(geometry, tuple) or not all(isinstance(point, tuple) for point in geometry):
+            geometry = tuple(tuple(point) for point in geometry)
+        cell_record["geometry"] = geometry
         cell = RouteMatrixCell(**cell_record)
         cells[(cell.origin_id, cell.destination_id)] = cell
     return RouteMatrix(

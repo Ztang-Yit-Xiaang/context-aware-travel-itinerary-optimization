@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import gc
 import importlib.util
 import json
 import threading
@@ -1014,6 +1015,9 @@ def test_fastapi_cache_cleanup_releases_closed_app_runtime(
         return references
 
     references = close_app()
+    # Production never clears FastAPI's process-wide dependency caches.
+    gc.collect()
+    assert all(reference() is None for reference in references)
     fastapi_dependency_cache_cleanup()
     assert all(reference() is None for reference in references), (
         "closed app/runtime/service remains retained by a dependency classification cache"

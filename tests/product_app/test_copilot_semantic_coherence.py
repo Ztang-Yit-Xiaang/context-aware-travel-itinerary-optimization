@@ -462,7 +462,7 @@ def test_real_service_blocks_chat_add_when_route_insertion_is_not_ready(
     # so run on the base road matrix to keep the not-ready path covered.
     from itinerary_system.product_app import service as service_module
 
-    monkeypatch.setattr(service_module, "configured_route_matrix", lambda root, run_id, base: base)
+    monkeypatch.setattr(service_module, "configured_route_matrix", lambda root, run_id, base, *, shared_geometry: base)
     registry = ProductRunRegistry(ROOT, ROOT / "configs/product_app_registry.json")
     service = ProductService(registry, tmp_path / "state")
     client = FakeClient(
