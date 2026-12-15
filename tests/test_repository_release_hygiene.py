@@ -176,6 +176,71 @@ def test_pages_deploy_refuses_a_commit_without_a_passing_quality_run() -> None:
     assert gate < workflow.index("export_product_pages.py") < workflow.index("git push")
 
 
+def test_pages_write_job_keeps_the_environment_and_follows_read_only_checks() -> None:
+    import yaml
+
+    workflow = yaml.load(_workflow("deploy-dashboard-pages.yml"), Loader=yaml.BaseLoader)
+    assert set(workflow["on"]) == {"workflow_dispatch"}
+    assert all(scope == "read" for scope in workflow["permissions"].values())
+    verify = workflow["jobs"]["verify"]
+    assert "environment" not in verify and "permissions" not in verify
+    assert "legacy gh-pages /" in verify["steps"][-1]["run"]
+    deploy = workflow["jobs"]["deploy"]
+    assert deploy["needs"] == "verify" and deploy["environment"] == "github-pages"
+    assert deploy["permissions"] == {"contents": "write", "pages": "write"}
+    push, build = deploy["steps"][-2:]
+    assert push["run"].index("commits/main") < push["run"].index("git push")
+    assert '!= "$GITHUB_SHA"' in push["run"] and "--force" not in push["run"]
+    assert build["working-directory"] == "/tmp/itinerary-pages-branch"
+    assert "timeout-minutes" in build
+
+
+@pytest.mark.parametrize(
+    ("current", "next_build", "receipt", "should_request", "success"),
+    [
+        ("old built", "new built", "match", True, True),
+        ("new errored", "new built", "match", True, True),
+        ("new built", "new built", "match", False, True),
+        ("new building", "new built", "match", False, True),
+        ("new queued", "new errored", "match", False, False),
+        ("old built", "old built", "match", True, False),
+        ("new built", "new built", "stale", False, False),
+    ],
+)
+def test_pages_build_requires_the_exact_commit_and_live_receipt(
+    tmp_path, current, next_build, receipt, should_request, success
+) -> None:
+    import yaml
+
+    deploy = yaml.load(_workflow("deploy-dashboard-pages.yml"), Loader=yaml.BaseLoader)["jobs"]["deploy"]
+    # Exercise the actual polling loop with no GitHub credentials, network or waiting.
+    stub = r"""
+        GITHUB_REPOSITORY=owner/project
+        git() { [[ "$*" == "rev-parse HEAD" ]] && echo new; }
+        gh() {
+          case "$*" in
+            "api repos/owner/project/pages/builds/latest "*)
+              if [[ -f polled ]]; then echo "$NEXT_BUILD"; else touch polled; echo "$CURRENT"; fi ;;
+            "api --method POST repos/owner/project/pages/builds --silent") touch requested ;;
+            "api repos/owner/project/pages --jq .html_url") echo https://example.test/project/ ;;
+            *) exit 2 ;;
+          esac
+        }
+        curl() { [[ "$*" == *"https://example.test/project/release.json?commit=new" ]] && printf %s "$RECEIPT"; }
+        sleep() { :; }
+    """
+    (tmp_path / "release.json").write_bytes(b"match")
+    result = subprocess.run(
+        [_gnu_bash(), "-c", textwrap.dedent(stub) + deploy["steps"][-1]["run"]],
+        cwd=tmp_path,
+        env=dict(os.environ, CURRENT=current, NEXT_BUILD=next_build, RECEIPT=receipt),
+        capture_output=True,
+        timeout=15,
+    )
+    assert (tmp_path / "requested").exists() == should_request
+    assert result.returncode == (0 if success else 1), result.stderr
+
+
 def test_readme_local_links_resolve_and_pages_links_use_the_current_repository() -> None:
     readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
     targets = [
