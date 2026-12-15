@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import { recordedJson } from "./recorded-runtime-fixture.mjs";
 import { invalidateMapReadiness } from "../../src/itinerary_system/product_app/static/js/map-controller-v2.js";
+import { loadTripHealth } from "../../src/itinerary_system/product_app/static/js/deployment-client.js";
 import { restoreInterestPreferences } from "../../src/itinerary_system/product_app/static/js/workspace-storage.js";
 
 const appSource = readFileSync(process.argv[2] || new URL("../../src/itinerary_system/product_app/static/js/app.js", import.meta.url), "utf8");
@@ -544,7 +545,7 @@ test("boot restores the selected child stop inspector before the first render", 
   let firstRender = null;
   let startupError = null;
   const boot = loadFunction(sourceSection(appSource, "async function boot()", "\nasync function refreshMapRuntime("), "boot", {
-    state,
+    state, loadTripHealth,
     api: async (path) => path === "/api/health"
       ? { schema_version: "product-health-v2", product_id: "itinerary-repair-copilot", core_ready: true }
       : { schema_version: "product-map-configuration-v2" },

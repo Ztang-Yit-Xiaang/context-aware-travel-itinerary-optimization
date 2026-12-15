@@ -157,4 +157,7 @@ def test_readme_local_links_resolve_and_pages_links_use_the_current_repository()
     assert pages
     tour = "https://ztang-yit-xiaang.github.io/context-aware-travel-itinerary-optimization/demo/"
     assert tour in pages and tour + "#compare" in pages
+    assert tour + "#walkthrough" in pages
+    tour_html = (REPO_ROOT / "docs/portfolio-previews/california-coast.html").read_text(encoding="utf-8")
+    assert "location.hash==='#walkthrough'" in tour_html and "openMedia(-1)" in tour_html
     assert [target for target in pages if "context-aware-travel-itinerary-optimization" not in target] == []

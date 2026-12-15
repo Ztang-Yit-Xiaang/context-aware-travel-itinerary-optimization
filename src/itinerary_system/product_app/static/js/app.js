@@ -20,7 +20,7 @@ import { createMutationRecovery } from "./mutation-recovery.js";
 import { interestPlacesInRegion, normalizeInterestResponse } from "./interest-regions.js";
 
 import { createWorkspaceStorage, restoreInterestPreferences } from "./workspace-storage.js";
-import { productFetch as fetch, currentAppPath, appRouteUrl, ensureHostedLogin, signOutHosted, workspaceAccountScope, accountName } from "./deployment-client.js";
+import { productFetch as fetch, currentAppPath, appRouteUrl, ensureHostedLogin, loadTripHealth, signOutHosted, workspaceAccountScope, accountName } from "./deployment-client.js";
 
 const state = {
   clientBuildId: document.querySelector('meta[name="product-build-id"]')?.content || "",
@@ -4321,7 +4321,10 @@ async function streamCopilotMessage(
 
 async function boot() {
   try {
-    const health = await api("/api/health");
+    const health = await loadTripHealth(api, text => {
+      const label = $("#loading-screen > p");
+      if (label) label.textContent = text;
+    });
     if (health?.schema_version !== "product-health-v2" || health?.product_id !== "itinerary-repair-copilot") {
       throw new Error("invalid_product_health");
     }
@@ -4467,14 +4470,14 @@ function renderStartupFailure(error) {
   const code = full ? error.code : error?.message === "invalid_product_health" ? "invalid_product_health" : "health_unavailable";
   const copy = full
     ? ["Too many trips are open right now", "Every trip workspace on this server was used within the last hour, so a new one could not be started. Return to a tab that is already open, or try again later.", "Try again"]
-    : ["Copilot could not start", "The product health endpoint did not return a valid, matching readiness contract.", "Retry readiness check"];
+    : ["Copilot could not start", "Check your connection and try again in a moment.", "Try again"];
   $("#loading-screen").classList.add("recovery-screen");
   $("#loading-screen").innerHTML = `<section class="recovery-card" aria-labelledby="recovery-title">
     <span class="recovery-mark" aria-hidden="true">!</span>
-    <p class="eyebrow">Local product recovery</p>
+    <p class="eyebrow">California Coast</p>
     <h1 id="recovery-title">${copy[0]}</h1>
     <p>${copy[1]}</p>
-    <code>${code}</code>
+    <details><summary>Connection details</summary><code>${code}</code></details>
     <button class="primary" type="button" id="retry-runtime">${copy[2]}</button>
   </section>`;
   $("#retry-runtime").addEventListener("click", () => location.reload());

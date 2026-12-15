@@ -3,6 +3,21 @@
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>California Coast · Itinerary Repair Copilot</title>
+<script>
+  // Only the exported tour has a sibling release receipt. Never open a session here.
+  if (/^https?:$/.test(location.protocol) && /\/demo\/(?:index\.html)?$/.test(location.pathname)) {
+    const options = {credentials:'omit', cache:'no-store', redirect:'error', referrerPolicy:'no-referrer'}
+    fetch('../release.json', options)
+      .then(response => response.ok && response.json())
+      .then(receipt => {
+        if (receipt?.product_id !== 'itinerary-repair-copilot' || receipt.backend_health !== 'ready') return
+        const api = new URL(receipt.api_origin)
+        if (api.protocol === 'https:' && api.origin === receipt.api_origin) {
+          return fetch(api.origin + '/healthz', options)
+        }
+      }).catch(() => {})
+  }
+</script>
 <style>
 :root{--ink:#092f33;--cream:#fff9e9;--accent:#ffbc71;--tone:#185e55;--nav:clamp(60px,8svh,76px);--pad:max(5vw,24px);--out:cubic-bezier(.23,1,.32,1)}
 *{box-sizing:border-box}
@@ -1177,4 +1192,8 @@ dialog.onclose=()=>{
 selected=still.matches?2:0
 measure()
 if(location.hash==='#compare')window.scrollTo({top:stops[2],behavior:'instant'})
+if(location.hash==='#walkthrough'){
+ movie.muted=true
+ openMedia(-1)
+}
 </script></body></html>

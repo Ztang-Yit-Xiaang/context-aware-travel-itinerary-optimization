@@ -528,6 +528,35 @@ function browserClient() {
   return defaultClient;
 }
 
+// Only the initial, read-only health check may be replayed on a cold start.
+export async function loadTripHealth(api, status, hosted = globalThis.window?.PRODUCT_DEPLOYMENT?.static_frontend) {
+  if (!hosted) return api("/api/health");
+  const note = setTimeout(() => {
+    status("Waking up the trip server… The first visit can take 10–20 seconds.");
+  }, 1600);
+  try {
+    for (let attempt = 0; ; attempt++) {
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 20000);
+      try {
+        const health = await api("/api/health", {signal: controller.signal});
+        status("Opening your itinerary…");
+        return health;
+      } catch (error) {
+        const transient = controller.signal.aborted || error instanceof TypeError || [502, 503, 504].includes(error.status);
+        if (!transient || attempt >= 1) throw error;
+      } finally {
+        clearTimeout(timeout);
+      }
+      clearTimeout(note);
+      status("Still connecting… Trying once more.");
+      await new Promise(resolve => setTimeout(resolve, 1200));
+    }
+  } finally {
+    clearTimeout(note);
+  }
+}
+
 export function productFetch(input, options) {
   if (window.PRODUCT_DEPLOYMENT == null) return window.fetch(input, options);
   return browserClient().productFetch(input, options);
