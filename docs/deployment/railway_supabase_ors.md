@@ -377,7 +377,9 @@ account preferences. Guests have separate session trips with no account memory.
 The same model configuration applies to every account. Paid calls require
 `PRODUCT_COPILOT_ADAPTER=openai`, `HOSTED_ENABLE_PAID_OPENAI=true` and the
 existing server-only key. All accounts share the original rolling seven-day
-usage ledger. The nearby-place ranking is a contextual bandit. Catalog lookup
+usage ledger. The worker keeps up to two private workspaces warm in addition to
+the public workspace. Different accounts can read and edit concurrently. A paid
+chat still shares the public workspace lock to protect the ledger. The nearby-place ranking is a contextual bandit. Catalog lookup
 and direct feedback can complete without a paid call.
 
 ## Recovery and practical limits

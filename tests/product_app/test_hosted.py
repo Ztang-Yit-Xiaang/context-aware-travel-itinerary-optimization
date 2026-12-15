@@ -17,6 +17,7 @@ import os
 import threading
 import urllib.error
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import replace
 from decimal import Decimal
@@ -411,8 +412,9 @@ def test_registered_openai_uses_one_durable_budget_without_sharing_preferences(
 def test_registered_accounts_keep_separate_durable_workspaces(hosted_factory, settings, monkeypatch):
     from itinerary_system.product_app import postgres_state
 
-    second = str(uuid4())
-    accounts = {TOKEN: OWNER, "Bearer guest-one": OTHER_OWNER, "Bearer guest-two": second}
+    second, third = str(uuid4()), str(uuid4())
+    accounts = {TOKEN: OWNER, "Bearer guest-one": OTHER_OWNER, "Bearer guest-two": second, "Bearer guest-three": third}
+    hold, entered, release = threading.Event(), threading.Event(), threading.Event()
     snapshots = {}
     stores = []
     released = []
@@ -439,6 +441,9 @@ def test_registered_accounts_keep_separate_durable_workspaces(hosted_factory, se
         @contextmanager
         def transaction(self):
             with super().transaction():
+                if self.uid == OTHER_OWNER and hold.is_set():
+                    entered.set()
+                    assert release.wait(30)
                 yield self
             snapshots[self.uid] = self.durable
 
@@ -463,14 +468,35 @@ def test_registered_accounts_keep_separate_durable_workspaces(hosted_factory, se
         owner = create(TOKEN)
         first = create("Bearer guest-one")
         other = create("Bearer guest-two")
-        assert stores[0].state_root in released
+        assert released == []
         assert resume("Bearer guest-two", first).status_code in {401, 404}
         assert resume("Bearer guest-two", owner).status_code in {401, 404}
         assert resume(TOKEN, other).status_code in {401, 404}
         assert resume("Bearer guest-one", first).status_code == 200
         assert resume(TOKEN, owner).status_code == 200
-        assert [store.uid for store in stores] == [OTHER_OWNER, second, OTHER_OWNER]
-    assert released == [store.state_root for store in stores]
+        assert [store.uid for store in stores] == [OTHER_OWNER, second]
+        hold.set()
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            slow = pool.submit(resume, "Bearer guest-one", first)
+            try:
+                assert entered.wait(10)
+                queued = pool.submit(resume, "Bearer guest-one", first)
+                assert pool.submit(resume, "Bearer guest-two", other).result(15).status_code == 200
+                assert not queued.done()
+                assert not slow.done()
+            finally:
+                release.set()
+            assert slow.result(15).status_code == 200
+            assert queued.result(15).status_code == 200
+
+        # The most recently used guest stays warm. The other is restored on its next visit.
+        create("Bearer guest-three")
+        assert released == [stores[1].state_root]
+        assert resume("Bearer guest-one", first).status_code == 200
+        assert resume("Bearer guest-two", other).status_code == 200
+        assert [store.uid for store in stores] == [OTHER_OWNER, second, third, second]
+        assert resume("Bearer guest-two", first).status_code in {401, 404}
+    assert sorted(released) == sorted(store.state_root for store in stores)
 
 
 @pytest.mark.parametrize("origin", [None, API, FRONTEND])

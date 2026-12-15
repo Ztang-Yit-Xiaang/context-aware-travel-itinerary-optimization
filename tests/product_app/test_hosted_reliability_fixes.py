@@ -297,8 +297,12 @@ def test_cancelled_guest_build_keeps_its_directory_until_the_thread_finishes(
 
     monkeypatch.setattr(hosted, "_hosted_workspace", slow_build)
 
+    async def acquire():
+        async with guest_workspace("7a6ca9bd-cdb9-4e2f-87fe-e1fb1e08cc36"):
+            pytest.fail("cancelled request was granted a workspace")
+
     async def scenario():
-        task = asyncio.create_task(guest_workspace("7a6ca9bd-cdb9-4e2f-87fe-e1fb1e08cc36"))
+        task = asyncio.create_task(acquire())
         while not started.is_set():
             await asyncio.sleep(0.01)
         task.cancel()

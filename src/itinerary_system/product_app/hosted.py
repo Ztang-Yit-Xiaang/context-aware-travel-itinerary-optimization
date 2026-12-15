@@ -477,13 +477,19 @@ class HostedBoundary:
                 raise ValueError("hosted_response_limit_exceeded")
             messages.append(message)
 
-        async with self.lock:
+        async with AsyncExitStack() as request:
             try:
                 if diagnostic:
                     diagnostic.stage = "workspace_storage"
                 core, store = self.app, self.store
                 if uid != self.settings.owner_id:
-                    core, store = await self.guest_workspace(uid)
+                    core, store = await request.enter_async_context(self.guest_workspace(uid))
+                # The owner's transaction includes the shared spend ledger. A private paid
+                # turn also writes that ledger, so keep both on the same FIFO lock.
+                if store is self.store or (
+                    self.settings.copilot_adapter == "openai" and path.rstrip("/").endswith("/copilot/messages")
+                ):
+                    await request.enter_async_context(self.lock)
 
                 async def body():
                     if diagnostic:
@@ -558,7 +564,7 @@ def create_hosted_app(
     router: Any = None,
     on_owner_poisoned: Any = exit_for_restart,
 ) -> FastAPI:
-    """One worker and one resident guest workspace, with durable state per verified UID.
+    """One worker with bounded private workspaces and durable state per verified UID.
 
     A poisoned owner store cannot recover in this process, so on_owner_poisoned runs once
     (by default it exits the process for a restart). A poisoned guest store is rebuilt instead.
@@ -595,8 +601,12 @@ def create_hosted_app(
     )
     serial = SerialLock()
     health = HostedHealth()
-    guest_lifetime = AsyncExitStack()
-    guest = None
+    # Keep two private accounts warm in addition to the public workspace. Only idle
+    # entries can be evicted. Building and committing both count as active use.
+    capacity = 2
+    available = asyncio.Condition()
+    active = set()
+    idle = {}
     owner_poison_reported = False
 
     def owner_poisoned():
@@ -605,15 +615,7 @@ def create_hosted_app(
             owner_poison_reported = True
             on_owner_poisoned()
 
-    async def guest_workspace(uid):
-        nonlocal guest
-        # A poisoned store must not be reused: replace it with a fresh restore from the database.
-        if guest is not None and guest[0] == uid and not guest[2].poisoned:
-            return guest[1:]
-        guest = None
-        await guest_lifetime.aclose()
-        # The UID comes from Supabase's verified user endpoint. Each account
-        # receives its own database namespace, disposable disk state and runtime.
+    async def load_guest(uid):
         guest_settings = replace(settings, owner_id=uid, public_trial=False)
         async with AsyncExitStack() as loading:
             guest_cache = Path(loading.enter_context(tempfile.TemporaryDirectory(prefix="itinerary-guest-")))
@@ -622,9 +624,31 @@ def create_hosted_app(
                 _hosted_workspace, guest_settings, root, guest_cache, spend_budget=guest_budget
             )
             await loading.enter_async_context(guest_core.router.lifespan_context(guest_core))
-            guest_lifetime.push_async_callback(loading.pop_all().aclose)
-        guest = (uid, guest_core, guest_store)
-        return guest[1:]
+            return guest_core, guest_store, loading.pop_all()
+
+    @asynccontextmanager
+    async def guest_workspace(uid):
+        async with available:
+            await available.wait_for(lambda: uid not in active and len(active) < capacity)
+            active.add(uid)
+            entry = idle.pop(uid, None)
+            retire = None
+            if entry and entry[1].poisoned:
+                retire, entry = entry, None
+            elif len(active) + len(idle) > capacity:
+                retire = idle.pop(next(iter(idle)))
+        try:
+            if retire:
+                await retire[2].aclose()
+            if entry is None:
+                entry = await load_guest(uid)
+            yield entry[:2]
+        finally:
+            async with available:
+                if entry is not None:
+                    idle[uid] = entry
+                active.remove(uid)
+                available.notify_all()
 
     @asynccontextmanager
     async def lifespan(_app):
@@ -634,7 +658,8 @@ def create_hosted_app(
                 health.last_success = time.monotonic()
                 yield
         finally:
-            await guest_lifetime.aclose()
+            for _, _, lifetime in idle.values():
+                await lifetime.aclose()
             if ephemeral is not None:
                 ephemeral.cleanup()
 
