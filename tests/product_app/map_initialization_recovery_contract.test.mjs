@@ -56,7 +56,7 @@ function fakeElement() {
   };
 }
 
-function harness({ configs = [readyConfig()], mapHealth = "ready" } = {}) {
+function harness({ configs = [readyConfig()], mapHealth = "ready", pendingHealth, onRecovery } = {}) {
   let queue = [...configs];
   const requests = [];
   const delays = [];
@@ -85,6 +85,7 @@ function harness({ configs = [readyConfig()], mapHealth = "ready" } = {}) {
     api: async (path, options = {}) => {
       requests.push({ path, method: options.method || "GET" });
       if (path === "/api/health") {
+        if (pendingHealth) return pendingHealth;
         const response = healthy();
         response.components.map.status = mapHealth;
         return response;
@@ -121,7 +122,7 @@ function harness({ configs = [readyConfig()], mapHealth = "ready" } = {}) {
     copilot: { restore: async () => {}, update() {}, previewStateChanged() {} },
     toast: (message) => messages.push(message),
     renderStartupFailure: (error) => { startupError = error; },
-    renderCoreRecovery: () => { throw new Error("unexpected core failure in map-only fault injection"); },
+    renderCoreRecovery: onRecovery ?? (() => { throw new Error("unexpected core failure in map-only fault injection"); }),
     escapeHtml: (value) => String(value),
   };
   const copyStart = appSource.indexOf("const COMPONENT_COPY =");
@@ -160,6 +161,25 @@ function assertAcceptedSessionUnchanged(h) {
   assert.equal(h.state.mapInteraction.selectedStopPlanId, acceptedPlan.plan_id);
   assert.equal(h.state.session.proposal, null, "reload does not manufacture a new preview or acceptance");
 }
+
+test("a pending or unavailable core blocks both session startup and map configuration", async () => {
+  let finish;
+  const pendingHealth = new Promise(resolve => { finish = resolve; });
+  const recovered = [];
+  const h = harness({ pendingHealth, onRecovery: health => recovered.push(health) });
+  const booting = h.boot();
+  const healthOnly = [{ path: "/api/health", method: "GET" }];
+  assert.deepEqual(h.requests, healthOnly);
+  assert.equal(h.restoreCount(), 0);
+  const unavailable = { ...healthy(), core_ready: false };
+  finish(unavailable);
+  await booting;
+  assert.equal(h.startupError(), null);
+  assert.deepEqual(recovered, [unavailable]);
+  assert.deepEqual(h.requests, healthOnly);
+  assert.equal(h.restoreCount(), 0);
+  assert.equal(h.renders.length, 0);
+});
 
 test("fault injection: transient non-ready config recovers before rendering the same accepted child", async () => {
   const h = harness({ configs: [unavailableConfig(), readyConfig()] });
