@@ -276,11 +276,20 @@ def test_username_account_revocation_and_trial_separation(hosted_factory, settin
     monkeypatch.setattr(postgres_state, "PostgresStateStore", GuestStore)
     seen = []
 
-    def authenticate(self, action, name, password):
+    def authenticate(self, action, name, password, digest):
         seen.append((action, name))
-        return OTHER_OWNER if password == "test-passphrase-only" else None
+        if password == "test-passphrase-only":
+            sessions[digest] = OTHER_OWNER
+            return OTHER_OWNER
+        return None
+
+    sessions = {}
+
+    def lookup(self, digest, revoke):
+        return sessions.pop(digest, None) if revoke else sessions.get(digest)
 
     monkeypatch.setattr(TravelerAccounts, "_authenticate", authenticate)
+    monkeypatch.setattr(TravelerAccounts, "_lookup", lookup)
     with hosted_factory(chosen_settings=replace(settings, username_accounts=True, public_trial=True)) as bundle:
         post = bundle.client.post
         origin = {"Origin": FRONTEND}
@@ -309,6 +318,35 @@ def test_username_account_revocation_and_trial_separation(hosted_factory, settin
         for _ in range(5):
             assert post("/account/login", headers=origin, json=wrong).status_code == 401
         assert post("/account/login", headers=origin, json=wrong).status_code == 429
+
+
+def test_concurrent_logins_queue_without_bypassing_attempt_limits(monkeypatch):
+    from fastapi import Request
+
+    from itinerary_system.product_app.hosted_accounts import TravelerAccounts
+
+    accounts = TravelerAccounts(None, {FRONTEND})
+    monkeypatch.setattr(accounts, "_authenticate", lambda *_: OTHER_OWNER)
+
+    def request(name):
+        async def receive():
+            data = json.dumps({"username": name, "password": "test-passphrase-only"}).encode()
+            return {"type": "http.request", "body": data}
+
+        headers = [(b"origin", FRONTEND.encode()), (b"content-type", b"application/json")]
+        return Request({"type": "http", "method": "POST", "headers": headers}, receive)
+
+    async def scenario():
+        async with accounts.lock:
+            attempts = [asyncio.create_task(accounts.handle("login", request("beach"))) for _ in range(9)]
+            other = asyncio.create_task(accounts.handle("login", request("forest")))
+            await asyncio.sleep(0)
+            assert not other.done()
+            assert sum(task.done() for task in attempts) == 1
+        replies = await asyncio.wait_for(asyncio.gather(*attempts, other), 5)
+        assert [reply.status_code for reply in replies] == [200] * 8 + [429, 200]
+
+    asyncio.run(scenario())
 
 
 def test_registered_openai_uses_one_durable_budget_without_sharing_preferences(

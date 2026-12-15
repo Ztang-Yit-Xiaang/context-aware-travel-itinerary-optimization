@@ -441,7 +441,7 @@ class HostedBoundary:
             authorization = headers.get(b"authorization", "")
             # Never downgrade an invalid private session to the shared trial.
             if self.accounts is not None and authorization.startswith("Bearer trip_"):
-                uid = self.accounts.verified_uid(authorization)
+                uid = await self.accounts.verified_uid(authorization)
             elif self.settings.public_trial:
                 uid = None if authorization else self.settings.owner_id
             elif self.settings.allow_signup:

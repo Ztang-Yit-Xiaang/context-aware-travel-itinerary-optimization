@@ -359,7 +359,7 @@ Git, browser configuration, an issue, a report, or a chat message.
 ## Username accounts alongside guest access
 
 Run [the account migration](../../deploy/supabase/002_traveler_accounts.sql) as
-the server role after the state schema migration. Keep `itinerary_private` off
+the server role after the state schema migration. Apply [the session migration](../../deploy/supabase/003_traveler_sessions.sql) before deploying the server. Keep `itinerary_private` off
 the Data API. Set `HOSTED_USERNAME_ACCOUNTS=true` in Railway and pass
 `--username-accounts` to the Pages exporter. Set the same repository variable
 for the Pages workflow. With `HOSTED_PUBLIC_TRIAL=true`, export `--public-trial`
@@ -368,8 +368,9 @@ as guests. Leave the Supabase email signup flag off in this mode.
 
 Username registration uses Argon2id and a server-generated workspace UUID.
 Keep the password in a password manager. This mode has no email reset.
-Sign-out revokes the current session. A service restart or a 12-hour timeout
-requires signing in again. The account, preferences and latest 100 place ratings
+Only the session token digest is stored in PostgreSQL. Sign-out revokes that
+session across restarts. Tokens expire after 12 hours. Users with an older
+memory-only login must sign in once after this upgrade. The account, preferences and latest 100 place ratings
 stay in PostgreSQL. A new chat clears the conversation context and keeps the
 account preferences. Guests have separate session trips with no account memory.
 
