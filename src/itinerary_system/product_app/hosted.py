@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import gc
 import http.client
 import json
 import os
@@ -605,6 +606,7 @@ def create_hosted_app(
     # entries can be evicted. Building and committing both count as active use.
     capacity = 2
     available = asyncio.Condition()
+    cold_load = asyncio.Lock()
     active = set()
     idle = {}
     owner_poison_reported = False
@@ -641,7 +643,13 @@ def create_hosted_app(
             if retire:
                 await retire[2].aclose()
             if entry is None:
-                entry = await load_guest(uid)
+                # Bound peak memory during cold builds. Warm workspaces do not
+                # wait on this lock. FastAPI routes form reference cycles.
+                async with cold_load:
+                    if retire:
+                        del retire
+                        await asyncio.to_thread(gc.collect)
+                    entry = await load_guest(uid)
             yield entry[:2]
         finally:
             async with available:

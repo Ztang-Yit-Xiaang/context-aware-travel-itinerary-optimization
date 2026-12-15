@@ -392,8 +392,11 @@ worker and one replica. Database revision fencing rejects a stale overlapping
 instance; it does not merge independent in-memory workspaces. Deploy with the
 old instance drained, then restart once if a stale revision is reported. When
 registration is enabled, each confirmed user has a separate database namespace.
-The service keeps the owner workspace and one other workspace in memory, and
-restores other accounts from PostgreSQL as needed. Confirm live email delivery
+The worker keeps the owner workspace and two private workspaces in memory.
+It shares immutable public road coordinates and restores each user's own
+state from PostgreSQL as needed. Cold workspace builds run one at a time to
+limit peak memory. Other loaded accounts can still use their workspaces.
+Confirm live email delivery
 and measure routing quota and memory use before opening public registration.
 
 Hosted chat currently buffers the response until its database commit succeeds.

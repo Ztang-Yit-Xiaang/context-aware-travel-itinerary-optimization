@@ -9,6 +9,7 @@ import math
 import mimetypes
 import os
 import re
+import weakref
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -168,6 +169,12 @@ def create_product_app(
     app.add_middleware(GZipMiddleware, minimum_size=8192, compresslevel=3)
     app.state.product_runtime = runtime
     app.state.product_service = runtime.service
+    app.state.product_security = security
+    app.state.static_assets = static_assets
+    # FastAPI can cache endpoint callables after a hosted workspace is evicted.
+    # Only the live app should own its runtime, private configuration and assets.
+    runtime = weakref.proxy(runtime)
+    security = weakref.proxy(security)
 
     @app.middleware("http")
     async def product_security(request: Request, call_next):
@@ -1192,7 +1199,7 @@ def create_product_app(
 
     @app.api_route("/static/{asset_path:path}", methods=["GET", "HEAD"])
     def static_asset(asset_path: str, request: Request) -> Response:
-        body = static_assets.get(asset_path)
+        body = request.app.state.static_assets.get(asset_path)
         if body is None:
             raise HTTPException(status_code=404, detail="Not Found")
         media_type = mimetypes.guess_type(asset_path)[0] or "application/octet-stream"
@@ -1219,8 +1226,8 @@ def create_product_app(
 
     @app.get("/app")
     @app.get("/app/{client_path:path}")
-    def app_shell(client_path: str = "") -> HTMLResponse:
-        return HTMLResponse(static_assets["index.html"])
+    def app_shell(request: Request, client_path: str = "") -> HTMLResponse:
+        return HTMLResponse(request.app.state.static_assets["index.html"])
 
     return app
 
