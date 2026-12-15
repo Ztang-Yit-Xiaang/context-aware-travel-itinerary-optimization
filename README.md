@@ -13,7 +13,7 @@
 <p align="center">
   <a href="https://ztang-yit-xiaang.github.io/context-aware-travel-itinerary-optimization/demo/"><strong>Explore the interactive demo →</strong></a> ·
   <a href="https://ztang-yit-xiaang.github.io/context-aware-travel-itinerary-optimization/">Try the planner</a> ·
-  <a href="#open-the-itinerary-repair-copilot">Watch the walkthrough (16s)</a> ·
+  <a href="#open-the-itinerary-repair-copilot">Watch the walkthrough</a> ·
   <a href="#quick-start">Run locally</a>
 </p>
 
@@ -48,7 +48,7 @@ A simulated weather alert flags **Bixby Creek Bridge** on day 5. Swapping in **P
   </a>
 </p>
 
-[Open video (MP4)](docs/assets/readme/day-five.mp4) · [View the comparison](docs/assets/readme/day-five.jpg)
+[Open video (11s, MP4)](docs/assets/readme/day-five.mp4) · [View the comparison](docs/assets/readme/day-five.jpg)
 
 1. [Open the planner](https://ztang-yit-xiaang.github.io/context-aware-travel-itinerary-optimization/) and choose **Continue as guest**.
 2. In a fresh trip, find the **Day 5** weather alert and select **Preview replacement**.
@@ -131,7 +131,7 @@ The whole-trip objective adds road minutes, 15 minutes per additional optional s
 
 **Route comparisons.** The first GIF redraws road geometry from two independently evaluated previews in the California demo. Each starts from the same itinerary after the day 5 swap. Only the day shown changes. Distances and driving times come from the saved OSRM road legs, rounded to the nearest kilometer and minute. The dots illustrate progress within each leg and exclude time spent visiting stops.
 
-**Day 5 swap.** The [walkthrough GIF](#open-the-itinerary-repair-copilot) and [16-second video](docs/assets/readme/day-five.mp4) use Chrome screenshots from local build `761aaf7dfa0be4bf` with captions, zooms, highlights and a pointer added. Total driving goes from 32 h 32 min to 33 h 13 min, and the simulated weather exposure score drops from 0.2825 to 0.1975. [Inspect the comparison](docs/assets/readme/day-five.jpg). The preview passed evaluation and the recording stopped before acceptance. The demos used the deterministic adapter and made no paid model calls.
+**Day 5 swap.** The [walkthrough GIF](#open-the-itinerary-repair-copilot) and [11-second video](docs/assets/readme/day-five.mp4) use Chrome screenshots from local build `761aaf7dfa0be4bf` with captions, zooms, highlights and a pointer added. Total driving goes from 32 h 32 min to 33 h 13 min, and the simulated weather exposure score drops from 0.2825 to 0.1975. [Inspect the comparison](docs/assets/readme/day-five.jpg). The preview passed evaluation and the recording stopped before acceptance. The demos used the deterministic adapter and made no paid model calls.
 
 <details>
 <summary>Earlier demos and verification records</summary>
