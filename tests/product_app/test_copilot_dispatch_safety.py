@@ -243,13 +243,19 @@ def test_two_service_instances_cannot_dispatch_same_pending_identity(runtime) ->
 
         service.copilot = WaitingAdapter()
         first = asyncio.create_task(send(service, session, token, client_id))
+        started = asyncio.create_task(entered.wait())
         try:
-            await asyncio.wait_for(entered.wait(), timeout=30)
+            await asyncio.wait({first, started}, timeout=30, return_when=asyncio.FIRST_COMPLETED)
+            if first.done():
+                await first
+                pytest.fail("Dispatch completed before entering the waiting adapter")
+            assert entered.is_set(), "Timed out waiting for the provider to start"
             with pytest.raises(CopilotServiceError, match="copilot_outcome_unknown"):
-                await send(other, session, token, client_id)
+                await asyncio.wait_for(send(other, session, token, client_id), timeout=30)
         finally:
+            started.cancel()
             release.set()
-            result = await first
+        result = await asyncio.wait_for(first, timeout=30)
         assert result["turn"]["state"] == "completed"
 
     asyncio.run(scenario())
