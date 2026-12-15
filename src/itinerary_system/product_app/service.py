@@ -189,7 +189,9 @@ class ProductService(PlacesServiceMixin, CopilotServiceMixin):
                     bundle.parent_plan,
                     self._evidence_bundles[run_id],
                     repository_root=self.registry.repository_root,
-                    route_matrix=configured_route_matrix(self.registry.repository_root, run_id, bundle.route_matrix),
+                    route_matrix=configured_route_matrix(
+                        self.registry.repository_root, run_id, bundle.route_matrix, shared_geometry=True
+                    ),
                     planning_state_root=self._planning_state_root,
                     planning_routing_url=self._planning_routing_url,
                     planning_router=self._planning_router,

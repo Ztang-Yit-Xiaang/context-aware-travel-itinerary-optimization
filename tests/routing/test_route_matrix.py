@@ -1,3 +1,4 @@
+import json
 import subprocess
 import sys
 import tempfile
@@ -174,6 +175,18 @@ class RouteMatrixTests(unittest.TestCase):
 
         self.assertEqual(matrix.duration_minutes("start", "poi_a", strict=True), 10.0)
         self.assertEqual(matrix.leg("start", "poi_a", strict=True).provider, "unit_cache")
+
+    def test_shared_points_preserve_order_precision_and_signed_zero(self):
+        points = [[1.0, 2.0], [1.0, 2.000000000000001], [1.0, 2.0], [-0.0, 3.0], [0.0, 3.0]]
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "roads.csv"
+            pd.DataFrame([{"origin_id": "a", "destination_id": "b", "geometry": json.dumps(points)}]).to_csv(
+                path, index=False
+            )
+            matrix = load_route_matrix_from_cache(path, "context_unit", share_points=True)
+        geometry = matrix.cells["a", "b"].geometry
+        self.assertEqual(json.dumps(geometry), json.dumps(points))
+        self.assertIs(geometry[0], geometry[2])
 
     def test_loaded_matrix_id_hashes_content_not_file_location(self):
         with tempfile.TemporaryDirectory() as temp_dir:

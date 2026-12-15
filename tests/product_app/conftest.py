@@ -15,7 +15,7 @@ def fastapi_dependency_cache_cleanup() -> Iterator[Callable[[], None]]:
     """Release closed test apps without changing any running app's artifacts."""
 
     def clear() -> None:
-        # FastAPI's classification keys retain handler closures and their runtimes.
+        # FastAPI's classification keys retain handler closures.
         # These are derived booleans, not app state; live handlers recompute them.
         for name in (
             "_is_gen_callable_cached",
@@ -65,10 +65,10 @@ def without_frozen_move_legs(monkeypatch: pytest.MonkeyPatch) -> None:
     expected = "525e1bb70f864759957a9e7fb34dc3901ca31ed72424c1fdf6bbaf30bef32c9e"
     original = service.configured_route_matrix
 
-    def earlier_delta(repository_root, run_id, base):
+    def earlier_delta(repository_root, run_id, base, *, shared_geometry):
         if run_id != "california_coast_coherent_demo_v1":
-            return original(repository_root, run_id, base)
-        return load_frozen_route_delta(repository_root, descriptor, expected, base)
+            return original(repository_root, run_id, base, shared_geometry=shared_geometry)
+        return load_frozen_route_delta(repository_root, descriptor, expected, base, shared_geometry=shared_geometry)
 
     monkeypatch.setattr(service, "configured_route_matrix", earlier_delta)
 

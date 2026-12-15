@@ -145,6 +145,16 @@ def _plan_geography(
     if not route_specs:
         route_specs = _sequence_route_specs(sequence)
 
+    # The compiler shares immutable road tuples across workspaces. Materialize
+    # just this plan's legs in the JSON shape expected by the coverage audit.
+    cell_index = dict(cell_index)
+    for spec in route_specs:
+        pair = (str(spec.get("origin_id") or ""), str(spec.get("destination_id") or ""))
+        cell = cell_index.get(pair)
+        geometry = cell.get("geometry") if cell else None
+        if isinstance(geometry, tuple) and all(isinstance(point, tuple) for point in geometry):
+            cell_index[pair] = {**cell, "geometry": [list(point) for point in geometry]}
+
     report = audit_route_coverage(plan, route_specs, cell_index)
     ownership = _ownership(plan)
     stops = _stop_features(

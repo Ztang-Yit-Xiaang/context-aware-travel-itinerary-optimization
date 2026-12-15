@@ -190,11 +190,33 @@ def test_actual_frozen_delta_preserves_every_base_cell_and_enables_exact_additio
 def test_frozen_delta_tampering_blocks_loading(tmp_path, filename):
     copied = tmp_path / "delta"
     shutil.copytree(FROZEN, copied)
+    base = json.loads(delta.BASE_PATH.read_text(encoding="utf-8"))
+    load_frozen_route_delta(ROOT, copied / "descriptor.json", DESCRIPTOR_HASH, base, shared_geometry=True)
     path = copied / filename
     path.write_bytes(path.read_bytes() + b" ")
-    base = json.loads(delta.BASE_PATH.read_text(encoding="utf-8"))
     with pytest.raises(ValueError):
         load_frozen_route_delta(ROOT, copied / "descriptor.json", DESCRIPTOR_HASH, base)
+
+
+def test_shared_road_coordinates_are_immutable_without_sharing_workspace_records():
+    from itinerary_system.product_app.draft_compiler_support import _route_matrix
+
+    base = json.loads(delta.BASE_PATH.read_text(encoding="utf-8"))
+    args = (ROOT, FROZEN / "descriptor.json", DESCRIPTOR_HASH, base)
+    first = load_frozen_route_delta(*args, shared_geometry=True)
+    second = load_frozen_route_delta(*args, shared_geometry=True)
+    exported = load_frozen_route_delta(*args)
+    assert json.loads(json.dumps(first, allow_nan=False)) == exported
+    a, b = first["cells"][-1], second["cells"][-1]
+    assert a is not b and a["geometry"] is b["geometry"]
+    cell = _route_matrix(first).cells[a["origin_id"], a["destination_id"]]
+    assert cell.geometry is a["geometry"]
+    with pytest.raises(TypeError):
+        a["geometry"][0][0] = 0
+    a["duration_s"] += 1
+    exported["cells"][-1]["geometry"][0][0] = 0
+    assert b["duration_s"] == cell.duration_s and b["geometry"][0][0] != 0
+    assert first["cells"][0] is not second["cells"][0]
 
 
 def test_base_or_descriptor_hash_mismatch_blocks_loading():

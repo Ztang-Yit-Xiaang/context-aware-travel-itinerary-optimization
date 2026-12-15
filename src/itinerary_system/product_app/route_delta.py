@@ -9,6 +9,7 @@ import re
 from copy import deepcopy
 from dataclasses import fields
 from datetime import datetime
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -142,7 +143,8 @@ def apply_edit_route_evidence(base: dict[str, Any], evidence: dict[str, Any]) ->
 
 
 def _sha256(path: Path) -> str:
-    return hashlib.sha256(path.read_bytes()).hexdigest()
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
 def _contained(root: Path, relative: str) -> Path:
@@ -152,7 +154,9 @@ def _contained(root: Path, relative: str) -> Path:
     return candidate
 
 
-def configured_route_matrix(root: Path, run_id: str, base: dict[str, Any]) -> dict[str, Any]:
+def configured_route_matrix(
+    root: Path, run_id: str, base: dict[str, Any], *, shared_geometry: bool = False
+) -> dict[str, Any]:
     registry_path = root / "configs/product_route_delta.json"
     if not registry_path.is_file():
         return base
@@ -166,13 +170,24 @@ def configured_route_matrix(root: Path, run_id: str, base: dict[str, Any]) -> di
         if registry["run_id"] != run_id:
             return base
         descriptor_path = _contained(root, registry["descriptor_path"])
-        return load_frozen_route_delta(root, descriptor_path, registry["descriptor_sha256"], base)
+        return load_frozen_route_delta(
+            root, descriptor_path, registry["descriptor_sha256"], base, shared_geometry=shared_geometry
+        )
     except (OSError, ValueError, TypeError, KeyError) as exc:
         raise WorkspaceError("route_delta_evidence_invalid", 409) from exc
 
 
+# Share only the decoded public roads. Every load still validates the descriptor,
+# hashes, freeze audit and publication rules before handing any cells to a compiler.
+@lru_cache(maxsize=1)
+def _decoded_roads(path: Path, context: str, bundle_id: str, source_hash: str):
+    return load_route_matrix_from_cache(
+        path, context, source_bundle_id=bundle_id, expected_source_sha256=source_hash, share_points=True
+    )
+
+
 def load_frozen_route_delta(
-    root: Path, descriptor_path: Path, expected_hash: str, base: dict[str, Any]
+    root: Path, descriptor_path: Path, expected_hash: str, base: dict[str, Any], *, shared_geometry: bool = False
 ) -> dict[str, Any]:
     if _sha256(descriptor_path) != expected_hash:
         raise ValueError("route_delta_descriptor_hash_mismatch")
@@ -218,11 +233,11 @@ def load_frozen_route_delta(
         or audit.artifact_hashes != saved["artifact_hashes"]
     ):
         raise ValueError("route_delta_freeze_mismatch")
-    matrix = load_route_matrix_from_cache(
+    matrix = _decoded_roads(
         directory / ROAD_ROUTE_CACHE_FILENAME,
         base["context_snapshot_id"],
-        source_bundle_id=audit.bundle_id,
-        expected_source_sha256=audit.artifact_hashes["validated_cache"],
+        audit.bundle_id,
+        audit.artifact_hashes["validated_cache"],
     )
     pairs = {tuple(pair) for pair in descriptor["directed_pairs"]}
     if matrix.matrix_id != descriptor["delta_matrix_id"] or set(matrix.cells) != pairs:
@@ -235,11 +250,12 @@ def load_frozen_route_delta(
     if old_pairs & pairs:
         raise ValueError("route_delta_must_not_replace_base_cells")
     combined = deepcopy(base)
-    # Only geometry is nested. Keep the JSON list shape without recursively
-    # copying and re-parsing every coordinate in the frozen road matrix.
+    # Each workspace owns the rows. Compilers can reuse the immutable point
+    # tuples directly. Standalone evidence records keep their JSON list shape.
     for cell in matrix.cells.values():
         row = {field.name: getattr(cell, field.name) for field in fields(cell)}
-        row["geometry"] = [list(point) for point in cell.geometry]
+        if not shared_geometry:
+            row["geometry"] = [list(point) for point in cell.geometry]
         combined["cells"].append(row)
     combined["entity_ids"] = sorted(set(base["entity_ids"]) | set(matrix.entity_ids))
     combined["matrix_id"] = f"route_matrix_delta_{expected_hash[:16]}"
