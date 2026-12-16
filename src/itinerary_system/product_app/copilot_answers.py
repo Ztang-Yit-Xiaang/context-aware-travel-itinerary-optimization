@@ -177,6 +177,10 @@ class TravelTurn(_StrictModel):
     radius_km: int | None
     requested_topic: Topic | None
     another: bool
+    nearby_basis: Literal["personalized", "specific", "prior_positive"] | None = Field(
+        default=None,
+        description="For a nearby pick, use personalized unless THIS request names a required type or feature (specific) or asks to revisit a positive response (prior_positive). A location alone is not a type.",
+    )
     nearby_criteria: str | None = None
     separate_question: bool = False
     public_search: str | None = Field(default=None, max_length=220)
@@ -250,7 +254,10 @@ Choose ONE action. Use null for irrelevant parameters, false for another unless 
   is enough, even in a conversation about preferences. Use discuss for facts about an existing stop.
   Resolve "around there" using the last relevant visit when clear. Set destination_day and target_stop_id for the
   search focus if known, radius_km if specified, requested_topic only for a category requested right now.
-  Put ONLY local place requirements in nearby_criteria, in the traveler's language. Preserve specific
+  A request for a place that suits the traveler is personalized even with a specific day or location.
+  When asked for a nearby option they responded positively to, use action nearby with prior_positive.
+  Never substitute a scheduled stop for a past response. The app checks the actual local inventory.
+  Do not copy saved tastes into nearby_criteria. Preserve specific
   types, exclusions and constraints (beach, no museums, stroller, quiet, etc.). Exclude other questions
   about the trip, schedule and bookings. Use null for a simple pick. Do not force a need into a topic.
   The app supplies the actual place from inventory. For a simple pick, leave answer empty and set

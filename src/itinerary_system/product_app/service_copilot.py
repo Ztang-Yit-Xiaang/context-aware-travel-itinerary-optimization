@@ -590,6 +590,7 @@ class CopilotServiceMixin:
                 event,
                 adapter=self.copilot,
                 criteria=reading.nearby_criteria,
+                basis=reading.nearby_basis,
             )
             if search and not (event and event.offer):
                 found = await discover(self.copilot, search, profile, zh, context.accepted_plan_id)

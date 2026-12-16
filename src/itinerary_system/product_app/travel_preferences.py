@@ -1024,8 +1024,12 @@ async def nearby_reply(
     *,
     adapter=None,
     criteria=None,
+    basis=None,
 ):
     from .copilot_answers import answered, match_nearby
+
+    if basis in {"personalized", "prior_positive"}:
+        requested_topic = criteria = None
 
     zh = bool(re.search(r"[\u3400-\u9fff]", message))
     if not 1 <= radius <= 25:
@@ -1075,14 +1079,30 @@ async def nearby_reply(
         return answered(context, prefix + text), event
     # Do not repeat a rejected pick for an open-ended request when there
     # are alternatives. Keep it available for specific needs and sparse areas.
-    if not (criteria or requested_topic):
-        replies = profile.chat_reactions()
+    replies = profile.chat_reactions()
+    if basis == "prior_positive":
+        points = [p for p in points if p.get("feedback") == 1 or replies.get(p["place_id"]) == 1]
+        if not points:
+            note = (
+                "附近還沒有你表示過喜歡的地點。可以換一天或擴大範圍。"
+                if zh
+                else ("No nearby place has a positive response from you yet. Try a wider radius or another day.")
+            )
+            return answered(context, note, day_ids=[day]), event
+    elif not (criteria or requested_topic):
         points = [p for p in points if replies.get(p["place_id"]) != -1] or points
     # A generic request should discover something new when possible.
     unseen = [p for p in points if not p.get("feedback")]
     ranked = sorted(unseen or points, key=TravelProfile.ranking_key)
     explanation = ""
-    if adapter and (criteria or profile.interests):
+    # A broad taste must not override a stronger signal about the exact
+    # place the learned policy already ranks first.
+    if basis == "prior_positive" or (
+        not (criteria or requested_topic) and ranked and replies.get(ranked[0]["place_id"]) == 1
+    ):
+        point = ranked[0]
+        explanation = "你之前對這個地點有好感。" if zh else "You responded positively to this place before."
+    elif adapter and (criteria or profile.interests):
         candidates = ranked[:150]
         match = await match_nearby(adapter, profile, criteria, focus["name"], candidates, zh=zh)
         if match:

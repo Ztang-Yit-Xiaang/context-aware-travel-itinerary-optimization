@@ -889,7 +889,7 @@ def test_reranking_gets_only_relevant_reactions_and_general_picks_avoid_repeats(
         model="test", timeout_seconds=5, _require_client=lambda: SimpleNamespace(responses=SimpleNamespace(parse=parse))
     )
 
-    def choose(criteria):
+    def choose(criteria, basis=None):
         _, event = asyncio.run(
             nearby_reply(
                 context,
@@ -904,16 +904,21 @@ def test_reranking_gets_only_relevant_reactions_and_general_picks_avoid_repeats(
                 None,
                 adapter=adapter,
                 criteria=criteria,
+                basis=basis,
             )
         )
-        return event.offer.name
+        return event.offer.name if event else None
 
     assert choose(None) == "Shoreline Park"
-    assert [(row[1], row[-1]) for row in captured.pop()] == [("Shoreline Park", 1)]
+    assert choose("watching boats", "personalized") == "Shoreline Park"
+    assert choose(None, "prior_positive") == "Shoreline Park"
+    assert not captured
     assert choose("a harbor") == "Harbor"
     assert [(row[1], row[-1]) for row in captured.pop()] == [("Harbor", -1), ("Shoreline Park", 1)]
     names[:] = ["Harbor"]
+    assert choose(None, "prior_positive") is None
     assert choose(None) == "Harbor"
+    assert [(row[1], row[-1]) for row in captured.pop()] == [("Harbor", -1)]
 
 
 def test_optional_visits_follow_route_geometry_and_accepted_overnights(workspace):
