@@ -742,8 +742,8 @@ def test_another_pick_after_a_reaction_does_not_require_a_previous_favorite(runt
         update={
             "another": True,
             "pick_response": PickResponse(sentiment="avoid", quote=quote),
-            "nearby_basis": "prior_positive",
-            "nearby_criteria": "somewhere I enjoyed before",
+            "nearby_basis": "personalized",
+            "previous_favorite_quote": "somewhere I enjoyed before",
         }
     )
     reply = runtime.send(quote + " Could we try something else nearby?")
@@ -755,7 +755,6 @@ def test_another_pick_after_a_reaction_does_not_require_a_previous_favorite(runt
 
     # A real request to revisit a favorite must never invent one.
     request = "somewhere I enjoyed before"
-    reading = reading.model_copy(update={"nearby_criteria": request})
     recall = runtime.send(quote + f" Can you suggest {request}?")
     assert "positive response" in recall["interpretation"]["assistant_message"]
     assert not recall["preference_event"].get("offer")

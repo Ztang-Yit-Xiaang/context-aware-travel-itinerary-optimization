@@ -575,16 +575,9 @@ class CopilotServiceMixin:
             day = reading.destination_day if reading.destination_day is not None else focus_day or context.selected_day
             radius = reading.radius_km if reading.radius_km is not None else (last.radius_km if last else 5)
             area = last.search_area if last else "visitor_area"
-            basis = reading.nearby_basis
-            if basis == "prior_positive" and (reading.another or (event and event.reaction)):
-                # Feedback alone cannot restrict a new suggestion to past favorites.
-                request = (reading.nearby_criteria or "").strip()
-                if (
-                    not request
-                    or request not in message
-                    or (reading.pick_response and request in reading.pick_response.quote)
-                ):
-                    basis = "personalized"
+            # A reaction to this pick is separate from asking to revisit a past favorite.
+            quote = (reading.previous_favorite_quote or "").strip().strip('"“”「」')
+            recall = quote and quote in message and not (reading.pick_response and quote in reading.pick_response.quote)
             result, event = await nearby_reply(
                 context,
                 profile,
@@ -600,7 +593,7 @@ class CopilotServiceMixin:
                 event,
                 adapter=self.copilot,
                 criteria=reading.nearby_criteria,
-                basis=basis,
+                basis="prior_positive" if recall else reading.nearby_basis,
             )
             if search and not (event and event.offer):
                 found = await discover(self.copilot, search, profile, zh, context.accepted_plan_id)
