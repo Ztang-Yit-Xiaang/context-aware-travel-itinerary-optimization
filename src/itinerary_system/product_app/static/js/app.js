@@ -7492,12 +7492,23 @@ function undoAcceptanceTarget(history) {
   const pointer = history?.pointer;
   const decisions = Array.isArray(history?.decisions) ? history.decisions : [];
   if (!pointer?.decision_id || pointer.accepted_plan_id === pointer.original_plan_id) return null;
-  const current = decisions.find((decision) => decision.decision_id === pointer.decision_id);
-  if (!current?.previous_plan_id) return null;
-  if (current.previous_plan_id === pointer.original_plan_id) return { decisionType: "keep_original", targetDecisionId: null };
-  const target = decisions.filter((decision) => decision.decision_id !== current.decision_id
-    && decision.selected_plan_id === current.previous_plan_id).at(-1);
-  return target ? { decisionType: "rollback_to_eligible_plan", targetDecisionId: target.decision_id } : null;
+  // Each rollback records its source decision in proposal_id. Walk back to that
+  // edit before looking for its parent, or a second undo just redoes the first.
+  let source = pointer.decision_id;
+  for (let i = decisions.length - 1; i >= 0; i--) {
+    const current = decisions[i];
+    if (current.decision_id !== source) continue;
+    if (current.selected_plan_id !== pointer.accepted_plan_id) return null;
+    if (current.decision_type === "rollback_to_eligible_plan") {
+      source = current.proposal_id;
+      continue;
+    }
+    if (!current.previous_plan_id) return null;
+    if (current.previous_plan_id === pointer.original_plan_id) return { decisionType: "keep_original", targetDecisionId: null };
+    const target = decisions.slice(0, i).findLast((row) => row.selected_plan_id === current.previous_plan_id);
+    return target ? { decisionType: "rollback_to_eligible_plan", targetDecisionId: target.decision_id } : null;
+  }
+  return null;
 }
 
 // True while the accepted trip came from a decision and is not the original
