@@ -429,6 +429,10 @@ class TravelProfile:
             choices.append(option)
         return choices
 
+    def chat_reactions(self):
+        """Latest conversational response to each specific pick, separate from explicit ratings."""
+        return {place.place_id: sign for place, sign in self.ratings if getattr(place, "via_chat", False)}
+
     @staticmethod
     def ranking_key(point):
         return (
@@ -1069,6 +1073,11 @@ async def nearby_reply(
             else f"No other picks within {radius} km of {focus['name']}. Try a different stop."
         )
         return answered(context, prefix + text), event
+    # Do not repeat a rejected pick for an open-ended request when there
+    # are alternatives. Keep it available for specific needs and sparse areas.
+    if not (criteria or requested_topic):
+        replies = profile.chat_reactions()
+        points = [p for p in points if replies.get(p["place_id"]) != -1] or points
     # A generic request should discover something new when possible.
     unseen = [p for p in points if not p.get("feedback")]
     ranked = sorted(unseen or points, key=TravelProfile.ranking_key)

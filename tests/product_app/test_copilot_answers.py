@@ -852,6 +852,70 @@ def test_nearby_match_only_receives_the_place_part_of_a_mixed_question(workspace
         assert event is None
 
 
+def test_reranking_gets_only_relevant_reactions_and_general_picks_avoid_repeats(workspace):
+    from itinerary_system.product_app.copilot_answers import NearbyMatch
+    from itinerary_system.product_app.travel_preferences import RatedPlace, nearby_reply
+
+    context, _ = workspace
+    names = ["Harbor", "Shoreline Park", "Other trip"]
+    profile = TravelProfile(interests={"watching boats": 1})
+    for name, sign in zip(names, (-1, 1, 1), strict=True):
+        place = RatedPlace(place_id=name, name=name, reward=sign, via_chat=True, features=[0.0] * 5)
+        profile.ratings.append((place, sign))
+
+    captured = []
+
+    async def parse(**kwargs):
+        captured.append(json.loads(kwargs["input"].split("<trip_facts>")[1].split("</trip_facts>")[0])["options"])
+        return SimpleNamespace(output_parsed=NearbyMatch(index=0, explanation="On the water."))
+
+    async def inventory(*_):
+        return {
+            "poi_predictions": [
+                dict(
+                    place_id=name,
+                    name=name,
+                    place_categories=["outdoor"],
+                    distance_from_focus_km=1.0,
+                    interest_probability_mean=0.8,
+                )
+                for name in names[:2]
+            ],
+            "search_context": {"stop_id": "pier", "name": "Pier"},
+            "place_data": {"status": "bundled_fallback"},
+        }
+
+    adapter = SimpleNamespace(
+        model="test", timeout_seconds=5, _require_client=lambda: SimpleNamespace(responses=SimpleNamespace(parse=parse))
+    )
+
+    def choose(criteria):
+        _, event = asyncio.run(
+            nearby_reply(
+                context,
+                profile,
+                "Near the pier",
+                inventory,
+                6,
+                5,
+                "visitor_area",
+                False,
+                None,
+                None,
+                adapter=adapter,
+                criteria=criteria,
+            )
+        )
+        return event.offer.name
+
+    assert choose(None) == "Shoreline Park"
+    assert [(row[1], row[-1]) for row in captured.pop()] == [("Shoreline Park", 1)]
+    assert choose("a harbor") == "Harbor"
+    assert [(row[1], row[-1]) for row in captured.pop()] == [("Harbor", -1), ("Shoreline Park", 1)]
+    names[:] = ["Harbor"]
+    assert choose(None) == "Harbor"
+
+
 def test_optional_visits_follow_route_geometry_and_accepted_overnights(workspace):
     from itinerary_system.product_app.copilot_answers import _possible_detours
 
