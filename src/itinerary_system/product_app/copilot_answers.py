@@ -177,9 +177,18 @@ class TravelTurn(_StrictModel):
     radius_km: int | None
     requested_topic: Topic | None
     another: bool
-    nearby_basis: Literal["personalized", "specific", "prior_positive"] | None = Field(
+    previous_favorite_quote: str | None = Field(
         default=None,
-        description="For a nearby pick, use personalized unless THIS request names a required type or feature (specific) or asks to revisit a positive response (prior_positive). A location alone is not a type.",
+        description=(
+            "For an explicit request to revisit a place previously liked, copy the user's exact words "
+            "from THIS message asking for a past choice, in the original language, even if there are no matches. "
+            "Never copy interests or place names from trip facts. Null for a new reaction, asking for another "
+            "idea, or asking what they might like."
+        ),
+    )
+    nearby_basis: Literal["personalized", "specific"] | None = Field(
+        default=None,
+        description="Default to personalized. Use specific for a required type or feature of the place.",
     )
     nearby_criteria: str | None = None
     separate_question: bool = False
@@ -255,7 +264,11 @@ Choose ONE action. Use null for irrelevant parameters, false for another unless 
   Resolve "around there" using the last relevant visit when clear. Set destination_day and target_stop_id for the
   search focus if known, radius_km if specified, requested_topic only for a category requested right now.
   A request for a place that suits the traveler is personalized even with a specific day or location.
-  When asked for a nearby option they responded positively to, use action nearby with prior_positive.
+  A reaction to the last suggestion and a request for another one are independent. For "too busy,
+  what else is nearby?" set pick_response when justified, another true and nearby_basis personalized.
+  Independently, fill previous_favorite_quote only when they explicitly want a place they already
+  responded positively to. Copy a short exact span such as "I previously reacted positively to" or
+  "之前說過喜歡的". Exclude the reaction to the current suggestion. Do this even if you see no matches.
   Never substitute a scheduled stop for a past response. The app checks the actual local inventory.
   Do not copy saved tastes into nearby_criteria. Preserve specific
   types, exclusions and constraints (beach, no museums, stroller, quiet, etc.). Exclude other questions

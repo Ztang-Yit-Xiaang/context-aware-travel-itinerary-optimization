@@ -724,6 +724,42 @@ def test_nearby_question_and_reaction_use_only_the_actual_map_pick(runtime):
     assert "Hotel Milo" in text and second["preference_event"]["offer"]["name"] in text
 
 
+def test_another_pick_after_a_reaction_does_not_require_a_previous_favorite(runtime):
+    from itinerary_system.product_app.copilot_answers import PickResponse
+
+    reading = travel_turn("discuss").model_copy(update={"action": "nearby", "destination_day": 6})
+
+    async def parse(**kwargs):
+        return SimpleNamespace(output=[], output_parsed=reading)
+
+    runtime.service.copilot = OpenAICopilotAdapter(
+        model="fake-model", api_key="unused", client=SimpleNamespace(responses=SimpleNamespace(parse=parse))
+    )
+    first = runtime.send("Pick one place near Stearns Wharf on Day 6.")
+    quote = "That sounds too busy for my taste."
+    # The classifier mistook feedback on this pick for a request to recall a favorite.
+    reading = reading.model_copy(
+        update={
+            "another": True,
+            "pick_response": PickResponse(sentiment="avoid", quote=quote),
+            "nearby_basis": "personalized",
+            "previous_favorite_quote": "somewhere I enjoyed before",
+        }
+    )
+    reply = runtime.send(quote + " Could we try something else nearby?")
+    event = reply["preference_event"]
+    assert event["reaction"] == {"turn_id": first["turn_id"], "value": -1}
+    assert event["offer"]["place_id"] != first["preference_event"]["offer"]["place_id"]
+    assert event["offer"]["name"] in reply["interpretation"]["assistant_message"]
+    assert event["offer"]["day"] == 6
+
+    # A real request to revisit a favorite must never invent one.
+    request = "somewhere I enjoyed before"
+    recall = runtime.send(quote + f" Can you suggest {request}?")
+    assert "positive response" in recall["interpretation"]["assistant_message"]
+    assert not recall["preference_event"].get("offer")
+
+
 def test_habits_are_not_skip_commands_and_conditional_edits_still_need_confirmation(runtime):
     from itinerary_system.product_app.copilot_answers import TasteEvidence
 

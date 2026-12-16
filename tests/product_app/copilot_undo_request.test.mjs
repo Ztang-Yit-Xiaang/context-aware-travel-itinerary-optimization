@@ -40,6 +40,38 @@ test('undoing a later accepted change rolls back to the decision that chose the 
   assert.deepEqual(undoAcceptanceTarget(history), { decisionType: 'rollback_to_eligible_plan', targetDecisionId: 'decision_a' });
 });
 
+const rollback = (id, previous, target) => ({
+  ...decision(id, previous, target.selected_plan_id), decision_type: 'rollback_to_eligible_plan', proposal_id: target.decision_id,
+});
+
+test('each undo follows the restored edit, including after another edit and a nested rollback', () => {
+  const first = decision('a', 'plan_original', 'plan_a');
+  const second = decision('b', 'plan_a', 'plan_b');
+  const third = decision('c', 'plan_b', 'plan_c');
+  const restored = rollback('back_b', 'plan_c', second);
+  const newEdit = decision('d', 'plan_b', 'plan_d');
+  const decisions = [first, second, third, restored, newEdit];
+  const undo = row => undoAcceptanceTarget({ pointer: pointer(row.decision_id, row.selected_plan_id), decisions });
+  assert.deepEqual(undo(newEdit), { decisionType: 'rollback_to_eligible_plan', targetDecisionId: 'back_b' });
+  const again = rollback('back_again', 'plan_d', restored);
+  decisions.push(again);
+  assert.deepEqual(undo(again), { decisionType: 'rollback_to_eligible_plan', targetDecisionId: 'a' });
+  const originalEdit = rollback('back_a', 'plan_b', first);
+  decisions.push(originalEdit);
+  assert.deepEqual(undo(originalEdit), { decisionType: 'keep_original', targetDecisionId: null });
+});
+
+test('undo never guesses from a missing, circular or mismatched rollback target', () => {
+  const first = decision('a', 'plan_original', 'plan_a');
+  const second = decision('b', 'plan_a', 'plan_b');
+  const restored = rollback('back', 'plan_b', first);
+  for (const proposal_id of ['missing', 'back', 'b']) {
+    assert.equal(undoAcceptanceTarget({
+      pointer: pointer('back', 'plan_a'), decisions: [first, second, { ...restored, proposal_id }],
+    }), null);
+  }
+});
+
 test('nothing to undo on the original plan or without a decision', () => {
   assert.equal(undoAcceptanceTarget({ pointer: pointer(null, 'plan_original'), decisions: [] }), null);
   assert.equal(undoAcceptanceTarget({ pointer: pointer('decision_k', 'plan_original'), decisions: [decision('decision_k', 'plan_a', 'plan_original')] }), null);
