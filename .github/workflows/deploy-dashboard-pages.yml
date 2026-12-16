@@ -4,17 +4,18 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
+  pages: read
   actions: read
 
 concurrency:
-  group: pages
+  # The separate Pages build must be able to run while the exporter waits.
+  group: interactive-app-export
   cancel-in-progress: false
 
 jobs:
-  deploy:
+  verify:
     runs-on: ubuntu-latest
-    environment: github-pages
 
     steps:
       # A manual dispatch can pick any branch or tag; only main is published.
@@ -40,6 +41,26 @@ jobs:
               exit 1
             fi
           done
+      - name: Check the configured Pages source
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          source=$(gh api "repos/$GITHUB_REPOSITORY/pages" --jq '[.build_type, .source.branch, .source.path] | join(" ")')
+          if [[ "$source" != "legacy gh-pages /" ]]; then
+            echo "Expected branch publishing from gh-pages at /. Found $source." >&2
+            exit 1
+          fi
+
+  deploy:
+    needs: verify
+    runs-on: ubuntu-latest
+    # Both main (the exporter) and gh-pages (the site) need environment access.
+    environment: github-pages
+    permissions:
+      contents: write
+      pages: write
+    steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
@@ -60,7 +81,7 @@ jobs:
           API_ORIGIN: ${{ vars.HOSTED_API_ORIGIN }}
           SUPABASE_URL: ${{ vars.SUPABASE_URL }}
           PUBLIC_KEY: ${{ vars.SUPABASE_PUBLISHABLE_KEY }}
-          # Repository variable: "true" opens the public trial; unset or "false" keeps sign-in.
+          # Set PUBLIC_TRIAL to "true" to allow guests. An unset value keeps sign-in.
           PUBLIC_TRIAL: ${{ vars.PUBLIC_TRIAL }}
           USERNAME_ACCOUNTS: ${{ vars.HOSTED_USERNAME_ACCOUNTS }}
         run: |
@@ -84,17 +105,56 @@ jobs:
           name: interactive-app-release
           path: /tmp/itinerary-pages/release.json
       - name: Replace gh-pages with the verified app interface
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-
-          git fetch origin gh-pages
-          git worktree add /tmp/itinerary-pages-branch origin/gh-pages
+          git fetch --no-tags origin refs/heads/gh-pages:refs/remotes/origin/gh-pages
+          git worktree add --detach /tmp/itinerary-pages-branch origin/gh-pages
           cd /tmp/itinerary-pages-branch
-          find . -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf {} +
+          git rm -rq -- .
           cp -R /tmp/itinerary-pages/. .
           git add .
+          # An older dispatch may have waited for checks or environment approval.
+          if [[ "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" != "$GITHUB_SHA" ]]; then
+            echo "The main branch moved. Run the release checks on the new commit." >&2
+            exit 1
+          fi
           if git diff --cached --quiet; then exit 0; fi
-          git commit -m "Deploy verified interactive itinerary interface"
+          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+            commit -m "Deploy verified interactive itinerary interface"
           git push origin HEAD:gh-pages
+      - name: Request and verify the Pages build
+        working-directory: /tmp/itinerary-pages-branch
+        timeout-minutes: 6
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          expected=$(git rev-parse HEAD)
+          pages="repos/$GITHUB_REPOSITORY/pages"
+          latest_build() {
+            gh api "$pages/builds/latest" --jq '[.commit, .status] | join(" ")'
+          }
+
+          # A push with GITHUB_TOKEN does not trigger a branch-based Pages build.
+          # A rerun may already have pushed these files or started the build.
+          current=$(latest_build)
+          case "$current" in
+            "$expected built"|"$expected queued"|"$expected building") ;;
+            *) gh api --method POST "$pages/builds" --silent ;;
+          esac
+
+          site=$(gh api "$pages" --jq .html_url)
+          for attempt in {1..48}; do
+            current=$(latest_build)
+            if [[ "$current" == "$expected built" ]] &&
+               curl -fsS --max-time 10 "${site%/}/release.json?commit=$expected" | cmp -s - release.json; then
+              echo "Verified $expected and the published release receipt."
+              exit 0
+            fi
+            if [[ "$current" == "$expected errored" ]]; then break; fi
+            sleep 5
+          done
+          echo "Could not verify the live release for $expected. Latest Pages build: $current." >&2
+          exit 1

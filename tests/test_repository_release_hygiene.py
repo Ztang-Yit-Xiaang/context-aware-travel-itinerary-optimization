@@ -8,6 +8,7 @@ import re
 import shutil
 import subprocess
 import textwrap
+from functools import cache
 from pathlib import Path
 
 import pytest
@@ -20,12 +21,19 @@ def _workflow(name: str) -> str:
     return (WORKFLOWS / name).read_text(encoding="utf-8").replace("\r\n", "\n")
 
 
+@cache
 def _gnu_bash() -> str:
     bash = shutil.which("bash")
+    # Windows' WSL launcher can report GNU bash but lose "$@" and the native
+    # environment when running a multiline command. Prefer Git for Windows.
+    if os.name == "nt" and (git := shutil.which("git")):
+        native = Path(git).resolve().parents[1] / "bin" / "bash.exe"
+        if native.is_file():
+            bash = str(native)
     if bash is None:
         pytest.skip("bash is not available")
-    version = subprocess.run([bash, "--version"], capture_output=True, text=True, check=False).stdout
-    if not version.startswith("GNU bash"):
+    version = subprocess.run([bash, "--version"], capture_output=True, check=False).stdout
+    if not version.startswith(b"GNU bash"):
         pytest.skip("bash on PATH is not GNU bash")
     return bash
 
@@ -36,6 +44,8 @@ def test_product_build_id_matches_across_git_line_endings(tmp_path: Path) -> Non
     if not (REPO_ROOT / ".git").exists():
         pytest.skip("Testing Git checkout filters requires a working copy")
     paths = [path.relative_to(REPO_ROOT).as_posix() for path in _build_candidates(REPO_ROOT)]
+    tour = "docs/portfolio-previews/california-coast.html"
+    paths.append(tour)
     builds = []
     for autocrlf in ("false", "true"):
         checkout = tmp_path / autocrlf
@@ -53,6 +63,7 @@ def test_product_build_id_matches_across_git_line_endings(tmp_path: Path) -> Non
             input=("\0".join(paths) + "\0").encode(),
             check=True,
         )
+        assert b"\r\n" not in (checkout / tour).read_bytes()
         builds.append(product_build_id(checkout))
     assert builds[0] == builds[1]
 
@@ -113,7 +124,7 @@ def test_quality_ci_separates_quick_reviews_from_complete_release_checks():
     assert {"pull_request", "schedule", "workflow_dispatch"} <= events.keys()
     concurrency = workflow["concurrency"]
     assert concurrency["cancel-in-progress"] == "true"
-    assert all(key in concurrency["group"] for key in ("github.ref", "full", "quick"))
+    assert all(key in concurrency["group"] for key in ("github.ref", "nightly", "full", "quick"))
     steps = workflow["jobs"]["test-and-lint"]["steps"]
     fast = next(step for step in steps if "python -m pytest" in step.get("run", ""))
     assert "pull_request" in fast["if"] and "push" in fast["if"]
@@ -163,6 +174,71 @@ def test_pages_deploy_refuses_a_commit_without_a_passing_quality_run() -> None:
     assert re.search(r"^permissions:\n(?:  .+\n)*  actions: read$", workflow.replace("\r\n", "\n"), re.M)
     # The gate runs before anything is exported or pushed.
     assert gate < workflow.index("export_product_pages.py") < workflow.index("git push")
+
+
+def test_pages_write_job_keeps_the_environment_and_follows_read_only_checks() -> None:
+    import yaml
+
+    workflow = yaml.load(_workflow("deploy-dashboard-pages.yml"), Loader=yaml.BaseLoader)
+    assert set(workflow["on"]) == {"workflow_dispatch"}
+    assert all(scope == "read" for scope in workflow["permissions"].values())
+    verify = workflow["jobs"]["verify"]
+    assert "environment" not in verify and "permissions" not in verify
+    assert "legacy gh-pages /" in verify["steps"][-1]["run"]
+    deploy = workflow["jobs"]["deploy"]
+    assert deploy["needs"] == "verify" and deploy["environment"] == "github-pages"
+    assert deploy["permissions"] == {"contents": "write", "pages": "write"}
+    push, build = deploy["steps"][-2:]
+    assert push["run"].index("commits/main") < push["run"].index("git push")
+    assert '!= "$GITHUB_SHA"' in push["run"] and "--force" not in push["run"]
+    assert build["working-directory"] == "/tmp/itinerary-pages-branch"
+    assert "timeout-minutes" in build
+
+
+@pytest.mark.parametrize(
+    ("current", "next_build", "receipt", "should_request", "success"),
+    [
+        ("old built", "new built", "match", True, True),
+        ("new errored", "new built", "match", True, True),
+        ("new built", "new built", "match", False, True),
+        ("new building", "new built", "match", False, True),
+        ("new queued", "new errored", "match", False, False),
+        ("old built", "old built", "match", True, False),
+        ("new built", "new built", "stale", False, False),
+    ],
+)
+def test_pages_build_requires_the_exact_commit_and_live_receipt(
+    tmp_path, current, next_build, receipt, should_request, success
+) -> None:
+    import yaml
+
+    deploy = yaml.load(_workflow("deploy-dashboard-pages.yml"), Loader=yaml.BaseLoader)["jobs"]["deploy"]
+    # Exercise the actual polling loop with no GitHub credentials, network or waiting.
+    stub = r"""
+        GITHUB_REPOSITORY=owner/project
+        git() { [[ "$*" == "rev-parse HEAD" ]] && echo new; }
+        gh() {
+          case "$*" in
+            "api repos/owner/project/pages/builds/latest "*)
+              if [[ -f polled ]]; then echo "$NEXT_BUILD"; else touch polled; echo "$CURRENT"; fi ;;
+            "api --method POST repos/owner/project/pages/builds --silent") touch requested ;;
+            "api repos/owner/project/pages --jq .html_url") echo https://example.test/project/ ;;
+            *) exit 2 ;;
+          esac
+        }
+        curl() { [[ "$*" == *"https://example.test/project/release.json?commit=new" ]] && printf %s "$RECEIPT"; }
+        sleep() { :; }
+    """
+    (tmp_path / "release.json").write_bytes(b"match")
+    result = subprocess.run(
+        [_gnu_bash(), "-c", textwrap.dedent(stub) + deploy["steps"][-1]["run"]],
+        cwd=tmp_path,
+        env=dict(os.environ, CURRENT=current, NEXT_BUILD=next_build, RECEIPT=receipt),
+        capture_output=True,
+        timeout=15,
+    )
+    assert (tmp_path / "requested").exists() == should_request
+    assert result.returncode == (0 if success else 1), result.stderr
 
 
 def test_readme_local_links_resolve_and_pages_links_use_the_current_repository() -> None:

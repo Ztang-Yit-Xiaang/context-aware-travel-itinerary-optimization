@@ -14,10 +14,19 @@
    provisioning a new unpaid instance. Applying it to the live service would
    reset the Copilot mode. Never upload a working directory containing keys or
    local sessions.
-3. Check `/healthz` for readiness. Run **deploy interactive app pages** on
-   that same `main` commit. It checks the live build ID before writing Pages.
+3. Keep **Settings → Pages** on **Deploy from a branch**, `gh-pages` at `/`.
+   Under **Settings → Environments → github-pages → Deployment branches and tags**,
+   allow the two exact branches `main` (manual export with environment variables)
+   and `gh-pages` (site build). Keep the existing restrictions and reviewers.
    Match `PUBLIC_TRIAL` and `HOSTED_USERNAME_ACCOUNTS` to the backend's
    `HOSTED_PUBLIC_TRIAL` and `HOSTED_USERNAME_ACCOUNTS` respectively.
+   Once Railway is ready, run **deploy interactive app pages** on the checked
+   `main` commit. The workflow checks the API version and rejects an outdated
+   dispatch. It requests a Pages build explicitly because [pushes with the
+   workflow token do not trigger one](https://docs.github.com/en/pages/getting-started-with-github-pages/configuring-a-publishing-source-for-your-github-pages-site).
+   It waits for that exact site commit and matching public receipt. If the
+   build failed after the push, rerun on the same current commit to retry
+   without making an empty commit.
 4. Compare the published `release.json` build ID with the backend. Check guest
    access, account sign-in, preview, confirmation and reload. If the site and
    API diverge, restore the last verified matching pair.

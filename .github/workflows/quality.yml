@@ -11,9 +11,9 @@ on:
 permissions:
   contents: read
 
-# A quick main check must never cancel a release regression for the same ref.
+# A nightly run cannot satisfy the manual release gate, so it must not cancel one.
 concurrency:
-  group: quality-${{ github.ref }}-${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 'full' || 'quick' }}
+  group: quality-${{ github.ref }}-${{ github.event_name == 'schedule' && 'nightly' || github.event_name == 'workflow_dispatch' && 'full' || 'quick' }}
   cancel-in-progress: true
 
 jobs:

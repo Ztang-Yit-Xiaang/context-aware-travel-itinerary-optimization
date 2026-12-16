@@ -62,11 +62,14 @@ test("historical edit-disabled accepted-plan capabilities cannot enable a mutati
   }
 });
 
-test("an accepted real child remains displayable without permitting unknown plan roles", {
-  skip: !process.env.RUNTIME_PREVIEW_EVIDENCE_DIR,
-}, () => {
+test("an accepted real child remains displayable without permitting unknown plan roles", () => {
   const directory = process.env.RUNTIME_PREVIEW_EVIDENCE_DIR;
-  const capturedPayload = (name) => JSON.parse(JSON.parse(readFileSync(`${directory}/${name}`, "utf8")).response_body_utf8);
+  const capturedPayload = (name) => {
+    const capture = directory
+      ? JSON.parse(readFileSync(`${directory}/${name}`, "utf8"))
+      : recordedJson(`results/e2e/combined_paid_website_20261007_v1/live_copilot_chat/${name}`);
+    return JSON.parse(capture.response_body_utf8);
+  };
   const preview = capturedPayload("product_preview_http_io.json").proposal.geography_plan;
   const geography = capturedPayload("product_reload_http_io.json").workspace.geography;
   const accepted = structuredClone(preview);
