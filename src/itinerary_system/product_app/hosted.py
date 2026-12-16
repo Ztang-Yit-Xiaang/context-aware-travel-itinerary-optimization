@@ -38,7 +38,7 @@ from .preview_diagnostics import (
     PreviewDiagnostic,
     is_preview_request,
 )
-from .provider_spend import WeeklySpendBudget
+from .provider_spend import SpendReservations, WeeklySpendBudget
 from .runtime import PRODUCT_ID, ProductRuntime
 
 MAX_HOSTED_RESPONSE_BYTES = 16 * 1024 * 1024
@@ -485,11 +485,9 @@ class HostedBoundary:
                 core, store = self.app, self.store
                 if uid != self.settings.owner_id:
                     core, store = await request.enter_async_context(self.guest_workspace(uid))
-                # The owner's transaction includes the shared spend ledger. A private paid
-                # turn also writes that ledger, so keep both on the same FIFO lock.
-                if store is self.store or (
-                    self.settings.copilot_adapter == "openai" and path.rstrip("/").endswith("/copilot/messages")
-                ):
+                # Private accounts serialize per UID. Their model charges take
+                # this lock separately, only when writing the owner's ledger.
+                if store is self.store:
                     await request.enter_async_context(self.lock)
 
                 async def body():
@@ -588,19 +586,25 @@ def create_hosted_app(
         public_settings["allow_password_recovery"] = True
     if settings.public_trial:
         public_settings["public_trial"] = True
+    serial = SerialLock()
+    reservations = SpendReservations()
     spend_budget = WeeklySpendBudget(
-        cache / "provider_budget" / "openai-spend.json", limit_usd=settings.openai_weekly_budget_usd
+        cache / "provider_budget" / "openai-spend.json",
+        limit_usd=settings.openai_weekly_budget_usd,
+        reservations=reservations,
     )
     core, store, runtime = _hosted_workspace(
         settings, root, cache, store=store, router=router, spend_budget=spend_budget
     )
     # A guest request owns a different database transaction. Charge the shared
     # ledger inside its own owner transaction, never before its manifest check.
-    # The request lock serializes both users of this file.
     guest_budget = WeeklySpendBudget(
-        spend_budget.path, limit_usd=settings.openai_weekly_budget_usd, transaction=store.transaction
+        spend_budget.path,
+        limit_usd=settings.openai_weekly_budget_usd,
+        transaction=store.transaction,
+        reservations=reservations,
+        settlement_lock=serial,
     )
-    serial = SerialLock()
     health = HostedHealth()
     # Keep two private accounts warm in addition to the public workspace. Only idle
     # entries can be evicted. Building and committing both count as active use.
