@@ -42,6 +42,10 @@ function harness(onStatus = () => {}) {
     }
     getCanvasContainer() { return { addEventListener: (name, callback) => this.domEvents.set(name, callback) }; }
     getCanvas() { return this.canvas; }
+    getCenter() { return {lng:-120, lat:36}; }
+    getZoom() { return 6; }
+    getBearing() { return 0; }
+    getPitch() { return 0; }
     resize() {} fitBounds() {} triggerRepaint() {}
     addSource() {} addLayer() {}
     remove() { this.emit("remove"); }

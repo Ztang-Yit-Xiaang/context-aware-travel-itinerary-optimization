@@ -1191,6 +1191,7 @@ export function createGeographicMapController({
   let generation = 0;
   let lastDiagnostics = null;
   let suppressNextCameraEvent = false;
+  let fittedCamera = null;
   let customMarkers = [];
   let resizeObserver = null;
   let visibilityCleanup = null;
@@ -1294,7 +1295,7 @@ export function createGeographicMapController({
     });
   }
 
-  function observeMapSize(nextMap, renderGeneration, validateReady, selectedStop) {
+  function observeMapSize(nextMap, renderGeneration, validateReady, selectedStop, fitView) {
     let revalidationPending = false;
     let resizeSequence = 0;
     let observedWidth = null;
@@ -1373,8 +1374,13 @@ export function createGeographicMapController({
         const recover = exposure?.visible && exposure === selectedExposure && !nextMap.isMoving()
           && exposure.cameraSequence === cameraSequence && exposure.cameraKey === JSON.stringify(camera())
           && exposure.scrollKey === scrollKey();
+        // Reframe the whole day only while the camera is still at our last fit.
+        // A traveler who panned or zoomed keeps that view across layout changes.
+        const refit = !initialSample && fittedCamera && fittedCamera === JSON.stringify(camera())
+          && !nextMap.isMoving() && container.clientWidth >= 32 && container.clientHeight >= 32;
         nextMap.resize();
-        if (recover && exposure === selectedExposure && renderGeneration === generation && map === nextMap && container.isConnected
+        if (refit) fitView();
+        else if (recover && exposure === selectedExposure && renderGeneration === generation && map === nextMap && container.isConnected
             && exposure.cameraSequence === cameraSequence && exposure.scrollKey === scrollKey()
             && exposure.cameraKey === JSON.stringify(camera()) && !nextMap.isMoving()) {
           const resizedRect = container.getBoundingClientRect();
@@ -1494,7 +1500,7 @@ export function createGeographicMapController({
         : await styleForRetainedCoverage(style, mapConfig.base_url, fittedBounds);
       if (renderGeneration !== generation || !container.isConnected) return null;
       const fitBoundsOptions = {
-        padding: Math.min(54, Math.min(container.clientWidth, container.clientHeight) / 8),
+        get padding() { return Math.min(54, Math.min(container.clientWidth, container.clientHeight) / 8); },
         maxZoom: 13,
         duration: 0,
       };
@@ -1590,7 +1596,11 @@ export function createGeographicMapController({
       };
       const selectedStop = stops.features.find(feature => feature.properties.stop_id === selectedStopId
         && feature.properties.plan_id === activePlanId);
-      removeWindowResize = observeMapSize(nextMap, renderGeneration, validateReady, selectedStop);
+      const fitView = () => {
+        nextMap.fitBounds(fittedBounds, fitBoundsOptions);
+        fittedCamera = JSON.stringify(camera());
+      };
+      removeWindowResize = observeMapSize(nextMap, renderGeneration, validateReady, selectedStop, fitView);
       hideVisualCanvas(nextMap);
       const draw = () => {
         if (renderGeneration !== generation || map !== nextMap) return;
@@ -1689,7 +1699,7 @@ export function createGeographicMapController({
           validateReady();
         }));
         nextMap.resize();
-        if (!initialCamera) nextMap.fitBounds(fittedBounds, fitBoundsOptions);
+        if (!initialCamera) fitView();
         nextMap.triggerRepaint?.();
       };
       track(nextMap.on("webglcontextlost", () => {
