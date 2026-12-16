@@ -7,12 +7,12 @@
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
     <meta name="color-scheme" content="light">
     <meta name="theme-color" content="#f4f7f5">
-    <meta name="product-build-id" content="19954335950fea11">
-    <link rel="icon" href="./static/css/california.svg?v=19954335950fea11">
+    <meta name="product-build-id" content="e01d8ea93ecbc88e">
+    <link rel="icon" href="./static/css/california.svg?v=e01d8ea93ecbc88e">
     <title>Itinerary Repair Copilot</title>
-    <link rel="stylesheet" href="./static/css/app.css?v=19954335950fea11">
-    <script src="./static/js/deployment.js?v=19954335950fea11"></script>
-    <script type="module" src="./static/js/app.js?v=19954335950fea11"></script>
+    <link rel="stylesheet" href="./static/css/app.css?v=e01d8ea93ecbc88e">
+    <script src="./static/js/deployment.js?v=e01d8ea93ecbc88e"></script>
+    <script type="module" src="./static/js/app.js?v=e01d8ea93ecbc88e"></script>
   </head>
   <body>
     <a class="skip-link" href="#main-workspace">Skip to workspace</a>
@@ -35,13 +35,17 @@
             <span>Plan a California road trip</span>
           </div>
         </div>
-        <nav class="navigation-rail" aria-label="Primary">
-          <button class="nav-item is-active" data-route="/app/itinerary" type="button">Itinerary</button>
-          <button class="nav-item" data-route="/app/map" type="button">Map</button>
-          <button class="nav-item" data-route="/app/repairs" type="button">Changes</button>
-          <button class="nav-item" data-route="/app/compare" type="button">Compare</button>
-          <button class="nav-item" data-route="/app/evidence" type="button">Trip checks</button>
-        </nav>
+        <div class="navigation-rail">
+          <nav class="trip-views" aria-label="Primary">
+            <button class="nav-item is-active" data-route="/app/itinerary" type="button">Itinerary</button>
+            <button class="nav-item" data-route="/app/map" type="button">Map</button>
+            <button class="nav-item" data-route="/app/compare" type="button">Compare</button>
+          </nav>
+          <div class="trip-tools" role="group" aria-label="Review your trip">
+            <button class="nav-item" data-route="/app/repairs" type="button">Changes<span data-change-count hidden></span></button>
+            <button class="nav-item" data-route="/app/evidence" type="button"><span data-trip-status>Trip checks</span></button>
+          </div>
+        </div>
         <div class="top-actions">
           <span class="experiment-badge">Demo</span>
           <button class="toolbar-button" id="open-copilot" type="button" aria-label="Open Copilot" aria-controls="copilot-dock"><span>Ask Copilot</span></button>
@@ -87,8 +91,8 @@
       <nav class="mobile-nav" aria-label="Mobile navigation">
         <button data-route="/app/itinerary" type="button">Itinerary</button>
         <button data-route="/app/map" type="button">Map</button>
-        <button data-route="/app/repairs" type="button">Changes</button>
         <button data-route="/app/compare" type="button">Compare</button>
+        <button data-route="/app/repairs" type="button">Changes<span data-change-count hidden></span></button>
         <button data-route="/app/evidence" type="button">Checks</button>
       </nav>
 
@@ -166,14 +170,14 @@
         </header>
         <div id="typed-edit-surface"></div>
         <details class="legacy-edit-controls">
-        <summary>Registered repair shortcuts</summary>
+        <summary>More stop options</summary>
         <fieldset class="w3-controls">
-        <legend>Persistent controlled draft</legend>
-        <p class="dialog-guidance">Drafts edit the accepted plan and generate a new evaluated repair. Registered repairs remain immutable reference artifacts.</p>
+        <legend>Stop and route preferences</legend>
+        <p class="dialog-guidance">Drafts edit the accepted plan. Preview the route before you save. You can undo a change later.</p>
         <p id="edit-target">Select a stop on the map first.</p>
         <label for="destination-day">Move to day</label>
         <select id="destination-day"></select>
-        <label for="registered-candidate">Registered route-evidenced candidate</label>
+        <label for="registered-candidate">Alternative with saved directions</label>
         <select id="registered-candidate"></select>
         <div class="edit-actions">
           <button id="draft-keep" value="none" type="button">Keep stop</button>

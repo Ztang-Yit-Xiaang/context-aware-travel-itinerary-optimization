@@ -1,4 +1,4 @@
-import { createGeographicMapController } from "./map-controller-v2.js?v=19954335950fea11";
+import { createGeographicMapController } from "./map-controller-v2.js?v=e01d8ea93ecbc88e";
 
 let activeController = null;
 let activeHost = null;

@@ -337,6 +337,7 @@ export function createCopilotController({
   onIdle = () => {},
   onPreferenceChange = () => {},
   showNearbyPick,
+  exploreAnswer,
   reviewVisit,
 }) {
   let requestActive = false;
@@ -594,7 +595,7 @@ export function createCopilotController({
     if (role === "assistant" && turn?.interpretation?.state === "answered") {
       article.classList.add("message-answer");
       const answerActions = turn.preference_event?.visit || (turn.preference_event?.offer && showNearbyPick)
-        ? null : buildAnswerActions(turn.interpretation);
+        ? null : buildAnswerActions(turn.interpretation, text);
       const event = turn.preference_event;
       if (event?.research) appendResearch(copy, event.research, /[\u3400-\u9fff]/.test(turn.user_message), event.visit);
       if (event?.reaction) {
@@ -645,6 +646,12 @@ export function createCopilotController({
           );
         }
         copy.append(actions);
+      }
+      // A traveler may come back to a suggestion after asking a follow-up.
+      // Only the most recent turn can record feedback or stage a visit.
+      if (event?.offer && showNearbyPick && lastConversation?.turns?.at(-1)?.turn_id !== turn.turn_id) {
+        copy.append(button("map", /[\u3400-\u9fff]/.test(turn.user_message) ? "地圖定位" : "Find on map",
+          () => showNearbyPick(event.offer), event.offer.plan_id !== getState().session?.accepted_plan_id));
       }
       if (answerActions) copy.append(answerActions);
     }
@@ -939,13 +946,17 @@ export function createCopilotController({
     );
   }
 
-  function buildAnswerActions(interpretation) {
+  function buildAnswerActions(interpretation, answer) {
     const highlights = interpretation.highlights || {};
     const hasTarget = ["day_ids", "stop_ids"].some(field => Array.isArray(highlights[field]) && highlights[field].length);
     if (!hasTarget) return null;
     const actions = document.createElement("div");
     actions.className = "copilot-answer-actions";
     actions.append(button("map", "Show on map", () => showOnMap(highlights), previewActionActive));
+    if (exploreAnswer && highlights.stop_ids?.length === 1 && (highlights.day_ids?.length || 0) <= 1) {
+      actions.append(button("map", /[\u3400-\u9fff]/.test(answer) ? "探索附近" : "Explore nearby",
+        () => showOnMap(highlights, answer), previewActionActive));
+    }
     return actions;
   }
 
@@ -1191,7 +1202,7 @@ export function createCopilotController({
     )?.day ?? null;
   }
 
-  async function showOnMap(highlights) {
+  async function showOnMap(highlights, answer = null) {
     const patch = {};
     const stop = firstValidated(highlights, "stop_ids");
     const day = firstValidated(highlights, "day_ids") ?? acceptedDayForStop(stop);
@@ -1202,9 +1213,14 @@ export function createCopilotController({
     if (segment !== null) patch.selected_segment_id = segment;
     if (candidate !== null) patch.selected_candidate_id = candidate;
     if (!Object.keys(patch).length) return toast("This proposal has no validated map target.", true);
+    const session = getState().session;
+    if (answer && (!stop || acceptedDayForStop(stop) !== day)) return toast("Choose a stop on your current trip.", true);
     if (await selectContext(patch)) {
+      const current = getState().session;
+      if (current?.session_id !== session?.session_id || current?.accepted_plan_id !== session?.accepted_plan_id) return;
       navigate("/app/map");
       close();
+      if (answer && current.selected_stop_id === stop && current.selected_day === day) exploreAnswer(answer);
     }
   }
 
