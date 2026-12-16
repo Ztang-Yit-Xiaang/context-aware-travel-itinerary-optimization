@@ -409,6 +409,58 @@ def test_registered_openai_uses_one_durable_budget_without_sharing_preferences(
             owner.service.copilot._spend_budget.reserve()
 
 
+def test_private_model_wait_does_not_block_another_chat_or_public_read(hosted_factory, settings, monkeypatch):
+    from itinerary_system.product_app import postgres_state
+    from itinerary_system.product_app.provider_spend import BudgetedClient, SpendLimitReached
+
+    second = str(uuid4())
+    accounts = {TOKEN: OWNER, "Bearer first": OTHER_OWNER, "Bearer second": second}
+    monkeypatch.setattr(FakeAuth, "verified_uid", lambda _self, bearer: accounts.get(bearer), raising=False)
+    monkeypatch.setattr(postgres_state, "PostgresStateStore", lambda path, dsn, uid: FakeStore(path))
+    build = hosted._hosted_workspace
+    gates = {uid: threading.Event() for uid in (OTHER_OWNER, second)}
+    release = threading.Event()
+    path = "/api/test/copilot/messages"
+
+    def instrument(config, *args, **kwargs):
+        core, store, runtime = build(config, *args, **kwargs)
+        budget = runtime.service.copilot._spend_budget
+
+        async def parse():
+            gates[config.owner_id].set()
+            assert await asyncio.to_thread(release.wait, 30)
+            return SimpleNamespace(usage={"output_tokens": 1000}, output=[])
+
+        @core.post(path)
+        async def chat():
+            await BudgetedClient(SimpleNamespace(responses=SimpleNamespace(parse=parse)), budget, RuntimeError).parse()
+            return {"ok": True}
+
+        return core, store, runtime
+
+    monkeypatch.setattr(hosted, "_hosted_workspace", instrument)
+    paid = replace(settings, allow_signup=True, copilot_adapter="openai", openai_weekly_budget_usd=Decimal("0.20"))
+    with hosted_factory(chosen_settings=paid) as bundle, ThreadPoolExecutor(max_workers=3) as pool:
+        owner = bundle.app.state.product_runtime.service.copilot._spend_budget
+        for token in ("Bearer first", "Bearer second"):
+            assert bundle.client.get("/api/runs", headers={"Authorization": token}).status_code == 200
+        try:
+            first = pool.submit(bundle.client.post, path, headers={"Authorization": "Bearer first"})
+            assert gates[OTHER_OWNER].wait(12)
+            other = pool.submit(bundle.client.post, path, headers={"Authorization": "Bearer second"})
+            assert gates[second].wait(12)
+            response = pool.submit(bundle.client.get, "/api/runs", headers=owner_headers(bundle))
+            assert response.result(5).status_code == 200
+            with pytest.raises(SpendLimitReached):
+                owner.reserve()
+        finally:
+            release.set()
+        assert first.result(10).status_code == other.result(10).status_code == 200
+        assert owner.spent_usd() == Decimal("0.009")
+        assert len(json.loads(bundle.store.durable["provider_budget/openai-spend.json"])["entries"]) == 2
+        owner.release(owner.reserve())
+
+
 def test_registered_accounts_keep_separate_durable_workspaces(hosted_factory, settings, monkeypatch):
     from itinerary_system.product_app import postgres_state
 

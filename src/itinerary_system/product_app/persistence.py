@@ -15,7 +15,7 @@ import re
 import stat
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from contextlib import AbstractContextManager
 from dataclasses import asdict, dataclass
 from datetime import datetime
@@ -53,7 +53,12 @@ async def run_blocking_to_completion(func: Callable[..., Any], /, *args: Any, **
     on (release a lock, roll back a transaction, delete a directory) while the thread is still
     writing. Here a cancellation waits for the thread to finish and only then propagates.
     """
-    worker = asyncio.ensure_future(asyncio.to_thread(func, *args, **kwargs))
+    return await run_to_completion(asyncio.to_thread(func, *args, **kwargs))
+
+
+async def run_to_completion(work: Awaitable[Any]) -> Any:
+    """Defer caller cancellation until the pending state change has finished."""
+    worker = asyncio.ensure_future(work)
     cancelled = False
     while not worker.done():
         try:

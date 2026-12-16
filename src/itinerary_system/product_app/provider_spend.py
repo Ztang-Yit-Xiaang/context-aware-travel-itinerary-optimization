@@ -9,16 +9,18 @@ reservation is released once the actual cost is recorded.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import threading
 import time
 from collections.abc import Callable
-from contextlib import nullcontext
+from contextlib import AbstractAsyncContextManager, nullcontext
+from dataclasses import dataclass, field
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
-from .persistence import LocalStateLayout, run_blocking_to_completion
+from .persistence import LocalStateLayout, run_to_completion
 
 SCHEMA_VERSION = "openai-spend-v1"
 WEEK_SECONDS = 7 * 24 * 3600
@@ -59,6 +61,14 @@ def usage_cost(usage: Any) -> Decimal:
     return cost.quantize(Decimal("0.000001"))
 
 
+@dataclass
+class SpendReservations:
+    """One set of in-flight calls across all clients charging the same ledger."""
+
+    lock: threading.Lock = field(default_factory=threading.Lock)
+    held: Decimal = Decimal(0)
+
+
 class WeeklySpendBudget:
     """Paid spend over the last seven days, capped at ``limit_usd``."""
 
@@ -70,6 +80,8 @@ class WeeklySpendBudget:
         window_seconds: int = WEEK_SECONDS,
         clock: Callable[[], float] = time.time,
         transaction: Callable = nullcontext,
+        reservations: SpendReservations | None = None,
+        settlement_lock: AbstractAsyncContextManager | None = None,
     ) -> None:
         if not isinstance(limit_usd, Decimal) or not limit_usd > 0:
             raise ValueError("spend_limit_invalid")
@@ -77,8 +89,8 @@ class WeeklySpendBudget:
         self.limit_usd = limit_usd
         self.window_seconds = window_seconds
         self.clock = clock
-        self._lock = threading.Lock()
-        self._reserved = Decimal(0)
+        self._reservations = reservations or SpendReservations()
+        self._settlement_lock = settlement_lock
         self._transaction = transaction
 
     def _entries(self, now: float) -> list[list[Any]]:
@@ -91,7 +103,7 @@ class WeeklySpendBudget:
         return [entry for entry in entries if now - float(entry[0]) < self.window_seconds]
 
     def spent_usd(self) -> Decimal:
-        with self._lock:
+        with self._reservations.lock:
             return sum((Decimal(entry[1]) for entry in self._entries(self.clock())), Decimal(0))
 
     def ensure_available(self) -> None:
@@ -100,22 +112,28 @@ class WeeklySpendBudget:
 
     def reserve(self) -> Decimal:
         """Hold room for one call, or refuse when spent plus held amounts reach the cap."""
-        with self._lock:
+        with self._reservations.lock:
             spent = sum((Decimal(entry[1]) for entry in self._entries(self.clock())), Decimal(0))
-            if spent + self._reserved >= self.limit_usd:
+            if spent + self._reservations.held >= self.limit_usd:
                 raise SpendLimitReached("weekly_spend_limit_reached")
-            self._reserved += RESERVATION_USD
+            self._reservations.held += RESERVATION_USD
             return RESERVATION_USD
 
     def release(self, amount: Decimal) -> None:
-        with self._lock:
-            self._reserved = max(Decimal(0), self._reserved - amount)
+        with self._reservations.lock:
+            self._reservations.held = max(Decimal(0), self._reservations.held - amount)
+
+    async def settle(self, usage: Any, web_calls: int) -> None:
+        # Queue only the charge, never the provider wait. The owner is already
+        # inside its transaction. Private callers need the owner's FIFO first.
+        async with self._settlement_lock or nullcontext():
+            await asyncio.to_thread(self.record, usage, web_calls)
 
     def record(self, usage: Any, web_calls: int = 0) -> Decimal:
         cost = usage_cost(usage) + WEB_CALL_USD * web_calls
         if cost <= 0:
             return cost
-        with self._lock, self._transaction():
+        with self._transaction(), self._reservations.lock:
             now = self.clock()
             entries = [*self._entries(now), [now, str(cost)]]
             self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -143,10 +161,9 @@ class BudgetedClient:
             web_calls = sum(
                 getattr(item, "type", None) == "web_search_call" for item in getattr(response, "output", ()) or ()
             )
-            if web_calls:
-                await run_blocking_to_completion(self._budget.record, usage, web_calls)
-            elif usage is not None:
-                await run_blocking_to_completion(self._budget.record, usage)
+            if web_calls or usage is not None:
+                # Once usage is known, finish even if the browser disconnects in the queue.
+                await run_to_completion(self._budget.settle(usage, web_calls))
             return response
         finally:
             self._budget.release(held)

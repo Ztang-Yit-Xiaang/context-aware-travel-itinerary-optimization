@@ -68,6 +68,35 @@ def test_the_adapter_stops_paid_calls_once_the_week_is_spent(tmp_path) -> None:
     assert responses.calls == 1, "no call is sent once the cap is reached"
 
 
+def test_cancellation_while_waiting_to_charge_keeps_the_reservation_until_commit(tmp_path):
+    from itinerary_system.product_app.provider_spend import BudgetedClient
+
+    async def exercise():
+        gate = asyncio.Lock()
+        budget = WeeklySpendBudget(tmp_path / "charges.json", limit_usd=Decimal("0.10"), settlement_lock=gate)
+        received = asyncio.Event()
+
+        async def parse():
+            received.set()
+            return SimpleNamespace(usage=_usage(0, 1000), output=[])
+
+        client = BudgetedClient(SimpleNamespace(responses=SimpleNamespace(parse=parse)), budget, RuntimeError)
+        async with gate:
+            task = asyncio.create_task(client.parse())
+            await received.wait()
+            task.cancel()
+            await asyncio.sleep(0)
+            assert not task.done()
+            with pytest.raises(SpendLimitReached):
+                budget.reserve()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert budget.spent_usd() == Decimal("0.0045")
+        budget.release(budget.reserve())
+
+    asyncio.run(exercise())
+
+
 def test_concurrent_calls_cannot_all_pass_the_same_check(tmp_path) -> None:
     import asyncio
 
