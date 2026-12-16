@@ -299,7 +299,7 @@ def test_browser_accept_replacement_then_add_candidate_and_preserve_lineage(tmp_
                 expect(page.get_by_role("dialog", name="Confirm trip decision", exact=True)).to_be_visible()
                 dialogs.append(page.locator("#acceptance-message").inner_text())
                 page.get_by_role("dialog", name="Confirm trip decision", exact=True).get_by_role(
-                    "button", name="Accept repair", exact=True
+                    "button", name="Save changes", exact=True
                 ).click()
             response = received.value
             assert response.status == 200, response.text()

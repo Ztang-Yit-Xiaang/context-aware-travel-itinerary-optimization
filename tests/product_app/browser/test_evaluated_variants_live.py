@@ -331,7 +331,7 @@ def test_real_evaluated_variants_preview_reload_and_undo(tmp_path, plan_context)
                             "Accept this independently evaluated repair as the durable trip plan?"
                         )
                         page.get_by_role("dialog", name="Confirm trip decision", exact=True).get_by_role(
-                            "button", name="Accept repair", exact=True
+                            "button", name="Save changes", exact=True
                         ).click()
                     assert accepted.value.status == 200, accepted.value.text()
                     acceptance = accepted.value.json()

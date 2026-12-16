@@ -1966,7 +1966,7 @@ def test_accepted_replacement_survives_reload_with_exact_map_identity(tmp_path: 
                 expect(page.get_by_role("dialog", name="Confirm trip decision", exact=True)).to_be_visible()
                 confirmation_messages.append(page.locator("#acceptance-message").inner_text())
                 page.get_by_role("dialog", name="Confirm trip decision", exact=True).get_by_role(
-                    "button", name="Accept repair", exact=True
+                    "button", name="Save changes", exact=True
                 ).click()
             accept_response = accept_info.value
             capture_http(accept_response, "accept")

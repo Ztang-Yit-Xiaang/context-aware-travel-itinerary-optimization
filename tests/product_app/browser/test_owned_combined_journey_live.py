@@ -261,7 +261,7 @@ def test_owned_mixed_chat_renders_one_child_or_preserves_parent(tmp_path, protec
                     "Accept this independently evaluated repair as the durable trip plan?"
                 )
                 page.get_by_role("dialog", name="Confirm trip decision", exact=True).get_by_role(
-                    "button", name="Accept repair", exact=True
+                    "button", name="Save changes", exact=True
                 ).click()
             assert accepted.value.status == 200, accepted.value.text()
             assert accepted.value.json()["session"]["accepted_plan_id"] == proposal["child_plan_id"]

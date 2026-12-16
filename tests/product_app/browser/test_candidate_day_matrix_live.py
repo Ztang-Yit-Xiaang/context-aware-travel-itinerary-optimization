@@ -790,7 +790,7 @@ def test_browser_candidate_day_readiness_in_original_and_accepted_child(tmp_path
                             "Accept this independently evaluated repair as the durable trip plan?"
                         )
                         page.get_by_role("dialog", name="Confirm trip decision", exact=True).get_by_role(
-                            "button", name="Accept repair", exact=True
+                            "button", name="Save changes", exact=True
                         ).click()
                     assert accepted.value.status == 200
                     decision = accepted.value.json()["result"]["decision"]

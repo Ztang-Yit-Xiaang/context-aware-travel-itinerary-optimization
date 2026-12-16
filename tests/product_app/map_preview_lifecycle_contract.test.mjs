@@ -184,8 +184,8 @@ test("a child without a map acknowledgement can be reviewed and retried", () => 
   assert.equal(h.recovery.hidden, true);
   assert.equal(h.acceptControl.disabled, false);
   assert.equal(h.inlineAccept.disabled, false, "the draft-bar Accept follows the panel Accept");
-  assert.match(h.previewClaim.textContent, /shown on the map\. Accept it/);
-  assert.match(h.panelClaim.textContent, /shown on the map\. Accept it/);
+  assert.match(h.previewClaim.textContent, /shown on the map\. Save to update your trip\./);
+  assert.match(h.panelClaim.textContent, /shown on the map\. Save to update your trip\./);
 });
 
 test("an earlier map cannot advance a solver request that is still in flight", () => {
@@ -439,7 +439,7 @@ test("decision waits for an in-page confirmation; Cancel and dismissal send noth
     assert.equal(h.dialog.open, true);
     assert.equal(h.requests.length, 0);
     assert.equal(h.message.textContent, "Save this route as your current itinerary?");
-    assert.equal(h.confirm.textContent, "Accept repair");
+    assert.equal(h.confirm.textContent, "Save changes");
     h.dialog.close(outcome);
     await action;
     assert.equal(h.requests.length, 0);
@@ -524,7 +524,7 @@ for (const [name, change] of [
 test("Keep original uses the same explicit confirmation boundary", async () => {
   const h = acceptanceHarness();
   const action = h.start("keep_original");
-  assert.match(h.message.textContent, /immutable original/);
+  assert.equal(h.message.textContent, "Restore the original itinerary as your saved trip?");
   assert.equal(h.confirm.textContent, "Keep original");
   assert.equal(h.requests.length, 0);
   h.dialog.close("confirm");

@@ -1916,7 +1916,7 @@ def test_real_control_variants_preserve_draft_only_and_disabled_semantics(tmp_pa
                             "Accept this independently evaluated repair as the durable trip plan?"
                         )
                         page.get_by_role("dialog", name="Confirm trip decision", exact=True).get_by_role(
-                            "button", name="Accept repair", exact=True
+                            "button", name="Save changes", exact=True
                         ).click()
                     assert accepted.value.status == 200
                     assert accepted.value.json()["result"]["decision"]["selected_plan_id"] == proposal["child_plan_id"]

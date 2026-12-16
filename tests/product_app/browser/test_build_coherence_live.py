@@ -226,7 +226,7 @@ def test_cached_page_requires_reload_and_preserves_active_plan_across_real_resta
                                 "Accept this independently evaluated repair as the durable trip plan?"
                             )
                             page.get_by_role("dialog", name="Confirm trip decision", exact=True).get_by_role(
-                                "button", name="Accept repair", exact=True
+                                "button", name="Save changes", exact=True
                             ).click()
                         assert accepted.value.status == 200, accepted.value.text()
                         decision = accepted.value.json()["result"]["decision"]

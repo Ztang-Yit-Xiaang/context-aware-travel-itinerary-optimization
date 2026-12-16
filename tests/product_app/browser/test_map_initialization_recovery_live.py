@@ -354,7 +354,7 @@ def test_active_map_reload_recovers_without_replacing_session_or_plan(tmp_path: 
                         expect(page.get_by_role("dialog", name="Confirm trip decision", exact=True)).to_be_visible()
                         dialogs.append(page.locator("#acceptance-message").inner_text())
                         page.get_by_role("dialog", name="Confirm trip decision", exact=True).get_by_role(
-                            "button", name="Accept repair", exact=True
+                            "button", name="Save changes", exact=True
                         ).click()
                     assert accept_info.value.status == 200
                     accepted = accept_info.value.json()

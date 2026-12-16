@@ -19,7 +19,7 @@ test("the draft bar claims the map shows the change only after the map drew that
     assert.doesNotMatch(text, /shown on the map/, `${status}/${acknowledged}`);
     assert.match(text, /Drawing it on the map/);
   }
-  assert.match(claim("PREVIEW_RENDERED", "child"), /shown on the map\. Accept it/);
+  assert.match(claim("PREVIEW_RENDERED", "child"), /shown on the map\. Save to update your trip\./);
   assert.doesNotMatch(claim("PREVIEW_RENDERED", "child", {child_plan_id: "child", acceptance_eligible: false}), /Accept/);
 });
 
