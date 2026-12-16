@@ -581,6 +581,116 @@ def test_dialogue_requires_both_subject_and_reaction_in_the_current_message():
     assert dialogue_evidence(reading, evidence.quote) is None
 
 
+def test_clipped_quotes_cannot_turn_temporary_or_companion_tastes_into_account_memory():
+    from itinerary_system.product_app.copilot_answers import TasteEvidence
+    from itinerary_system.product_app.travel_preferences import dialogue_evidence
+
+    tastes = [
+        TasteEvidence(
+            source="stated",
+            topic="other",
+            subject=subject,
+            quote=quote,
+            sentiment="like",
+            reaction=verb,
+        )
+        for subject, quote, verb in (
+            ("an indoor museum", "I'd rather visit an indoor museum", "rather"),
+            ("shopping", "loves shopping", "loves"),
+            ("quiet morning walks", "I love quiet morning walks", "love"),
+        )
+    ]
+    message = (
+        "Just for today I'd rather visit an indoor museum. My friend loves shopping but I love quiet morning walks."
+    )
+    event = dialogue_evidence(SimpleNamespace(tastes=tastes), message)
+    assert event.interests == {"quiet morning walks": 1}
+
+
+def test_pointing_at_a_pick_is_not_a_permanent_interest():
+    from itinerary_system.product_app.copilot_answers import TasteEvidence
+    from itinerary_system.product_app.travel_preferences import Offer, dialogue_evidence, reaction_event
+
+    quote = "That harbor sounds too busy for my taste."
+    item = TasteEvidence(
+        topic="other", source="stated", subject="that harbor", sentiment="dislike", reaction="too busy", quote=quote
+    )
+    reading = SimpleNamespace(tastes=[item], pick_response=None)
+    message = quote + " Could we try something else nearby?"
+    assert dialogue_evidence(reading, message) is None
+    offer = Offer(
+        place_id="harbor", day=6, plan_id="plan", focus="pier", features=[0.0] * 5, name="Santa Barbara Harbor"
+    )
+    profile = TravelProfile(latest=("copilot_turn_" + "a" * 32, offer))
+    assert reaction_event(profile, "plan", reading, message, None).reaction.value == -1
+    assert reaction_event(profile, "different", reading, message, None) is None
+    offer.name = "East Beach"
+    assert reaction_event(profile, "plan", reading, message, None) is None
+
+
+def test_explicit_long_drive_aversion_overrides_inverted_model_sign():
+    from itinerary_system.product_app.copilot_answers import TasteEvidence
+    from itinerary_system.product_app.travel_preferences import dialogue_evidence
+
+    item = TasteEvidence(
+        topic="short_drives",
+        source="stated",
+        subject="long drives",
+        sentiment="dislike",
+        reaction="avoid",
+        quote="I usually avoid long drives",
+    )
+    assert dialogue_evidence(SimpleNamespace(tastes=[item]), item.quote).signals == {"short_drives": 1}
+
+
+def test_shared_reaction_needs_a_contiguous_list_with_the_same_speaker():
+    from itinerary_system.product_app.copilot_answers import TasteEvidence
+    from itinerary_system.product_app.travel_preferences import dialogue_evidence
+
+    first = TasteEvidence(
+        topic="culture",
+        source="stated",
+        subject="old buildings",
+        sentiment="like",
+        reaction="love",
+        quote="We love old buildings",
+    )
+    second = first.model_copy(update={"subject": "street art", "quote": "street art"})
+    reading = SimpleNamespace(tastes=[first, second])
+    result = dialogue_evidence(reading, "We love old buildings and street art.")
+    assert result.interests == {"old buildings": 1, "street art": 1} and not result.signals
+    for text in ("We love old buildings and hate street art.", "We love old buildings. Friends like street art."):
+        assert dialogue_evidence(reading, text).interests == {"old buildings": 1}
+
+
+def test_scoped_dislike_never_downranks_a_whole_topic_and_can_be_corrected():
+    from itinerary_system.product_app.copilot_answers import TasteEvidence
+    from itinerary_system.product_app.travel_preferences import dialogue_evidence
+
+    def record(quote, reaction, sentiment, label):
+        taste = TasteEvidence(
+            subject="indoor museums",
+            topic="culture",
+            quote=quote,
+            reaction=reaction,
+            sentiment=sentiment,
+            specific_interest=label,
+            source="stated",
+        )
+        return dialogue_evidence(SimpleNamespace(tastes=[taste]), quote)
+
+    profile = TravelProfile()
+    event = record("I avoid indoor museums", "avoid", "dislike", "indoor museums")
+    assert not event.signals and not event.experience
+    profile.learn_topics(event)
+    assert not profile.matching_interests({"name": "Street Art Walk", "place_categories": ["culture"]})
+    point = {"name": "Indoor Museum", "place_categories": ["culture"]}
+    assert profile.matching_interests(point) == {"indoor museums": -1}
+    assert record("Just for today I prefer indoor museums", "prefer", "like", "indoor museums") is None
+    profile.learn_topics(record("Actually I now love indoor museums", "love", "like", "indoor museums"))
+    assert profile.matching_interests(point) == {"indoor museums": 1}
+
+
 def test_personal_fit_can_include_a_map_visit_without_relabeling_its_weather():
     from types import SimpleNamespace
 
@@ -740,6 +850,75 @@ def test_nearby_match_only_receives_the_place_part_of_a_mixed_question(workspace
         assert event.offer.name == "Waterfront Pier"
     else:
         assert event is None
+
+
+def test_reranking_gets_only_relevant_reactions_and_general_picks_avoid_repeats(workspace):
+    from itinerary_system.product_app.copilot_answers import NearbyMatch
+    from itinerary_system.product_app.travel_preferences import RatedPlace, nearby_reply
+
+    context, _ = workspace
+    names = ["Harbor", "Shoreline Park", "Other trip"]
+    profile = TravelProfile(interests={"watching boats": 1})
+    for name, sign in zip(names, (-1, 1, 1), strict=True):
+        place = RatedPlace(place_id=name, name=name, reward=sign, via_chat=True, features=[0.0] * 5)
+        profile.ratings.append((place, sign))
+
+    captured = []
+
+    async def parse(**kwargs):
+        captured.append(json.loads(kwargs["input"].split("<trip_facts>")[1].split("</trip_facts>")[0])["options"])
+        return SimpleNamespace(output_parsed=NearbyMatch(index=0, explanation="On the water."))
+
+    async def inventory(*_):
+        return {
+            "poi_predictions": [
+                dict(
+                    place_id=name,
+                    name=name,
+                    place_categories=["outdoor"],
+                    distance_from_focus_km=1.0,
+                    interest_probability_mean=0.8,
+                )
+                for name in names[:2]
+            ],
+            "search_context": {"stop_id": "pier", "name": "Pier"},
+            "place_data": {"status": "bundled_fallback"},
+        }
+
+    adapter = SimpleNamespace(
+        model="test", timeout_seconds=5, _require_client=lambda: SimpleNamespace(responses=SimpleNamespace(parse=parse))
+    )
+
+    def choose(criteria, basis=None):
+        _, event = asyncio.run(
+            nearby_reply(
+                context,
+                profile,
+                "Near the pier",
+                inventory,
+                6,
+                5,
+                "visitor_area",
+                False,
+                None,
+                None,
+                adapter=adapter,
+                criteria=criteria,
+                basis=basis,
+            )
+        )
+        return event.offer.name if event else None
+
+    assert choose(None) == "Shoreline Park"
+    assert choose("watching boats", "personalized") == "Shoreline Park"
+    assert choose(None, "prior_positive") == "Shoreline Park"
+    assert not captured
+    assert choose("a harbor") == "Harbor"
+    assert [(row[1], row[-1]) for row in captured.pop()] == [("Harbor", -1), ("Shoreline Park", 1)]
+    names[:] = ["Harbor"]
+    assert choose(None, "prior_positive") is None
+    assert choose(None) == "Harbor"
+    assert [(row[1], row[-1]) for row in captured.pop()] == [("Harbor", -1)]
 
 
 def test_optional_visits_follow_route_geometry_and_accepted_overnights(workspace):

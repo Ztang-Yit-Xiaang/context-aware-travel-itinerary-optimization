@@ -693,6 +693,117 @@ def test_preferences_survive_new_chat_and_are_scoped_to_verified_storage(runtime
         assert not (root / "preferences" / "account.json").exists()
 
 
+def test_nearby_question_and_reaction_use_only_the_actual_map_pick(runtime):
+    from itinerary_system.product_app.copilot_answers import PickResponse
+
+    reading = travel_turn("discuss", "First-pass guess").model_copy(update={"action": "nearby", "destination_day": 6})
+
+    async def parse(**kwargs):
+        return SimpleNamespace(output=[], output_parsed=reading)
+
+    runtime.service.copilot = OpenAICopilotAdapter(
+        model="fake-model", api_key="unused", client=SimpleNamespace(responses=SimpleNamespace(parse=parse))
+    )
+    turn = runtime.send("Pick one place near Stearns Wharf on Day 6.")
+    offer = turn["preference_event"]["offer"]
+    assert offer["name"] in turn["interpretation"]["assistant_message"]
+    assert "First-pass guess" not in turn["interpretation"]["assistant_message"]
+
+    message = "That sounds exactly like my kind of outing!"
+    reaction = PickResponse(sentiment="enjoy", quote=message)
+    reading = travel_turn("discuss").model_copy(update={"pick_response": reaction})
+    reply = runtime.send(message)
+    assert reply["preference_event"]["reaction"] == {"turn_id": turn["turn_id"], "value": 1}
+    assert "good fit" in reply["interpretation"]["assistant_message"]
+
+    reading = travel_turn("discuss", "Your hotel is Hotel Milo.").model_copy(
+        update={"action": "nearby", "destination_day": 6, "separate_question": True}
+    )
+    second = runtime.send("Where are we staying on Day 6? Also suggest one nearby stop.")
+    text = second["interpretation"]["assistant_message"]
+    assert "Hotel Milo" in text and second["preference_event"]["offer"]["name"] in text
+
+
+def test_habits_are_not_skip_commands_and_conditional_edits_still_need_confirmation(runtime):
+    from itinerary_system.product_app.copilot_answers import TasteEvidence
+
+    habit = "Whenever we go on vacation, we usually skip indoor museums."
+    reading = travel_turn("discuss", "Consider a self-guided walk through a historic district.")
+    tastes = [
+        TasteEvidence(
+            source="stated",
+            topic="culture",
+            subject="indoor museums",
+            sentiment="dislike",
+            quote=habit,
+            reaction="usually skip",
+        )
+    ]
+    reading = reading.model_copy(update={"tastes": tastes})
+
+    async def parse(**kwargs):
+        return SimpleNamespace(output=[], output_parsed=reading)
+
+    runtime.service.copilot = OpenAICopilotAdapter(
+        model="fake-model", api_key="unused", client=SimpleNamespace(responses=SimpleNamespace(parse=parse))
+    )
+    turn = runtime.send(habit)
+    assert turn["interpretation"]["state"] == "answered"
+    assert turn["preference_event"]["interests"] == {"indoor museums": -1}
+    assert not turn["preference_event"]["signals"]
+
+    # A stale quote cannot explain away an actual conditional request. Even an
+    # otherwise well-formed model edit cannot override the clarification.
+    conditional = "Skip Kings Canyon if roads are closed."
+    for action in ("discuss", "remove"):
+        reading = reading.model_copy(update={"action": action})
+        turn = runtime.send(conditional)
+        assert turn["interpretation"]["state"] == "clarification_required"
+        assert "preference_event" not in turn
+    assert not runtime.service.copilot_context(runtime.session).draft_operations
+
+
+def test_opposite_chat_reactions_move_identical_unseen_choices_in_opposite_directions():
+    import numpy as np
+
+    from itinerary_system.product_app.copilot_answers import PickResponse
+    from itinerary_system.product_app.travel_preferences import Offer, TravelProfile, place_features, reaction_event
+
+    def point(name):
+        return {"place_id": name, "name": name, "place_categories": ["outdoor", "nature"]}
+
+    def difference(profile):
+        rows = [point("South Beach"), point("City Park")]
+        scores = np.full((2, 8), 0.5)
+        profile.personalize(rows, scores)
+        assert all(row["feedback"] is None for row in rows)
+        return scores[0, 0] - scores[1, 0]
+
+    for sentiment, sign, quote in (
+        ("enjoy", 1, "That sounds exactly like my kind of outing."),
+        ("avoid", -1, "That sounds too crowded for me."),
+    ):
+        profile = TravelProfile()
+        assert difference(profile) == 0
+        margins = []
+        for name in ("North Beach", "West Beach"):
+            offer = Offer(
+                place_id=name, name=name, features=place_features(point(name)), day=1, focus="pier", plan_id="trip"
+            )
+            profile.latest = ("copilot_turn_" + uuid4().hex, offer)
+            reading = SimpleNamespace(pick_response=PickResponse(sentiment=sentiment, quote=quote))
+            event = reaction_event(profile, "trip", reading, quote, None)
+            assert event and profile.observe(
+                SimpleNamespace(
+                    state="completed", turn_id="copilot_turn_" + uuid4().hex, preference_event=event.model_dump()
+                )
+            )
+            margins.append(sign * difference(profile))
+        assert 0 < margins[0] < margins[1]
+        assert profile.summary()["chat_reaction_count"] == 2
+        assert not profile.signals
+
+
 def test_coastal_feedback_generalizes_beyond_business_name_keywords():
     import numpy as np
 
