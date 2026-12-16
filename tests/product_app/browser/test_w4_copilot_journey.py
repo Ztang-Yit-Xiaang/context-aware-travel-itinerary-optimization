@@ -614,7 +614,7 @@ def test_w5_keep_original_records_and_restores_durable_decision(
     decision_id = action["result"]["decision"]["decision_id"]
     session_id = action["session"]["session_id"]
     assert action["result"]["pointer"]["decision_id"] == decision_id
-    assert confirmation_messages == ["Keep the immutable original plan as the durable trip plan?"]
+    assert confirmation_messages == ["Restore the original itinerary as your saved trip?"]
     expect(page.locator("#toast-region")).to_contain_text("Original plan kept. The durable decision was recorded.")
 
     with page.expect_response(

@@ -364,7 +364,7 @@ def test_mobile_chat_preserves_semantics_and_accepts_exact_rendered_child(tmp_pa
                         )
                         touch(
                             page.get_by_role("dialog", name="Confirm trip decision", exact=True).get_by_role(
-                                "button", name="Accept repair", exact=True
+                                "button", name="Save changes", exact=True
                             )
                         )
                     assert accepted.value.status == 200, accepted.value.text()

@@ -294,8 +294,8 @@ def test_w3_renders_evaluated_preview_state_and_metrics_without_registered_fallb
     css = APP_CSS.read_text(encoding="utf-8")
 
     assert "const repair = evaluated || registered ? proposal.repair : state.workspace.repair;" in app
-    assert 'registered ? "Registered fixture proposal"' in app
-    assert 'evaluated ? "No eligible draft repair"' in app
+    assert 'registered ? "Sample route · preview needed"' in app
+    assert 'evaluated ? "What needs to change"' in app
     assert 'proposal?.reason || "Unavailable"' in app
     metrics = app.split("function renderMetrics()", 1)[1].split("function evaluatedProposalCompareContext", 1)[0]
     assert "const plan = activeRenderPlan();" in metrics

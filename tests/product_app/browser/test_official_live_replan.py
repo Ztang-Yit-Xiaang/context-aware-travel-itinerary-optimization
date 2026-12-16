@@ -318,7 +318,7 @@ def test_official_live_replan_preserves_accepted_plan(tmp_path, plan_context):
                         page.locator("#accept-repair").click()
                         dialog = page.get_by_role("dialog", name="Confirm trip decision", exact=True)
                         expect(dialog).to_be_visible()
-                        dialog.get_by_role("button", name="Accept repair", exact=True).click()
+                        dialog.get_by_role("button", name="Save changes", exact=True).click()
                     assert accepted.value.status == 200
                     assert accepted.value.json()["session"]["accepted_plan_id"] == baseline["proposal"]["child_plan_id"]
                     page.reload(wait_until="domcontentloaded")

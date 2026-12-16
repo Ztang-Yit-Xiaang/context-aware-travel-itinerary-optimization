@@ -20,6 +20,21 @@ function example() {
 }
 const expected={sessionId:"session_test",revision:2,planId:"plan_test",planHash:"abc",explorationPlanId:"plan_test",explorationPlanHash:"abc",day:1,routeLegId:"leg_test",replacementTargetId:null,naturePreference:0};
 
+test("chat can locate one complete nearby name, never a fragment, ambiguous name or raw coordinate", () => {
+  const app = readFileSync(new URL("../../src/itinerary_system/product_app/static/js/app.js", import.meta.url), "utf8");
+  const body = app.slice(app.indexOf("function namedNearbyPlace("), app.indexOf("function selectInterestPlace("));
+  const locate = new Function(body + ";return namedNearbyPlace;")();
+  const harbor = {place_id: "p1", name: "Santa Barbara Harbor"};
+  const park = {place_id: "p2", name: "Shoreline Park"};
+  const places = [harbor, park];
+  assert.equal(locate("Try **Santa Barbara Harbor** after lunch.", places), harbor);
+  assert.equal(locate("Take a walk in SHORELINE PARK.", places), park);
+  for (const text of ["Harbor", "Santa Barbara Harborfront", "-119.7,34.4", "Shoreline Park or Santa Barbara Harbor"]) {
+    assert.equal(locate(text, places), null);
+  }
+  assert.equal(locate("Santa Barbara Harbor", [...places, {...harbor, place_id:"p3"}]), null);
+});
+
 test("nearby responses are bound to the focus and radius and reject distant or misreported points",()=>{
   const nearby={...expected,focusStopId:"stop1",radiusKm:5};
   assert.equal(normalizeInterestResponse(example(),nearby).search_context.name,"Current stop");

@@ -486,7 +486,7 @@ def _accepted_baseline(page, evidence, original, http, server):
             "Accept this independently evaluated repair as the durable trip plan?"
         )
         page.get_by_role("dialog", name="Confirm trip decision", exact=True).get_by_role(
-            "button", name="Accept repair", exact=True
+            "button", name="Save changes", exact=True
         ).click()
     accept_io = _http_record(accepted.value)
     _write_json(evidence / "accepted_setup_accept_http.json", accept_io)
@@ -824,7 +824,7 @@ def _combined_chat_journey(tmp_path, *, plan_context="original", stage_first=Tru
                 "Accept this independently evaluated repair as the durable trip plan?"
             )
             page.get_by_role("dialog", name="Confirm trip decision", exact=True).get_by_role(
-                "button", name="Accept repair", exact=True
+                "button", name="Save changes", exact=True
             ).click()
         assert accepted.value.status == 200, accepted.value.text()
         _write_json(case.evidence / "acceptance_response.json", accepted.value.json())

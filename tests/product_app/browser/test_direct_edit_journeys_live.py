@@ -131,7 +131,7 @@ def test_direct_edit_browser_renders_exact_evaluated_child(tmp_path: Path, kind:
                             "Accept this independently evaluated repair as the durable trip plan?"
                         )
                         page.get_by_role("dialog", name="Confirm trip decision", exact=True).get_by_role(
-                            "button", name="Accept repair", exact=True
+                            "button", name="Save changes", exact=True
                         ).click()
                     assert accepted.value.status == 200, accepted.value.text()
                     _write_json(evidence / "baseline_acceptance_response.json", accepted.value.json())
@@ -336,7 +336,7 @@ def test_direct_edit_browser_renders_exact_evaluated_child(tmp_path: Path, kind:
                         "Accept this independently evaluated repair as the durable trip plan?"
                     )
                     page.get_by_role("dialog", name="Confirm trip decision", exact=True).get_by_role(
-                        "button", name="Accept repair", exact=True
+                        "button", name="Save changes", exact=True
                     ).click()
                 assert accepted.value.status == 200, accepted.value.text()
                 accepted_payload = accepted.value.json()

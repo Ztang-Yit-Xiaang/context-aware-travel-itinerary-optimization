@@ -20,7 +20,7 @@ function extract(name) {
 
 function load(name, context) {
   const checks = name === "renderEvidence" ? extract("visitChecksHtml") : "";
-  return new Function(...Object.keys(context), `${checks}\n${extract(name)};return ${name};`)(...Object.values(context));
+  return new Function(...Object.keys(context), `${extract("drivingAccessNote")}\n${checks}\n${extract(name)}\nreturn ${name};`)(...Object.values(context));
 }
 
 test("Sign out is initially hidden, hosted-only, and calls the auth helper before reload", () => {
@@ -279,6 +279,25 @@ test("an interrupted streamed reply asks to check saved status and does not rese
     return true;
   });
   assert.equal(requests, 1);
+});
+
+test("pin preview separates visits, driving, parking, lodging and incomplete weather", () => {
+  const compare = load("mapVisitComparison", {
+    state: {session: {draft: [{type:"add_custom_waypoint",parameters: {day:6}}]}, workspace:{geography:{}}},
+    acceptedPlan: () => ({minutes: 53}), dayDriving: plan => new Map([[6, plan.minutes]]),
+    durationLabel: minutes => minutes + " min", previewCaution: () => "Incomplete weather",
+  });
+  const leg = {properties: {day:6, origin_id:"stearns_wharf", destination_id:"waypoint_x", geometry_source:"runtime_ors_geojson"}};
+  const proposal = {plan_diff: {added_stops:[{stop_id:"waypoint_x"}],lodging_changes:[]},
+    geography_plan: {minutes: 66, validated_legs:{features:[leg]},
+      stops:{features:[{properties:{name:"Harbor",stop_id:"waypoint_x",visit_duration_minutes:90}}]}}};
+  const summary = compare(proposal);
+  assert.match(summary, /Harbor · 90 min visit.*Day 6 driving 53 min → 66 min.*Same overnight stays.*Garden Street.*Incomplete weather/s);
+  leg.properties.geometry_source = "cached_osrm_route_geometry";
+  assert.doesNotMatch(compare(proposal), /Garden Street/);
+  leg.properties.geometry_source = "runtime_ors_geojson";
+  leg.properties.day = 7;
+  assert.doesNotMatch(compare(proposal), /Garden Street/);
 });
 
 test("visit times are independent of weather coverage, including inherited and missing scores", () => {

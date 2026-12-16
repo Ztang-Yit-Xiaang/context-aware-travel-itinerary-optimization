@@ -125,6 +125,23 @@ function controllerHarness({ point = null, pose = camera, width = 800, height = 
     resize: (nextWidth, nextHeight, options) => { notify(nextWidth, nextHeight, options); flush(); } };
 }
 
+test("a day fitted by the app refits on a phone and waits for fresh tile coverage", async () => {
+  const h = controllerHarness({width:750, height:630, initialSample:true});
+  const map = await h.render();
+  const fits = map.fits;
+  h.resize(348, 390, {nativeFirst:true});
+  assert.equal(map.fits, fits+1);
+  assert.notEqual(h.container.dataset.mapReady, "true");
+  h.setTiles(false); map.emit("idle");
+  assert.notEqual(h.container.dataset.mapReady, "true");
+  h.setTiles(true); map.emit("idle");
+  assert.equal(h.container.dataset.mapReady, "true");
+  map.view = structuredClone(camera);
+  h.resize(750, 630);
+  assert.equal(map.fits, fits+1);
+  assert.deepEqual(map.view, camera);
+});
+
 test("resizing a zoomed editor preserves the camera and still revalidates readiness", async () => {
   const h = controllerHarness(), map = await h.render();
   map.view = structuredClone(camera);

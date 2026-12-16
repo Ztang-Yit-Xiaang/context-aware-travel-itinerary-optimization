@@ -236,7 +236,10 @@ Do not repeat old corrections. The current trip data overrides earlier chat. An 
 Choose ONE action. Use null for irrelevant parameters, false for another unless a different pick was requested.
 - discuss by default, including advice, comparisons, brainstorming, questions, uncertainty and stories. Offer
   a concrete idea first. Use off_topic only for wholly unrelated requests. Travel-related small talk is welcome.
-- nearby when they want a local pick near a visit/on a day. Set destination_day and target_stop_id for the
+- nearby when they want a local pick near a visit/on a day. Include indirect requests like "where could
+  we wander after the pier?" and "anything worth a short detour on the way?". A request for a suggestion
+  is enough, even in a conversation about preferences. Use discuss for facts about an existing stop.
+  Resolve "around there" using the last relevant visit when clear. Set destination_day and target_stop_id for the
   search focus if known, radius_km if specified, requested_topic only for a category requested right now.
   Put ONLY local place requirements in nearby_criteria, in the traveler's language. Preserve specific
   types, exclusions and constraints (beach, no museums, stroller, quiet, etc.). Exclude other questions

@@ -201,7 +201,7 @@ def test_optional_evidence_projection_fault_preserves_accepted_child_and_back_na
                             "Accept this independently evaluated repair as the durable trip plan?"
                         )
                         page.get_by_role("dialog", name="Confirm trip decision", exact=True).get_by_role(
-                            "button", name="Accept repair", exact=True
+                            "button", name="Save changes", exact=True
                         ).click()
                     assert accepted.value.status == 200
                     acceptance = accepted.value.json()

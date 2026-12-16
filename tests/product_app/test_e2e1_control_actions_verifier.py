@@ -159,7 +159,7 @@ def decision_fixture():
             "confirmation_messages": [
                 "Accept this independently evaluated repair as the durable trip plan?"
                 if accepted
-                else "Keep the immutable original plan as the durable trip plan?"
+                else "Restore the original itinerary as your saved trip?"
             ],
             "assertions_passed": True,
             "session_before": before,

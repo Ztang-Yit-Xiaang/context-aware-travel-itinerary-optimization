@@ -42,7 +42,7 @@ def decision_controls(rows, events, records, assertions):
         message = (
             "Accept this independently evaluated repair as the durable trip plan?"
             if accepted
-            else "Keep the immutable original plan as the durable trip plan?"
+            else "Restore the original itinerary as your saved trip?"
         )
         require(
             row["binding_id"] == kind
