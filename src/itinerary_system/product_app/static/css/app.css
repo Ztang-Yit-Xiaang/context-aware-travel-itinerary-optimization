@@ -705,7 +705,8 @@ dialog::backdrop { background: rgba(12, 28, 38, .48); backdrop-filter: blur(3px)
   .metric-strip { grid-template-columns: repeat(2, 1fr); }
   .mobile-nav { position: fixed; z-index: 35; inset: auto 0 0; display: grid; grid-template-columns: repeat(5, 1fr); height: calc(68px + env(safe-area-inset-bottom)); padding-bottom: env(safe-area-inset-bottom); background: white; border-top: 1px solid var(--line); }
   .mobile-nav button { min-width: 0; min-height: 44px; border: 0; background: transparent; display: grid; place-items: center; align-content: center; gap: 2px; font-size: 12px; color: var(--muted); }
-  .copilot-dock { inset: max(64px, var(--copilot-viewport-top, 0px)) 0 var(--copilot-viewport-bottom, 0px); width: 100%; min-width: 0; max-width: 100%; overflow: hidden; grid-template-columns: minmax(0, 1fr); }
+  /* The phone dialog makes the header inert. Cover it until the conversation is closed. */
+  .copilot-dock { inset: var(--copilot-viewport-top, 0px) 0 var(--copilot-viewport-bottom, 0px); width: 100%; min-width: 0; max-width: 100%; overflow: hidden; grid-template-columns: minmax(0, 1fr); }
   .app-shell:has(#copilot-dock:not([hidden])) .mobile-nav { visibility: hidden; }
   body:has(#copilot-dock:not([hidden])) .toast-region { z-index: 40; }
   .dock-header { gap: 6px; padding: 4px 10px; }
@@ -721,7 +722,7 @@ dialog::backdrop { background: rgba(12, 28, 38, .48); backdrop-filter: blur(3px)
   .conversation .message > div { min-width: 0; overflow-wrap: anywhere; }
   .composer { grid-template-columns: minmax(0, 1fr) 44px; padding: 5px 8px calc(5px + env(safe-area-inset-bottom)); }
   .composer textarea { width: 100%; min-width: 0; font-size: 16px; }
-  .copilot-dock.has-keyboard { top: var(--copilot-viewport-top, 0px); grid-template-rows: auto auto auto minmax(0, 1fr) auto; }
+  .copilot-dock.has-keyboard { grid-template-rows: auto auto auto minmax(0, 1fr) auto; }
   .copilot-dock.has-keyboard :is(.context-chips, .quick-prompts) { display: none; }
   .copilot-dock.has-keyboard .composer { padding-bottom: 5px; }
   .copilot-dock.has-keyboard .composer textarea { max-height: 64px; }
