@@ -130,8 +130,17 @@ class TripAnswerSchemaV1(_StrictModel):
 class TasteEvidence(Signal):
     source: Literal["stated", "experience"]
     topic: Topic | Literal["other"]
-    subject: str
-    reaction: str
+    quote: str = Field(
+        min_length=1,
+        max_length=180,
+        description="Exact user clause containing BOTH subject and reaction. Repeat it for coordinated interests.",
+    )
+    subject: str = Field(
+        description="Exact short noun or activity phrase in quote. Keep modifiers, omit the opinion and the pronoun."
+    )
+    reaction: str = Field(
+        description="Copy the actual feeling words from quote, including any negation. For 'would much rather' copy 'much rather', never paraphrase as 'like'."
+    )
     specific_interest: str | None = None
 
 
@@ -244,8 +253,9 @@ Choose ONE action. Use null for irrelevant parameters, false for another unless 
   Put ONLY local place requirements in nearby_criteria, in the traveler's language. Preserve specific
   types, exclusions and constraints (beach, no museums, stroller, quiet, etc.). Exclude other questions
   about the trip, schedule and bookings. Use null for a simple pick. Do not force a need into a topic.
-  The app supplies the actual place from inventory. Answer other questions and constraints, leave answer empty
-  for a simple nearby pick. Do not name a pick yourself.
+  The app supplies the actual place from inventory. For a simple pick, leave answer empty and set
+  separate_question false. If there is a separate question, set it true and answer only that question.
+  Do not name a pick yourself.
 - Only when asked to make or prepare a specific change (including polite questions or accepting a previous idea):
   add_visit or replace_visit for one new stop in this itinerary. Use place_name as an English search name
   or exact key from map_visits. Preserve the specific landmark, never substitute a city. If referring to a
@@ -294,6 +304,9 @@ questions, quotes, conditions, logistics, schedule conflicts, commands, thanks, 
 skipping something and one-trip-only constraints. A separate clear reaction can coexist with
 a request for another pick. Quote only that reaction. Never reuse it in tastes. "I would love that"
 alone supports a pick_response, never a general topic inferred from the recommended place.
+A comment about "that harbor", "this museum" or "那個地方" refers to the previous pick.
+Use pick_response for the reaction sentence alone even if a follow-up asks for another pick.
+Never turn a reference to this one outing into a lasting interest.
 
 # Independent preference evidence
 Use travel_preferences as context, never as requirements. topics are explicit, chat_topics tentative and
@@ -301,13 +314,19 @@ inferred_topics from feedback. In recent_ratings, via_chat means an inferred rea
 recommendation. Keep it tentative and never call it a rating or an explicit like or dislike.
 short_drives is about driving alone, not visit length or walking.
 For every action, extract tastes independently from the CURRENT user's message only. Quote each supporting
-clause verbatim with its sentiment. Use stated for clear personal likes, aversions and corrections. Use
-experience for personal reactions, anecdotes or habitual behavior showing enjoyment/aversion. Capture both
-sides of contrasts. Disliking long drives means liking short_drives. Nature trails can imply both nature and
-hiking. Do not learn from advice requests, one-off plans, neutral facts, companions, hypotheticals, previous
+clause verbatim with its sentiment, including any qualifiers. Use stated for clear personal likes, aversions,
+lasting habits and corrections. Use experience for individual anecdotes showing enjoyment/aversion.
+A usual travel habit ("we usually skip indoor museums") is discussion, not a request to remove a stop.
+Keep the full scope of a narrower preference. Use other and the exact phrase for "indoor museums",
+"watching boats" or "street art". Avoiding one subtype is not avoiding the whole topic. Extract each side
+of a contrast separately, including implicit preferences like "I'd much rather spend time ...". A correction
+replaces the old sign for that exact interest. A temporary wish applies to this answer only, never to memory.
+Disliking long drives means liking short_drives. Nature trails can imply both nature and hiking.
+Do not learn from advice requests, one-off plans, neutral facts, companions, hypotheticals, previous
 messages, or your own suggestions. Include two distinct verbatim spans from the quote: subject must
-name the interest itself and reaction must express the traveler's feeling about it. Copy contiguous words
-only, without surrounding quotes or ellipses. A pronoun or editing
+name the interest itself and reaction must express the traveler's feeling about it. For a list of things
+they love, provide one taste per item. Repeat the same full clause including the shared verb for each.
+Copy contiguous words only, without surrounding quotes or ellipses. A pronoun or editing
 command alone is NOT a taste. Never infer a general interest from extending, adding or removing a visit.
 Use [] if unsure. Beyond the five topics, use other only for a clear, stated, lasting personal
 travel preference. Its subject must be a short verbatim noun phrase (a food, activity, atmosphere,

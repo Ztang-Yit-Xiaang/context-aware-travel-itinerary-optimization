@@ -320,11 +320,15 @@ class TravelProfile:
 
     def matching_interests(self, point):
         labels = " ".join([point["name"], *point["place_categories"]]).replace("_", " ").casefold()
-        return {
-            tag: sign
-            for tag, sign in self.interests.items()
-            if re.search(r"(?<!\w)" + re.escape(tag.casefold()) + r"(?!\w)", labels)
-        }
+
+        def matches(tag):
+            # Keep every modifier when a saved plural meets a singular map label.
+            term = re.escape(tag.casefold())
+            if re.search(r"[a-z]{3,}[a-rt-z]s$", term):
+                term += "?"
+            return re.search(r"(?<!\w)" + term + r"(?!\w)", labels)
+
+        return {tag: sign for tag, sign in self.interests.items() if matches(tag)}
 
     def personalize(self, points, draws, *, manual_category=False):
         """LinUCB with a ridge prior. Category features transfer across places.
@@ -482,11 +486,25 @@ _LONG_DRIVE = r"\blong(?:er)? drives?\b|\bdriving (?:for )?long distances\b|[長
 _TOPICS = {
     "nature": r"nature|natural scenery|parks?|自然|大自然|公[園园]",
     "culture": r"museums?|culture|galleries|博物[館馆]|文化|美[術术][館馆]",
-    "coast": r"coast|beach|ocean|seaside|海[岸邊边灘滩景]",
-    "hiking": r"walk|hik[ie]|trail|徒步|步道|健行",
+    "coast": r"coast(?:al views?)?|beach(?:es)?|ocean|seaside|海[岸邊边灘滩景]",
+    "hiking": r"walk(?:s|ing)?|hik(?:es?|ing)|trails?|徒步|步道|健行",
     "short_drives": r"less driving|driving less|short(?:er)? drives?|少[開开][車车]|[開开][車车][時时][間间]短|"
     + _LONG_DRIVE,
 }
+
+
+# A short model quote can omit "just today" or "my friend". Check the user's
+# own surrounding words before admitting either a taste or a bandit reward.
+_SITUATIONAL = re.compile(
+    r"\b(?:(?:just|only) (?:for )?(?:today|this (?:time|trip|visit))|(?:today|this trip) only|"
+    r"this time|(?:my|our) (?:friends?|partner|wife|husband|kids|parents|companion))\b"
+    r"|只限|仅限|僅限|[这這]次|今天(?:才|只)|朋友|爸[爸妈媽]|家人",
+    re.I,
+)
+
+
+def personal_statement(message):
+    return bool(re.search(_PERSONAL, message, re.I) and not re.search(r"[?？]", message))
 
 
 def is_trip_pick(message):
@@ -683,6 +701,9 @@ _TRY_NEARBY = re.compile(
 )
 
 
+_PICK_REFERENCE = re.compile(r"^(?:(?:this|that|these|those)\s+|[这這那](?:[个個座家條条間间處处]|一[站家]))", re.I)
+
+
 def dialogue_evidence(reading, message):
     """Ground memory in this user's words, never in retrieved text or an assistant answer."""
     stated, experience, interests = {}, {}, {}
@@ -700,7 +721,10 @@ def dialogue_evidence(reading, message):
                 return False
         return bool(parts)
 
-    text = normalized(message)
+    text = "".join(
+        "。" if _SITUATIONAL.search(clause) else clause
+        for clause in re.split(r"(?<=[.!?;。！？；])|(?=\bbut (?:i|we)\b|但(?:是)?我)", normalized(message))
+    )
     # A reaction to one recommendation must not also become an inferred
     # category preference. Only independent wording can support a topic.
     response = getattr(reading, "pick_response", None)
@@ -709,14 +733,37 @@ def dialogue_evidence(reading, message):
     specific = {
         normalized(item.subject) for item in reading.tastes if item.topic == "other" and normalized(item.quote) in text
     }
+    grounded = {}
     for item in reading.tastes:
         subject, reaction, quote = map(normalized, (item.subject, item.reaction, item.quote))
-        if item.topic != "other" and subject in specific:
+        if _PICK_REFERENCE.match(subject) or (item.topic != "other" and subject in specific):
             continue
         parts = [s.strip() for s in re.split(r"\.{3}|…", reaction) if s.strip()]
-        if not subject or subject == reaction or quote not in text or not reaction_in(parts, quote):
+        if not subject or subject == reaction or quote not in text:
+            continue
+        if not reaction_in(parts, quote) and subject in quote and len(parts) == 1:
+            # The response may truncate "love old buildings and street art"
+            # to one noun. Recover only a literal adjacent verb or an exact
+            # list continuation of a verified taste with the same polarity.
+            first = grounded.get((reaction, item.sentiment))
+            prefix = re.escape(reaction) + r"\s*"
+            if first:
+                prefix = r"(?:" + prefix + "|" + re.escape(first) + r"(?:,?\s+and\s+|和|跟|及|、))"
+            joined = re.search(prefix + re.escape(subject), text)
+            if joined:
+                quote = joined[0]
+        if not reaction_in(parts, quote):
             continue
         label = subject if item.topic == "other" else normalized(getattr(item, "specific_interest", None) or "")
+        # A fine-grained taste can arrive under a broad model category.
+        # Do not turn "old buildings" into every museum or vice versa.
+        subtype = item.topic == "other" or (
+            item.topic != "short_drives" and not re.fullmatch(_TOPICS[item.topic], subject)
+        )
+        if item.topic == "coast" and re.fullmatch(r"beach(?:es)?|海[灘滩]", subject):
+            subtype = True
+        if subtype and (not label or label in subject):
+            label = subject
         # The model can paraphrase the subject but also supply the exact noun
         # phrase in an adjacent clause. Require that phrase and the same
         # reaction together in the user's words, never across two sentences.
@@ -740,7 +787,8 @@ def dialogue_evidence(reading, message):
                 subject, quote = label, evidence[0]
         if subject not in quote or subject == reaction:
             continue
-        if (
+        sign = 1 if item.sentiment == "like" else -1
+        precise = (
             label
             and item.source == "stated"
             and label in quote
@@ -748,12 +796,18 @@ def dialogue_evidence(reading, message):
             and reaction not in label
             and 2 <= len(label) <= 36
             and re.fullmatch(r"[^\W\d_]+(?:[ '’-][^\W\d_]+){0,4}", label)
-        ):
-            interests[label.lower()] = 1 if item.sentiment == "like" else -1
-        if item.topic == "other":
+        )
+        if precise:
+            interests[label] = sign
+        grounded[reaction, item.sentiment] = quote
+        if item.topic == "other" or (subtype and precise) or (sign < 0 and (subtype or label)):
             continue
+        if item.topic == "short_drives" and re.search(_LONG_DRIVE, subject):
+            # The model sometimes emits polarity for the phrase "long drives"
+            # instead of our inverse feature. Prefer an explicit verb when known.
+            sign = _local_signals(quote).get("short_drives", sign)
         values = stated if item.source == "stated" else experience
-        values[item.topic] = 1 if item.sentiment == "like" else -1
+        values[item.topic] = sign
     for key in stated:
         experience.pop(key, None)
     if stated or experience or interests:
@@ -764,24 +818,42 @@ def dialogue_evidence(reading, message):
 def reaction_event(profile, plan_id, reading, message, event):
     """Credit the preceding action in the same chat and plan, never a model-supplied ID."""
     previous = profile.previous_pick(plan_id)
-    response = reading.pick_response
-    if not previous or not response:
+    if not previous:
         return event
-    quote = response.quote.strip()
+    response = reading.pick_response
+    if response:
+        quote = response.quote.strip()
+        value = 1 if response.sentiment == "enjoy" else -1
+    else:
+        # Recover a misclassified reaction only if the user explicitly refers
+        # to the last pick by a word in its name, with a quoted opinion.
+        references = [
+            item
+            for item in reading.tastes
+            if _PICK_REFERENCE.match(item.subject)
+            and _PICK_REFERENCE.sub("", item.subject).strip().casefold() in previous[1].name.casefold().split()
+            and item.subject.casefold() in item.quote.casefold()
+            and item.reaction.strip()
+            and item.reaction.casefold() in item.quote.casefold()
+        ]
+        if len(references) != 1:
+            return event
+        quote = references[0].quote.strip()
+        value = 1 if references[0].sentiment == "like" else -1
     if (
         len(quote) < 3
         or quote not in message
         or re.search(r"[?？]", quote)
+        or _SITUATIONAL.search(message)
         or re.search(
-            r"\b(?:maybe|if|my (?:friend|partner|wife|husband|kids|parents)|only today|"
-            r"this time|no time|not enough time|too (?:late|far)|can't make)\b|"
-            r"假如|如果|這次|这次|沒時間|没时间|[來来]不及|朋友|爸[爸妈媽]|家人",
+            r"\b(?:maybe|if|no time|not enough time|too (?:late|far)|can't make)\b|"
+            r"假如|如果|沒時間|没时间|[來来]不及",
             message,
             re.I,
         )
     ):
         return event
-    reward = ChatReward(turn_id=previous[0], value=1 if response.sentiment == "enjoy" else -1)
+    reward = ChatReward(turn_id=previous[0], value=value)
     return event.model_copy(update={"reaction": reward}) if event else PreferenceEvent(reaction=reward)
 
 
@@ -875,7 +947,7 @@ async def preference_reply(adapter, context, profile, message, nearby):
     )
     stated = bool(re.search(_LIKES, message, re.I))
     recall = bool(re.search(_RECALL, message, re.I))
-    personal = bool(re.search(_PERSONAL, message, re.I) and not re.search(r"[?？]", message))
+    personal = personal_statement(message)
     if not (suggest or stated or recall or another or (personal and adapter.provider_name == "openai")):
         return None, None
     if (

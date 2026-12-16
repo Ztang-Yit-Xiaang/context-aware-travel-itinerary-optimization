@@ -19,6 +19,7 @@ from .copilot import (
     DeterministicCopilotAdapter,
     explicit_visit_change,
     keep_original_request,
+    matched_known_place,
     validate_copilot_interpretation,
 )
 from .copilot_answers import (
@@ -109,6 +110,7 @@ from .travel_preferences import (
     VisitOffer,
     dialogue_evidence,
     nearby_reply,
+    personal_statement,
     preference_control,
     preference_reply,
 )
@@ -380,11 +382,16 @@ class CopilotServiceMixin:
                 direct = explicit_visit_change(context, message) or replacement_question(context, message)
                 if refined is not None:
                     interpretation, preference_event = refined
-                elif direct is not None:
+                elif direct is not None and (
+                    direct.state != "clarification_required"
+                    or self.copilot.provider_name != "openai"
+                    or not personal_statement(message)
+                    or matched_known_place(context, message, route_status="accepted_stop")
+                ):
                     interpretation, preference_event = direct, None
                 elif self.copilot.provider_name == "openai":
                     interpretation, preference_event = await self._travel_dialogue(
-                        session, view, context, history, profile, message
+                        session, view, context, history, profile, message, clarification=direct
                     )
                 else:
                     # "30 more minutes at X" needs X's current visit length, which only
@@ -467,16 +474,31 @@ class CopilotServiceMixin:
                 created_at=created_at,
             )
 
-    async def _travel_dialogue(self, session, view, context, history, profile, message):
-        control = preference_control(context, profile, message)
-        if control[0] is not None:
-            return control
-        keep = keep_original_request(message)
-        if keep:
-            return keep, None
+    async def _travel_dialogue(self, session, view, context, history, profile, message, *, clarification=None):
+        if clarification is None:
+            control = preference_control(context, profile, message)
+            if control[0] is not None:
+                return control
+            keep = keep_original_request(message)
+            if keep:
+                return keep, None
 
         facts = await run_blocking_to_completion(self._copilot_trip_facts, session, view, context)
         reading = await read_travel_turn(self.copilot, context, history, message, facts, profile)
+        if clarification is not None:
+            # "Whenever we travel we skip ..." can describe a taste. Only a
+            # grounded, read-only discussion can resolve an ambiguous edit.
+            if (
+                reading
+                and reading.action == "discuss"
+                and not (
+                    reading.target_stop_id or reading.destination_day or reading.place_name or reading.public_search
+                )
+            ):
+                event = dialogue_evidence(reading, message)
+                if event:
+                    return answered(context, reading.answer, day_ids=reading.day_ids, stop_ids=reading.stop_ids), event
+            return clarification, None
         if not reading:
             # An unreadable model response cannot authorize even a partial proposal.
             return local_answer(context, facts, message) or answered(
@@ -501,7 +523,21 @@ class CopilotServiceMixin:
         from .travel_research import discover, last_result
 
         event = reaction_event(profile, context.accepted_plan_id, reading, message, dialogue_evidence(reading, message))
-        reply = answered(context, reading.answer, day_ids=reading.day_ids, stop_ids=reading.stop_ids)
+        answer = reading.answer
+        if not answer.strip() and action == "discuss" and event and event.reaction:
+            if event.reaction.value > 0:
+                answer = (
+                    "聽起來這個地方很合你的心意。行程尚未更改。"
+                    if zh
+                    else "Sounds like a good fit. Your trip is unchanged."
+                )
+            else:
+                answer = (
+                    "那我們可以看看其他選擇。行程尚未更改。"
+                    if zh
+                    else "Let's look for a different fit. Your trip is unchanged."
+                )
+        reply = answered(context, answer, day_ids=reading.day_ids, stop_ids=reading.stop_ids)
         prior = last_result(history, context.accepted_plan_id) if reading.use_last_result else None
         search = None if reading.offline_only else reading.public_search
         finding = None
@@ -563,6 +599,10 @@ class CopilotServiceMixin:
                     )
                     note = " 尚未核實是否在搜尋半徑內。" if zh else " Distance from your stop is unverified."
                     return answered(context, found[1] + note, day_ids=[day]), event
+            # The inventory decides the pick. A first-pass guess could name
+            # another destination and disagree with both the pin and feedback.
+            if not reading.separate_question:
+                return result, event
         elif action in ("add_visit", "replace_visit"):
             result, visit = await run_blocking_to_completion(
                 self._dialogue_visit,

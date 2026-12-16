@@ -581,6 +581,116 @@ def test_dialogue_requires_both_subject_and_reaction_in_the_current_message():
     assert dialogue_evidence(reading, evidence.quote) is None
 
 
+def test_clipped_quotes_cannot_turn_temporary_or_companion_tastes_into_account_memory():
+    from itinerary_system.product_app.copilot_answers import TasteEvidence
+    from itinerary_system.product_app.travel_preferences import dialogue_evidence
+
+    tastes = [
+        TasteEvidence(
+            source="stated",
+            topic="other",
+            subject=subject,
+            quote=quote,
+            sentiment="like",
+            reaction=verb,
+        )
+        for subject, quote, verb in (
+            ("an indoor museum", "I'd rather visit an indoor museum", "rather"),
+            ("shopping", "loves shopping", "loves"),
+            ("quiet morning walks", "I love quiet morning walks", "love"),
+        )
+    ]
+    message = (
+        "Just for today I'd rather visit an indoor museum. My friend loves shopping but I love quiet morning walks."
+    )
+    event = dialogue_evidence(SimpleNamespace(tastes=tastes), message)
+    assert event.interests == {"quiet morning walks": 1}
+
+
+def test_pointing_at_a_pick_is_not_a_permanent_interest():
+    from itinerary_system.product_app.copilot_answers import TasteEvidence
+    from itinerary_system.product_app.travel_preferences import Offer, dialogue_evidence, reaction_event
+
+    quote = "That harbor sounds too busy for my taste."
+    item = TasteEvidence(
+        topic="other", source="stated", subject="that harbor", sentiment="dislike", reaction="too busy", quote=quote
+    )
+    reading = SimpleNamespace(tastes=[item], pick_response=None)
+    message = quote + " Could we try something else nearby?"
+    assert dialogue_evidence(reading, message) is None
+    offer = Offer(
+        place_id="harbor", day=6, plan_id="plan", focus="pier", features=[0.0] * 5, name="Santa Barbara Harbor"
+    )
+    profile = TravelProfile(latest=("copilot_turn_" + "a" * 32, offer))
+    assert reaction_event(profile, "plan", reading, message, None).reaction.value == -1
+    assert reaction_event(profile, "different", reading, message, None) is None
+    offer.name = "East Beach"
+    assert reaction_event(profile, "plan", reading, message, None) is None
+
+
+def test_explicit_long_drive_aversion_overrides_inverted_model_sign():
+    from itinerary_system.product_app.copilot_answers import TasteEvidence
+    from itinerary_system.product_app.travel_preferences import dialogue_evidence
+
+    item = TasteEvidence(
+        topic="short_drives",
+        source="stated",
+        subject="long drives",
+        sentiment="dislike",
+        reaction="avoid",
+        quote="I usually avoid long drives",
+    )
+    assert dialogue_evidence(SimpleNamespace(tastes=[item]), item.quote).signals == {"short_drives": 1}
+
+
+def test_shared_reaction_needs_a_contiguous_list_with_the_same_speaker():
+    from itinerary_system.product_app.copilot_answers import TasteEvidence
+    from itinerary_system.product_app.travel_preferences import dialogue_evidence
+
+    first = TasteEvidence(
+        topic="culture",
+        source="stated",
+        subject="old buildings",
+        sentiment="like",
+        reaction="love",
+        quote="We love old buildings",
+    )
+    second = first.model_copy(update={"subject": "street art", "quote": "street art"})
+    reading = SimpleNamespace(tastes=[first, second])
+    result = dialogue_evidence(reading, "We love old buildings and street art.")
+    assert result.interests == {"old buildings": 1, "street art": 1} and not result.signals
+    for text in ("We love old buildings and hate street art.", "We love old buildings. Friends like street art."):
+        assert dialogue_evidence(reading, text).interests == {"old buildings": 1}
+
+
+def test_scoped_dislike_never_downranks_a_whole_topic_and_can_be_corrected():
+    from itinerary_system.product_app.copilot_answers import TasteEvidence
+    from itinerary_system.product_app.travel_preferences import dialogue_evidence
+
+    def record(quote, reaction, sentiment, label):
+        taste = TasteEvidence(
+            subject="indoor museums",
+            topic="culture",
+            quote=quote,
+            reaction=reaction,
+            sentiment=sentiment,
+            specific_interest=label,
+            source="stated",
+        )
+        return dialogue_evidence(SimpleNamespace(tastes=[taste]), quote)
+
+    profile = TravelProfile()
+    event = record("I avoid indoor museums", "avoid", "dislike", "indoor museums")
+    assert not event.signals and not event.experience
+    profile.learn_topics(event)
+    assert not profile.matching_interests({"name": "Street Art Walk", "place_categories": ["culture"]})
+    point = {"name": "Indoor Museum", "place_categories": ["culture"]}
+    assert profile.matching_interests(point) == {"indoor museums": -1}
+    assert record("Just for today I prefer indoor museums", "prefer", "like", "indoor museums") is None
+    profile.learn_topics(record("Actually I now love indoor museums", "love", "like", "indoor museums"))
+    assert profile.matching_interests(point) == {"indoor museums": 1}
+
+
 def test_personal_fit_can_include_a_map_visit_without_relabeling_its_weather():
     from types import SimpleNamespace
 
