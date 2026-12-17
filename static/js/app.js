@@ -3,24 +3,24 @@ import {
   normalizePoiCandidateResponse,
   reduceConfirmedMapDraftOperations,
   renderGeographicMap,
-} from "./map.js?v=6585790681558a71";
+} from "./map.js?v=7f503f3bae29378d";
 import {
   copilotOperationForIntent,
   createCopilotController,
   sameCopilotDraftOperation,
-} from "./copilot.js?v=6585790681558a71";
+} from "./copilot.js?v=7f503f3bae29378d";
 import {
   disposeCompareWorkspace,
   renderCompareWorkspace,
   resolveCompareSelection,
-} from "./compare.js?v=6585790681558a71";
+} from "./compare.js?v=7f503f3bae29378d";
 
-import { dayDirectionsUrls, hasSeaCrossing, dayDriving, durationLabel, tripDifference, weatherReplacement } from "./trip-summary.js?v=6585790681558a71";
-import { createMutationRecovery } from "./mutation-recovery.js?v=6585790681558a71";
-import { interestPlacesInRegion, normalizeInterestResponse } from "./interest-regions.js?v=6585790681558a71";
+import { dayDirectionsUrls, hasSeaCrossing, dayDriving, durationLabel, tripDifference, weatherReplacement } from "./trip-summary.js?v=7f503f3bae29378d";
+import { createMutationRecovery } from "./mutation-recovery.js?v=7f503f3bae29378d";
+import { interestPlacesInRegion, normalizeInterestResponse } from "./interest-regions.js?v=7f503f3bae29378d";
 
-import { createWorkspaceStorage, restoreInterestPreferences } from "./workspace-storage.js?v=6585790681558a71";
-import { productFetch as fetch, currentAppPath, appRouteUrl, ensureHostedLogin, loadTripHealth, signOutHosted, workspaceAccountScope, accountName } from "./deployment-client.js?v=6585790681558a71";
+import { createWorkspaceStorage, restoreInterestPreferences } from "./workspace-storage.js?v=7f503f3bae29378d";
+import { productFetch as fetch, currentAppPath, appRouteUrl, ensureHostedLogin, loadTripHealth, signOutHosted, workspaceAccountScope, accountName } from "./deployment-client.js?v=7f503f3bae29378d";
 
 const state = {
   clientBuildId: document.querySelector('meta[name="product-build-id"]')?.content || "",
@@ -7492,12 +7492,23 @@ function undoAcceptanceTarget(history) {
   const pointer = history?.pointer;
   const decisions = Array.isArray(history?.decisions) ? history.decisions : [];
   if (!pointer?.decision_id || pointer.accepted_plan_id === pointer.original_plan_id) return null;
-  const current = decisions.find((decision) => decision.decision_id === pointer.decision_id);
-  if (!current?.previous_plan_id) return null;
-  if (current.previous_plan_id === pointer.original_plan_id) return { decisionType: "keep_original", targetDecisionId: null };
-  const target = decisions.filter((decision) => decision.decision_id !== current.decision_id
-    && decision.selected_plan_id === current.previous_plan_id).at(-1);
-  return target ? { decisionType: "rollback_to_eligible_plan", targetDecisionId: target.decision_id } : null;
+  // Each rollback records its source decision in proposal_id. Walk back to that
+  // edit before looking for its parent, or a second undo just redoes the first.
+  let source = pointer.decision_id;
+  for (let i = decisions.length - 1; i >= 0; i--) {
+    const current = decisions[i];
+    if (current.decision_id !== source) continue;
+    if (current.selected_plan_id !== pointer.accepted_plan_id) return null;
+    if (current.decision_type === "rollback_to_eligible_plan") {
+      source = current.proposal_id;
+      continue;
+    }
+    if (!current.previous_plan_id) return null;
+    if (current.previous_plan_id === pointer.original_plan_id) return { decisionType: "keep_original", targetDecisionId: null };
+    const target = decisions.slice(0, i).findLast((row) => row.selected_plan_id === current.previous_plan_id);
+    return target ? { decisionType: "rollback_to_eligible_plan", targetDecisionId: target.decision_id } : null;
+  }
+  return null;
 }
 
 // True while the accepted trip came from a decision and is not the original
