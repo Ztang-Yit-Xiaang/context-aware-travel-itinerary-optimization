@@ -1771,3 +1771,35 @@ body { background: var(--wash); }
 @media (min-width: 1401px) {
   .draft-bar:has(#inline-accept:enabled) { grid-template-columns: auto minmax(120px,1fr) auto auto; }
 }
+
+/* Dated trips keep changing forecasts separate from recorded road checks. */
+#brief-date { width: 100%; min-height: 44px; font: inherit; padding: 8px; border: 1px solid #95b7b4; border-radius: 8px; }
+#brief-form #date-help { color: #466260; font-size: 13px; }
+#forecast-dialog { width: min(560px, 94vw); max-height: 92dvh; }
+#forecast-dialog .dialog-card { width: 100%; max-height: 92dvh; border-top: 5px solid var(--teal); overflow-y: auto; }
+#forecast-dialog header { display: flex; justify-content: space-between; align-items: center; }
+#forecast-dialog h2 { font: 600 25px/1.18 Georgia, serif; margin: 5px 0 14px; }
+#forecast-close { font-size: 24px; width: 44px; height: 44px; background: white; border: 1px solid var(--line); border-radius: 50%; cursor: pointer; }
+#forecast-open, #forecast-map { width: 100%; text-align: left; color: #075e57; background: #edf8f6; border: 1px solid #bbddd6; border-radius: 10px; font-size: 13px; line-height: 1.45; padding: 11px 12px; min-height: 44px; cursor: pointer; }
+#forecast-open { margin-bottom: 10px; font-weight: 650; order: -2; }
+#forecast-open.at-risk, #forecast-map.at-risk, .forecast-days .forecast-alert { background: #fff1e1; border-color: #efcfac; color: #883d12; }
+#forecast-map { border-radius: 0; text-align: center; }
+.day-copy .day-forecast { color: #056a65; margin: 0 0 4px; font-weight: 650; }
+.day-copy .day-forecast:empty { display: none; }
+#forecast-dialog p, .forecast-days, #forecast-dialog summary, .visitor-forecast p { font-size: 14px; line-height: 1.45; margin: 6px 0; }
+#forecast-options article { background: #edf8f6; border-radius: 12px; margin: 10px 0; padding: 14px; text-align: left; overflow-wrap: anywhere; }
+#forecast-options button { width: 100%; min-height: 44px; white-space: normal; }
+.forecast-days { list-style: none; padding: 0; }
+.forecast-days li { padding: 9px 12px; border-left: 3px solid #8bc1b9; margin-top: 6px; }
+.forecast-days span, #forecast-dialog small { display: block; margin-top: 4px; }
+.forecast-source a { color: #075e57; }
+#forecast-refresh { margin-top: 12px; }
+
+.workspace-toolbar:has(#forecast-map:not([hidden])) { flex-wrap: wrap; }
+#forecast-map:not([hidden]) { flex: 1 0 100%; min-width: 0; padding: 8px; line-height: 1.4; border-radius: 9px; white-space: normal; }
+#forecast-reschedule:not([hidden]) { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 12px 0; }
+#forecast-date { padding: 8px; border: 1px solid #95b7b4; background: white; border-radius: 8px; min-height: 44px; font-size: 16px; }
+@media (max-width: 820px) {
+  #forecast-open { margin: 2px 16px 8px; width: calc(100% - 32px); }
+  #forecast-reschedule button { width: 100%; }
+}
