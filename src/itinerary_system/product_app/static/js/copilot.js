@@ -180,6 +180,20 @@ function canonicalParameters(parameters) {
   return JSON.stringify(sorted(parameters));
 }
 
+// A traveler can switch between checked alternatives while the matching
+// preview is open. Never overwrite an unrelated draft or a new saved route.
+export function indoorPreviewTarget(offer, session) {
+  if (!session || session.accepted_plan_id !== offer.parent_id) return null;
+  const draft = session.draft || [];
+  if (!draft.length) return offer.plan_id === session.accepted_plan_id ? {} : null;
+  const proposal = session.proposal;
+  if (draft.length !== 1 || draft[0].type !== "replan_trip" || proposal?.state !== "eligible") return null;
+  const current = canonicalParameters(draft[0].parameters);
+  const selected = offer.alternatives.find(item => canonicalParameters(item.parameters) === current);
+  if (!selected && proposal.child_plan_id !== offer.plan_id) return null;
+  return { revise: draft[0].operation_id, selected };
+}
+
 export function sameCopilotDraftOperation(left, right) {
   return Boolean(
     left
@@ -490,6 +504,72 @@ export function createCopilotController({
     $$(".quick-prompts button").forEach((control) => { control.disabled = active || previewActionActive || !available() || Boolean(pendingConversationReset) || Boolean((getState().undoPending || getState().mutationRecovery?.blocked || getState().workspaceConflict || getState().workspaceSyncPending)); });
   }
 
+  function appendIndoorOptions(copy, offer, zh) {
+    const say = (en, cn) => zh ? cn : en;
+    const duration = n => n < 60 ? say(n + " min", n + " 分钟")
+      : Math.floor(n / 60) + say(" h", " 小时") + (n % 60 ? " " + n % 60 + say(" min", " 分钟") : "");
+    const target = indoorPreviewTarget(offer, getState().session);
+    const group = document.createElement("section");
+    group.className = "indoor-choices";
+    const line = (parent, tag, text) => {
+      const node = document.createElement(tag);
+      node.textContent = text;
+      parent.append(node);
+      return node;
+    };
+    if (!target) {
+      line(group, "small", say("The trip changed. Ask again to compare the current route.", "行程已更新，请按新路线重新询问。"));
+      copy.append(group);
+      return;
+    }
+    for (const item of offer.alternatives) {
+      const p = item.parameters;
+      const key = p.indoor_id;
+      const day = p.visit_days[key];
+      const selected = target.selected === item;
+      const card = document.createElement("div");
+      card.className = "indoor-option";
+      const themes = { art: "艺术", science: "科学", animation: "动画", history: "历史", maritime: "海洋", nature: "自然" };
+      const tag = say(item.theme, themes[item.theme]);
+      line(card, "small", say("Day " + day, "第 " + day + " 天") + " · " + tag + (item.fit ? say(" · Taste match", " · 符合偏好") : ""));
+      line(card, "strong", item.name);
+      line(card, "p", [duration(item.drive) + say(" driving", "车程"),
+        duration(p.visit_minutes[key]) + say(" visit", "参观"), duration(item.active) + say(" total", "全天用时")].join(" · "));
+      line(card, "p", item.chance == null ? say("Forecast unavailable", "暂无预报")
+        : item.chance + say("% precipitation", "% 降水概率") + (item.issues.length ? say(" · Rain possible", " · 注意降雨") : ""));
+      const details = document.createElement("details");
+      line(details, "summary", say("All days & stays", "查看每日行程与住宿"));
+      item.days.forEach((dayText, i) => line(details, "p", say("Day " + (i + 1), "第 " + (i + 1) + " 天") + " · " + dayText));
+      card.append(details);
+      const action = button("preview", selected ? say("In preview", "正在预览")
+        : say("Preview trip", "预览行程"), async () => {
+        const now = indoorPreviewTarget(offer, getState().session);
+        if (!now || now.revise !== target.revise || now.selected === item || requestActive || previewActionActive
+            || getState().mutationRecovery?.blocked || getState().workspaceConflict) return;
+        previewActionActive = true;
+        action.disabled = true;
+        setSubmitting(false);
+        close();
+        try {
+          await previewWithMapVisits(p, now.revise, { place_id: key, day });
+        } finally {
+          previewActionActive = false;
+          setSubmitting(false);
+          renderConversation(lastConversation);
+        }
+      }, selected || !previewWithMapVisits);
+      action.className = "secondary";
+      action.setAttribute("aria-label", action.textContent + " · " + item.name);
+      card.append(action);
+      group.append(card);
+    }
+    const checked = offer.checked_at ? "Open-Meteo · " + new Date(offer.checked_at).toLocaleString(zh ? "zh-CN" : "en-US",
+      {month:"short",day:"numeric",hour:"numeric",minute:"2-digit",timeZone:"America/Los_Angeles"}) + " PT. " : "";
+    line(group, "small", checked + say("Time includes driving, visits and rest breaks. Check opening hours, tickets and parking before leaving. Preview rechecks the route and replaces only the current preview.",
+      "用时含车程、参观和休息。请另核实开放时间、门票及停车。预览会重新验路，只替换当前预览。"));
+    copy.append(group);
+  }
+
   // Source links come from the search provider's result set, never from free-form chat text.
   function appendResearch(copy, research, zh, visit) {
     const details = document.createElement("div");
@@ -601,7 +681,7 @@ export function createCopilotController({
     }
     if (role === "assistant" && turn?.interpretation?.state === "answered") {
       article.classList.add("message-answer");
-      const answerActions = turn.preference_event?.visit || (turn.preference_event?.offer && showNearbyPick)
+      const answerActions = turn.preference_event?.indoor || turn.preference_event?.visit || (turn.preference_event?.offer && showNearbyPick)
         ? null : buildAnswerActions(turn.interpretation, text);
       const event = turn.preference_event;
       if (event?.research) appendResearch(copy, event.research, /[\u3400-\u9fff]/.test(turn.user_message), event.visit);
@@ -619,7 +699,9 @@ export function createCopilotController({
         const send = text => () => {
           if (lastConversation?.turns?.at(-1)?.turn_id === turn.turn_id) void startMessage(text);
         };
-        if (event.visit?.nearby && showNearbyPick) {
+        if (event.indoor) {
+          appendIndoorOptions(copy, event.indoor, zh);
+        } else if (event.visit?.nearby && showNearbyPick) {
           actions.append(button("map", zh ? "在地圖確認停留" : "Review visit on map",
             () => showNearbyPick(event.visit.nearby, event.visit), event.visit.plan_id !== getState().session?.accepted_plan_id));
         } else if (event.visit) {
@@ -652,7 +734,7 @@ export function createCopilotController({
             button("retry", zh ? "清除偏好" : "Reset preferences", send(zh ? "清除旅行偏好" : "Reset travel preferences.")),
           );
         }
-        copy.append(actions);
+        if (!event.indoor) copy.append(actions);
       }
       // A traveler may come back to a suggestion after asking a follow-up.
       // Only the most recent turn can record feedback or stage a visit.
@@ -680,6 +762,14 @@ export function createCopilotController({
   }
 
   function updateChatControls() {
+    const weather = $('.quick-prompts button[data-icon="risk"]');
+    if (weather) {
+      const own = getState().session?.proposal?.runtime_execution?.planning_bundle?.parameters?.end_city
+        || getState().workspace?.draft_capabilities?.operations?.replan_trip?.accepted_profile?.end_city;
+      weather.textContent = own ? "Rainy-day options" : "Review risk repair";
+      weather.dataset.prompt = own ? "If it rains, find indoor alternatives that fit my interests. Keep my hotels and stay within my driving budget."
+        : "Review the safer weather repair";
+    }
     const control = $("#new-chat");
     if (!control) return;
     const busy = requestActive || previewActionActive || Boolean(pendingConversationReset);
@@ -735,6 +825,11 @@ export function createCopilotController({
     const message = provider === "OpenAI Copilot"
       ? "What are you thinking about for this trip? Try “Would a castle tour leave time for sunset on Day 6?” We can compare ideas before you decide. Your itinerary changes only after you accept."
       : "Ask about your California trip or try “Move Griffith Observatory to day 6”. Your itinerary changes only after you accept.";
+    if (provider === "OpenAI Copilot" && (getState().session?.proposal?.runtime_execution?.planning_bundle?.parameters?.end_city
+        || getState().workspace?.draft_capabilities?.operations?.replan_trip?.accepted_profile?.end_city)) {
+      appendMessage("assistant", "What would you like to change? Try “Find indoor stops if it rains. Keep my hotels and stay under 5 hours that day.”", provider);
+      return;
+    }
     appendMessage("assistant", message, provider);
   }
 
@@ -756,6 +851,7 @@ export function createCopilotController({
     let interactiveIndex = -1;
     for (let index = turns.length - 1; index >= 0; index -= 1) {
       const turn = turns[index];
+      if (turn.preference_event?.indoor) break;
       if (turn.state === "failed" || turn.interpretation?.state === "proposal_ready"
           || (turn.interpretation?.state === "clarification_required" && turn.user_message?.startsWith("Plan my California trip\n"))) {
         interactiveIndex = index;
@@ -801,6 +897,12 @@ export function createCopilotController({
     const grew = turnCount > renderedTurnCount;
     renderedTurnCount = turnCount;
     container.scrollTop = wasNearBottom || grew || !container.clientHeight ? container.scrollHeight : previousScrollTop;
+    if (turns.at(-1)?.preference_event?.indoor && !ephemeralTurn && (grew || wasNearBottom)) {
+      const message = container.lastElementChild;
+      if (message?.querySelector?.(".indoor-choices")) {
+        container.scrollTop += message.getBoundingClientRect().top - container.getBoundingClientRect().top;
+      }
+    }
     lastRenderedRevision = getState().session?.revision;
   }
 
@@ -1698,7 +1800,14 @@ export function createCopilotController({
     setLifecycle("sending");
     renderConversation(lastConversation);
     $("#conversation").scrollTop = $("#conversation").scrollHeight;
+    let progress;
     try {
+      progress = setTimeout(() => {
+        if (!requestIsCurrent(epoch) || !ephemeralTurn || !/indoor|rain|inside|室内|室內|下雨/i.test(message)) return;
+        ephemeralTurn.assistant_message = /[一-鿿]/.test(message) ? "正在核对行程条件。比较路线和住宿可能需要几十秒，原行程会保留。"
+          : "Checking your request. Comparing routes and stays can take a little longer. Your saved trip stays in place.";
+        renderConversation(lastConversation);
+      }, 8000);
       const payload = await streamMessage(
         `/api/sessions/${state.session.session_id}/copilot/messages`,
         {
@@ -1769,6 +1878,7 @@ export function createCopilotController({
         }
       }
     } finally {
+      clearTimeout(progress);
       if (activeRequest?.epoch === epoch) {
         if (ephemeralTurn?.client_message_id === envelope.client_message_id
             && !["blocked", "cancelled"].includes(ephemeralTurn.state)) {
