@@ -286,7 +286,7 @@ class FrozenDraftCompiler(DraftVerificationMixin, OperationCompilersMixin):
             capabilities["operations"]["replan_trip"] = {
                 "accepted_profile": {
                     key: profile[key]
-                    for key in ("pace", "max_daily_drive_minutes", "locked_nights", "end_city")
+                    for key in ("pace", "max_daily_drive_minutes", "locked_nights", "end_city", "departure_date")
                     if key in profile
                 },
                 "enabled": True,

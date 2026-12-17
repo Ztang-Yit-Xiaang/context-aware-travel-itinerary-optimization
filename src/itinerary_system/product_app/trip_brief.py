@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import re
+from datetime import datetime
 from typing import Literal
+from zoneinfo import ZoneInfo
 
 from pydantic import BaseModel, ConfigDict, ValidationError
 
@@ -65,6 +67,8 @@ class _Brief(_Input):
     interests: list[Literal["nature", "culture", "coast"]]
     avoid_big_sur: bool
     unresolved: list[str]
+    departure_date: str | None = None
+    departure_quote: str | None = None
 
 
 INSTRUCTIONS = """Read a new California road trip, including pasted day lists, in any language.
@@ -77,7 +81,10 @@ Do not double-count Santa Barbara when the request only specifies its wharf or c
 Use interests for positive themes. Use avoid_big_sur for avoiding that corridor.
 The optimizer fills open days. Requests to suggest places, choose the remaining stops, or decide which day
 to visit are supported. Leave those visits or days unspecified and do not list those requests in unresolved.
-Return every unmatched location, unsupported origin or destination, date, reservation, hotel requirement,
+Only for a stated departure, copy the date wording into departure_quote and resolve departure_date
+as YYYY-MM-DD using california_today for relative dates. Never use today by default. A Departure line
+gives the first day. Mark conflicting or ambiguous dates unresolved. Keep Day 1 anchored to departure.
+Return every unmatched location, unsupported origin or destination, unsupported date, reservation, hotel requirement,
 clock time, hard routing or ordering constraint, conflict or other unsupported requirement verbatim in
 unresolved. Do not substitute another place or silently drop a requirement."""
 
@@ -138,7 +145,15 @@ async def plan_from_text(adapter, profile, text):
     online = adapter.provider_name == "openai"
     brief = (
         await _ask_trip(
-            adapter, {"places": {k: v[0] for k, v in sorted(PLACES.items())}}, (), text, INSTRUCTIONS, _Brief
+            adapter,
+            {
+                "places": {k: v[0] for k, v in sorted(PLACES.items())},
+                "california_today": datetime.now(ZoneInfo("America/Los_Angeles")).date().isoformat(),
+            },
+            (),
+            text,
+            INSTRUCTIONS,
+            _Brief,
         )
         if online
         else _local_brief(text)
@@ -150,6 +165,18 @@ async def plan_from_text(adapter, profile, text):
             if zh
             else "How many days? Include 1–7 days in your California trip or paste a day-by-day list."
         )
+    selected = re.match(r"^Departure: (\d{4}-\d{2}-\d{2})\n", text)
+    departure = selected[1] if selected else brief.departure_date
+    if (selected and brief.departure_date and brief.departure_date != departure) or (
+        not selected and departure and (not brief.departure_quote or brief.departure_quote not in text)
+    ):
+        return _clarify("请核对出发日期。" if zh else "Please confirm one departure date in the calendar.")
+    if not departure:
+        dates = set(re.findall(r"(?<!\d)\d{4}-\d{2}-\d{2}(?!\d)", text))
+        if len(dates) == 1:
+            departure = dates.pop()
+        elif dates:
+            return _clarify("请在日历上选择出发日期。" if zh else "Choose your departure in the calendar.")
     include = []
     exclude = []
     pinned = {}
@@ -211,6 +238,7 @@ async def plan_from_text(adapter, profile, text):
             start_city=start,
             end_city=finish,
             total_days=brief.days,
+            departure_date=departure,
             pace=brief.pace or "balanced",
             max_daily_drive_minutes=brief.drive_minutes if brief.drive_minutes is not None else 720,
             interests=interests,

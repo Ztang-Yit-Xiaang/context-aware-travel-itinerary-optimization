@@ -224,9 +224,17 @@ class PersonalTripParameters(IndividualizedTripParameters):
     total_days: int = Field(ge=1, le=7)
     visit_days: dict[str, int]
     visit_minutes: dict[str, int]
+    departure_date: str | None = None
 
     @model_validator(mode="after")
     def visit_constraints(self):
+        if self.departure_date is not None:
+            start = date.fromisoformat(self.departure_date)
+            if (
+                start.isoformat() != self.departure_date
+                or start.toordinal() + self.total_days - 1 > date.max.toordinal()
+            ):
+                raise ValueError("Invalid California travel dates")
         if not (self.visit_days.keys() | self.visit_minutes.keys()) <= set(self.required_place_ids):
             raise ValueError("Only requested stops can have fixed days or visit times")
         if any(not 1 <= day <= self.total_days for day in self.visit_days.values()):
@@ -448,6 +456,9 @@ def validate_trip_parameters(parameters: Any) -> TripPlanParameters:
     canonical = parsed.model_dump()
     if isinstance(parsed, MapTripParameters) and "locked_nights" not in parameters:
         canonical.pop("locked_nights")
+    # Undated trips saved before the calendar have no departure field in their signed request.
+    if isinstance(parsed, PersonalTripParameters) and "departure_date" not in parameters:
+        canonical.pop("departure_date")
     if canonical != parameters:
         raise ValueError("trip_planning_parameters_incomplete")
     return parsed
