@@ -120,7 +120,9 @@ const copilot = createCopilotController({
   getState: () => state,
   api,
   streamMessage: streamCopilotMessage,
-  selectContext,
+  selectContext: patch => patch.selected_day != null && !patch.selected_segment_id && !patch.selected_candidate_id
+    ? selectMapStop({ ...patch, plan_id: state.session.accepted_plan_id })
+    : selectContext(patch),
   addDraft: addCopilotDraft,
   previewWithMapVisits: previewMapPlan,
   reviseBrief: text => {

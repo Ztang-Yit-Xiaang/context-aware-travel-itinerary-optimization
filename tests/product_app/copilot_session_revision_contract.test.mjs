@@ -14,6 +14,7 @@ class Element {
   append(...children) { this.children.push(...children); }
   replaceChildren(...children) { this.children = children; }
   setAttribute(key, value) { this.attributes[key] = value; }
+  removeAttribute(key) { delete this.attributes[key]; }
   addEventListener(name, action) { this.listeners[name] = action; }
   focus() {} close() {} showModal() {}
 }
@@ -28,14 +29,14 @@ const conversation = text => ({ schema_version: "product-conversation-v1", conve
   turns: [{ client_message_id: text, user_message: text,
   assistant_message: text, state: "completed", context_revision: 24, interpretation: { state: "explanation_ready", intents: [] } }] });
 
-function harness(api, streamMessage) {
+function harness(api, streamMessage, map = {}) {
   const elements = new Map();
   const element = selector => { if (!elements.has(selector)) elements.set(selector, new Element()); return elements.get(selector); };
   globalThis.document = { querySelector: element, querySelectorAll: () => [], createElement: () => new Element() };
   globalThis.window = { addEventListener() {}, confirm: () => true };
   const state = { session: session(), workspace: { interaction: { enabled: true, provider: "deterministic" } } };
   const messages = [];
-  const controller = createCopilotController({ getState: () => state,
+  const controller = createCopilotController({ getState: () => state, ...map,
     api: (...args) => api(state, ...args), streamMessage, toast: text => messages.push(text), renderAll() {} });
   return { state, controller, element, messages,
     text: () => descendants(element("#conversation")).map(node => node.textContent).join(" ") };
@@ -113,5 +114,37 @@ for (const selector of ["#delete-current-conversation", "#delete-all-conversatio
     reply.resolve({ session: session(24), deleted_count: 1 });
     await pending;
     assert.deepEqual(h.state.session, session(25)); assert.equal(deletes, 1);
+  });
+}
+
+for (const [name, stops, days, expected] of [
+  ["the recommended stop owns its day even when the answer lists the nights first",
+    ["stearns", "bridge"], [1, 2, 3], { selected_day: 3, selected_stop_id: "stearns" }],
+  ["removed stops are ignored and the current trip supplies a missing day",
+    ["removed", "stearns"], [], { selected_day: 3, selected_stop_id: "stearns" }],
+  ["a day-only answer clears the previous day's stop",
+    [], [6, 2], { selected_day: 2, selected_stop_id: null }],
+  ["no navigation with only stale targets", ["removed"], [6], null],
+]) {
+  test("Show on map: " + name, async () => {
+    const reply = conversation("Trip advice");
+    reply.turns[0].interpretation = { state: "answered", intents: [], highlights: { stop_ids: stops, day_ids: days } };
+    const selections = [], routes = [];
+    const h = harness(state => ({ session: structuredClone(state.session), conversation: reply }), undefined, {
+      selectContext: async patch => { selections.push(patch); Object.assign(h.state.session, patch); return true; },
+      navigate: route => routes.push(route),
+    });
+    h.state.workspace.timeline = [{ day: 6, stops: [{ id: "stearns" }, { id: "removed" }] }];
+    h.state.acceptedTimeline = [
+      { day: 1, stops: [{ id: "bridge" }] }, { day: 2, stops: [{ id: "castle" }] },
+      { day: 3, stops: [{ id: "stearns" }] },
+    ];
+    Object.assign(h.state.session, { selected_day: 1, selected_stop_id: "bridge", draft: [] });
+    assert.equal(await h.controller.restore({ announce: false }), true);
+    const button = descendants(h.element("#conversation")).find(node => node.textContent === "Show on map");
+    assert.ok(button && !button.disabled);
+    await button.listeners.click();
+    assert.deepEqual(selections, expected ? [expected] : []);
+    assert.deepEqual(routes, expected ? ["/app/map"] : []);
   });
 }
