@@ -251,7 +251,7 @@ def test_map_highlights_are_allow_listed_before_selection() -> None:
     assert "function firstValidated(highlights, field)" in controller
     assert "function acceptedDayForStop(stopId)" in controller
     assert ".find((value) => allowed.has(value))" in controller
-    assert 'firstValidated(highlights, "day_ids") ?? acceptedDayForStop(stop)' in controller
+    assert 'acceptedDayForStop(stop) ?? firstValidated(highlights, "day_ids")' in controller
     assert "if (!Object.keys(patch).length)" in controller
     assert "await selectContext(patch)" in controller
     assert "route geometry" not in controller.lower()

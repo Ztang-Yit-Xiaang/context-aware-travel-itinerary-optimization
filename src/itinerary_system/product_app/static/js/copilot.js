@@ -1229,11 +1229,15 @@ export function createCopilotController({
   async function showOnMap(highlights, answer = null) {
     const patch = {};
     const stop = firstValidated(highlights, "stop_ids");
-    const day = firstValidated(highlights, "day_ids") ?? acceptedDayForStop(stop);
+    // Answers can mention other days for lodging. Pair the stop with its
+    // current itinerary day, even when those lists have different orders.
+    const day = acceptedDayForStop(stop) ?? firstValidated(highlights, "day_ids");
     const segment = firstValidated(highlights, "segment_ids");
     const candidate = firstValidated(highlights, "candidate_ids");
-    if (day !== null) patch.selected_day = day;
-    if (stop !== null) patch.selected_stop_id = stop;
+    if (day !== null) {
+      patch.selected_day = day;
+      patch.selected_stop_id = stop;
+    }
     if (segment !== null) patch.selected_segment_id = segment;
     if (candidate !== null) patch.selected_candidate_id = candidate;
     if (!Object.keys(patch).length) return toast("This proposal has no validated map target.", true);
