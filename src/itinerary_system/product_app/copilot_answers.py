@@ -149,6 +149,22 @@ class PickResponse(_StrictModel):
     quote: str = Field(min_length=3, max_length=180)
 
 
+class IndoorRequest(_StrictModel):
+    day: int | None
+    replace_id: str | None
+    keep_hotels: bool
+    drive_minutes: int | None
+    total_minutes: int | None
+    visit_minutes: int | None
+    every_day: bool
+    theme: Literal["art", "history", "science", "nature", "maritime", "animation"] | None
+    other_requirement: (
+        Literal["deadline", "price", "multiple_days", "accessibility", "specific_venue", "other"] | None
+    ) = Field(
+        description="Null for ordinary indoor, rain, time, taste, preview or hotel requests. Only a separate mandatory constraint that cannot be checked."
+    )
+
+
 class TravelTurn(_StrictModel):
     """An answer and optional next step. No field can authorize a write."""
 
@@ -196,6 +212,7 @@ class TravelTurn(_StrictModel):
     offline_only: bool = False
     use_last_result: bool = False
     pick_response: PickResponse | None = None
+    indoor: IndoorRequest | None = None
 
 
 class NearbyMatch(_StrictModel):
@@ -244,6 +261,22 @@ Do not repeat old corrections. The current trip data overrides earlier chat. An 
   A stop with weather_checked=false can be a conditional taste match only. Explicitly say it has no saved
   weather check and advise checking before going. For weather or safety questions only use checked options.
   A parking or ferry access label represents the visit named before it. Use names, never internal IDs.
+- For a request for indoor alternatives to a stop in this itinerary (including rainy-day backups,
+  shelter from heat, or a follow-up changing the time budget), use action discuss and fill indoor.
+  Never use it for weather questions alone, refusal of a change, a named destination edit or an
+  unrelated question. Use null for indoor otherwise. No search needed for this action. Do not invent
+  results. The route engine will check alternatives. Use the displayed itinerary's day and visit ID
+  if specified (visitor_forecast.visits for previews). Null day and replace_id if unspecified.
+  Preserve hotels unless explicitly flexible. Use explicit minutes only, converting hours to minutes.
+  Distinguish driving from total time (drive + stops + breaks) and duration of the new visit.
+  every_day is true only for an explicit daily limit. Carry prior indoor limits on direct follow-ups.
+  Set theme to null unless the user specifies a theme. The planner handles saved tastes.
+  Set other_requirement to null when all requests fit. Indoor, weather, two or three complete
+  previews, keeping all hotels, tastes, car limits and total hours are all supported together.
+  Example: "第三天改室内，酒店不换，车程最多四小时，总共五小时，给我两三个预览" means day 3,
+  keep_hotels true, drive_minutes 240, total_minutes 300, every_day false, other_requirement null.
+  Only mark extra mandatory constraints such as an arrival deadline or a ticket price as unsupported.
+  If the trip is absent or undated still classify the request. Do not treat rain as a lasting taste.
 - Use general knowledge for suggestions and logistics. Be clear which are ideas outside the plan.
   Request a public lookup below when needed. Never invent a price, schedule, availability, forecast, exact detour or route check.
   Do not infer backtracking, a fastest day or an extra drive from city names alone.

@@ -16,6 +16,7 @@ import numpy as np
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from ..interest_model import CULTURE_CATEGORIES, NATURE_CATEGORIES
+from .trip_planning import IndoorTripParameters
 
 Topic = Literal["nature", "culture", "coast", "hiking", "short_drives"]
 LABELS = {
@@ -107,7 +108,29 @@ class ChatReward(_Strict):
     value: Literal[-1, 1]
 
 
+class IndoorOption(_Strict):
+    parameters: IndoorTripParameters
+    name: str
+    theme: str
+    fit: bool
+    drive: int
+    active: int
+    chance: float | None
+    issues: list[str]
+    days: list[str] = Field(min_length=1, max_length=7)
+
+
+class IndoorOptions(_Strict):
+    # Like a VisitOffer these cards belong only to the current chat.
+    parent_id: str
+    plan_id: str
+    original: str
+    checked_at: str | None
+    alternatives: list[IndoorOption] = Field(min_length=1, max_length=3)
+
+
 class PreferenceEvent(_Strict):
+    indoor: IndoorOptions | None = None
     research: WebChoice | None = None
     reaction: ChatReward | None = None
     visit: VisitOffer | None = None
@@ -130,6 +153,7 @@ class PreferenceEvent(_Strict):
             raise ValueError("invalid_event")
         evidence = bool(
             self.visit
+            or self.indoor
             or self.offer
             or self.signals
             or self.experience

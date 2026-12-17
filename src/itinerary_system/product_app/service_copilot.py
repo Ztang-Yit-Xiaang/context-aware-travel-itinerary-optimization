@@ -491,6 +491,21 @@ class CopilotServiceMixin:
 
         facts = await run_blocking_to_completion(self._copilot_trip_facts, session, view, context, profile)
         reading = await read_travel_turn(self.copilot, context, history, message, facts, profile)
+        if reading and reading.indoor and reading.action == "discuss" and not reading.offline_only:
+            from .indoor_options import indoor_choices
+
+            compiler = await run_blocking_to_completion(self.compiler_for_session, session)
+            note, event = await run_blocking_to_completion(
+                indoor_choices,
+                compiler,
+                session,
+                profile,
+                reading.indoor,
+                facts.get("visitor_forecast"),
+                dialogue_evidence(reading, message),
+                bool(re.search(r"[一-鿿]", message)),
+            )
+            return answered(context, note), event
         if clarification is not None:
             # "Whenever we travel we skip ..." can describe a taste. Only a
             # grounded, read-only discussion can resolve an ambiguous edit.
@@ -1093,6 +1108,16 @@ class CopilotServiceMixin:
             forecast = trip_forecast(bundle, profile)
             facts["visitor_forecast"] = {
                 "scope": "preview" if preview else "saved",
+                **(
+                    {
+                        "indoor_day_minutes": {
+                            "day": bundle["parameters"]["visit_days"][bundle["parameters"]["indoor_id"]],
+                            **forecast["timing"],
+                        }
+                    }
+                    if "timing" in forecast
+                    else {}
+                ),
                 **{key: forecast[key] for key in ("departure_date", "visits", "checked_at", "status")},
                 "alternatives": [
                     {k: v for k, v in option.items() if k != "parameters"} for option in forecast["options"]

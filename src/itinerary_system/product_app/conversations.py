@@ -893,7 +893,7 @@ class ConversationRepository:
             try:
                 validated = PreferenceEvent.model_validate(payload["preference_event"])
                 if interpretation.state != "answered" and (
-                    validated.offer or validated.visit or validated.reset or validated.reward_for
+                    validated.offer or validated.visit or validated.indoor or validated.reset or validated.reward_for
                 ):
                     raise ValueError("invalid_action_event")
                 event = validated.model_dump()
