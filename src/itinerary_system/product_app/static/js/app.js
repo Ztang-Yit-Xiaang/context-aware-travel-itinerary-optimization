@@ -1335,7 +1335,7 @@ function durationScheduleMetricKeys() {
     "route_required_leg_count", "route_present_leg_count", "route_road_validated_leg_count",
     "route_fallback_leg_count", "route_missing_leg_count",
   ];
-  for (const { day } of state.workspace?.timeline || []) {
+  for (const { day } of acceptedScheduleDays()) {
     for (const metric of ["travel", "visit", "waiting", "total", "limit", "slack", "overrun"]) {
       keys.push(`day_${day}_${metric}_minutes`);
     }
@@ -1421,7 +1421,7 @@ async function normalizeScheduleAccounting(
       ? "incomplete_evidence"
       : "passed";
   if (value.status !== expectedStatus) return null;
-  for (const { day } of state.workspace?.timeline || []) {
+  for (const { day } of acceptedScheduleDays()) {
     const travel = value.metrics[`day_${day}_travel_minutes`];
     const visit = value.metrics[`day_${day}_visit_minutes`];
     const waiting = value.metrics[`day_${day}_waiting_minutes`];
@@ -1482,7 +1482,7 @@ async function normalizeDurationScheduleImpact(value, identity, proposal, planDi
   for (const change of changes) {
     deltaByDay.set(change.day, (deltaByDay.get(change.day) || 0) + change.delta_minutes);
   }
-  for (const { day } of state.workspace?.timeline || []) {
+  for (const { day } of acceptedScheduleDays()) {
     const parentMetrics = parent.metrics;
     const childMetrics = child.metrics;
     const delta = deltaByDay.get(day) || 0;
@@ -1931,7 +1931,7 @@ async function normalizeTimeWindowScheduleAccounting(
     .sort();
   if (missingOpeningFromTraces.length !== timelineStops.length
       || !exactStringArray(value.missing_opening_window_stop_ids, missingOpeningFromTraces)) return null;
-  for (const { day } of state.workspace?.timeline || []) {
+  for (const { day } of acceptedScheduleDays()) {
     const travel = value.metrics[`day_${day}_travel_minutes`];
     const visit = value.metrics[`day_${day}_visit_minutes`];
     const waiting = value.metrics[`day_${day}_waiting_minutes`];
@@ -1954,7 +1954,7 @@ async function normalizeTimeWindowScheduleAccounting(
         || Math.abs(waiting - traceWaiting) > 1e-8) return null;
   }
   const expectedBlockingCodes = [];
-  for (const { day } of state.workspace?.timeline || []) {
+  for (const { day } of acceptedScheduleDays()) {
     for (const trace of tracesByDay.get(day) || []) {
       for (const code of trace.failure_codes) {
         if (!expectedBlockingCodes.includes(code)) expectedBlockingCodes.push(code);
@@ -2046,7 +2046,7 @@ async function normalizeTimeWindowScheduleImpact(value, identity, proposal, plan
       ) > 1e-8) return null;
     }
   }
-  for (const { day } of state.workspace?.timeline || []) {
+  for (const { day } of acceptedScheduleDays()) {
     const parentMetrics = parent.metrics;
     const childMetrics = child.metrics;
     for (const name of ["travel", "visit", "limit"]) {
@@ -2831,7 +2831,7 @@ function lineDistanceMeters(coordinates) {
   return total;
 }
 
-function routeChainMatchesEvidence(value, routeValidation, planning = false, evaluatedDay = false) {
+function routeChainMatchesEvidence(value, routeValidation, runtimeRoute = false, evaluatedDay = false) {
   const path = [...value.route_path.features].sort(
     (left, right) => left.properties?.occurrence_index - right.properties?.occurrence_index,
   );
@@ -2879,7 +2879,7 @@ function routeChainMatchesEvidence(value, routeValidation, planning = false, eva
         || typeof properties.evidence_scope !== "string" || !properties.evidence_scope
         || properties.validation_status !== "road_validated"
         || properties.road_validated !== true || properties.fallback_used !== false
-        || !["cached_osrm_route_geometry", ...(planning ? ["runtime_osrm_geojson", "runtime_ors_geojson"] : []),
+        || !["cached_osrm_route_geometry", ...(runtimeRoute ? ["runtime_osrm_geojson", "runtime_ors_geojson"] : []),
           ...(evaluatedDay && routeValidation.matrix_id.startsWith("route_matrix_edit_")
             ? ["runtime_osrm_geojson", "runtime_ors_geojson"] : [])].includes(properties.geometry_source)
         || typeof properties.cross_day !== "boolean"
@@ -2947,7 +2947,7 @@ function acceptedStopOrderByDay() {
   const plan = state.workspace?.geography?.plans?.find(row => row.plan_id === state.session?.accepted_plan_id);
   if (!plan?.stops?.features) return null;
   const days = new Map();
-  for (const row of state.workspace?.timeline || []) {
+  for (const row of acceptedScheduleDays()) {
     if (!Number.isInteger(row.day) || row.day <= 0 || row.day > 21 || days.has(row.day)) return null;
     days.set(row.day, []);
   }
@@ -2959,6 +2959,16 @@ function acceptedStopOrderByDay() {
     days.get(day).push(id);
   }
   return new Map([...days].sort(([left], [right]) => left - right));
+}
+
+function acceptedScheduleDays() {
+  // The registered example's timeline remains available for comparison.
+  // The session's accepted plan determines every metric and editable day.
+  const count = state.workspace?.trip?.day_count;
+  if (Number.isInteger(count) && count >= 1 && count <= 21) {
+    return Array.from({length: count}, (_, i) => ({day: i + 1}));
+  }
+  return state.workspace?.timeline || [];
 }
 
 function acceptedStopRoles() {
@@ -3141,7 +3151,13 @@ function normalizePreviewGeography(value, proposal, routeValidation, draft) {
       || value.coverage.road_validated_leg_count !== routeValidation.road_validated_leg_count
       || value.coverage.gap_count !== 0
       || (structural && routeValidation.context_snapshot_id !== acceptedRoute?.context_snapshot_id)
-      || !routeChainMatchesEvidence(value, routeValidation, proposal.execution_mode === "trip_replan_independent_evaluation", structural || inheritedEditRoute || mapStopRoute)) return null;
+      // A schedule-only edit can reuse a saved runtime trip matrix. Require
+      // the same certificate source and identical path, geometry and times.
+      || !routeChainMatchesEvidence(value, routeValidation,
+        proposal.execution_mode === "trip_replan_independent_evaluation"
+          || (inheritedEditRoute && /^context_trip_[0-9a-f]{16}$/.test(routeValidation.context_snapshot_id)
+            && !structural && !mapStopRoute && durationRouteEvidenceUnchanged(value)),
+        structural || inheritedEditRoute || mapStopRoute)) return null;
   for (const name of ["route_path", "stops", "validated_legs", "gaps"]) {
     const collection = value[name];
     if (!exactKeys(collection, ["type", "features"])
@@ -6150,7 +6166,7 @@ function mapInspectorHtml(geography, displayedPlan) {
 
 function overnightOptions(locked, disabled = false) {
   const draft = state.session.draft[0]?.parameters;
-  const saved = state.workspace?.timeline?.length || 0;
+  const saved = state.workspace?.trip?.day_count || state.workspace?.timeline?.length || 0;
   const count = Math.min(saved, draft?.total_days || draft?.map_days || saved, 21) - 1;
   if (count < 1) return "";
   return `<details class="hotel-choice" ${locked.length ? "open" : ""}>

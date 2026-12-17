@@ -75,6 +75,8 @@ highest day in a pasted schedule. Missing values are null or empty. City endpoin
 (SF/SFO and LA/LAX), not visits. A named city visit is a city center, not an attraction in that city.
 Do not double-count Santa Barbara when the request only specifies its wharf or courthouse.
 Use interests for positive themes. Use avoid_big_sur for avoiding that corridor.
+The optimizer fills open days. Requests to suggest places, choose the remaining stops, or decide which day
+to visit are supported. Leave those visits or days unspecified and do not list those requests in unresolved.
 Return every unmatched location, unsupported origin or destination, date, reservation, hotel requirement,
 clock time, hard routing or ordering constraint, conflict or other unsupported requirement verbatim in
 unresolved. Do not substitute another place or silently drop a requirement."""
@@ -186,7 +188,7 @@ async def plan_from_text(adapter, profile, text):
                 ):
                     unresolved.append(line[:80])
     if unresolved or (not online and not include):
-        detail = ", ".join(unresolved)[:180] or text[:100]
+        detail = ", ".join(dict.fromkeys(unresolved))[:180] or text[:100]
         return _clarify(
             (
                 "以下内容还无法安排，请修改后再试，所有站点都保留在输入中。 "
