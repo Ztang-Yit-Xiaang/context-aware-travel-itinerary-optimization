@@ -3,24 +3,24 @@ import {
   normalizePoiCandidateResponse,
   reduceConfirmedMapDraftOperations,
   renderGeographicMap,
-} from "./map.js?v=d64f8b43a3a6dd95";
+} from "./map.js?v=eaddfb992e7d9b66";
 import {
   copilotOperationForIntent,
   createCopilotController,
   sameCopilotDraftOperation,
-} from "./copilot.js?v=d64f8b43a3a6dd95";
+} from "./copilot.js?v=eaddfb992e7d9b66";
 import {
   disposeCompareWorkspace,
   renderCompareWorkspace,
   resolveCompareSelection,
-} from "./compare.js?v=d64f8b43a3a6dd95";
+} from "./compare.js?v=eaddfb992e7d9b66";
 
-import { dayDirectionsUrls, hasSeaCrossing, dayDriving, durationLabel, tripDifference, weatherReplacement } from "./trip-summary.js?v=d64f8b43a3a6dd95";
-import { createMutationRecovery } from "./mutation-recovery.js?v=d64f8b43a3a6dd95";
-import { interestPlacesInRegion, normalizeInterestResponse } from "./interest-regions.js?v=d64f8b43a3a6dd95";
+import { dayDirectionsUrls, hasSeaCrossing, dayDriving, durationLabel, tripDifference, weatherReplacement } from "./trip-summary.js?v=eaddfb992e7d9b66";
+import { createMutationRecovery } from "./mutation-recovery.js?v=eaddfb992e7d9b66";
+import { interestPlacesInRegion, normalizeInterestResponse } from "./interest-regions.js?v=eaddfb992e7d9b66";
 
-import { createWorkspaceStorage, restoreInterestPreferences } from "./workspace-storage.js?v=d64f8b43a3a6dd95";
-import { productFetch as fetch, currentAppPath, appRouteUrl, ensureHostedLogin, loadTripHealth, signOutHosted, workspaceAccountScope, accountName } from "./deployment-client.js?v=d64f8b43a3a6dd95";
+import { createWorkspaceStorage, restoreInterestPreferences } from "./workspace-storage.js?v=eaddfb992e7d9b66";
+import { productFetch as fetch, currentAppPath, appRouteUrl, ensureHostedLogin, loadTripHealth, signOutHosted, workspaceAccountScope, accountName } from "./deployment-client.js?v=eaddfb992e7d9b66";
 
 const state = {
   clientBuildId: document.querySelector('meta[name="product-build-id"]')?.content || "",
@@ -120,7 +120,9 @@ const copilot = createCopilotController({
   getState: () => state,
   api,
   streamMessage: streamCopilotMessage,
-  selectContext,
+  selectContext: patch => patch.selected_day != null && !patch.selected_segment_id && !patch.selected_candidate_id
+    ? selectMapStop({ ...patch, plan_id: state.session.accepted_plan_id })
+    : selectContext(patch),
   addDraft: addCopilotDraft,
   previewWithMapVisits: previewMapPlan,
   reviseBrief: text => {
