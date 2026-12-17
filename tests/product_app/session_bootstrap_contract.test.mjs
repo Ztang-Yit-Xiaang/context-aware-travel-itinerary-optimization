@@ -85,3 +85,24 @@ test("empty composer clears saved text, and another session cannot read it", () 
 test("page hide persists programmatic composer changes before reload", () => {
   assert.match(source, /window\.addEventListener\("pagehide", savePendingMutationInput\)/);
 });
+
+test("a missing session with a journal requires a deliberate recovery and keeps the original link", async () => {
+  const h = harness({pending: true});
+  await assert.rejects(h.context.restoreOrCreateSession(), error => error.missingSession === "old");
+  assert.equal(h.context.leaveMissingSession("another"), false);
+  assert.equal(h.values.get("session"), h.original);
+  assert.equal(h.context.leaveMissingSession("old"), true);
+  assert.equal(h.values.get("session.unavailable:old"), h.original);
+  assert.equal(h.values.get("pending"), "durable-pending-journal");
+  assert.equal(h.values.has("session"), false);
+  assert.deepEqual(h.calls, ["GET"]);
+});
+test("a temporary outage or blocked archive never abandons a saved editing session", async () => {
+  const outage = harness({status: 503, pending: true});
+  await assert.rejects(outage.context.restoreOrCreateSession(), error => !error.missingSession);
+  const h = harness({pending: true});
+  await assert.rejects(h.context.restoreOrCreateSession());
+  h.context.workspaceStorage.setItem = () => {};
+  assert.equal(h.context.leaveMissingSession("old"), false);
+  assert.equal(h.values.get("session"), h.original);
+});
