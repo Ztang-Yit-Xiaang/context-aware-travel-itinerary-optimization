@@ -3,24 +3,24 @@ import {
   normalizePoiCandidateResponse,
   reduceConfirmedMapDraftOperations,
   renderGeographicMap,
-} from "./map.js?v=eaddfb992e7d9b66";
+} from "./map.js?v=8ad4ccddd6af10b1";
 import {
   copilotOperationForIntent,
   createCopilotController,
   sameCopilotDraftOperation,
-} from "./copilot.js?v=eaddfb992e7d9b66";
+} from "./copilot.js?v=8ad4ccddd6af10b1";
 import {
   disposeCompareWorkspace,
   renderCompareWorkspace,
   resolveCompareSelection,
-} from "./compare.js?v=eaddfb992e7d9b66";
+} from "./compare.js?v=8ad4ccddd6af10b1";
 
-import { dayDirectionsUrls, hasSeaCrossing, dayDriving, durationLabel, tripDifference, weatherReplacement } from "./trip-summary.js?v=eaddfb992e7d9b66";
-import { createMutationRecovery } from "./mutation-recovery.js?v=eaddfb992e7d9b66";
-import { interestPlacesInRegion, normalizeInterestResponse } from "./interest-regions.js?v=eaddfb992e7d9b66";
+import { dayDirectionsUrls, hasSeaCrossing, dayDriving, durationLabel, tripDifference, weatherReplacement } from "./trip-summary.js?v=8ad4ccddd6af10b1";
+import { createMutationRecovery } from "./mutation-recovery.js?v=8ad4ccddd6af10b1";
+import { interestPlacesInRegion, normalizeInterestResponse } from "./interest-regions.js?v=8ad4ccddd6af10b1";
 
-import { createWorkspaceStorage, restoreInterestPreferences } from "./workspace-storage.js?v=eaddfb992e7d9b66";
-import { productFetch as fetch, currentAppPath, appRouteUrl, ensureHostedLogin, loadTripHealth, signOutHosted, workspaceAccountScope, accountName } from "./deployment-client.js?v=eaddfb992e7d9b66";
+import { createWorkspaceStorage, restoreInterestPreferences } from "./workspace-storage.js?v=8ad4ccddd6af10b1";
+import { productFetch as fetch, currentAppPath, appRouteUrl, ensureHostedLogin, loadTripHealth, signOutHosted, workspaceAccountScope, accountName } from "./deployment-client.js?v=8ad4ccddd6af10b1";
 
 const state = {
   clientBuildId: document.querySelector('meta[name="product-build-id"]')?.content || "",
@@ -4456,8 +4456,13 @@ async function restoreOrCreateSession() {
     try {
       return await api(`/api/sessions/${encodeURIComponent(saved.session_id)}`);
     } catch (error) {
-      if (isBuildMismatch(error?.code) || workspaceStorage.getItem(PENDING_MUTATION_KEY)
-          || error.status !== 404 || !["unknown_session", "session_not_found", "session_expired"].includes(error.code)) throw error;
+      if (isBuildMismatch(error?.code)) throw error;
+      if (error.status !== 404 || workspaceStorage.getItem(PENDING_MUTATION_KEY)
+          || !["unknown_session", "session_not_found", "session_expired"].includes(error.code)) {
+        // Only a failed GET for this exact link can offer a fresh editing session.
+        if (error.status === 404) error.missingSession = saved.session_id;
+        throw error;
+      }
       if (error.code === "session_expired") {
         state.sessionRecoveryNotice = "Your editing session expired. Your accepted itinerary is current. Earlier drafts are retained for recovery and have not been reapplied.";
       }
@@ -4475,6 +4480,18 @@ async function restoreOrCreateSession() {
     mutation_token: payload.mutation_token,
   }));
   return payload;
+}
+
+function leaveMissingSession(sessionId) {
+  const raw = workspaceStorage.getItem(SESSION_STORAGE_KEY);
+  const saved = JSON.parse(raw || "null");
+  if (!sessionId || saved?.session_id !== sessionId || saved.mutation_token !== state.token) return false;
+  // Keep the link with its session-scoped journal. Never replay it on a different trip.
+  const archive = SESSION_STORAGE_KEY + ".unavailable:" + sessionId;
+  workspaceStorage.setItem(archive, raw);
+  if (workspaceStorage.getItem(archive) !== raw) return false;
+  workspaceStorage.removeItem(SESSION_STORAGE_KEY);
+  return true;
 }
 
 const COMPONENT_COPY = {
@@ -4518,9 +4535,16 @@ function renderStartupFailure(error) {
   if ($("#loading-screen")?.querySelector?.(".hosted-login")) return;
   if (isBuildMismatch(error?.code)) return renderBuildRecovery(error.code);
   const full = error?.code === "session_capacity_reached";
-  const code = full ? error.code : error?.message === "invalid_product_health" ? "invalid_product_health" : "health_unavailable";
-  const copy = full
+  const missing = error?.missingSession;
+  const code = missing ? "editing_session_unavailable" : full ? error.code
+    : error?.message === "invalid_product_health" ? "invalid_product_health"
+    : state.health?.core_ready ? "workspace_unavailable" : "health_unavailable";
+  const copy = missing
+    ? ["Your previous editing session is unavailable", "The server could not find this session. Start a new one to continue. Unconfirmed changes stay on this device and won’t be applied automatically.", "Try the previous session again"]
+    : full
     ? ["Too many trips are open right now", "Every trip workspace on this server was used within the last hour, so a new one could not be started. Return to a tab that is already open, or try again later.", "Try again"]
+    : code === "workspace_unavailable"
+    ? ["We couldn’t open your trip", "The trip server is online. Retry opening your workspace or return to sign in.", "Try again"]
     : ["Copilot could not start", "Check your connection and try again in a moment.", "Try again"];
   $("#loading-screen").classList.add("recovery-screen");
   $("#loading-screen").innerHTML = `<section class="recovery-card" aria-labelledby="recovery-title">
@@ -4529,9 +4553,20 @@ function renderStartupFailure(error) {
     <h1 id="recovery-title">${copy[0]}</h1>
     <p>${copy[1]}</p>
     <details><summary>Connection details</summary><code>${code}</code></details>
-    <button class="primary" type="button" id="retry-runtime">${copy[2]}</button>
+    ${missing ? `<button class="primary" type="button" id="resume-saved-trip">${accountName() ? "Open my saved trip" : "Start a new session"}</button>` : ""}
+    <button class="${missing ? "secondary" : "primary"}" type="button" id="retry-runtime">${copy[2]}</button>
+    ${window.PRODUCT_DEPLOYMENT?.username_accounts ? '<button type="button" id="startup-sign-in">Back to sign in</button>' : ""}
   </section>`;
   $("#retry-runtime").addEventListener("click", () => location.reload());
+  $("#resume-saved-trip")?.addEventListener("click", () => {
+    try {
+      if (leaveMissingSession(missing)) return location.reload();
+    } catch { /* Preserve the only copy when storage is blocked. */ }
+    $("#recovery-title").textContent = "Couldn’t preserve the previous session. Try again in the original tab.";
+  });
+  $("#startup-sign-in")?.addEventListener("click", async () => {
+    try { await signOutHosted(); } finally { location.reload(); }
+  });
 }
 
 function component(name) {
