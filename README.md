@@ -54,7 +54,16 @@ A simulated weather alert flags **Bixby Creek Bridge** on day 5. Swapping in **P
 2. In a fresh trip, find the **Day 5** weather alert and select **Preview replacement**.
 3. Open **Compare** to check both routes, driving time and retained stops. You can leave the preview without accepting it.
 
-You can also start from a fresh trip, open **Ask Copilot** and type the same change.
+To start your own route, select **Plan my own trip**. Describe 1–7 days in California, or paste a list like this one.
+
+> San Francisco to Los Angeles. I love coastal views.<br>
+> Day 1 · Golden Gate Bridge (60 min)<br>
+> Day 2 · Hearst Castle<br>
+> Day 3 · Stearns Wharf
+
+Review the stops in Copilot, then choose **Preview my trip**. Check the map and suggested overnight stays before saving. Saving replaces the current route and can be undone. The planner uses San Francisco and Los Angeles airport endpoints, up to eight named stops from its California catalog and at least one visit per day. It does not book rooms, tours or ferries.
+
+To try the original Day 5 change in **Ask Copilot**, start with the seven-day example and type the following.
 
 > Replace Bixby Creek Bridge with Pfeiffer Big Sur State Park
 

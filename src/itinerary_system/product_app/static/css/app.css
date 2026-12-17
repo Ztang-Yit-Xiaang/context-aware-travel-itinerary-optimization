@@ -180,6 +180,32 @@ button::before,
   .hosted-login .guest-cover { min-height: 126px; }
 }
 .hosted-login button.guest-entry { margin-top: 12px; }
+.hosted-login button.guest-plan, #plan-own-trip {
+  width: 100%; min-height: 44px; margin-top: 10px; border-radius: 10px;
+  color: var(--teal); border: 1px solid #9accc4; background: #eef9f6;
+  font-size: 14px; font-weight: 700; cursor: pointer;
+}
+#plan-own-trip span { margin-right: 5px; }
+#plan-own-trip:hover, .hosted-login button.guest-plan:hover { background: #ddf2ed; }
+#trip-brief { width: min(530px, 94vw); max-height: 92dvh; }
+#brief-form { width: 100%; max-height: 92dvh; border-top: 5px solid var(--teal); }
+#brief-form h2 { font: 600 26px/1.15 Georgia, serif; color: var(--ink); margin: 8px 0; }
+#brief-form p, #brief-form summary, .brief-examples { font-size: 14px; line-height: 1.45; }
+#brief-form p { margin: 6px 0 12px; }
+#brief-form textarea { line-height: 1.5; font-size: 16px; }
+#brief-form summary { font-weight: 700; cursor: pointer; }
+#brief-form .brief-notice { font-size: 12px; color: var(--muted); margin: 12px 0; }
+#brief-form footer button { padding: 8px 14px; min-width: 0; }
+.brief-examples { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; margin: 8px 0 14px; }
+.brief-examples button { background: #eef9f6; color: var(--teal); border: 1px solid #badfd8; cursor: pointer; padding: 8px 10px; border-radius: 16px; font-size: 13px; }
+.personal-route { list-style: none; padding: 0; margin-block: 10px; }
+.personal-route li + li { margin-top: 8px; }
+.personal-route small { display: block; font-size: 13px; margin-top: 3px; }
+@media (max-width: 820px) {
+  #plan-own-trip { order: -2; margin: 8px 16px; width: calc(100% - 32px); }
+  #brief-form { padding: 16px; }
+  .brief-examples span { width: 100%; }
+}
 .hosted-login > p.returning-traveler:not(.eyebrow) {
   border-top: 1px solid var(--line); margin: 20px 0 0; padding-top: 16px;
   font-size: 14px; color: var(--ink); font-weight: 700;
