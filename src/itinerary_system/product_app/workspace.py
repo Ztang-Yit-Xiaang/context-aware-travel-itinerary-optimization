@@ -1417,8 +1417,15 @@ class WorkspaceStore:
                 for feature in (geography.get("stops") or {}).get("features", [])
             }
             if len(current.draft) == 1 and current.draft[0].type == "replan_trip":
-                visits = current.draft[0].parameters.get("map_visits")
-                if visits:
+                parameters = current.draft[0].parameters
+                visits = parameters.get("map_visits")
+                if parameters.get("end_city"):
+                    # A shorter trip cannot inherit a now nonexistent active day.
+                    first = next((key for key, stop in stops.items() if stop.get("day") == 1), None)
+                    if not first:
+                        raise WorkspaceError("trip_planning_request_requirements_mismatch", 409)
+                    current.selected_stop_id = first
+                elif visits:
                     from .trip_planning import MapVisit
 
                     # Publish the visit focus and its plan under the same revision.

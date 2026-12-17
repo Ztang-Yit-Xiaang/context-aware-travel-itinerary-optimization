@@ -285,7 +285,9 @@ class FrozenDraftCompiler(DraftVerificationMixin, OperationCompilersMixin):
             profile = baseline.get("effective_parameters", baseline.get("parameters", {}))
             capabilities["operations"]["replan_trip"] = {
                 "accepted_profile": {
-                    key: profile[key] for key in ("pace", "max_daily_drive_minutes", "locked_nights") if key in profile
+                    key: profile[key]
+                    for key in ("pace", "max_daily_drive_minutes", "locked_nights", "end_city")
+                    if key in profile
                 },
                 "enabled": True,
                 "preview_executable": True,
