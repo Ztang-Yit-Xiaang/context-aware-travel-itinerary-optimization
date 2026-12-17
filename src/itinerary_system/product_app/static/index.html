@@ -63,6 +63,7 @@
             <div id="trip-metrics" class="trip-metrics"></div>
           </header>
           <button type="button" id="plan-own-trip" aria-haspopup="dialog"><span aria-hidden="true">＋</span> Plan my own trip</button>
+          <button type="button" id="forecast-open" aria-haspopup="dialog" hidden></button>
           <button type="button" id="jump-weather" aria-controls="repair-panel"></button>
           <div class="day-guide"><strong>Day by day</strong><span>Choose a day to see its route</span></div>
           <div id="day-list" class="day-list" role="group" aria-label="Itinerary days"></div>
@@ -76,6 +77,7 @@
             <button class="toolbar-button" id="map-interest-button" type="button" aria-pressed="false" aria-controls="workspace-content"><span>Explore</span></button>
             <button class="toolbar-button" id="layers-button" type="button"><span>Legend</span></button>
             <span id="run-label" class="run-label"></span>
+            <button type="button" id="forecast-map" aria-haspopup="dialog" hidden></button>
           </div>
           <section id="workspace-content" class="workspace-content" aria-label="Workspace view"></section>
           <div class="trip-checks">
@@ -197,13 +199,34 @@
       </section>
     </dialog>
 
+    <dialog id="forecast-dialog" aria-labelledby="forecast-title">
+      <div class="dialog-card">
+        <header><span id="forecast-scope" class="eyebrow"></span><button id="forecast-close" type="button" aria-label="Close forecast" autofocus>×</button></header>
+        <h2 id="forecast-title"></h2>
+        <section id="forecast-options"></section>
+        <form id="forecast-reschedule" hidden>
+          <label for="forecast-date">Departure</label>
+          <input type="date" id="forecast-date" required>
+          <button class="secondary" type="submit">Preview new date</button>
+        </form>
+        <section id="forecast-details"></section>
+        <details><summary>How we flag weather</summary>
+          <p>We flag fog, storms, ice or snow, heavy precipitation, at least 60% precipitation chance, gusts from 34 mph or highs from 100°F. These are planning reminders. Check local warnings separately.</p>
+        </details>
+        <button id="forecast-refresh" class="secondary" type="button">Check again</button>
+        <small>Forecasts refresh every 15 minutes while the trip is open.</small>
+      </div>
+    </dialog>
     <dialog id="trip-brief" aria-labelledby="brief-title">
       <form class="dialog-card" id="brief-form">
         <span class="eyebrow">CALIFORNIA · 1–7 DAYS</span>
         <h2 id="brief-title">Where would you like to go?</h2>
         <p>Start and finish at San Francisco or Los Angeles airport. Pick up to 8 stops or leave days open for suggestions.</p>
+        <label for="brief-date">Departure date <small>· Optional</small></label>
+        <input type="date" id="brief-date" aria-describedby="date-help">
+        <p id="date-help">See weather at each stop for the next 16 days. We send public stop coordinates to Open-Meteo.</p>
         <label for="brief-text">Describe your trip or paste a day-by-day plan</label>
-        <textarea id="brief-text" required rows="5" maxlength="1970" placeholder="Three days from San Francisco to LA. I love the coast. Visit Hearst Castle on day 2."></textarea>
+        <textarea id="brief-text" required rows="5" maxlength="1950" placeholder="Three days from San Francisco to LA. I love the coast. Visit Hearst Castle on day 2."></textarea>
         <div class="brief-examples"><span>Try an example</span>
           <button type="button" id="brief-story">Coastal drive</button>
           <button type="button" id="brief-days">Day by day</button>
@@ -211,7 +234,7 @@
         <details>
           <summary>Places and trip limits</summary>
           <p>Try Golden Gate Bridge, UC Berkeley, Stanford, Monterey, Point Lobos, Yosemite, Hearst Castle, Elephant Seal Vista Point, Santa Barbara or Griffith Observatory. City stops use a central road point.</p>
-          <p>We plan visits and overnight stops. Leave out reservation numbers, personal addresses and exact departure times. Check weather, tickets and opening hours separately.</p>
+          <p>We plan visits and overnight stops. Leave out reservation numbers, personal addresses and exact departure times. Check local warnings, tickets and opening hours separately.</p>
         </details>
         <p class="brief-notice" id="brief-notice"></p>
         <footer>

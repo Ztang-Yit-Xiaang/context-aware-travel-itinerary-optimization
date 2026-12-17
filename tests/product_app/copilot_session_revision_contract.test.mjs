@@ -148,3 +148,19 @@ for (const [name, stops, days, expected] of [
     assert.deepEqual(routes, expected ? ["/app/map"] : []);
   });
 }
+
+test("Show on map follows the visible preview when the saved stop is on a different day", async () => {
+  const reply = conversation("Forecast in the preview");
+  reply.turns[0].interpretation = { state: "answered", intents: [], highlights: { stop_ids: ["observatory"], day_ids: [3] } };
+  const selections = [];
+  const h = harness(state => ({ session: structuredClone(state.session), conversation: reply }), undefined, {
+    selectContext: async patch => { selections.push(patch); return true; },
+    navigate: () => {},
+  });
+  h.state.acceptedTimeline = [{day: 7, stops: [{id: "observatory"}]}];
+  h.state.previewTimeline = [{day: 3, stops: [{id: "observatory"}]}];
+  assert.equal(await h.controller.restore({ announce: false }), true);
+  const button = descendants(h.element("#conversation")).find(node => node.textContent === "Show on map");
+  await button.listeners.click();
+  assert.deepEqual(selections, [{selected_day: 3, selected_stop_id: "observatory"}]);
+});
