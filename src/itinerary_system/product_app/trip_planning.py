@@ -63,7 +63,23 @@ CITY_VISITS = frozenset(
         "ca_gateway_palm_springs",
     }
 )
-PERSONAL_VISITS = TRIP_PLACE_IDS | CITY_VISITS | {"uc_berkeley", "elephant_seal", "santa_barbara"}
+# Reviewed indoor galleries in the hash-pinned discovery catalogue. Weekday
+# exclusions are a coarse filter only. No ticket or opening time is guaranteed.
+INDOOR_VISITS = {
+    "interest_poi_628faa9a926ed7e1": ("art", {0}),  # Santa Barbara Museum of Art
+    "interest_poi_b53e3ac3f32496d4": ("history", {0, 1}),
+    "interest_poi_f563b1efe55e2763": ("nature", set()),
+    "interest_poi_681c39995fa57dba": ("science", set()),  # MOXI exhibit floors
+    "osm_way_275865140": ("maritime", {2}),
+    "osm_way_288340246": ("animation", {0, 1, 2}),
+    "osm_way_132666336": ("history", {0, 1, 2, 3}),
+    "ucb_berkeley_art_museum_and_pacific_film_archive": ("art", {0, 1}),
+    "ucb_lawrence_hall_of_science": ("science", {0, 1}),
+    "osm_relation_12236339": ("art", {0, 1}),
+}
+PERSONAL_VISITS = (
+    TRIP_PLACE_IDS | CITY_VISITS | frozenset(INDOOR_VISITS) | {"uc_berkeley", "elephant_seal", "santa_barbara"}
+)
 
 
 class TripPlanParameters(BaseModel):
@@ -243,6 +259,30 @@ class PersonalTripParameters(IndividualizedTripParameters):
             fixed = {"channel_islands": 480, "redwood_national_park": 90}.get(place)
             if not 15 <= minutes <= 480 or (fixed and minutes != fixed) or (place == "hearst_castle" and minutes < 180):
                 raise ValueError("Unsupported visit duration")
+        return self
+
+
+class IndoorTripParameters(PersonalTripParameters):
+    """Bind a checked alternative to its visit day, route limits and overnight stops."""
+
+    indoor_id: str
+    day_drive_limit: int | None = Field(ge=1, le=1440)
+    day_time_limit: int | None = Field(ge=1, le=1440)
+    every_day: bool
+    # These are catalogue keys only. The solver rejects anything outside its hotel pool.
+    overnight_ids: list[str] = Field(max_length=6)
+
+    @model_validator(mode="after")
+    def check_choice(self):
+        if (
+            self.indoor_id not in INDOOR_VISITS
+            or self.visit_days.keys() != set(self.required_place_ids)
+            or self.visit_minutes.keys() != self.visit_days.keys()
+            or self.indoor_id not in self.visit_days
+            or self.overnight_ids
+            and len(self.overnight_ids) != self.total_days - 1
+        ):
+            raise ValueError("Invalid indoor alternative")
         return self
 
 
@@ -436,7 +476,9 @@ def validate_trip_parameters(parameters: Any) -> TripPlanParameters:
     if type(parameters) is not dict:
         raise ValueError("trip_planning_parameters_invalid")
     model = (
-        PersonalTripParameters
+        IndoorTripParameters
+        if "indoor_id" in parameters
+        else PersonalTripParameters
         if "end_city" in parameters
         else DatedBigSurParameters
         if "start_date" in parameters

@@ -10,6 +10,7 @@ import struct
 from copy import deepcopy
 from dataclasses import asdict, replace
 from datetime import UTC, datetime
+from pathlib import Path
 
 from ..blueprint_core import SOCIAL_MUST_GO_PLACES
 from ..daily_limits import rest_days
@@ -34,9 +35,11 @@ from .trip_planning import (
     BIXBY,
     CITY_ANCHORS,
     CITY_VISITS,
+    INDOOR_VISITS,
     POINT_LOBOS,
     DatedBigSurParameters,
     IndividualizedTripParameters,
+    IndoorTripParameters,
     MapTripParameters,
     PersonalTripParameters,
     TripPlanParameters,
@@ -157,6 +160,15 @@ def _crosses_big_sur(geometry):
     return False
 
 
+def discovery_places(root):
+    directory = root / "configs/interest_regions"
+    manifest = json.loads((directory / "exploration_manifest.json").read_text())
+    payload = (directory / "exploration_catalog.json").read_bytes()
+    if hashlib.sha256(payload).hexdigest() != manifest["sha256"]:
+        raise WorkspaceError("trip_planning_catalog_evidence_mismatch", 409)
+    return json.loads(payload)["places"]
+
+
 def _personal_places(compiler, parameters, stops, points, names, access_sources):
     """Resolve extra pins from the same map inventory. Never route to model coordinates."""
     from .service_places import COAST_VISITS
@@ -184,7 +196,9 @@ def _personal_places(compiler, parameters, stops, points, names, access_sources)
         and base not in wanted
         and parameters.total_days > 1
     )
-    if needs_base or wanted & CITY_VISITS:
+    indoor = wanted & INDOOR_VISITS.keys()
+    needs_base |= "san_luis_obispo_overnight_area" in getattr(parameters, "overnight_ids", ())
+    if needs_base or wanted & CITY_VISITS or indoor:
         catalog = json.loads(
             (compiler.repository_root / "configs/product_poi_catalogs/california_statewide/catalog.json").read_text(
                 encoding="utf-8"
@@ -194,17 +208,22 @@ def _personal_places(compiler, parameters, stops, points, names, access_sources)
             base_url=compiler.planning_routing_url
             or os.environ.get("PRODUCT_ROUTING_BASE_URL", "http://127.0.0.1:5000")
         )
-        for row in catalog["places"]:
+        rows = [*catalog["places"]]
+        if indoor:
+            rows.extend(row for row in discovery_places(compiler.repository_root) if row["place_id"] in indoor)
+        for row in rows:
             key = row["place_id"]
             overnight = needs_base and key == base
-            if not overnight and key not in wanted & CITY_VISITS:
+            if not overnight and key not in (wanted & CITY_VISITS) | indoor:
                 continue
             coord = row["display_coordinate"]
             raw = coord["latitude"], coord["longitude"]
             if overnight:
                 key = "san_luis_obispo_overnight_area"
             points[key] = raw
-            names[key] = row["name"] + (" overnight area · hotel not selected" if overnight else " · City center")
+            names[key] = row["name"] + (
+                " overnight area · hotel not selected" if overnight else "" if key in indoor else " · City center"
+            )
             if key in parameters.excluded_place_ids:
                 continue
             try:
@@ -227,7 +246,14 @@ def _personal_places(compiler, parameters, stops, points, names, access_sources)
                 "longitude": snap.snapped_point[1],
                 "visit_duration_minutes": 60,
                 "source_list": row["source_refs"],
-                "access_note": "City center road point. Check parking separately.",
+                **(
+                    {"place_categories": row["place_categories"], "description": row.get("description")}
+                    if key in indoor
+                    else {}
+                ),
+                "access_note": "Indoor exhibits. Check hours, admission and the walk from parking."
+                if key in indoor
+                else "City center road point. Check parking separately.",
                 "road_access": {
                     "status": "road_snap_only",
                     "snap_distance_m": snap.snap_distance_m,
@@ -467,12 +493,7 @@ def _catalog(compiler, parameters):
                 stops.pop(special, None)
         # Reuse the hash-pinned discovery catalog, but require a fresh near-road
         # access check before a discovery location may enter the route matrix.
-        directory = compiler.repository_root / "configs/interest_regions"
-        manifest = json.loads((directory / "exploration_manifest.json").read_text())
-        payload = (directory / "exploration_catalog.json").read_bytes()
-        if hashlib.sha256(payload).hexdigest() != manifest["sha256"]:
-            raise WorkspaceError("trip_planning_catalog_evidence_mismatch", 409)
-        rows = json.loads(payload)["places"]
+        rows = discovery_places(compiler.repository_root)
         existing_names = {str(r.get("attraction_name", "")).casefold() for r in stops.values()}
         blocked_names = {names[p].casefold() for p in excluded if p in names}
         pool = [
@@ -690,11 +711,65 @@ def _verify_map_visits(requested, parameters, plan, bundle):
         ):
             raise WorkspaceError("trip_map_visit_mismatch", 409)
         endpoints[key] = point
+    indoor = set(plan.sequence) & INDOOR_VISITS.keys()
+    if not indoor:
+        return endpoints
+    rows = {r["place_id"]: r for r in discovery_places(Path(__file__).resolve().parents[3])}
+    for stop in plan.selected_stops:
+        key = stop.get("poi_id")
+        if key not in indoor:
+            continue
+        source = rows.get(key) or {}
+        pin = source.get("display_coordinate", {})
+        access = stop.get("road_access") or {}
+        raw = access.get("raw_point")
+        point = (stop["latitude"], stop["longitude"])
+        if (
+            not source
+            or stop.get("attraction_name") != source.get("name")
+            or raw != [pin.get("latitude"), pin.get("longitude")]
+            or access.get("status") != "road_snap_only"
+            or type(access.get("snap_distance_m")) not in (int, float)
+            or not 0 <= access["snap_distance_m"] <= 50
+            or _haversine_m(*point, *raw) > 51
+            or not any(
+                row["entity_id"] == key and (row["latitude"], row["longitude"]) == point
+                for row in bundle["place_sources"]
+            )
+        ):
+            raise WorkspaceError("trip_map_visit_mismatch", 409)
+        endpoints[key] = point
     return endpoints
 
 
+class IndoorTimeConflict(WorkspaceError):
+    """Report a real lower bound for this candidate without approving the change."""
+
+    def __init__(self, day, driving, active):
+        super().__init__("trip_indoor_budget_exceeded", 409)
+        self.day = day
+        self.driving = math.ceil(driving)
+        self.active = math.ceil(active)
+
+
+def check_indoor_time(parameters, day, travel):
+    """Compare unrounded road minutes including required breaks and every visit."""
+    from ..daily_limits import break_minutes
+
+    d = day["day"]
+    active = travel + break_minutes(travel, parameters.pace) + sum(parameters.visit_minutes[k] for k in day["stop_ids"])
+    if parameters.every_day or d == parameters.visit_days[parameters.indoor_id]:
+        if (parameters.day_drive_limit is not None and travel > parameters.day_drive_limit + 1e-6) or (
+            parameters.day_time_limit is not None and active > parameters.day_time_limit + 1e-6
+        ):
+            raise IndoorTimeConflict(d, travel, active)
+    return active
+
+
 def _locked_nights(parameters, parent):
-    """Resolve night numbers against the saved trip. Clients never supply hotel IDs."""
+    """Map locks use saved nights. An indoor alternative can also pin a checked preview."""
+    if isinstance(parameters, IndoorTripParameters):
+        return dict(enumerate(parameters.overnight_ids, 1))
     result = {}
     for night in getattr(parameters, "locked_nights", ()):
         hotel = parent["lodging_assignments"].get(str(night))
@@ -896,6 +971,8 @@ def validate_planning_bundle(parent, bundle, *, check_age=True):
             or any(plan.lodging_assignments.get(str(d)) != config.end_anchor_by_day[d] for d in range(1, expected_days))
         ):
             raise WorkspaceError("trip_planning_request_requirements_mismatch", 409)
+    if isinstance(parameters, IndoorTripParameters) and set(plan.sequence) != set(parameters.required_place_ids):
+        raise WorkspaceError("trip_planning_request_requirements_mismatch", 409)
     previous = None
     for day in bundle["days"]:
         if previous and day["start_anchor_id"] != previous:
@@ -921,6 +998,8 @@ def validate_planning_bundle(parent, bundle, *, check_age=True):
             travel += cell.require_duration_s() / 60
         if travel > pace_limits(parameters)[0] + 1e-6:
             raise WorkspaceError("trip_planning_driving_limit_exceeded", 409)
+        if isinstance(parameters, IndoorTripParameters):
+            check_indoor_time(parameters, day, travel)
     if isinstance(parameters, IndividualizedTripParameters):
         found = planned_rest_days(bundle["days"], matrix, set(bundle["required_stop_ids"]), parameters.pace)
         if len(found) < pace_limits(parameters)[1]:
