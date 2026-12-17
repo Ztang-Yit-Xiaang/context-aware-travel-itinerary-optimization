@@ -313,7 +313,7 @@ def test_all_current_literal_dynamic_and_responsive_bindings_have_exact_explicit
     registry = json.loads((gates.ROOT / "configs/e2e1_interaction_coverage.json").read_text())
     rows = gates.source_controls()
     mapped, unmatched, stale = gates.binding_inventory(registry, rows)
-    assert len(rows) == len(mapped) == 157 and unmatched == stale == []
+    assert len(rows) == len(mapped) == 163 and unmatched == stale == []
     added = {
         row["binding_id"]: row["required_execution_selectors"]
         for row in mapped
@@ -371,6 +371,12 @@ def test_all_current_literal_dynamic_and_responsive_bindings_have_exact_explicit
     ]
     assert by_id["resume_saved_trip"]["required_execution_selectors"] == ["#resume-saved-trip"]
     assert by_id["startup_sign_in"]["required_execution_selectors"] == ["#startup-sign-in"]
+    assert by_id["forecast_open"]["required_execution_selectors"] == ["#forecast-open"]
+    assert by_id["forecast_map"]["required_execution_selectors"] == ["#forecast-map"]
+    assert by_id["forecast_close"]["required_execution_selectors"] == ["#forecast-close"]
+    assert by_id["forecast_refresh"]["required_execution_selectors"] == ["#forecast-refresh"]
+    assert by_id["forecast_preview"]["required_execution_selectors"] == ["#forecast-options"]
+    assert by_id["forecast_reschedule"]["required_execution_selectors"] == ["#forecast-reschedule"]
     assert by_id["hosted_guest_entry"]["required_execution_selectors"] == [".guest-entry"]
     assert by_id["hosted_guest_plan"]["source_selector"] is None
     assert {

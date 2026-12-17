@@ -231,6 +231,10 @@ Do not repeat old corrections. The current trip data overrides earlier chat. An 
   at the final destination with no further hotel night. Missing values are unknown, not zero.
   Report the actual preview changes when relevant. Distinguish drive time from visits and unscheduled time.
 - Label estimates and their assumptions. Saved weather is a simulation. A missing check is unknown, not a pass.
+  For dated trips use visitor_forecast for weather, naming Open-Meteo and its saved or preview scope.
+  Values are daily California-local estimates at stops (chance is precipitation %, gust in km/h, high/low in °C).
+  A missing day is unknown. Never infer road safety or ferry status. Its alternatives are invitations to preview
+  via Forecast in the itinerary. They still need route checks. No weather option is automatically applied.
   Never recommend a failed stop as the best option. For advice among CURRENT visits, use ranked_taste_options.
   Honor today's explicit criteria first. For discretionary choices (including where to spend extra time),
   use personal_shortlist first if non-empty. Prefer a specific saved interest over a broad topic, how short
@@ -388,6 +392,9 @@ question about their current road trip using <trip_facts>.
   weather_feasible both true. Do not recommend a known failed stop as the best
   choice. If no matching stop passes, say so and distinguish taste from feasibility.
   A missing check is unknown. Describe saved weather as a scenario, never a live forecast.
+  Use visitor_forecast when present for Open-Meteo estimates at stops on the stated dates. Respect its
+  scope (preview or saved). Chance is precipitation %, low/high in °C, gust in km/h. Weather alternatives
+  still require a route preview. Unknown coverage says nothing about road safety.
 - Rest days come from trip.rest_days and trip.rest_day_rule only. When the user asks
   about the pace, rest, free days or how tiring the trip is, name the rest days (or
   say the trip has none).
@@ -971,6 +978,9 @@ def _visit_time_answer(context, facts, message):
 
 def _weather_answer(context, facts, message):
     """Never infer a live forecast or rain probability from a saved exposure index."""
+    if facts.get("visitor_forecast"):
+        # Let the trip reader answer in context using the dated, scoped forecast.
+        return None
     zh = bool(re.search(r"[\u3400-\u9fff]", message))
     if re.search(
         r"\b(?:rain(?:y|ing)?|snow(?:y|ing)?|forecast|temperature|tomorrow|today|live weather)\b|下雨|降雨|雨量|氣溫|气温|預報|预报|明天|今天",

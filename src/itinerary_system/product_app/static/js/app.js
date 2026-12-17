@@ -16,6 +16,7 @@ import {
 } from "./compare.js?v=20260813-w5-accept1";
 
 import { dayDirectionsUrls, hasSeaCrossing, dayDriving, durationLabel, tripDifference, weatherReplacement } from "./trip-summary.js";
+import { createForecast } from "./trip-forecast.js";
 import { createMutationRecovery } from "./mutation-recovery.js";
 import { interestPlacesInRegion, normalizeInterestResponse } from "./interest-regions.js";
 
@@ -116,17 +117,21 @@ function scheduleInterestRefresh() {
 const $ = (selector, root = document) => root.querySelector(selector);
 const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
 
+const forecast = createForecast({ $, $$, api, escapeHtml, state, getPlan: activeRenderPlan, preview: previewMapPlan });
+
 const copilot = createCopilotController({
   getState: () => state,
   api,
   streamMessage: streamCopilotMessage,
   selectContext: patch => patch.selected_day != null && !patch.selected_segment_id && !patch.selected_candidate_id
-    ? selectMapStop({ ...patch, plan_id: state.session.accepted_plan_id })
+    ? selectMapStop({ ...patch, plan_id: activeProposalPlan()?.plan_id || state.session.accepted_plan_id, focusDay: true })
     : selectContext(patch),
   addDraft: addCopilotDraft,
   previewWithMapVisits: previewMapPlan,
   reviseBrief: text => {
-    $("#brief-text").value = text;
+    const selected = /^Departure: (\d{4}-\d{2}-\d{2})\n/.exec(text);
+    $("#brief-date").value = selected?.[1] || "";
+    $("#brief-text").value = text.slice(selected?.[0].length || 0);
     openTripBrief();
   },
   undoLastChange: undoLastChangeFromChat,
@@ -140,6 +145,7 @@ const copilot = createCopilotController({
   syncPreviewRuntime: syncPreviewRuntimeFromSession,
   onIdle: flushQueuedWorkspaceRefresh,
   onPreferenceChange() {
+    if (state.session && state.workspace) void forecast.update(true);
     if (!state.interestRegions.enabled) return;
     if (state.route === "/app/map" && interestRefreshRunning) {
       void fetchInterestRegions();
@@ -4639,6 +4645,13 @@ function bindEvents() {
     location.reload();
   });
   $$("[data-route]").forEach((button) => button.addEventListener("click", () => navigate(button.dataset.route)));
+  const seeWeather = () => $("#forecast-dialog").showModal();
+  $("#forecast-open").addEventListener("click", seeWeather);
+  $("#forecast-map").addEventListener("click", seeWeather);
+  $("#forecast-close").addEventListener("click", () => $("#forecast-dialog").close());
+  $("#forecast-refresh").addEventListener("click", () => void forecast.update(true));
+  $("#forecast-options").addEventListener("click", forecast.choose);
+  $("#forecast-reschedule").addEventListener("submit", forecast.reschedule);
   $("#toggle-checks").addEventListener("click", event => {
     const button = event.currentTarget;
     button.setAttribute("aria-expanded", String(button.getAttribute("aria-expanded") !== "true"));
@@ -4664,7 +4677,8 @@ function bindEvents() {
     if (!brief.value.trim()) return brief.focus();
     $("#trip-brief").close();
     copilot.open($("#plan-own-trip"));
-    void copilot.startMessage("Plan my California trip\n" + brief.value.trim());
+    const start = $("#brief-date").value;
+    void copilot.startMessage("Plan my California trip\n" + (start ? "Departure: " + start + "\n" : "") + brief.value.trim());
   });
   bindWorkspaceSynchronization();
   $("#copilot-input").addEventListener("input", savePendingMutationInput);
@@ -4793,6 +4807,7 @@ function renderAll() {
   renderContextPanel();
   renderMetrics();
   copilot.update();
+  void forecast.update();
   updateActiveNav();
   $("#map-interest-button").hidden = !["/app/map", "/app/itinerary"].includes(state.route);
   syncMapModeButtons();
@@ -4970,13 +4985,17 @@ function renderTrip() {
     .sort((left, right) => Number(left.properties?.occurrence_index) - Number(right.properties?.occurrence_index));
   const accepted = acceptedPlan(state.workspace.geography);
   state.acceptedTimeline = accepted ? (accepted === renderedPlan ? timeline : timelineForPlan(accepted)) : state.workspace.timeline;
+  state.previewTimeline = renderedPlan?.plan_id === state.session.proposal?.child_plan_id
+    && renderedPlan?.role === "draft_preview" ? timeline : null;
   const endpoint = node => readableRouteAnchor(node?.properties?.node_id).replace(/ International Airport$/i, "");
   $("#trip-kind").textContent = renderedPlan?.plan_id !== accepted?.plan_id ? "Trip preview"
     : state.workspace.accepted_plan_pointer?.decision_id ? "Saved trip" : "Original trip";
   const tripName = state.registry.label?.split(" · ")[0]?.trim();
-  const ownTrip = renderedPlan?.plan_id !== accepted?.plan_id
-    ? state.session.draft?.[0]?.parameters?.end_city
-    : state.workspace.draft_capabilities?.operations?.replan_trip?.accepted_profile?.end_city;
+  const itinerary = renderedPlan?.plan_id !== accepted?.plan_id
+    ? state.session.draft?.[0]?.parameters
+    : state.workspace.draft_capabilities?.operations?.replan_trip?.accepted_profile;
+  const ownTrip = itinerary?.end_city;
+  const dated = Boolean(itinerary?.departure_date);
   $("#trip-title").textContent = ownTrip ? "My California trip" : tripName || trip.title;
   $("#trip-endpoints").textContent = routeNodes.length ? `${endpoint(routeNodes[0])} → ${endpoint(routeNodes.at(-1))}` : "";
   $("#run-label").textContent = state.registry.label;
@@ -5000,7 +5019,8 @@ function renderTrip() {
     const affected = day.states.includes("affected");
     const weatherConflict = renderedPlan?.stops?.features?.some(({ properties }) =>
       properties?.day === day.day && properties.inspector_metadata?.weather_feasible === false);
-    const changed = day.states.includes("changed");
+    const changed = day.states.includes("changed") || (dated && renderedPlan !== accepted
+      && itinerary.departure_date !== state.workspace.draft_capabilities?.operations?.replan_trip?.accepted_profile?.departure_date);
     const minutes = driving.get(day.day);
     const names = day.stops.map(stop => Number.isFinite(stop.visit) ? `${stop.name} (${stop.visit} min)` : stop.name).join(" · ") || (minutes > 0 ? "Transfer day" : "No scheduled visits");
     const driveLabel = Number.isFinite(minutes) ? `${durationLabel(minutes)} driving` : "Drive time unavailable";
@@ -5008,7 +5028,7 @@ function renderTrip() {
     const night = day.day < timeline.length && lastLeg?.properties?.destination_id;
     return `<button type="button" class="day-card ${selected ? "is-selected" : ""} ${affected ? "is-affected" : ""}" data-day="${day.day}" data-stop="${escapeHtml(day.stops[0]?.id || "")}" title="${escapeHtml(names)}" aria-pressed="${selected}">
       <span class="day-number"><small>Day</small> ${day.day}</span>
-      <span class="day-copy"><strong>${escapeHtml(names)}</strong><span>${escapeHtml(driveLabel)}${weatherConflict ? " · Weather" : affected ? " · Disruption" : day.stops.some(s => s.missingWeather) ? " · Weather incomplete" : changed ? " · Changed" : ""}</span>${night ? `<span>Stay · ${escapeHtml(readableRouteAnchor(night))}</span>` : ""}</span>
+      <span class="day-copy"><span class="day-forecast"></span><strong>${escapeHtml(names)}</strong><span>${escapeHtml(driveLabel)}${weatherConflict ? " · Weather" : affected ? " · Disruption" : !dated && day.stops.some(s => s.missingWeather) ? " · Weather incomplete" : changed ? " · Changed" : ""}</span>${night ? `<span>Stay · ${escapeHtml(readableRouteAnchor(night))}</span>` : ""}</span>
       <span class="day-state" aria-label="${changed ? "Changed from accepted itinerary" : affected ? "Original disruption day" : "Recorded day"}">${changed ? "↻" : affected ? "!" : "›"}</span>
     </button>`;
   }).join("");
@@ -6326,7 +6346,7 @@ function mapPreviewSummaryHtml(proposal, displayed, parent) {
       <ol class="personal-route">${personalDays(bundle).map(({visits, end}, i) => `<li><strong>Day ${i+1} · ${durationLabel(driving.get(i+1))} driving</strong>
         <small>${escapeHtml(visits)}</small><small>${escapeHtml(end)}</small></li>`).join("")}</ol>
       <p>${escapeHtml(impact.driving)} These stays are suggestions. No rooms or tickets have been booked.</p>
-      <p>Check weather and opening hours before leaving. Save to replace your current route.</p>
+      <p>${bundle.parameters.departure_date ? "Departure " + escapeHtml(bundle.parameters.departure_date) + " · " : ""}Check opening hours before leaving. Save to replace your current route.</p>
     </section>`;
   }
   const days = diffChangedDays(diff) || [];
@@ -7452,6 +7472,8 @@ function previewRouteSummary(proposal) {
 }
 
 function previewCaution(proposal) {
+  const start = proposal?.runtime_execution?.planning_bundle?.parameters?.departure_date;
+  if (start) return "Departure " + start + ". See the forecast for your travel dates. Review route warnings in Trip checks.";
   const facts = proposal?.repair?.plan_assessment && proposal.geography_plan
     ? planPresentationEvidence(proposal.geography_plan) : null;
   const weather = facts?.assessment?.weather;
@@ -8133,7 +8155,10 @@ function renderMetrics() {
     const weatherChange = weather.comparable
       ? `Mean change: ${weather.mean_change > 0 ? "+" : ""}${exposure(weather.mean_change)} vs saved parent mean ${exposure(weather.reference_mean)}.`
       : "Mean change is unavailable because coverage or reference evidence is not comparable.";
-    metrics[1] = ["Weather exposure", weather.mean === null ? "Unavailable" : exposure(weather.mean),
+    const datedTrip = plan?.plan_id === state.session?.accepted_plan_id
+      ? state.workspace?.draft_capabilities?.operations?.replan_trip?.accepted_profile?.departure_date
+      : state.session?.proposal?.runtime_execution?.planning_bundle?.parameters?.departure_date;
+    metrics[1] = [datedTrip ? "Saved weather model" : "Weather exposure", weather.mean === null ? "Unavailable" : exposure(weather.mean),
       `${weather.known_stop_count}/${weather.stop_count} stops · ${weather.state} saved context`,
       disclosure("Weather source and change", [
         "Arithmetic mean of per-stop saved scores; not duration-weighted. Raw saved model index, not a probability or current forecast. Lower values mean less modeled exposure.",
@@ -10025,7 +10050,7 @@ async function planMapVisit(submit) {
 }
 
 let planningVisit = false;
-async function previewMapPlan(parameters, reviseTripId) {
+async function previewMapPlan(parameters, reviseTripId, focus) {
   if (planningVisit || state.previewRuntime.status === "PREVIEW_RUNNING" || state.workspaceSyncPending
       || state.session.draft[0]?.operation_id !== reviseTripId) return false;
   const sessionId = state.session.session_id;
@@ -10033,6 +10058,7 @@ async function previewMapPlan(parameters, reviseTripId) {
   planningVisit = true;
   try {
     toast(reviseTripId ? "Updating your draft and checking the route. Your saved trip is unchanged."
+      : parameters.departure_date ? "Rechecking the route and overnight stops for your dates."
       : "Finding a day for your visit. Your saved trip is unchanged.");
     if (!await addDraft("replan_trip", parameters, "trip", "map", { reviseTripId })) return false;
     if (sessionId !== state.session.session_id || revision !== state.navigationRevision
@@ -10043,6 +10069,12 @@ async function previewMapPlan(parameters, reviseTripId) {
     const done = await previewDraft();
     if (!done || sessionId !== state.session.session_id || navigation !== state.navigationRevision
         || !sameJson(state.session.draft[0]?.parameters, parameters)) return false;
+    const proposal = state.session.proposal;
+    if (focus && proposal?.state === "eligible" && activeRenderPlan()?.plan_id === proposal.child_plan_id
+        && proposal.runtime_execution?.planning_bundle?.plan?.day_assignments?.[focus.place_id] === focus.day) {
+      await selectMapStop({plan_id: proposal.child_plan_id, selected_day: focus.day,
+        selected_stop_id: focus.place_id, focusDay: true});
+    }
     if (state.session.proposal?.state === "eligible" && window.matchMedia("(max-width: 820px)").matches) {
       document.querySelector("#workspace-content .map-preview-summary")?.scrollIntoView({block: "start"});
     }

@@ -420,7 +420,9 @@ class CopilotServiceMixin:
                         # Questions are answered from the same view the page renders and
                         # never reach the draft pipeline; an edit phrased as a question
                         # falls through (None) to typed interpretation below.
-                        facts = await run_blocking_to_completion(self._copilot_trip_facts, session, view, context)
+                        facts = await run_blocking_to_completion(
+                            self._copilot_trip_facts, session, view, context, profile
+                        )
                         interpretation = await answer_plan_question(
                             self.copilot,
                             profile=profile,
@@ -487,7 +489,7 @@ class CopilotServiceMixin:
             if keep:
                 return keep, None
 
-        facts = await run_blocking_to_completion(self._copilot_trip_facts, session, view, context)
+        facts = await run_blocking_to_completion(self._copilot_trip_facts, session, view, context, profile)
         reading = await read_travel_turn(self.copilot, context, history, message, facts, profile)
         if clarification is not None:
             # "Whenever we travel we skip ..." can describe a taste. Only a
@@ -717,7 +719,7 @@ class CopilotServiceMixin:
         request = demo_visit_turn(context, history, message)
         if not request:
             return self._visit_offer(context, view, message)
-        facts = await run_blocking_to_completion(self._copilot_trip_facts, session, view, context)
+        facts = await run_blocking_to_completion(self._copilot_trip_facts, session, view, context, profile)
         if request.action in ("remove", "replace_registered"):
             return dialogue_edit(context, request, facts, message), None
         answer, offer = await run_blocking_to_completion(
@@ -1060,7 +1062,7 @@ class CopilotServiceMixin:
             profile,
         )
 
-    def _copilot_trip_facts(self, session: ProductSession, view: dict[str, Any], context: Any) -> Any:
+    def _copilot_trip_facts(self, session: ProductSession, view: dict[str, Any], context: Any, profile) -> Any:
         proposal = session.proposal or {}
         compiler = self.compiler_for_session(session)
         facts = build_trip_facts(
@@ -1073,6 +1075,29 @@ class CopilotServiceMixin:
             lodging_by_day=compiler.accepted_lodging_by_day() if compiler is not None else None,
         )
         facts.update(draft_facts(context, proposal, facts["trip"]))
+        bundle = (proposal.get("runtime_execution") or {}).get("planning_bundle")
+        preview = bool(
+            bundle
+            and proposal.get("state") == "eligible"
+            and bundle["plan"]["plan_id"] == proposal.get("child_plan_id")
+        )
+        if not preview:
+            bundle = getattr(compiler, "_planning_baseline_bundle", None)
+        if (
+            bundle
+            and bundle["parameters"].get("departure_date")
+            and (preview or bundle["plan"]["plan_id"] == session.accepted_plan_id)
+        ):
+            from .trip_forecast import trip_forecast
+
+            forecast = trip_forecast(bundle, profile)
+            facts["visitor_forecast"] = {
+                "scope": "preview" if preview else "saved",
+                **{key: forecast[key] for key in ("departure_date", "visits", "checked_at", "status")},
+                "alternatives": [
+                    {k: v for k, v in option.items() if k != "parameters"} for option in forecast["options"]
+                ],
+            }
         return facts
 
     def _abandon_copilot_dispatch(

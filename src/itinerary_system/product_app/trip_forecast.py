@@ -1,0 +1,289 @@
+"""Dated visitor forecasts. No weather response can change a plan or its certificate."""
+
+from __future__ import annotations
+
+import math
+from datetime import UTC, date, datetime, timedelta
+from functools import lru_cache
+from time import time
+from zoneinfo import ZoneInfo
+
+import numpy as np
+import requests
+
+from ..blueprint_core import SOCIAL_MUST_GO_PLACES
+from .service_places import COAST_VISITS
+from .travel_preferences import LABELS
+from .trip_planning import PERSONAL_VISITS, PersonalTripParameters, validate_trip_parameters
+from .workspace import WorkspaceError
+
+ZONE = "America/Los_Angeles"
+HORIZON = 16
+WEATHER_CODES = (
+    {0, 1, 2, 3, 45, 48} | {51, 53, 55, 56, 57, 61, 63, 65, 66, 67} | {71, 73, 75, 77, 80, 81, 82, 85, 86, 95, 96, 99}
+)
+UNITS = {
+    "weather_code": "wmo code",
+    "precipitation_probability_max": "%",
+    "precipitation_sum": "mm",
+    "wind_gusts_10m_max": "km/h",
+    "temperature_2m_max": "°C",
+    "temperature_2m_min": "°C",
+}
+# Tags for public places already present in the planner's road catalogue.
+TAGS = {
+    "golden_gate_bridge": ["coast", "scenic_stop"],
+    "stanford_university_main_quad": ["culture"],
+    "uc_berkeley": ["culture"],
+    "stearns_wharf": ["coast"],
+    "santa_barbara_county_courthouse": ["historical", "architecture", "culture"],
+    "santa_barbara": ["culture", "downtown"],
+    "hearst_castle": ["historical"],
+    "elephant_seal": ["coast", "nature"],
+    "point_lobos_state_natural_reserve": ["coast", "nature", "hiking"],
+    "pfeiffer_big_sur_state_park": ["nature", "hiking"],
+    "griffith_observatory": ["museum"],
+    "hollywood_walk_of_fame": ["culture"],
+    "tcl_chinese_theatre": ["culture"],
+}
+
+
+def _reading(daily, index):
+    code, chance, amount, gust, high, low = [daily[k][index] for k in UNITS]
+    if not all(type(v) in (int, float) and math.isfinite(v) for v in (chance, amount, gust, high, low)):
+        return None
+    if type(code) is not int or code not in WEATHER_CODES:
+        return None
+    if not (0 <= chance <= 100 and 0 <= amount <= 2000 and 0 <= gust <= 500 and -90 <= low <= high <= 65):
+        return None
+    issues = []
+    if code in {45, 48}:
+        issues.append("Fog")
+    if code in {95, 96, 99}:
+        issues.append("Thunderstorms")
+    if code in {56, 57, 66, 67, 71, 73, 75, 77, 85, 86}:
+        issues.append("Snow or ice")
+    if chance >= 60 or amount >= 5 or code in {65, 82}:
+        issues.append("Precipitation")
+    if gust >= 55:
+        issues.append("Strong gusts")
+    if high >= 38:
+        issues.append("Heat")
+    return dict(chance=chance, mm=amount, gust=gust, high=high, low=low, issues=issues)
+
+
+@lru_cache(maxsize=40)
+def _fetch(points, window):
+    # Cache only public grid data for a 15-minute window. Never cache trips or rankings.
+    response = requests.get(
+        "https://api.open-meteo.com/v1/forecast",
+        params={
+            "latitude": ",".join(str(lat) for lat, _ in points),
+            "longitude": ",".join(str(lon) for _, lon in points),
+            "daily": ",".join(UNITS),
+            "timezone": ZONE,
+            "forecast_days": HORIZON,
+        },
+        timeout=(2, 5),
+        allow_redirects=False,
+    )
+    response.raise_for_status()
+    data = response.json()
+    rows = [data] if isinstance(data, dict) else data
+    if not isinstance(rows, list) or len(rows) != len(points):
+        raise ValueError("Forecast location count mismatch")
+    result = []
+    for (lat, lon), row in zip(points, rows, strict=True):
+        forecast = {}
+        try:
+            if (
+                row["timezone"] != ZONE
+                or math.dist((row["latitude"], row["longitude"]), (lat, lon)) > 0.25
+                or any(row["daily_units"][key] != unit for key, unit in UNITS.items())
+            ):
+                raise ValueError("Forecast location or units mismatch")
+            daily = row["daily"]
+            dates = daily["time"]
+            if not isinstance(dates, list) or len(set(dates)) != len(dates):
+                raise ValueError("Ambiguous forecast dates")
+            for i, stamp in enumerate(dates):
+                forecast[stamp] = _reading(daily, i)
+        except (KeyError, IndexError, ValueError, TypeError, OverflowError):
+            forecast = {}
+        result.append(forecast)
+    if not any(any(grid.values()) for grid in result):
+        raise ValueError("No readable forecast")
+    return datetime.now(UTC).isoformat(), result
+
+
+def _change(bundle, departure, old=None, new=None):
+    """Pin the actual itinerary, including visits filled in by the solver."""
+    plan = bundle["plan"]
+    ids = list(plan["sequence"])
+    days = dict(plan["day_assignments"])
+    minutes = {p["poi_id"]: p["visit_duration_minutes"] for p in plan["selected_stops"]}
+    if old is not None:
+        ids[ids.index(old)] = new
+        days[new] = days.pop(old)
+        minutes.pop(old)
+    return PersonalTripParameters.model_validate(
+        {
+            **bundle["parameters"],
+            "departure_date": departure,
+            "required_place_ids": ids,
+            "visit_days": days,
+            "visit_minutes": minutes,
+        }
+    ).model_dump()
+
+
+def validate_weather_revision(proposal, previous, new):
+    """Permit one explicit replacement or a new start, retaining all other constraints."""
+    bundle = ((proposal or {}).get("runtime_execution") or {}).get("planning_bundle") or {}
+    if bundle.get("parameters") == previous and proposal.get("state") == "eligible":
+        try:
+            params = validate_trip_parameters(new)
+            if isinstance(params, PersonalTripParameters) and params.departure_date:
+                now = set(bundle["plan"]["sequence"])
+                wanted = set(params.required_place_ids)
+                if wanted == now and new == _change(bundle, params.departure_date):
+                    return
+                if len(now - wanted) == len(wanted - now) == 1:
+                    old, candidate = next(iter(now - wanted)), next(iter(wanted - now))
+                    if (
+                        previous.get("departure_date")
+                        and candidate in TAGS
+                        and new == _change(bundle, previous["departure_date"], old, candidate)
+                    ):
+                        return
+        except (KeyError, ValueError, TypeError):
+            pass
+    raise WorkspaceError("trip_revision_mismatch", 409)
+
+
+def _alternatives(bundle, places, profile, grids, start, today, visits):
+    params = bundle["parameters"]
+    plan = bundle["plan"]
+    assigned = plan["day_assignments"]
+    affected = [v for v in visits if v["weather"] and v["weather"]["issues"]]
+    if start < today or not affected or len(assigned) > 8 or not set(assigned) <= PERSONAL_VISITS:
+        return []
+    shifts = []
+    if all(v["weather"] for v in visits):
+        for offset in (1, -1, 2, -2, 3, -3):
+            moved = start + timedelta(days=offset)
+            if moved < today or (moved - today).days + params["total_days"] > HORIZON:
+                continue
+            readings = [
+                grids.get(key, {}).get((moved + timedelta(days=d - 1)).isoformat()) for key, d in assigned.items()
+            ]
+            if all(readings) and not any(r["issues"] for r in readings):
+                shifts.append(
+                    {"kind": "shift", "date": moved.isoformat(), "parameters": _change(bundle, moved.isoformat())}
+                )
+    excluded = set(params["excluded_place_ids"]) | set(bundle.get("excluded_stop_ids", ())) | set(assigned)
+    if params["avoid_regions"]:
+        excluded.add("pfeiffer_big_sur_state_park")
+    pool = [
+        dict(place_id=k, name=places[k]["name"], place_categories=tags)
+        for k, tags in TAGS.items()
+        if k not in excluded and k in grids
+    ]
+    profile.personalize(pool, np.full((len(pool), 1), 0.5))
+    summary = profile.summary()
+    signals = {**summary["chat_topics"], **summary["topics"]}
+    choices = []
+    for visit in affected:
+        old = visit["id"]
+        lat, lon = places[old]["latitude"], places[old]["longitude"]
+        for p in pool:
+            key = p["place_id"]
+            row = places[key]
+            km = math.hypot(111 * (row["latitude"] - lat), 88 * (row["longitude"] - lon))
+            weather = grids[key].get(visit["date"])
+            if km > 160 or not weather or weather["issues"] or p["feedback"] == -1:
+                continue
+            topics = set(p["place_categories"])
+            if topics & {"historical", "museum"}:
+                topics.add("culture")
+            if any(signals.get(k) == -1 for k in topics):
+                continue
+            fit = [label[0] for k, label in LABELS.items() if k in topics and signals.get(k) == 1]
+            interest = [k for k in params["interests"] if k in topics]
+            score = p["rank_score"] + 0.15 * bool(interest) - km / 800 - weather["chance"] / 500
+            choices.append(
+                (
+                    score,
+                    dict(
+                        kind="swap",
+                        day=visit["day"],
+                        old=visit["name"],
+                        previous=visit["weather"],
+                        place_id=key,
+                        name=p["name"],
+                        fit=fit or [LABELS[k][0] for k in interest],
+                        weather=weather,
+                        parameters=_change(bundle, start.isoformat(), old, key),
+                    ),
+                )
+            )
+    swaps = []
+    for _, choice in sorted(choices, key=lambda row: -row[0]):
+        if all(other["name"] != choice["name"] for other in swaps):
+            swaps.append(choice)
+    if swaps:
+        # Offer different experiences before another nearby stop of the same kind.
+        first = swaps[0]["fit"]
+        if first:
+            swaps[1:] = sorted(swaps[1:], key=lambda item: item["fit"] == first)
+    return (swaps[:1] + shifts[:1] + swaps[1:] + shifts[1:])[:3]
+
+
+def trip_forecast(bundle, profile, *, today=None):
+    today = today or datetime.now(ZoneInfo(ZONE)).date()
+    params = bundle["parameters"]
+    plan = bundle["plan"]
+    base = _change(bundle, params.get("departure_date"))
+    if not params.get("departure_date"):
+        return dict(plan_id=plan["plan_id"], departure_date=None, base=base, status="undated")
+    start = date.fromisoformat(params["departure_date"])
+    # The routing table deliberately omits unused places. Compare public visitor
+    # locations here, then require a new checked route before adding any of them.
+    places = {row["name"].lower().replace(" ", "_"): row for row in SOCIAL_MUST_GO_PLACES}
+    places.update(COAST_VISITS)
+    places.update({p["entity_id"]: p for p in bundle["place_sources"]})
+    visits = []
+    for key in plan["sequence"]:
+        d = plan["day_assignments"][key]
+        stamp = (start + timedelta(days=d - 1)).isoformat()
+        visits.append(dict(day=d, id=key, name=places[key]["name"], date=stamp, weather=None))
+    result = dict(
+        plan_id=plan["plan_id"],
+        departure_date=start.isoformat(),
+        base=base,
+        visits=visits,
+        checked_at=None,
+        status="outside",
+        options=[],
+    )
+    horizon = today + timedelta(days=HORIZON)
+    if start >= horizon or (start - today).days + params["total_days"] <= 0:
+        return result
+    keys = sorted((set(plan["sequence"]) | TAGS.keys()) & places.keys())
+    points = tuple((round(places[k]["latitude"], 3), round(places[k]["longitude"], 3)) for k in keys)
+    try:
+        checked, forecasts = _fetch(points, int(time() // 900))
+    except (requests.RequestException, ValueError, TypeError):
+        return {**result, "status": "unavailable"}
+    grids = dict(zip(keys, forecasts, strict=True))
+    for visit in visits:
+        if today.isoformat() <= visit["date"] < horizon.isoformat():
+            visit["weather"] = grids[visit["id"]].get(visit["date"])
+    count = sum(bool(v["weather"]) for v in visits)
+    status = "complete" if count == len(visits) else "partial" if count else "unavailable"
+    return {
+        **result,
+        "status": status,
+        "checked_at": checked,
+        "options": _alternatives(bundle, places, profile, grids, start, today, visits),
+    }
