@@ -287,6 +287,28 @@ def create_product_app(
             "registry": service.registry.get(session.run_id).as_dict(),
         }
 
+    @app.get("/api/sessions/{session_id}/forecast")
+    def visitor_forecast(session_id: str, plan_id: str, x_session_token: str | None = Header(default=None)):
+        from .trip_forecast import trip_forecast
+
+        _validate_session_id(session_id)
+        service = runtime.require_service()
+        session = service.workspace.authenticate_readonly(session_id, x_session_token)
+        if plan_id == session.accepted_plan_id:
+            compiler = service.compiler_for_session(session)
+            bundle = compiler._planning_baseline_bundle if compiler else None
+        else:
+            proposal = session.proposal or {}
+            bundle = (
+                (proposal.get("runtime_execution") or {}).get("planning_bundle")
+                if proposal.get("state") == "eligible"
+                else None
+            )
+        if not bundle or bundle["plan"]["plan_id"] != plan_id or not bundle["parameters"].get("end_city"):
+            raise WorkspaceError("dated_trip_required", 409)
+        profile = service.conversations.travel_profile(session_id, service.read_conversation(session))
+        return trip_forecast(bundle, profile)
+
     @app.post("/api/sessions/{session_id}/selection")
     async def selection(
         session_id: str,

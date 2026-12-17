@@ -371,7 +371,12 @@ class WorkspaceStore:
                     raise WorkspaceError("trip_revision_mismatch", 409)
                 from .trip_planning import validate_map_revision
 
-                validate_map_revision(current.draft[0].parameters, operations[0].parameters)
+                if current.draft[0].parameters.get("end_city") and operations[0].parameters.get("end_city"):
+                    from .trip_forecast import validate_weather_revision
+
+                    validate_weather_revision(current.proposal, current.draft[0].parameters, operations[0].parameters)
+                else:
+                    validate_map_revision(current.draft[0].parameters, operations[0].parameters)
                 replacing = True
             combined = operations if replacing else [*current.draft, *operations]
             if len(combined) > self.MAX_DRAFT_OPERATIONS:
