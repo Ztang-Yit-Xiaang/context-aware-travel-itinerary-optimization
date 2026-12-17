@@ -129,6 +129,7 @@ def test_quality_ci_separates_quick_reviews_from_complete_release_checks():
     fast = next(step for step in steps if "python -m pytest" in step.get("run", ""))
     assert "pull_request" in fast["if"] and "push" in fast["if"]
     assert "test_frontend_node_suites.py" in fast["run"] and "test_map_trip_planning.py" in fast["run"]
+    assert "test_e2e1_runtime_gate_coverage.py" in fast["run"]
     full = next(step for step in steps if "coverage run" in step.get("run", ""))
     assert "schedule" in full["if"] and "workflow_dispatch" in full["if"]
     assert full["run"] == "coverage run -m pytest --durations=30 --basetemp=tmp/p"

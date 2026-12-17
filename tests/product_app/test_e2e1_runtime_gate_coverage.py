@@ -313,7 +313,7 @@ def test_all_current_literal_dynamic_and_responsive_bindings_have_exact_explicit
     registry = json.loads((gates.ROOT / "configs/e2e1_interaction_coverage.json").read_text())
     rows = gates.source_controls()
     mapped, unmatched, stale = gates.binding_inventory(registry, rows)
-    assert len(rows) == len(mapped) == 149 and unmatched == stale == []
+    assert len(rows) == len(mapped) == 155 and unmatched == stale == []
     added = {
         row["binding_id"]: row["required_execution_selectors"]
         for row in mapped
@@ -360,7 +360,7 @@ def test_all_current_literal_dynamic_and_responsive_bindings_have_exact_explicit
     }
     assert all(row["required_execution_selectors"] == [row["source_selector"]] for row in recovery.values())
     dynamic = [row for row in mapped if row["source_selector"] is None]
-    assert len(dynamic) == 23
+    assert len(dynamic) == 24
     by_id = {row["binding_id"]: row for row in mapped}
     assert by_id["evidence_back_exact"]["anchor_occurrence"] == 4
     assert by_id["map_day_select"]["required_execution_selectors"] == ["#map-day-select"]
@@ -370,6 +370,19 @@ def test_all_current_literal_dynamic_and_responsive_bindings_have_exact_explicit
         "#check-nearby-stop",
     ]
     assert by_id["hosted_guest_entry"]["required_execution_selectors"] == [".guest-entry"]
+    assert by_id["hosted_guest_plan"]["source_selector"] is None
+    assert {
+        key: (row["event"], row["required_execution_selectors"])
+        for key, row in by_id.items()
+        if key.startswith("trip_brief_") or key == "hosted_guest_plan"
+    } == {
+        "hosted_guest_plan": ("click", [".guest-plan"]),
+        "trip_brief_open": ("click", ["#plan-own-trip"]),
+        "trip_brief_cancel": ("click", ["#brief-cancel"]),
+        "trip_brief_story": ("click", ["#brief-story"]),
+        "trip_brief_days": ("click", ["#brief-days"]),
+        "trip_brief_submit": ("submit", ["#brief-form"]),
+    }
     assert next(row for row in dynamic if row["binding_id"] == "compare_responsive")["kind"] == "responsive_lifecycle"
     assert next(row for row in mapped if row["binding_id"] == "navigate_global")["required_execution_selectors"] == [
         prefix + '[data-route="/app/' + route + '"]'
