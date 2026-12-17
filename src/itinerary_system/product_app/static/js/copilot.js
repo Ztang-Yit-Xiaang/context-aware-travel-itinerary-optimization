@@ -280,7 +280,7 @@ const LIFECYCLE_COPY = {
 // A trip-wide chat suggestion can refine a map draft after a separate user click.
 // Coordinates come only from the current draft. The model cannot supply a pin.
 export function withMapVisits(base, suggestion) {
-  if (!base?.map_visits?.length || !suggestion || suggestion.map_visits || suggestion.locked_nights || suggestion.start_date
+  if (!base?.map_visits?.length || !suggestion || suggestion.map_visits || suggestion.locked_nights || suggestion.start_date || suggestion.end_city
       || base.locked_nights?.some(night => night >= suggestion.total_days)
       || suggestion.additional_yosemite_days || base.start_date || base.additional_yosemite_days
       || (base.start_city && suggestion.start_city && base.start_city !== suggestion.start_city)) return null;
@@ -325,6 +325,7 @@ export function createCopilotController({
   selectContext,
   addDraft,
   previewWithMapVisits = null,
+  reviseBrief = null,
   undoLastChange = null,
   settleSelection = null,
   previewDraft,
@@ -589,8 +590,14 @@ export function createCopilotController({
     appendMessageText(paragraph, text);
     copy.append(strong, paragraph);
     if (interactive && turn?.interpretation?.state === "proposal_ready") {
-      copy.append(buildProposalSummary(turn.interpretation));
+      if (!turn.interpretation.intents?.some(intent => intent.parameters?.end_city)) {
+        copy.append(buildProposalSummary(turn.interpretation));
+      }
       copy.append(buildProposalActions(turn));
+    }
+    if (interactive && reviseBrief && turn?.user_message?.startsWith("Plan my California trip\n")
+        && !getState().session?.draft?.length && ["clarification_required", "proposal_ready"].includes(turn.interpretation?.state)) {
+      copy.append(button("edit", "Edit trip request", () => reviseBrief(turn.user_message.split("\n").slice(1).join("\n"))));
     }
     if (role === "assistant" && turn?.interpretation?.state === "answered") {
       article.classList.add("message-answer");
@@ -749,7 +756,8 @@ export function createCopilotController({
     let interactiveIndex = -1;
     for (let index = turns.length - 1; index >= 0; index -= 1) {
       const turn = turns[index];
-      if (turn.state === "failed" || turn.interpretation?.state === "proposal_ready") {
+      if (turn.state === "failed" || turn.interpretation?.state === "proposal_ready"
+          || (turn.interpretation?.state === "clarification_required" && turn.user_message?.startsWith("Plan my California trip\n"))) {
         interactiveIndex = index;
         break;
       }
@@ -900,6 +908,18 @@ export function createCopilotController({
           griffith_observatory: "Griffith Observatory", hollywood_walk_of_fame: "Hollywood Walk of Fame",
           tcl_chinese_theatre: "TCL Chinese Theatre", santa_barbara_county_courthouse: "Santa Barbara County Courthouse",
         };
+        if (p.end_city) {
+          const label = id => placeNames[id] || ({ uc_berkeley: "UC Berkeley", elephant_seal: "Elephant Seal Vista Point",
+            santa_barbara: "Santa Barbara downtown" })[id] || id.replace(/^ca_gateway_/, "").split("_").map(w => w[0].toUpperCase() + w.slice(1)).join(" ") + " city center";
+          const stops = p.required_place_ids.map(id => [
+            p.visit_days[id] ? "Day " + p.visit_days[id] : "Flexible", label(id),
+            p.visit_minutes[id] && p.visit_minutes[id] + " min",
+          ].filter(Boolean).join(" · "));
+          return [p.start_city + " → " + p.end_city, p.total_days + (p.total_days === 1 ? " day" : " days"),
+            ...stops, p.excluded_place_ids.length && "Skip " + p.excluded_place_ids.map(label).join(", "),
+            p.avoid_regions.length && "Avoid Big Sur", p.interests.length && "Interests · " + p.interests.join(", "),
+            Object.keys(p.visit_days).length < p.total_days && "I’ll fill any open days."].filter(Boolean).join("\n");
+        }
         const required = p.required_place_ids.map(id => placeNames[id] || candidateName(id)).join(", ") || "preserve existing visits";
         const excluded = p.excluded_place_ids.map(id => placeNames[id] || candidateName(id)).join(", ") || "no new exclusions";
         return `Plan ${p.total_days} days · Pace: ${pace} · Driving preference: ${driving} · Interests: ${p.interests.join(", ") || "keep accepted interests"}. Required: ${required}; Excluded: ${excluded}. ${p.coastal ? "Prefer coastal stops. " : ""}Preview will check road evidence and the full itinerary; nothing has been applied.`;
@@ -967,7 +987,8 @@ export function createCopilotController({
     const interpretation = turn?.interpretation;
     if (interpretation?.state !== "proposal_ready" || !copilotTurnIsCurrent(turn, session)) return null;
     const edits = (interpretation.intents || []).filter(intent => EDIT_INTENT_TYPES.has(intent.type));
-    if (!edits.length) return null;
+    // A new trip always gets a human review of the parsed stops first.
+    if (!edits.length || edits.some(edit => edit.parameters?.end_city)) return null;
     if (edits.length > 1) {
       const intents = interpretation.intents;
       const combined = copilotCombinedEligibility(intents, getState().workspace, session);
@@ -1094,11 +1115,13 @@ export function createCopilotController({
       const actionContext = intent.type === "replan_trip" ? "trip plan" : actionTarget;
       const actionLabel = document.createElement("strong");
       actionLabel.className = "copilot-action-target";
+      const ownTrip = intent.type === "replan_trip" && intent.parameters?.end_city;
       actionLabel.textContent = actionTarget;
+      if (ownTrip) actionLabel.style.whiteSpace = "pre-line";
       row.append(actionLabel);
       const draft = getState().session.draft[0];
       if (current() && previewWithMapVisits && actionability.allowed && editIntents.length === 1
-          && intent.type === "replan_trip" && draft?.type === "replan_trip" && draft.parameters.map_visits) {
+          && !ownTrip && intent.type === "replan_trip" && draft?.type === "replan_trip" && draft.parameters.map_visits) {
         const combined = withMapVisits(draft.parameters, intent.parameters);
         const places = draft.parameters.map_visits.map(v => v.name).join(", ");
         if (combined?.map_days && intent.parameters.total_days) {
@@ -1123,7 +1146,7 @@ export function createCopilotController({
       // draft; it does not replay a stale suggestion or authorize another Add.
       if (actionability.allowed && (current() || (previewEligibility.allowed && previewEligibility.alreadyStaged))) {
         const preview = button(
-          "preview", "Preview this repair",
+          "preview", ownTrip ? "Preview my trip" : "Preview this repair",
           (event) => {
             if (!originIsCurrent(origin)) return toast(staleReason, true);
             const latest = copilotOneClickEligibility(intent, getState().workspace, getState().session);
@@ -1133,7 +1156,8 @@ export function createCopilotController({
           previewActionActive || !previewEligibility.allowed,
         );
         preview.classList.add("copilot-primary-action");
-        preview.setAttribute("aria-label", `Preview this repair: ${actionContext}`);
+        if (ownTrip) preview.setAttribute("aria-label", "Preview my trip");
+        else preview.setAttribute("aria-label", `Preview this repair: ${actionContext}`);
         row.append(preview);
         const alreadyAdded = intentAlreadyDrafted(intent);
         const add = button(
@@ -1431,7 +1455,7 @@ export function createCopilotController({
       if (!originIsCurrent(origin)) return;
       syncPreviewLifecycle();
       if (restored && !$("#copilot-dock").hidden && getState().navigationRevision === navigationRevision
-          && window.matchMedia?.("(max-width: 820px)")?.matches) {
+          && (intent?.parameters?.end_city || window.matchMedia?.("(max-width: 820px)")?.matches)) {
         const state = getState();
         const proposal = state.session.proposal;
         const preview = getPreviewState?.();

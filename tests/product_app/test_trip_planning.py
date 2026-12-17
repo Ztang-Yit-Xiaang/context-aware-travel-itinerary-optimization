@@ -276,6 +276,28 @@ def test_solver_matches_independent_exhaustive_two_day_oracle():
     assert result["days"][1]["stop_ids"] == ["b"]
 
 
+@pytest.mark.parametrize("compact", [True, False])
+def test_fixed_visit_day_beats_a_shorter_drive_on_both_solving_paths(compact):
+    matrix, costs = _matrix()
+    kwargs = dict(
+        stops={"a": {}, "b": {}},
+        hotels={"hotel"},
+        matrix=matrix,
+        required={"a", "b"},
+        start="start",
+        end="end",
+        days=2,
+        map_replan=compact,
+    )
+    result = solve_trip(**kwargs, visit_days={"a": 2})
+    assert [d["stop_ids"] for d in result["days"]] == [["b"], ["a"]]
+    assert result["objective_value"] == pytest.approx(
+        sum(costs[pair] for pair in (("start", "b"), ("b", "hotel"), ("hotel", "a"), ("a", "end")))
+    )
+    with pytest.raises(WorkspaceError, match="trip_planning_constraints_infeasible"):
+        solve_trip(**kwargs, visit_days={"a": 2, "b": 2})
+
+
 def test_solver_keeps_the_requested_path_when_a_reorder_would_be_faster():
     matrix, _ = _matrix()
     fixed = [

@@ -7,7 +7,7 @@ import re
 from calendar import month_name
 from datetime import date
 from decimal import Decimal
-from typing import Any, Literal
+from typing import Any, ClassVar, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -53,7 +53,21 @@ TRIP_PLACE_IDS = frozenset(PLACE_ALIASES) | {
 }
 
 
+CITY_VISITS = frozenset(
+    {
+        "ca_gateway_monterey",
+        "ca_gateway_santa_cruz",
+        "ca_gateway_san_luis_obispo",
+        "ca_gateway_sacramento",
+        "ca_gateway_san_diego",
+        "ca_gateway_palm_springs",
+    }
+)
+PERSONAL_VISITS = TRIP_PLACE_IDS | CITY_VISITS | {"uc_berkeley", "elephant_seal", "santa_barbara"}
+
+
 class TripPlanParameters(BaseModel):
+    supported_places: ClassVar[frozenset[str]] = TRIP_PLACE_IDS
     model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
     start_city: Literal["San Francisco", "Los Angeles"] | None = None
     coastal: bool = False
@@ -70,7 +84,7 @@ class TripPlanParameters(BaseModel):
                 raise ValueError("trip_planning_ids_invalid")
         if set(self.required_place_ids) & set(self.excluded_place_ids):
             raise ValueError("trip_planning_required_excluded_conflict")
-        if not (set(self.required_place_ids) | set(self.excluded_place_ids)) <= TRIP_PLACE_IDS:
+        if not (set(self.required_place_ids) | set(self.excluded_place_ids)) <= self.supported_places:
             raise ValueError("trip_planning_place_not_supported")
         if self.avoid_regions and not self.verify_official:
             raise ValueError("trip_planning_official_check_required")
@@ -201,6 +215,29 @@ class IndividualizedTripParameters(TripPlanParameters):
         return self
 
 
+class PersonalTripParameters(IndividualizedTripParameters):
+    """Start from a traveler's own brief, independently of the current trip's stops."""
+
+    supported_places: ClassVar[frozenset[str]] = PERSONAL_VISITS
+    start_city: Literal["San Francisco", "Los Angeles"]
+    end_city: Literal["San Francisco", "Los Angeles"]
+    total_days: int = Field(ge=1, le=7)
+    visit_days: dict[str, int]
+    visit_minutes: dict[str, int]
+
+    @model_validator(mode="after")
+    def visit_constraints(self):
+        if not (self.visit_days.keys() | self.visit_minutes.keys()) <= set(self.required_place_ids):
+            raise ValueError("Only requested stops can have fixed days or visit times")
+        if any(not 1 <= day <= self.total_days for day in self.visit_days.values()):
+            raise ValueError("Visit day outside trip")
+        for place, minutes in self.visit_minutes.items():
+            fixed = {"channel_islands": 480, "redwood_national_park": 90}.get(place)
+            if not 15 <= minutes <= 480 or (fixed and minutes != fixed) or (place == "hearst_castle" and minutes < 180):
+                raise ValueError("Unsupported visit duration")
+        return self
+
+
 class MapVisit(BaseModel):
     """A requested visit. Only the router can supply the road access point."""
 
@@ -259,7 +296,7 @@ def trip_day_count(parameters, parent):
 
 
 def resolve_trip_profile(requested, baseline, *, parent=None):
-    if isinstance(requested, DatedBigSurParameters):
+    if isinstance(requested, (DatedBigSurParameters, PersonalTripParameters)):
         return requested
     previous = baseline.get("effective_parameters", baseline.get("parameters", {}))
     if not isinstance(requested, IndividualizedTripParameters):
@@ -391,7 +428,9 @@ def validate_trip_parameters(parameters: Any) -> TripPlanParameters:
     if type(parameters) is not dict:
         raise ValueError("trip_planning_parameters_invalid")
     model = (
-        DatedBigSurParameters
+        PersonalTripParameters
+        if "end_city" in parameters
+        else DatedBigSurParameters
         if "start_date" in parameters
         else YosemiteExtensionParameters
         if "additional_yosemite_days" in parameters

@@ -33,10 +33,12 @@ from .routing_runtime import RuntimeRoutingError, RuntimeRoutingService, route_e
 from .trip_planning import (
     BIXBY,
     CITY_ANCHORS,
+    CITY_VISITS,
     POINT_LOBOS,
     DatedBigSurParameters,
     IndividualizedTripParameters,
     MapTripParameters,
+    PersonalTripParameters,
     TripPlanParameters,
     pace_limits,
     resolve_trip_profile,
@@ -155,20 +157,112 @@ def _crosses_big_sur(geometry):
     return False
 
 
+def _personal_places(compiler, parameters, stops, points, names, access_sources):
+    """Resolve extra pins from the same map inventory. Never route to model coordinates."""
+    from .service_places import COAST_VISITS
+
+    wanted = set(parameters.required_place_ids) | set(parameters.excluded_place_ids)
+    for key in wanted & {"uc_berkeley", "elephant_seal", "santa_barbara"}:
+        pin = COAST_VISITS[key]
+        points[key] = pin["latitude"], pin["longitude"]
+        names[key] = pin["name"]
+        stops[key] = {
+            "poi_id": key,
+            "attraction_name": names[key],
+            "latitude": pin["latitude"],
+            "longitude": pin["longitude"],
+            "visit_duration_minutes": pin["minutes"],
+            "access_note": pin["note"],
+            "place_categories": pin["place_categories"],
+            "source_list": "traveler_map_catalog",
+        }
+    # The verified hotels leave a 5h+ transfer across the central coast.
+    # A city base can bridge this gap, with no claim of a hotel reservation.
+    base = "ca_gateway_san_luis_obispo"
+    needs_base = (
+        bool(set(parameters.required_place_ids) & {"hearst_castle", "elephant_seal"})
+        and base not in wanted
+        and parameters.total_days > 1
+    )
+    if needs_base or wanted & CITY_VISITS:
+        catalog = json.loads(
+            (compiler.repository_root / "configs/product_poi_catalogs/california_statewide/catalog.json").read_text(
+                encoding="utf-8"
+            )
+        )
+        router = compiler.planning_router or RuntimeRoutingService(
+            base_url=compiler.planning_routing_url
+            or os.environ.get("PRODUCT_ROUTING_BASE_URL", "http://127.0.0.1:5000")
+        )
+        for row in catalog["places"]:
+            key = row["place_id"]
+            overnight = needs_base and key == base
+            if not overnight and key not in wanted & CITY_VISITS:
+                continue
+            coord = row["display_coordinate"]
+            raw = coord["latitude"], coord["longitude"]
+            if overnight:
+                key = "san_luis_obispo_overnight_area"
+            points[key] = raw
+            names[key] = row["name"] + (" overnight area · hotel not selected" if overnight else " · City center")
+            if key in parameters.excluded_place_ids:
+                continue
+            try:
+                snap = router.nearest(key, raw)
+            except RuntimeRoutingError as error:
+                raise _routing_preview_failure(error) from None
+            if not _usable_discovery_snap(snap):
+                if overnight:
+                    del points[key]
+                    continue
+                raise WorkspaceError("trip_map_visit_access_unverified", 409)
+            points[key] = snap.snapped_point
+            access_sources[key] = row["source_refs"][0]
+            if overnight:
+                continue
+            stops[key] = {
+                "poi_id": key,
+                "attraction_name": names[key],
+                "latitude": snap.snapped_point[0],
+                "longitude": snap.snapped_point[1],
+                "visit_duration_minutes": 60,
+                "source_list": row["source_refs"],
+                "access_note": "City center road point. Check parking separately.",
+                "road_access": {
+                    "status": "road_snap_only",
+                    "snap_distance_m": snap.snap_distance_m,
+                    "raw_point": list(raw),
+                },
+            }
+    for key, minutes in parameters.visit_minutes.items():
+        if key in stops:
+            stops[key]["visit_duration_minutes"] = minutes
+
+
 def _catalog(compiler, parameters):
-    scenario = compiler._base_bundle.run_manifest["scenario"]
+    fresh = isinstance(parameters, PersonalTripParameters)
+    catalog_bundle = next(iter(compiler._bundles_by_plan.values()))
+    source = catalog_bundle if fresh else compiler._base_bundle
+    scenario = source.run_manifest["scenario"]
     points = {p["entity_id"]: (p["latitude"], p["longitude"]) for p in scenario["place_sources"]}
     names = {p["entity_id"]: p["name"] for p in scenario["place_sources"]}
     # Existing road endpoints outrank a park/landmark display centroid.
-    for cell in compiler._base_bundle.route_matrix["cells"]:
+    for cell in source.route_matrix["cells"]:
         if len(cell.get("geometry", [])) >= 2 and cell.get("road_validated") and not cell.get("fallback_used"):
             points[cell["origin_id"]] = tuple(cell["geometry"][0])
             points[cell["destination_id"]] = tuple(cell["geometry"][-1])
-    original_catalog = next(iter(compiler._bundles_by_plan.values())).parent_plan
+    original_catalog = catalog_bundle.parent_plan
+    if fresh:
+        # The comparison layer still needs endpoints of the traveler's preceding plan.
+        for row in compiler._base_bundle.run_manifest["scenario"]["place_sources"]:
+            key = row["entity_id"]
+            points.setdefault(key, (row["latitude"], row["longitude"]))
+            names.setdefault(key, row["name"])
     stops = {str(p.get("poi_id") or p.get("stop_id")): deepcopy(p) for p in original_catalog["selected_stops"]}
-    stops.update(
-        {str(p.get("poi_id") or p.get("stop_id")): deepcopy(p) for p in compiler.parent_plan["selected_stops"]}
-    )
+    if not fresh:
+        stops.update(
+            {str(p.get("poi_id") or p.get("stop_id")): deepcopy(p) for p in compiler.parent_plan["selected_stops"]}
+        )
     access_sources = {}
     if isinstance(parameters, DatedBigSurParameters) and DATED_ACCESS_POINTS.keys() <= stops.keys():
         # OSM ways 91814413 (visitor lot aisle) and 112654674 (village parking).
@@ -191,7 +285,7 @@ def _catalog(compiler, parameters):
         points["stearns_wharf"] = (34.41433, -119.68766)
         stops["stearns_wharf"].update(access_note=STEARNS_ACCESS, official_url=STEARNS_PARKING_URL)
         access_sources["stearns_wharf"] = STEARNS_PARKING_URL
-    if _fixed_replacement(parameters, compiler.parent_plan) is not None:
+    if fresh or _fixed_replacement(parameters, compiler.parent_plan) is not None:
         if "griffith_observatory" in stops:
             # Public parking polygon OpenStreetMap way 721668058.
             points["griffith_observatory"] = (34.120747, -118.296812)
@@ -271,7 +365,9 @@ def _catalog(compiler, parameters):
         "official_url": REDWOOD_URLS["redwood_walk"],
         "access_note": "Drive to the Bald Hills Road trailhead parking lot, then walk the forest loop. Allow 90 minutes including the NPS 45–60 minute walk. Narrow road; no RVs or trailers, no roadside parking. Road damage and trip-date conditions need rechecking.",
     }
-    original = set(compiler.parent_plan["sequence"])
+    if fresh:
+        _personal_places(compiler, parameters, stops, points, names, access_sources)
+    original = set() if fresh else set(compiler.parent_plan["sequence"])
     excluded = set(parameters.excluded_place_ids) | {
         p for p, row in stops.items() if row.get("weather_feasible") is False
     }
@@ -315,7 +411,10 @@ def _catalog(compiler, parameters):
                 },
                 "access_note": "Road access checked. Entrance, hours and weather at this pin are unknown.",
             }
-    hotels = set(compiler.parent_plan["lodging_assignments"].values()) - excluded
+    hotel_plan = original_catalog if fresh else compiler.parent_plan
+    hotels = set(hotel_plan["lodging_assignments"].values()) - excluded
+    if fresh and "san_luis_obispo_overnight_area" in access_sources:
+        hotels.add("san_luis_obispo_overnight_area")
     required = (original - excluded) | set(parameters.required_place_ids)
     required.update(visit.place_id for visit in getattr(parameters, "map_visits", ()))
     if "redwood_national_park" in required:
@@ -338,7 +437,31 @@ def _catalog(compiler, parameters):
     # only an explicit coastal replan opens the additional coastal candidate pool.
     if not parameters.coastal and not isinstance(parameters, IndividualizedTripParameters):
         stops = {p: row for p, row in stops.items() if p in required}
-    if isinstance(parameters, IndividualizedTripParameters) or getattr(parameters, "map_days", 0) > len(stops):
+    if fresh:
+        # Only offer optional stops for unfilled days, keeping transfer candidates finite.
+        gaps = parameters.total_days - len(set(parameters.visit_days.values()))
+        flexible = len(required) - len(parameters.visit_days)
+        options = (
+            {
+                "golden_gate_bridge",
+                "stanford_university_main_quad",
+                "point_lobos_state_natural_reserve",
+                "stearns_wharf",
+                "griffith_observatory",
+                "santa_barbara_county_courthouse",
+                "hollywood_walk_of_fame",
+                "tcl_chinese_theatre",
+                "yosemite_national_park",
+            }
+            if gaps > flexible or pace_limits(parameters)[1]
+            else set()
+        )
+        stops = {k: v for k, v in stops.items() if k in required | options}
+    personalized = isinstance(parameters, IndividualizedTripParameters) or getattr(parameters, "map_days", 0) > len(
+        stops
+    )
+    interest_set = set(getattr(parameters, "interests", ()))
+    if personalized and not fresh:
         for special in (CHANNEL_ISLANDS, "redwood_national_park"):
             if special not in required:
                 stops.pop(special, None)
@@ -361,7 +484,6 @@ def _catalog(compiler, parameters):
             and "national_park" not in r.get("category_source_text", "")
             and 33.5 <= r["display_coordinate"]["latitude"] <= 38.5
         ]
-        interest_set = set(getattr(parameters, "interests", ()))
 
         def rank(row):
             point = row["display_coordinate"]
@@ -409,6 +531,7 @@ def _catalog(compiler, parameters):
                     "status": "road_snap_only",
                 },
             }
+    if personalized:
         for key, row in stops.items():
             categories = set(row.get("place_categories", []))
             label = names.get(key, key).lower()
@@ -416,12 +539,14 @@ def _catalog(compiler, parameters):
                 categories.add("nature")
             if any(word in label for word in ("museum", "courthouse", "theatre", "campus", "castle")):
                 categories.add("culture")
-            if any(word in label for word in ("beach", "coast", "wharf", "pier", "lobos", "bixby")):
+            if (fresh and key == "golden_gate_bridge") or any(
+                word in label for word in ("beach", "coast", "wharf", "pier", "lobos", "bixby")
+            ):
                 categories.add("coast")
             row["preference_penalty_minutes"] = 120 if interest_set and not interest_set & categories else 0
     first = scenario["days"][0]["start_anchor_id"]
     start = CITY_ANCHORS.get(parameters.start_city, first)
-    end = scenario["days"][-1]["end_anchor_id"]
+    end = CITY_ANCHORS[parameters.end_city] if fresh else scenario["days"][-1]["end_anchor_id"]
     entities = set(stops) | hotels | {start, end}
     if getattr(parameters, "additional_yosemite_days", 0):
         if max(s.get("day", 0) for s in compiler.parent_plan["selected_stops"]) != 7:
@@ -441,7 +566,7 @@ def _catalog(compiler, parameters):
         | set(compiler.parent_plan["sequence"])
         | set(compiler.parent_plan["lodging_assignments"].values())
     )
-    routing_points = entities | comparison
+    routing_points = entities | comparison | (set(CITY_ANCHORS.values()) if fresh else set())
     return (
         stops,
         hotels,
@@ -598,6 +723,9 @@ def validate_planning_bundle(parent, bundle, *, check_age=True):
         raise WorkspaceError("trip_planning_evidence_mismatch", 409)
     requested = validate_trip_parameters(bundle["parameters"])
     parameters = validate_trip_parameters(bundle.get("effective_parameters", bundle["parameters"]))
+    if isinstance(requested, PersonalTripParameters) or isinstance(parameters, PersonalTripParameters):
+        if requested != parameters:
+            raise WorkspaceError("trip_planning_request_requirements_mismatch", 409)
     if isinstance(requested, IndividualizedTripParameters):
         if not isinstance(parameters, IndividualizedTripParameters) or parameters.total_days != requested.total_days:
             raise WorkspaceError("trip_planning_request_requirements_mismatch", 409)
@@ -752,6 +880,22 @@ def validate_planning_bundle(parent, bundle, *, check_age=True):
             raise WorkspaceError("trip_planning_pace_not_satisfied", 409)
     if parameters.start_city and config.start_anchor_by_day[1] != CITY_ANCHORS[parameters.start_city]:
         raise WorkspaceError("trip_planning_start_not_satisfied", 409)
+    if isinstance(parameters, PersonalTripParameters):
+        visits = {s["poi_id"]: s for s in plan.selected_stops}
+        if (
+            CITY_ANCHORS[parameters.end_city] != bundle["end_anchor_id"]
+            or config.end_anchor_by_day[expected_days] != bundle["end_anchor_id"]
+            or set(bundle["required_stop_ids"]) != set(parameters.required_place_ids)
+            or not set(parameters.required_place_ids) <= visits.keys()
+            or set(parameters.excluded_place_ids) & visits.keys()
+            or any(
+                plan.day_assignments.get(k) != d or k not in bundle["days"][d - 1]["stop_ids"] or visits[k]["day"] != d
+                for k, d in parameters.visit_days.items()
+            )
+            or any(visits[k]["visit_duration_minutes"] != m for k, m in parameters.visit_minutes.items())
+            or any(plan.lodging_assignments.get(str(d)) != config.end_anchor_by_day[d] for d in range(1, expected_days))
+        ):
+            raise WorkspaceError("trip_planning_request_requirements_mismatch", 409)
     previous = None
     for day in bundle["days"]:
         if previous and day["start_anchor_id"] != previous:
@@ -868,10 +1012,9 @@ def compile_trip_replan(compiler, operations, *, read_only=False, refresh_expire
                 row["park_access"] for row in official if row["source_id"] == "redwood_conditions"
             ) not in {"open", "open_with_hazards"}:
                 raise WorkspaceError("trip_planning_official_access_unresolved", 409)
-            user_avoid = sorted(
-                set(parameters.avoid_regions)
-                | set((compiler._planning_baseline_bundle or {}).get("user_avoid_regions", []))
-            )
+            fresh = isinstance(parameters, PersonalTripParameters)
+            baseline = {} if fresh else compiler._planning_baseline_bundle or {}
+            user_avoid = sorted(set(parameters.avoid_regions) | set(baseline.get("user_avoid_regions", [])))
             avoid_big_sur = bool(user_avoid) or any(row["big_sur_highway_closure"] for row in official)
             park_status = next((row["park_access"] for row in official if row["source_id"] == "big_sur_park"), None)
             if park_status != "open" or avoid_big_sur:
@@ -915,7 +1058,7 @@ def compile_trip_replan(compiler, operations, *, read_only=False, refresh_expire
             # Compare uses the original route. Copying every unused pair's polyline into a
             # map preview duplicates the entire network in the signed request and the UI.
             parent_pairs = None
-            if isinstance(parameters, MapTripParameters):
+            if fresh or isinstance(parameters, MapTripParameters):
                 _, anchors, _ = compiler._runtime_inputs()
                 parent_pairs = set()
                 for row in compiler.parent_plan["ordered_days"]:
@@ -953,7 +1096,8 @@ def compile_trip_replan(compiler, operations, *, read_only=False, refresh_expire
                     max_drive=pace_limits(parameters)[0],
                     time_limit=8,
                     fixed_days=fixed_days,
-                    map_replan=isinstance(parameters, MapTripParameters),
+                    map_replan=fresh or isinstance(parameters, MapTripParameters),
+                    visit_days=parameters.visit_days if fresh else None,
                     locked_nights=locked,
                     rest_days_required=pace_limits(parameters)[1],
                     rest_day_max_drive=pace_limits(parameters)[2],
@@ -1001,6 +1145,8 @@ def compile_trip_replan(compiler, operations, *, read_only=False, refresh_expire
             end_lodging = compiler.parent_plan["lodging_assignments"][
                 str(max(int(d) for d in compiler.parent_plan["lodging_assignments"]))
             ]
+            if fresh:
+                end_lodging = "hotel_zephyr_san_francisco" if parameters.end_city == "San Francisco" else "the_line_la"
             for day in days:
                 for index, stop_id in enumerate(day["stop_ids"], 1):
                     selected.append(

@@ -114,6 +114,7 @@ from .travel_preferences import (
     preference_control,
     preference_reply,
 )
+from .trip_brief import personal_brief, plan_from_text
 from .trip_planning import planning_limits_summary
 
 if TYPE_CHECKING:
@@ -380,7 +381,10 @@ class CopilotServiceMixin:
                 # or plan-question classifier can turn them into a discussion.
                 refined = self._refine_visit_time(context, history, message)
                 direct = explicit_visit_change(context, message) or replacement_question(context, message)
-                if refined is not None:
+                brief = personal_brief(message)
+                if brief is not None:
+                    interpretation, preference_event = await plan_from_text(self.copilot, profile, brief)
+                elif refined is not None:
                     interpretation, preference_event = refined
                 elif direct is not None and (
                     direct.state != "clarification_required"

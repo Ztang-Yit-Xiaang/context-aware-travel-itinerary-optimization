@@ -31,7 +31,7 @@ const state = {
 };
 const buildForState = (runtimeState) => new Function(
   "state",
-  `${contractCode}\n${routeMetricCode}\n${parameterCode}\nreturn {normalizeTypedEditCapabilities, normalizeDraftImpactPreview, typedOperationParameters, routeDurationLabel, routeDistanceLabel, draftCombinationBlocker, canonicalDurationConstraint, durationContainsMinutes, durationRuleSatisfaction, normalizeEvaluatedPreviewResponse, computedStableContentHash, draftStopOrderByDay, draftEndpointRoles, endpointRoleEdit, acceptedScheduleGeography, normalizeTimeWindowPlanDiff, timeWindowConstraintFromParameters};`,
+  `${contractCode}\n${routeMetricCode}\n${parameterCode}\nreturn {normalizeTypedEditCapabilities, normalizeDraftImpactPreview, typedOperationParameters, routeDurationLabel, routeDistanceLabel, draftCombinationBlocker, canonicalDurationConstraint, durationContainsMinutes, durationRuleSatisfaction, normalizePreviewGeography, normalizeEvaluatedPreviewResponse, computedStableContentHash, draftStopOrderByDay, draftEndpointRoles, endpointRoleEdit, acceptedScheduleGeography, normalizeTimeWindowPlanDiff, timeWindowConstraintFromParameters};`,
 )(runtimeState);
 const { normalizeTypedEditCapabilities, normalizeDraftImpactPreview, typedOperationParameters } = buildForState(state);
 const { routeDurationLabel, routeDistanceLabel } = buildForState(state);
@@ -627,6 +627,38 @@ if (durationModesPath) {
       assert.ok(await checks.normalizeEvaluatedPreviewResponse(row.preview, row.expected));
       assert.deepEqual(runtime.session, before);
     });
+    if (row.preview.proposal.execution_mode === "typed_direct_edit_independent_evaluation" && row.preview.proposal.geography_plan) {
+      test(`duration edit ${index} follows the accepted trip length even with a longer demo timeline`, async () => {
+        const local = structuredClone(runtime);
+        const count = local.workspace.trip.day_count;
+        local.workspace.timeline.push({day: count + 1, stops: []});
+        assert.ok(await buildForState(local).normalizeEvaluatedPreviewResponse(row.preview, row.expected));
+        local.workspace.trip.day_count++;
+        assert.equal(await buildForState(local).normalizeEvaluatedPreviewResponse(row.preview, row.expected), null);
+      });
+      test(`saved planning route ${index} only permits an identical certified drive after a duration edit`, () => {
+        const local = structuredClone(runtime);
+        const proposal = structuredClone(row.preview.proposal);
+        const parentId = local.session.accepted_plan_id;
+        const parent = local.workspace.geography.plans.find(p => p.plan_id === parentId);
+        const assessment = local.workspace.plan_assessments[parentId];
+        const route = proposal.route_validation;
+        route.context_snapshot_id = assessment.context_snapshot_id = "context_trip_1111111111111111";
+        route.matrix_id = "route_matrix_2222222222222222";
+        assessment.certificate.route_validation = structuredClone(route);
+        for (const plan of [parent, proposal.geography_plan]) {
+          for (const leg of plan.validated_legs.features) leg.properties.geometry_source = "runtime_ors_geojson";
+        }
+        const validate = () => buildForState(local).normalizePreviewGeography(
+          proposal.geography_plan, proposal, route, row.expected.draft);
+        assert.ok(validate());
+        assessment.certificate.route_validation.source_content_sha256 = "0".repeat(64);
+        assert.equal(validate(), null);
+        assessment.certificate.route_validation = structuredClone(route);
+        parent.validated_legs.features[0].properties.duration_s += 1;
+        assert.equal(validate(), null);
+      });
+    }
     if (row.preview.proposal.child_plan_id) test(`actual duration mode case ${index} rejects foreign accepted geography, day, owner or inherited digest`, async () => {
       const id = row.expected.draft.find(op => op.type === "set_stop_duration").target;
       const diff = row.preview.proposal.plan_diff || row.preview.proposal.runtime_execution.plan_diff;

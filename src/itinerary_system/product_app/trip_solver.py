@@ -15,7 +15,7 @@ from ..daily_limits import REST_DAY_MAX_DRIVING_MINUTES
 from .workspace import WorkspaceError
 
 
-def _compact_map_route(stops, nights, minutes, max_drive, max_day, max_stops_per_day, time_limit):
+def _compact_map_route(stops, nights, minutes, max_drive, max_day, max_stops_per_day, time_limit, visit_days):
     """Exact daily paths for small, mandatory-only trips without rest-day quotas.
 
     Every day consumes at least one visit, so with two extra visits at most
@@ -47,6 +47,8 @@ def _compact_map_route(stops, nights, minutes, max_drive, max_day, max_stops_per
                     best[key] = drive, sequence
         return [(mask, dest, cost, seq) for (mask, dest), (cost, seq) in best.items()]
 
+    day_masks = {day: sum(bits[p] for p, d in visit_days.items() if d == day) for day in range(1, days + 1)}
+    pinned = sum(day_masks.values())
     start = nights[0][0]
     layer = {(0, start): (0.0, ())}
     for day, destinations in enumerate(nights[1:], 1):
@@ -59,7 +61,7 @@ def _compact_map_route(stops, nights, minutes, max_drive, max_day, max_stops_per
             maximum = min(max_count, remaining - (days - day))
             for count in range(minimum, maximum + 1):
                 for mask, dest, drive, seq in options(origin, destinations, count):
-                    if used & mask:
+                    if used & mask or mask & pinned != day_masks[day]:
                         continue
                     key = used | mask, dest
                     total = cost + drive
@@ -101,6 +103,7 @@ def solve_trip(
     fixed_days=None,
     map_replan=False,
     locked_nights=None,
+    visit_days=None,
     rest_days_required=0,
     rest_day_max_drive=None,
 ):
@@ -115,6 +118,9 @@ def solve_trip(
     """
     if rest_day_max_drive is None:
         rest_day_max_drive = REST_DAY_MAX_DRIVING_MINUTES
+    visit_days = visit_days or {}
+    if not visit_days.keys() <= required or any(not 1 <= d <= days for d in visit_days.values()):
+        raise WorkspaceError("trip_planning_constraints_infeasible", 409)
     names = sorted(stops)
     if isinstance(days, bool) or not 1 <= days <= 21 or not required <= set(names) or len(names) < days or not hotels:
         raise WorkspaceError("trip_planning_constraints_infeasible", 409)
@@ -154,7 +160,7 @@ def solve_trip(
         and len(names) <= min(days + 2, 9)
         and len(hotels) <= 9
     ):
-        return _compact_map_route(stops, nights, minutes, max_drive, max_day, max_stops_per_day, time_limit)
+        return _compact_map_route(stops, nights, minutes, max_drive, max_day, max_stops_per_day, time_limit, visit_days)
 
     visits, arrivals, starts, ends, arcs, end_times = {}, {}, {}, {}, {}, {}
     drive_by_day = {}
@@ -173,6 +179,9 @@ def solve_trip(
             visits[day, point] = variable(
                 cost=15.0 + float(stops[point].get("preference_penalty_minutes", 0)) if point not in required else 0.0
             )
+            if point in visit_days:
+                value = int(visit_days[point] == day)
+                constraint({visits[day, point]: 1}, value, value)
             arrivals[day, point] = variable(binary=False)
             constraint({arrivals[day, point]: 1, visits[day, point]: -max_day}, high=0)
         candidates = (

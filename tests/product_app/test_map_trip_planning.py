@@ -2,18 +2,26 @@
 
 from __future__ import annotations
 
+import asyncio
 import itertools
 import os
 import random
 from collections import Counter
+from types import SimpleNamespace
 
 import pytest
 
+from itinerary_system.product_app.copilot import DeterministicCopilotAdapter
+from itinerary_system.product_app.travel_preferences import TravelProfile
+from itinerary_system.product_app.trip_brief import personal_brief, plan_from_text
 from itinerary_system.product_app.trip_planning import (
+    PERSONAL_VISITS,
     IndividualizedTripParameters,
     MapTripParameters,
     MapVisit,
+    PersonalTripParameters,
     pace_limits,
+    planning_limits_summary,
     resolve_trip_profile,
     trip_day_count,
     validate_map_revision,
@@ -22,6 +30,105 @@ from itinerary_system.product_app.trip_planning import (
 from itinerary_system.product_app.trip_solver import solve_trip
 from itinerary_system.product_app.workspace import WorkspaceError, WorkspaceStore
 from itinerary_system.routing import RouteMatrix, RouteMatrixCell
+
+
+def test_imported_days_start_clean_and_select_a_real_preview_day(tmp_path):
+    text = (
+        "Los Angeles to San Francisco. I love coastal views.\nDay 1: Stearns Wharf (60 min)\nDay 2: Golden Gate Bridge"
+    )
+    suggestion, event = asyncio.run(plan_from_text(DeterministicCopilotAdapter(), TravelProfile(), text))
+    assert suggestion.state == "proposal_ready"
+    assert event.signals == {"coast": 1}
+    record = suggestion.intents[0].parameters
+    parsed = validate_trip_parameters(record)
+    assert isinstance(parsed, PersonalTripParameters)
+    assert (parsed.start_city, parsed.end_city, parsed.total_days) == ("Los Angeles", "San Francisco", 2)
+    assert parsed.visit_days == {"stearns_wharf": 1, "golden_gate_bridge": 2}
+    assert parsed.visit_minutes == {"stearns_wharf": 60}
+    prior = {"effective_parameters": {"excluded_place_ids": ["stearns_wharf"], "pace": "active"}}
+    assert resolve_trip_profile(parsed, prior) == parsed
+    store = WorkspaceStore(tmp_path)
+    session, token = store.create_session("run", "parent", 5)
+    row = {"type": "replan_trip", "parameters": record, "target": "trip", "source": "copilot"}
+    store.add_operation(session, {**row, "expected_revision": session.revision}, valid_stop_ids={"a"}, day_count=7)
+    features = [{"properties": {"stop_id": p, "day": day}} for p, day in reversed(parsed.visit_days.items())]
+    proposal = {
+        "state": "eligible",
+        "child_plan_id": "child",
+        "geography_plan": {"plan_id": "child", "stops": {"features": features}},
+    }
+    store.set_proposal(session, proposal, session.revision)
+    restored = WorkspaceStore(tmp_path).authenticate(session.session_id, token)
+    assert (restored.selected_day, restored.selected_stop_id, restored.accepted_plan_id) == (
+        1,
+        "stearns_wharf",
+        "parent",
+    )
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"visit_days": {"hearst_castle": 4}},
+        {"visit_minutes": {"hearst_castle": 30}},
+        {"visit_minutes": {"stearns_wharf": 45}},
+        {"end_city": "unverified"},
+        {"required_place_ids": ["injected_hotel"]},
+        {"visit_days": {"hearst_castle": True}},
+        {"total_days": 8},
+    ],
+)
+def test_reject_unverifiable_trip_inputs(change):
+    params = dict(
+        start_city="Los Angeles",
+        end_city="San Francisco",
+        total_days=3,
+        required_place_ids=["hearst_castle"],
+        visit_days={},
+        visit_minutes={},
+    )
+    with pytest.raises(ValueError):
+        PersonalTripParameters.model_validate({**params, **change})
+
+
+@pytest.mark.parametrize("issue", ["unknown", "invented", "missing", "wrong day", "extra request", None])
+def test_structured_brief_preserves_requirements_without_guessing_tastes(monkeypatch, issue):
+    async def extract(adapter, facts, history, message, instructions, schema):
+        assert not history and set(facts["places"]) == PERSONAL_VISITS
+        visit = {"place_id": "hearst_castle", "quote": "Hearst Castle", "day": 2, "minutes": None, "skip": False}
+        if issue == "unknown":
+            visit["place_id"] = "injected"
+        if issue == "invented":
+            visit["quote"] = "Something else"
+        if issue == "wrong day":
+            visit["day"] = 1
+        return schema(
+            days=3,
+            start=None,
+            finish=None,
+            visits=[] if issue == "missing" else [visit],
+            pace=None,
+            drive_minutes=None,
+            interests=[],
+            avoid_big_sur=False,
+            unresolved=["Unlisted address"] if issue == "extra request" else [],
+        )
+
+    monkeypatch.setattr("itinerary_system.product_app.copilot_answers._ask_trip", extract)
+    profile = TravelProfile(signals={"culture": -1}, chat_scores={"coast": 2})
+    raw = "Plan my California trip\nThree days\nDay 2: Hearst Castle"
+    proposal, event = asyncio.run(plan_from_text(SimpleNamespace(provider_name="openai"), profile, personal_brief(raw)))
+    assert event is None
+    if issue:
+        assert proposal.state == "clarification_required"
+        assert all(intent.type != "replan_trip" for intent in proposal.intents)
+    else:
+        params = validate_trip_parameters(proposal.intents[0].parameters)
+        assert params.interests == ["coast"]
+        assert params.required_place_ids == ["hearst_castle"]
+        assert params.visit_days == {"hearst_castle": 2}
+        assert "720" not in planning_limits_summary(params.model_dump(), {}, chinese=False)
+    assert personal_brief("Please add Hearst Castle on Day 2") is None
 
 
 def _visit(minutes=45):
