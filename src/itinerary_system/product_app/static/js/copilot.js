@@ -1219,10 +1219,10 @@ export function createCopilotController({
     return (highlights[field] || []).find((value) => allowed.has(value)) ?? null;
   }
 
-  function mapDayForStop(stopId) {
+  function acceptedDayForStop(stopId) {
     if (stopId === null) return null;
     const state = getState();
-    return (state.previewTimeline || state.acceptedTimeline || state.workspace.timeline).find(
+    return (state.acceptedTimeline || state.workspace.timeline).find(
       (day) => day.stops.some((stop) => stop.id === stopId),
     )?.day ?? null;
   }
@@ -1232,7 +1232,10 @@ export function createCopilotController({
     const stop = firstValidated(highlights, "stop_ids");
     // Answers can mention other days for lodging. Pair the stop with its
     // current itinerary day, even when those lists have different orders.
-    const day = mapDayForStop(stop) ?? firstValidated(highlights, "day_ids");
+    const preview = getState().previewTimeline;
+    const day = preview
+      ? preview.find(row => row.stops.some(item => item.id === stop))?.day ?? firstValidated(highlights, "day_ids")
+      : acceptedDayForStop(stop) ?? firstValidated(highlights, "day_ids");
     const segment = firstValidated(highlights, "segment_ids");
     const candidate = firstValidated(highlights, "candidate_ids");
     if (day !== null) {
@@ -1243,7 +1246,7 @@ export function createCopilotController({
     if (candidate !== null) patch.selected_candidate_id = candidate;
     if (!Object.keys(patch).length) return toast("This proposal has no validated map target.", true);
     const session = getState().session;
-    if (answer && (!stop || mapDayForStop(stop) !== day)) return toast("Choose a stop on your current trip.", true);
+    if (answer && (!stop || acceptedDayForStop(stop) !== day)) return toast("Choose a stop on your current trip.", true);
     const previewId = session.proposal?.child_plan_id;
     if (await selectContext(patch)) {
       const current = getState().session;
