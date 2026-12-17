@@ -288,7 +288,16 @@ export function createDeploymentClient({
         const returning = document.createElement("p");
         returning.className = "returning-traveler";
         returning.textContent = "Sign in to keep your trip and preferences";
-        form.append(cover, copy, guest, returning);
+        const plan = document.createElement("button");
+        plan.type = "button";
+        plan.className = "guest-plan";
+        plan.textContent = "Plan my own trip";
+        plan.addEventListener("click", () => {
+          if (submit.disabled) return;
+          screen.dataset.planTrip = "yes";
+          guest.click();
+        });
+        form.append(cover, copy, guest, plan, returning);
       } else form.append(heading, copy);
       const field = (name, label, autocomplete) => {
         const caption = document.createElement("label");

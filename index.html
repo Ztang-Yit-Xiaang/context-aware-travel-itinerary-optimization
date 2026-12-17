@@ -7,12 +7,12 @@
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
     <meta name="color-scheme" content="light">
     <meta name="theme-color" content="#f4f7f5">
-    <meta name="product-build-id" content="7f503f3bae29378d">
-    <link rel="icon" href="./static/css/california.svg?v=7f503f3bae29378d">
+    <meta name="product-build-id" content="d64f8b43a3a6dd95">
+    <link rel="icon" href="./static/css/california.svg?v=d64f8b43a3a6dd95">
     <title>Itinerary Repair Copilot</title>
-    <link rel="stylesheet" href="./static/css/app.css?v=7f503f3bae29378d">
-    <script src="./static/js/deployment.js?v=7f503f3bae29378d"></script>
-    <script type="module" src="./static/js/app.js?v=7f503f3bae29378d"></script>
+    <link rel="stylesheet" href="./static/css/app.css?v=d64f8b43a3a6dd95">
+    <script src="./static/js/deployment.js?v=d64f8b43a3a6dd95"></script>
+    <script type="module" src="./static/js/app.js?v=d64f8b43a3a6dd95"></script>
   </head>
   <body>
     <a class="skip-link" href="#main-workspace">Skip to workspace</a>
@@ -64,6 +64,7 @@
             <p id="trip-endpoints"></p>
             <div id="trip-metrics" class="trip-metrics"></div>
           </header>
+          <button type="button" id="plan-own-trip" aria-haspopup="dialog"><span aria-hidden="true">＋</span> Plan my own trip</button>
           <button type="button" id="jump-weather" aria-controls="repair-panel"></button>
           <div class="day-guide"><strong>Day by day</strong><span>Choose a day to see its route</span></div>
           <div id="day-list" class="day-list" role="group" aria-label="Itinerary days"></div>
@@ -196,6 +197,30 @@
         </fieldset>
         </details>
       </section>
+    </dialog>
+
+    <dialog id="trip-brief" aria-labelledby="brief-title">
+      <form class="dialog-card" id="brief-form">
+        <span class="eyebrow">CALIFORNIA · 1–7 DAYS</span>
+        <h2 id="brief-title">Where would you like to go?</h2>
+        <p>Start and finish at San Francisco or Los Angeles airport. Pick up to 8 stops or leave days open for suggestions.</p>
+        <label for="brief-text">Describe your trip or paste a day-by-day plan</label>
+        <textarea id="brief-text" required rows="5" maxlength="1970" placeholder="Three days from San Francisco to LA. I love the coast. Visit Hearst Castle on day 2."></textarea>
+        <div class="brief-examples"><span>Try an example</span>
+          <button type="button" id="brief-story">Coastal drive</button>
+          <button type="button" id="brief-days">Day by day</button>
+        </div>
+        <details>
+          <summary>Places and trip limits</summary>
+          <p>Try Golden Gate Bridge, UC Berkeley, Stanford, Monterey, Point Lobos, Yosemite, Hearst Castle, Elephant Seal Vista Point, Santa Barbara or Griffith Observatory. City stops use a central road point.</p>
+          <p>We plan visits and overnight stops. Leave out reservation numbers, personal addresses and exact departure times. Check weather, tickets and opening hours separately.</p>
+        </details>
+        <p class="brief-notice" id="brief-notice"></p>
+        <footer>
+          <button type="button" id="brief-cancel">Cancel</button>
+          <button type="submit" class="primary">Review with Copilot</button>
+        </footer>
+      </form>
     </dialog>
 
     <dialog id="acceptance-dialog" aria-labelledby="acceptance-title" aria-describedby="acceptance-summary acceptance-message">

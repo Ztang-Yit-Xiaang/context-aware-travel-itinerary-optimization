@@ -3,24 +3,24 @@ import {
   normalizePoiCandidateResponse,
   reduceConfirmedMapDraftOperations,
   renderGeographicMap,
-} from "./map.js?v=7f503f3bae29378d";
+} from "./map.js?v=d64f8b43a3a6dd95";
 import {
   copilotOperationForIntent,
   createCopilotController,
   sameCopilotDraftOperation,
-} from "./copilot.js?v=7f503f3bae29378d";
+} from "./copilot.js?v=d64f8b43a3a6dd95";
 import {
   disposeCompareWorkspace,
   renderCompareWorkspace,
   resolveCompareSelection,
-} from "./compare.js?v=7f503f3bae29378d";
+} from "./compare.js?v=d64f8b43a3a6dd95";
 
-import { dayDirectionsUrls, hasSeaCrossing, dayDriving, durationLabel, tripDifference, weatherReplacement } from "./trip-summary.js?v=7f503f3bae29378d";
-import { createMutationRecovery } from "./mutation-recovery.js?v=7f503f3bae29378d";
-import { interestPlacesInRegion, normalizeInterestResponse } from "./interest-regions.js?v=7f503f3bae29378d";
+import { dayDirectionsUrls, hasSeaCrossing, dayDriving, durationLabel, tripDifference, weatherReplacement } from "./trip-summary.js?v=d64f8b43a3a6dd95";
+import { createMutationRecovery } from "./mutation-recovery.js?v=d64f8b43a3a6dd95";
+import { interestPlacesInRegion, normalizeInterestResponse } from "./interest-regions.js?v=d64f8b43a3a6dd95";
 
-import { createWorkspaceStorage, restoreInterestPreferences } from "./workspace-storage.js?v=7f503f3bae29378d";
-import { productFetch as fetch, currentAppPath, appRouteUrl, ensureHostedLogin, loadTripHealth, signOutHosted, workspaceAccountScope, accountName } from "./deployment-client.js?v=7f503f3bae29378d";
+import { createWorkspaceStorage, restoreInterestPreferences } from "./workspace-storage.js?v=d64f8b43a3a6dd95";
+import { productFetch as fetch, currentAppPath, appRouteUrl, ensureHostedLogin, loadTripHealth, signOutHosted, workspaceAccountScope, accountName } from "./deployment-client.js?v=d64f8b43a3a6dd95";
 
 const state = {
   clientBuildId: document.querySelector('meta[name="product-build-id"]')?.content || "",
@@ -123,6 +123,10 @@ const copilot = createCopilotController({
   selectContext,
   addDraft: addCopilotDraft,
   previewWithMapVisits: previewMapPlan,
+  reviseBrief: text => {
+    $("#brief-text").value = text;
+    openTripBrief();
+  },
   undoLastChange: undoLastChangeFromChat,
   settleSelection: () => pendingSelection || Promise.resolve(true),
   previewDraft,
@@ -1331,7 +1335,7 @@ function durationScheduleMetricKeys() {
     "route_required_leg_count", "route_present_leg_count", "route_road_validated_leg_count",
     "route_fallback_leg_count", "route_missing_leg_count",
   ];
-  for (const { day } of state.workspace?.timeline || []) {
+  for (const { day } of acceptedScheduleDays()) {
     for (const metric of ["travel", "visit", "waiting", "total", "limit", "slack", "overrun"]) {
       keys.push(`day_${day}_${metric}_minutes`);
     }
@@ -1417,7 +1421,7 @@ async function normalizeScheduleAccounting(
       ? "incomplete_evidence"
       : "passed";
   if (value.status !== expectedStatus) return null;
-  for (const { day } of state.workspace?.timeline || []) {
+  for (const { day } of acceptedScheduleDays()) {
     const travel = value.metrics[`day_${day}_travel_minutes`];
     const visit = value.metrics[`day_${day}_visit_minutes`];
     const waiting = value.metrics[`day_${day}_waiting_minutes`];
@@ -1478,7 +1482,7 @@ async function normalizeDurationScheduleImpact(value, identity, proposal, planDi
   for (const change of changes) {
     deltaByDay.set(change.day, (deltaByDay.get(change.day) || 0) + change.delta_minutes);
   }
-  for (const { day } of state.workspace?.timeline || []) {
+  for (const { day } of acceptedScheduleDays()) {
     const parentMetrics = parent.metrics;
     const childMetrics = child.metrics;
     const delta = deltaByDay.get(day) || 0;
@@ -1927,7 +1931,7 @@ async function normalizeTimeWindowScheduleAccounting(
     .sort();
   if (missingOpeningFromTraces.length !== timelineStops.length
       || !exactStringArray(value.missing_opening_window_stop_ids, missingOpeningFromTraces)) return null;
-  for (const { day } of state.workspace?.timeline || []) {
+  for (const { day } of acceptedScheduleDays()) {
     const travel = value.metrics[`day_${day}_travel_minutes`];
     const visit = value.metrics[`day_${day}_visit_minutes`];
     const waiting = value.metrics[`day_${day}_waiting_minutes`];
@@ -1950,7 +1954,7 @@ async function normalizeTimeWindowScheduleAccounting(
         || Math.abs(waiting - traceWaiting) > 1e-8) return null;
   }
   const expectedBlockingCodes = [];
-  for (const { day } of state.workspace?.timeline || []) {
+  for (const { day } of acceptedScheduleDays()) {
     for (const trace of tracesByDay.get(day) || []) {
       for (const code of trace.failure_codes) {
         if (!expectedBlockingCodes.includes(code)) expectedBlockingCodes.push(code);
@@ -2042,7 +2046,7 @@ async function normalizeTimeWindowScheduleImpact(value, identity, proposal, plan
       ) > 1e-8) return null;
     }
   }
-  for (const { day } of state.workspace?.timeline || []) {
+  for (const { day } of acceptedScheduleDays()) {
     const parentMetrics = parent.metrics;
     const childMetrics = child.metrics;
     for (const name of ["travel", "visit", "limit"]) {
@@ -2588,6 +2592,21 @@ async function normalizeTripPlanningExecution(value, proposal, draft) {
     ["highway_1", "https://roads.dot.ca.gov/roadscell.php?roadnumber=1"],
     ["hearst_castle", "https://hearstcastle.org/plan/faqs/"],
   ]);
+  if (bundle.parameters.end_city) {
+    const p = bundle.parameters;
+    const airports = {"San Francisco": "san_francisco_international_airport", "Los Angeles": "los_angeles_international_airport"};
+    if (!sameJson(p, bundle.effective_parameters) || !Array.isArray(bundle.days)
+        || bundle.days[0]?.start_anchor_id !== airports[p.start_city]
+        || bundle.days.at(-1)?.end_anchor_id !== airports[p.end_city]
+        || bundle.days.slice(0, -1).some((day, i) => day.end_anchor_id !== bundle.days[i + 1]?.start_anchor_id
+          || day.end_anchor_id !== bundle.plan.lodging_assignments?.[String(i + 1)])
+        || p.required_place_ids.some(key => !bundle.plan.sequence.includes(key))
+        || p.excluded_place_ids.some(key => bundle.plan.sequence.includes(key))
+        || Object.entries(p.visit_days).some(([key, day]) => !bundle.days[day - 1]?.stop_ids.includes(key)
+          || bundle.plan.day_assignments[key] !== day)
+        || Object.entries(p.visit_minutes).some(([key, minutes]) =>
+          bundle.plan.selected_stops.find(s => s.poi_id === key)?.visit_duration_minutes !== minutes)) return null;
+  }
   if (!sameJson(bundle.parameters.map_visits || [], bundle.effective_parameters?.map_visits || [])) return null;
   if (!sameJson(bundle.parameters.locked_nights || [], bundle.effective_parameters?.locked_nights || [])) return null;
   for (const visit of bundle.parameters.map_visits || []) {
@@ -2812,7 +2831,7 @@ function lineDistanceMeters(coordinates) {
   return total;
 }
 
-function routeChainMatchesEvidence(value, routeValidation, planning = false, evaluatedDay = false) {
+function routeChainMatchesEvidence(value, routeValidation, runtimeRoute = false, evaluatedDay = false) {
   const path = [...value.route_path.features].sort(
     (left, right) => left.properties?.occurrence_index - right.properties?.occurrence_index,
   );
@@ -2860,7 +2879,7 @@ function routeChainMatchesEvidence(value, routeValidation, planning = false, eva
         || typeof properties.evidence_scope !== "string" || !properties.evidence_scope
         || properties.validation_status !== "road_validated"
         || properties.road_validated !== true || properties.fallback_used !== false
-        || !["cached_osrm_route_geometry", ...(planning ? ["runtime_osrm_geojson", "runtime_ors_geojson"] : []),
+        || !["cached_osrm_route_geometry", ...(runtimeRoute ? ["runtime_osrm_geojson", "runtime_ors_geojson"] : []),
           ...(evaluatedDay && routeValidation.matrix_id.startsWith("route_matrix_edit_")
             ? ["runtime_osrm_geojson", "runtime_ors_geojson"] : [])].includes(properties.geometry_source)
         || typeof properties.cross_day !== "boolean"
@@ -2928,7 +2947,7 @@ function acceptedStopOrderByDay() {
   const plan = state.workspace?.geography?.plans?.find(row => row.plan_id === state.session?.accepted_plan_id);
   if (!plan?.stops?.features) return null;
   const days = new Map();
-  for (const row of state.workspace?.timeline || []) {
+  for (const row of acceptedScheduleDays()) {
     if (!Number.isInteger(row.day) || row.day <= 0 || row.day > 21 || days.has(row.day)) return null;
     days.set(row.day, []);
   }
@@ -2940,6 +2959,16 @@ function acceptedStopOrderByDay() {
     days.get(day).push(id);
   }
   return new Map([...days].sort(([left], [right]) => left - right));
+}
+
+function acceptedScheduleDays() {
+  // The registered example's timeline remains available for comparison.
+  // The session's accepted plan determines every metric and editable day.
+  const count = state.workspace?.trip?.day_count;
+  if (Number.isInteger(count) && count >= 1 && count <= 21) {
+    return Array.from({length: count}, (_, i) => ({day: i + 1}));
+  }
+  return state.workspace?.timeline || [];
 }
 
 function acceptedStopRoles() {
@@ -3122,7 +3151,13 @@ function normalizePreviewGeography(value, proposal, routeValidation, draft) {
       || value.coverage.road_validated_leg_count !== routeValidation.road_validated_leg_count
       || value.coverage.gap_count !== 0
       || (structural && routeValidation.context_snapshot_id !== acceptedRoute?.context_snapshot_id)
-      || !routeChainMatchesEvidence(value, routeValidation, proposal.execution_mode === "trip_replan_independent_evaluation", structural || inheritedEditRoute || mapStopRoute)) return null;
+      // A schedule-only edit can reuse a saved runtime trip matrix. Require
+      // the same certificate source and identical path, geometry and times.
+      || !routeChainMatchesEvidence(value, routeValidation,
+        proposal.execution_mode === "trip_replan_independent_evaluation"
+          || (inheritedEditRoute && /^context_trip_[0-9a-f]{16}$/.test(routeValidation.context_snapshot_id)
+            && !structural && !mapStopRoute && durationRouteEvidenceUnchanged(value)),
+        structural || inheritedEditRoute || mapStopRoute)) return null;
   for (const name of ["route_path", "stops", "validated_legs", "gaps"]) {
     const collection = value[name];
     if (!exactKeys(collection, ["type", "features"])
@@ -4107,6 +4142,7 @@ const API_ERROR_COPY = {
   trip_planning_avoidance_route_unavailable: "A verified road connection avoiding the requested corridor is unavailable. Review the route and try again. Your draft is still saved.",
   trip_planning_road_connection_unavailable: "The routing service could not verify a driving connection. Your draft is still saved.",
   trip_planning_constraints_infeasible: "No route satisfies the trip constraints together. Review the trip length, required stops and daily driving limit before trying again.",
+  trip_planning_required_place_unavailable: "A requested stop is unavailable under the current road or weather checks. Undo this draft and try another stop.",
   trip_planning_driving_limit_exceeded: "The validated driving route exceeds your daily driving limit. Increase the limit or change the stops.",
   trip_planning_solver_timeout: "The optimizer ran out of time before finding a feasible itinerary. Try a simpler draft or preview again.",
   trip_planning_solver_quality: "The search stopped before it could rule out a much shorter route. We kept your saved trip. Retry or set a daily driving limit.",
@@ -4374,6 +4410,7 @@ async function boot() {
     if (mutationRecovery.pending) await recoverPendingMutation(false);
     else await copilot.restore();
     if (state.sessionRecoveryNotice) toast(state.sessionRecoveryNotice, true);
+    if ($("#loading-screen").dataset?.planTrip === "yes") openTripBrief();
   } catch (error) {
     renderStartupFailure(error);
   }
@@ -4531,6 +4568,18 @@ function applyRuntimeAvailability() {
   copilot.update();
 }
 
+function openTripBrief() {
+  if (!copilot.available() || !state.workspace.draft_capabilities?.operations?.replan_trip?.preview_executable) {
+    return toast("Trip planning is unavailable in this workspace.", true);
+  }
+  if (state.session.draft.length) return toast("Save or undo the pending changes first. Your trip text will stay here.", true);
+  if (copilot.isBusy() || state.mutationRecovery?.blocked) return toast("Finish the pending action before planning another trip.", true);
+  $("#brief-notice").textContent = state.workspace.interaction.provider === "openai"
+    ? "Your text goes to OpenAI and appears in your chat. Stated tastes can guide future trips. Review the stops before previewing."
+    : "Offline demo · Only recognized places and details will appear. Check the list before previewing.";
+  $("#trip-brief").showModal();
+}
+
 function bindEvents() {
   const signOut = $("#hosted-sign-out");
   const deployment = window.PRODUCT_DEPLOYMENT;
@@ -4564,6 +4613,22 @@ function bindEvents() {
     $("#repair-panel").scrollIntoView({block: "center"});
   });
   copilot.bind();
+  $("#plan-own-trip").addEventListener("click", openTripBrief);
+  $("#brief-cancel").addEventListener("click", () => $("#trip-brief").close());
+  const brief = $("#brief-text");
+  const example = text => {
+    brief.value = text;
+    brief.focus();
+  };
+  $("#brief-story").addEventListener("click", () => example("Plan a 3-day drive from San Francisco to Los Angeles. I love coastal views. Spend an hour at Golden Gate Bridge, visit Hearst Castle on day 2 and end with Stearns Wharf."));
+  $("#brief-days").addEventListener("click", () => example("San Francisco to Los Angeles\nDay 1: Golden Gate Bridge (60 min)\nDay 2: Hearst Castle\nDay 3: Stearns Wharf"));
+  $("#brief-form").addEventListener("submit", event => {
+    event.preventDefault();
+    if (!brief.value.trim()) return brief.focus();
+    $("#trip-brief").close();
+    copilot.open($("#plan-own-trip"));
+    void copilot.startMessage("Plan my California trip\n" + brief.value.trim());
+  });
   bindWorkspaceSynchronization();
   $("#copilot-input").addEventListener("input", savePendingMutationInput);
   window.addEventListener("pagehide", savePendingMutationInput);
@@ -4872,7 +4937,10 @@ function renderTrip() {
   $("#trip-kind").textContent = renderedPlan?.plan_id !== accepted?.plan_id ? "Trip preview"
     : state.workspace.accepted_plan_pointer?.decision_id ? "Saved trip" : "Original trip";
   const tripName = state.registry.label?.split(" · ")[0]?.trim();
-  $("#trip-title").textContent = tripName || trip.title;
+  const ownTrip = renderedPlan?.plan_id !== accepted?.plan_id
+    ? state.session.draft?.[0]?.parameters?.end_city
+    : state.workspace.draft_capabilities?.operations?.replan_trip?.accepted_profile?.end_city;
+  $("#trip-title").textContent = ownTrip ? "My California trip" : tripName || trip.title;
   $("#trip-endpoints").textContent = routeNodes.length ? `${endpoint(routeNodes[0])} → ${endpoint(routeNodes.at(-1))}` : "";
   $("#run-label").textContent = state.registry.label;
   const selectedDay = timeline.find(day => day.day === state.session.selected_day);
@@ -4899,9 +4967,11 @@ function renderTrip() {
     const minutes = driving.get(day.day);
     const names = day.stops.map(stop => Number.isFinite(stop.visit) ? `${stop.name} (${stop.visit} min)` : stop.name).join(" · ") || (minutes > 0 ? "Transfer day" : "No scheduled visits");
     const driveLabel = Number.isFinite(minutes) ? `${durationLabel(minutes)} driving` : "Drive time unavailable";
+    const lastLeg = renderedPlan?.validated_legs?.features?.filter(f => f.properties?.day === day.day).at(-1);
+    const night = day.day < timeline.length && lastLeg?.properties?.destination_id;
     return `<button type="button" class="day-card ${selected ? "is-selected" : ""} ${affected ? "is-affected" : ""}" data-day="${day.day}" data-stop="${escapeHtml(day.stops[0]?.id || "")}" title="${escapeHtml(names)}" aria-pressed="${selected}">
       <span class="day-number"><small>Day</small> ${day.day}</span>
-      <span class="day-copy"><strong>${escapeHtml(names)}</strong><span>${escapeHtml(driveLabel)}${weatherConflict ? " · Weather" : affected ? " · Disruption" : day.stops.some(s => s.missingWeather) ? " · Weather incomplete" : changed ? " · Changed" : ""}</span></span>
+      <span class="day-copy"><strong>${escapeHtml(names)}</strong><span>${escapeHtml(driveLabel)}${weatherConflict ? " · Weather" : affected ? " · Disruption" : day.stops.some(s => s.missingWeather) ? " · Weather incomplete" : changed ? " · Changed" : ""}</span>${night ? `<span>Stay · ${escapeHtml(readableRouteAnchor(night))}</span>` : ""}</span>
       <span class="day-state" aria-label="${changed ? "Changed from accepted itinerary" : affected ? "Original disruption day" : "Recorded day"}">${changed ? "↻" : affected ? "!" : "›"}</span>
     </button>`;
   }).join("");
@@ -6096,7 +6166,7 @@ function mapInspectorHtml(geography, displayedPlan) {
 
 function overnightOptions(locked, disabled = false) {
   const draft = state.session.draft[0]?.parameters;
-  const saved = state.workspace?.timeline?.length || 0;
+  const saved = state.workspace?.trip?.day_count || state.workspace?.timeline?.length || 0;
   const count = Math.min(saved, draft?.total_days || draft?.map_days || saved, 21) - 1;
   if (count < 1) return "";
   return `<details class="hotel-choice" ${locked.length ? "open" : ""}>
@@ -6185,6 +6255,19 @@ function mapVisitImpact(proposal, displayed, parent) {
   };
 }
 
+function personalDays(bundle) {
+  const names = new Map(bundle.place_sources.map(row => [row.entity_id, row.name]));
+  const stops = new Map(bundle.plan.selected_stops.map(s => [s.poi_id, s]));
+  return bundle.days.map((day, i) => ({
+    visits: day.stop_ids.map(id => {
+      const stop = stops.get(id);
+      return stop.attraction_name + " · " + durationLabel(stop.visit_duration_minutes)
+        + (bundle.parameters.required_place_ids.includes(id) ? "" : " (suggested)");
+    }).join(" · "),
+    end: (i === bundle.days.length - 1 ? "Finish · " : "Stay · ") + (names.get(day.end_anchor_id) || readableRouteAnchor(day.end_anchor_id)),
+  }));
+}
+
 function mapPreviewSummaryHtml(proposal, displayed, parent) {
   const diff = proposal?.plan_diff || proposal?.runtime_execution?.plan_diff;
   if (proposal?.state !== "eligible" || !displayed?.plan_id
@@ -6195,6 +6278,18 @@ function mapPreviewSummaryHtml(proposal, displayed, parent) {
     const details = datedRepairDetailsHtml(proposal, parent);
     if (details) return `<section class="map-preview-summary" aria-label="Preview changes" data-plan-id="${escapeHtml(displayed.plan_id)}" data-plan-content-hash="${escapeHtml(displayed.content_hash)}">
       ${details}<a class="repair-evidence-link" href="${escapeHtml(appRouteUrl("/app/evidence"))}">View all visit times and access checks</a>
+    </section>`;
+  }
+  const bundle = proposal.runtime_execution?.planning_bundle;
+  if (bundle?.parameters?.end_city) {
+    const impact = mapVisitImpact(proposal, displayed, parent);
+    const driving = dayDriving(displayed);
+    return `<section class="map-preview-summary" aria-label="Preview changes" data-plan-id="${escapeHtml(displayed.plan_id)}" data-plan-content-hash="${escapeHtml(displayed.content_hash)}">
+      <strong>${escapeHtml(bundle.parameters.start_city)} → ${escapeHtml(bundle.parameters.end_city)}</strong>
+      <ol class="personal-route">${personalDays(bundle).map(({visits, end}, i) => `<li><strong>Day ${i+1} · ${durationLabel(driving.get(i+1))} driving</strong>
+        <small>${escapeHtml(visits)}</small><small>${escapeHtml(end)}</small></li>`).join("")}</ol>
+      <p>${escapeHtml(impact.driving)} These stays are suggestions. No rooms or tickets have been booked.</p>
+      <p>Check weather and opening hours before leaving. Save to replace your current route.</p>
     </section>`;
   }
   const days = diffChangedDays(diff) || [];
@@ -7282,6 +7377,7 @@ function previewClaimText() {
   const proposal = state.session?.proposal;
   const status = state.previewRuntime.status;
   if (status === "PREVIEW_RENDERED" && state.acknowledgedPreviewPlanId === proposal?.child_plan_id) {
+    if (proposal?.runtime_execution?.planning_bundle?.parameters?.end_city) return "Your trip is on the map. Review the stops and stays before saving.";
     if (proposal?.runtime_execution?.planning_bundle?.parameters?.map_visits?.length) {
       return "Route shown on the map. Check which stops and overnight stays changed before saving.";
     }
@@ -7399,7 +7495,8 @@ async function submitAcceptance(decisionType, { targetDecisionId = null, undo = 
   const conversationId = state.session.conversation_id;
   const childPlanId = state.session.proposal?.child_plan_id;
   const childContentHash = state.session.proposal?.child_plan_content_hash;
-  const mapTrip = acceptRepair && state.session.proposal?.runtime_execution?.planning_bundle?.parameters?.map_visits?.length;
+  const bundle = acceptRepair && state.session.proposal?.runtime_execution?.planning_bundle;
+  const mapTrip = bundle?.parameters?.map_visits?.length || bundle?.parameters?.end_city;
   const description = $("#acceptance-summary");
   if (description) {
     description.textContent = acceptRepair ? state.session.proposal?.repair?.result || "" : "";
@@ -7412,7 +7509,9 @@ async function submitAcceptance(decisionType, { targetDecisionId = null, undo = 
     if (mapTrip) {
       const proposal = state.session.proposal;
       const impact = mapVisitImpact(proposal, proposal.geography_plan, acceptedPlan(state.workspace.geography));
-      const places = plannedVisits(proposal).map(stop =>
+      const places = bundle.parameters.end_city
+        ? personalDays(bundle).map(({visits, end}, i) => `Day ${i+1} · ${visits}\n${end}`)
+        : plannedVisits(proposal).map(stop =>
         `Day ${stop.day} · ${stop.attraction_name} · ${durationLabel(stop.visit_duration_minutes)}`);
       description.textContent = [...places, impact.driving, impact.longest, impact.limited, impact.removed,
         impact.lodging, ...impact.changedNights, impact.kept]
@@ -7751,7 +7850,8 @@ function renderRepair() {
   const hasRenderedRepair = hasAcceptedRepair || (eligible && displayed?.plan_id === proposal.child_plan_id
     && displayed?.content_hash === proposal.child_plan_content_hash);
   const canAccept = eligible && previewCanBeAccepted();
-  const showMapPlan = eligible && proposal?.runtime_execution?.planning_bundle?.parameters?.map_visits;
+  const parameters = proposal?.runtime_execution?.planning_bundle?.parameters;
+  const showMapPlan = eligible && (parameters?.map_visits || parameters?.end_city);
   const datedDetails = evaluated && proposal.runtime_execution?.official_visit_schedule
     ? datedRepairDetailsHtml(proposal, acceptedBaseline) : "";
   const repair = evaluated || registered ? proposal.repair : state.workspace.repair;
@@ -9760,7 +9860,7 @@ function mapPlanBase() {
     locked_nights: capability.accepted_profile?.locked_nights || [],
   };
   const p = draft[0].parameters;
-  return draft.length === 1 && draft[0].type === "replan_trip" && !p.start_date && !p.additional_yosemite_days
+  return draft.length === 1 && draft[0].type === "replan_trip" && !p.end_city && !p.start_date && !p.additional_yosemite_days
     && (p.map_visits?.length || 0) < 4 ? p : null;
 }
 
