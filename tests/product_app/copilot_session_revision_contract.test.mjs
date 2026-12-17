@@ -2,7 +2,7 @@
 // The 24 -> 25 sequence reproduces the retained website Undo/restore race.
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createCopilotController } from "../../src/itinerary_system/product_app/static/js/copilot.js";
+import { createCopilotController, indoorPreviewTarget } from "../../src/itinerary_system/product_app/static/js/copilot.js";
 
 class Element {
   constructor() {
@@ -163,4 +163,23 @@ test("Show on map follows the visible preview when the saved stop is on a differ
   const button = descendants(h.element("#conversation")).find(node => node.textContent === "Show on map");
   await button.listeners.click();
   assert.deepEqual(selections, [{selected_day: 3, selected_stop_id: "observatory"}]);
+});
+
+test("Indoor cards switch only a matching preview and never replace unrelated edits", () => {
+  const saved = session(25);
+  const science = {parameters:{indoor_id:"science", visit_days:{sf:1,science:2}}};
+  const menu = {parent_id:"parent", plan_id:"parent", alternatives:[science]};
+  const draft = [{type:"replan_trip", operation_id:"op", parameters:{visit_days:{science:2,sf:1}, indoor_id:"science"}}];
+  const choice = {...saved, draft, proposal:{state:"eligible", child_plan_id:"new"}};
+  assert.deepEqual(indoorPreviewTarget(menu, saved), {});
+  assert.equal(indoorPreviewTarget(menu, session()), null);
+  assert.deepEqual(indoorPreviewTarget(menu, choice), {revise:"op", selected:science});
+  assert.equal(indoorPreviewTarget(menu, {...choice, accepted_plan_id:"other"}), null);
+  assert.equal(indoorPreviewTarget(menu, {...choice, draft:[...draft,...draft]}), null);
+  assert.equal(indoorPreviewTarget(menu, {...choice, proposal:{state:"ineligible"}}), null);
+  const unrelated = {...choice, draft:[{...draft[0], parameters:{indoor_id:"art"}}]};
+  assert.equal(indoorPreviewTarget(menu, unrelated), null);
+  const fromPreview = {...menu, plan_id:"new"};
+  assert.equal(indoorPreviewTarget(fromPreview, saved), null);
+  assert.equal(indoorPreviewTarget(fromPreview, unrelated).revise, "op");
 });

@@ -14,7 +14,7 @@ import requests
 from ..blueprint_core import SOCIAL_MUST_GO_PLACES
 from .service_places import COAST_VISITS
 from .travel_preferences import LABELS
-from .trip_planning import PERSONAL_VISITS, PersonalTripParameters, validate_trip_parameters
+from .trip_planning import PERSONAL_VISITS, IndoorTripParameters, PersonalTripParameters, validate_trip_parameters
 from .workspace import WorkspaceError
 
 ZONE = "America/Los_Angeles"
@@ -126,9 +126,18 @@ def _change(bundle, departure, old=None, new=None):
         ids[ids.index(old)] = new
         days[new] = days.pop(old)
         minutes.pop(old)
-    return PersonalTripParameters.model_validate(
+    # A reschedule keeps the verified budget and nights. An explicit new
+    # substitution gets a new check for the requested stop.
+    params = bundle["parameters"]
+    model = PersonalTripParameters
+    if "indoor_id" in params:
+        if old is None:
+            model = IndoorTripParameters
+        else:
+            params = {k: v for k, v in params.items() if k in PersonalTripParameters.model_fields}
+    return model.model_validate(
         {
-            **bundle["parameters"],
+            **params,
             "departure_date": departure,
             "required_place_ids": ids,
             "visit_days": days,
@@ -143,6 +152,11 @@ def validate_weather_revision(proposal, previous, new):
     if bundle.get("parameters") == previous and proposal.get("state") == "eligible":
         try:
             params = validate_trip_parameters(new)
+            if isinstance(params, IndoorTripParameters):
+                from .indoor_options import matches_revision
+
+                if matches_revision(bundle, params):
+                    return
             if isinstance(params, PersonalTripParameters) and params.departure_date:
                 now = set(bundle["plan"]["sequence"])
                 wanted = set(params.required_place_ids)
@@ -244,8 +258,13 @@ def trip_forecast(bundle, profile, *, today=None):
     params = bundle["parameters"]
     plan = bundle["plan"]
     base = _change(bundle, params.get("departure_date"))
+    result = dict(plan_id=plan["plan_id"], departure_date=params.get("departure_date"), base=base, status="undated")
+    if "indoor_id" in params:
+        from .indoor_options import indoor_timing
+
+        result["timing"] = indoor_timing(bundle, validate_trip_parameters(params))
     if not params.get("departure_date"):
-        return dict(plan_id=plan["plan_id"], departure_date=None, base=base, status="undated")
+        return result
     start = date.fromisoformat(params["departure_date"])
     # The routing table deliberately omits unused places. Compare public visitor
     # locations here, then require a new checked route before adding any of them.
@@ -257,15 +276,7 @@ def trip_forecast(bundle, profile, *, today=None):
         d = plan["day_assignments"][key]
         stamp = (start + timedelta(days=d - 1)).isoformat()
         visits.append(dict(day=d, id=key, name=places[key]["name"], date=stamp, weather=None))
-    result = dict(
-        plan_id=plan["plan_id"],
-        departure_date=start.isoformat(),
-        base=base,
-        visits=visits,
-        checked_at=None,
-        status="outside",
-        options=[],
-    )
+    result.update(visits=visits, checked_at=None, status="outside", options=[])
     horizon = today + timedelta(days=HORIZON)
     if start >= horizon or (start - today).days + params["total_days"] <= 0:
         return result

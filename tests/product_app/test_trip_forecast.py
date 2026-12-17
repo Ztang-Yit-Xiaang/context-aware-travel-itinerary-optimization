@@ -3,16 +3,20 @@
 import asyncio
 from copy import deepcopy
 from datetime import date
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 import requests
 
+from itinerary_system.product_app import indoor_options as indoor
 from itinerary_system.product_app import trip_forecast as wx
 from itinerary_system.product_app.copilot import DeterministicCopilotAdapter
+from itinerary_system.product_app.copilot_answers import IndoorRequest
 from itinerary_system.product_app.travel_preferences import TravelProfile
 from itinerary_system.product_app.trip_brief import plan_from_text
 from itinerary_system.product_app.trip_planning import PersonalTripParameters, validate_trip_parameters
+from itinerary_system.product_app.trip_replanner import IndoorTimeConflict, check_indoor_time
 from itinerary_system.product_app.workspace import WorkspaceError
 
 TODAY = date(2027, 1, 2)
@@ -172,3 +176,190 @@ def test_calendar_is_reviewed_before_planning(stamp, valid):
         assert suggestion.intents[0].parameters["departure_date"] == stamp
     else:
         assert suggestion.state == "clarification_required"
+
+
+ART = "interest_poi_628faa9a926ed7e1"
+SCIENCE = "interest_poi_681c39995fa57dba"
+
+
+def _indoor_context():
+    bundle = _bundle()
+    bundle.update(
+        excluded_stop_ids=[],
+        days=[
+            dict(day=1, start_anchor_id="sfo", stop_ids=["golden_gate_bridge"], end_anchor_id="monterey"),
+            dict(day=2, start_anchor_id="monterey", stop_ids=["griffith_observatory"], end_anchor_id="lax"),
+        ],
+    )
+    compiler = SimpleNamespace(
+        repository_root=Path(__file__).resolve().parents[2],
+        _planning_baseline_bundle=bundle,
+        planning_state_root="untouched",
+    )
+    session = SimpleNamespace(accepted_plan_id="plan_1", selected_day=1, draft=[], proposal=None)
+    request = IndoorRequest(
+        day=None,
+        replace_id=None,
+        keep_hotels=True,
+        drive_minutes=240,
+        total_minutes=300,
+        visit_minutes=60,
+        every_day=False,
+        theme=None,
+        other_requirement=None,
+    )
+    forecast = {"visits": [dict(day=2, id="griffith_observatory", weather={"issues": ["Precipitation"], "chance": 78})]}
+    return compiler, session, request, forecast
+
+
+def _indoor_params(bundle):
+    data = wx._change(bundle, "2027-01-02", "griffith_observatory", ART)
+    data["visit_minutes"][ART] = 60
+    return validate_trip_parameters(
+        dict(data, indoor_id=ART, day_drive_limit=240, day_time_limit=300, every_day=False, overnight_ids=["monterey"])
+    )
+
+
+def test_indoor_revision_protects_other_days_stays_and_dates():
+    bundle = _indoor_context()[0]._planning_baseline_bundle
+    params = _indoor_params(bundle)
+    proposal = {"state": "eligible", "runtime_execution": {"planning_bundle": bundle}}
+    data = params.model_dump()
+    wx.validate_weather_revision(proposal, bundle["parameters"], data)
+    for edit in (
+        dict(visit_minutes={ART: 60, "golden_gate_bridge": 40}),
+        dict(visit_days={ART: 1, "golden_gate_bridge": 2}),
+        dict(departure_date="2027-01-05"),
+        dict(overnight_ids=["another"]),
+        dict(max_daily_drive_minutes=480),
+        dict(excluded_place_ids=[]),
+        dict(indoor_id="golden_gate_bridge"),
+    ):
+        with pytest.raises(WorkspaceError, match="trip_revision_mismatch"):
+            wx.validate_weather_revision(proposal, bundle["parameters"], {**data, **edit})
+    with pytest.raises(WorkspaceError):
+        wx.validate_weather_revision({**proposal, "state": "ineligible"}, bundle["parameters"], data)
+
+
+def test_indoor_time_uses_unrounded_road_minutes_visits_and_rest():
+    bundle = _indoor_context()[0]._planning_baseline_bundle
+    params = _indoor_params(bundle)
+    day = dict(day=2, stop_ids=[ART])
+    assert check_indoor_time(params, day, 225) == 300
+    with pytest.raises(IndoorTimeConflict) as failure:
+        check_indoor_time(params, day, 225.01)
+    assert failure.value.active == 301 and failure.value.driving == 226
+    params = params.model_copy(update={"day_time_limit": None})
+    with pytest.raises(IndoorTimeConflict):
+        check_indoor_time(params, day, 240.01)
+    assert check_indoor_time(params, bundle["days"][0], 245) > 245
+    params = params.model_copy(update={"every_day": True})
+    with pytest.raises(IndoorTimeConflict):
+        check_indoor_time(params, bundle["days"][0], 245)
+
+
+def test_indoor_choices_rank_tastes_filter_hazards_and_never_mutate_trip(monkeypatch):
+    compiler, session, request, forecast = _indoor_context()
+    original = deepcopy(compiler._planning_baseline_bundle)
+
+    def readings(pool, stamp):
+        assert stamp == date(2027, 1, 3)
+        for p in pool:
+            p["weather"] = dict(chance=45, issues=[] if p["place_id"] in {ART, SCIENCE} else ["Thunderstorms"])
+        return "2027-01-02T15:00:00Z"
+
+    monkeypatch.setattr(indoor, "_readings", readings)
+    paths = []
+
+    def evaluate(probe, params):
+        paths.append(probe.planning_state_root)
+        assert paths[-1].is_dir()
+        assert params.overnight_ids == ["monterey"] and params.visit_days[params.indoor_id] == 2
+        assert params.day_drive_limit == 240 and params.day_time_limit == 300
+        bundle = deepcopy(original)
+        key = params.indoor_id
+        bundle["days"][1]["stop_ids"] = [key]
+        bundle["place_sources"] += [dict(entity_id=k, name=k) for k in (key, "lax", "monterey")]
+        bundle["route_matrix"] = dict(
+            cells=[dict(origin_id=a, destination_id=b, duration_s=6600) for a, b in [("monterey", key), (key, "lax")]]
+        )
+        return SimpleNamespace(state="eligible", runtime_execution={"planning_bundle": bundle})
+
+    monkeypatch.setattr(indoor, "_evaluate", evaluate)
+    for favorite, expected in (("science", SCIENCE), ("art", ART)):
+        msg, event = indoor.indoor_choices(
+            compiler, session, TravelProfile(interests={favorite: 1}), request, forecast, None, False
+        )
+        assert "78%" in msg and "All overnight" in msg
+        cards = event.indoor.alternatives
+        assert len(cards) == 2 and cards[0].parameters.indoor_id == expected
+        assert cards[0].active == 295 and cards[0].chance == 45 and cards[0].days[0] == "golden_gate_bridge → monterey"
+        assert cards[0].days[1].endswith(" → lax")
+    # The workspace pytest fixture retains temp directories. The two calls
+    # must still use distinct scratch paths outside of the user's plan cache.
+    assert len(paths) == 4 and paths[0] == paths[1] != paths[2] == paths[3]
+    assert compiler.planning_state_root == "untouched" and compiler._planning_baseline_bundle == original
+    assert not session.draft and session.proposal is None
+
+
+def test_indoor_choices_decline_stale_drafts_unknown_limits_and_ineligible_roads(monkeypatch):
+    compiler, session, request, forecast = _indoor_context()
+
+    def ask():
+        msg, event = indoor.indoor_choices(compiler, session, TravelProfile(), request, forecast, None, False)
+        assert event is None
+        return msg
+
+    session.draft = [SimpleNamespace(type="replan_trip")]
+    assert "current edit" in ask()
+    session.draft = []
+    request = request.model_copy(update={"other_requirement": "deadline"})
+    assert "flexible" in ask()
+    request = request.model_copy(update={"other_requirement": None})
+    request = request.model_copy(update={"replace_id": "wrong"})
+    assert "Which day" in ask()
+    request = request.model_copy(update={"replace_id": None})
+    monkeypatch.setattr(indoor, "_readings", lambda *a: None)
+    monkeypatch.setattr(indoor, "_evaluate", lambda *a: SimpleNamespace(state="ineligible"))
+    assert "No checked route" in ask()
+
+    def fail(*a):
+        raise IndoorTimeConflict(2, 218.8, 293.8)
+
+    monkeypatch.setattr(indoor, "_evaluate", fail)
+    assert "219 min driving and 294 min" in ask()
+    session.accepted_plan_id = "another"
+    assert "Plan my own" in ask()
+
+
+def test_saved_indoor_budget_survives_new_chat_and_forecast_outage(monkeypatch):
+    compiler, _, request, _ = _indoor_context()
+    bundle = compiler._planning_baseline_bundle
+    params = _indoor_params(bundle)
+    bundle["parameters"] = params.model_dump()
+    bundle["plan"].update(
+        sequence=params.required_place_ids,
+        day_assignments=params.visit_days,
+        selected_stops=[dict(poi_id=k, visit_duration_minutes=60) for k in params.required_place_ids],
+    )
+    bundle["days"][1]["stop_ids"] = [ART]
+    bundle["place_sources"].append(dict(entity_id=ART, name="Museum", latitude=34.42, longitude=-119.7))
+    bundle["route_matrix"] = dict(
+        cells=[dict(origin_id=a, destination_id=b, duration_s=6600) for a, b in [("monterey", ART), (ART, "lax")]]
+    )
+
+    def offline(*args):
+        raise requests.Timeout
+
+    monkeypatch.setattr(wx, "_fetch", offline)
+    check = wx.trip_forecast(bundle, TravelProfile(), today=TODAY)
+    assert check["status"] == "unavailable" and check["timing"] == dict(drive=220, active=295)
+    assert check["base"]["overnight_ids"] == ["monterey"]
+    fresh = request.model_copy(update={"total_minutes": None, "drive_minutes": None})
+    assert indoor._limits(bundle, ART, fresh) == dict(day_drive_limit=240, day_time_limit=300, every_day=False)
+    assert indoor._limits(bundle, ART, fresh.model_copy(update={"total_minutes": 320}))["day_time_limit"] == 320
+    assert indoor._limits(bundle, "golden_gate_bridge", fresh)["day_time_limit"] is None
+    bundle["parameters"]["every_day"] = True
+    assert indoor._limits(bundle, "golden_gate_bridge", fresh) == dict(
+        day_drive_limit=240, day_time_limit=300, every_day=True
+    )
