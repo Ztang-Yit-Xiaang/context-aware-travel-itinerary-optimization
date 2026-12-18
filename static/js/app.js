@@ -3,25 +3,25 @@ import {
   normalizePoiCandidateResponse,
   reduceConfirmedMapDraftOperations,
   renderGeographicMap,
-} from "./map.js?v=31490f77e752962a";
+} from "./map.js?v=da82ca1e9d9cafa7";
 import {
   copilotOperationForIntent,
   createCopilotController,
   sameCopilotDraftOperation,
-} from "./copilot.js?v=31490f77e752962a";
+} from "./copilot.js?v=da82ca1e9d9cafa7";
 import {
   disposeCompareWorkspace,
   renderCompareWorkspace,
   resolveCompareSelection,
-} from "./compare.js?v=31490f77e752962a";
+} from "./compare.js?v=da82ca1e9d9cafa7";
 
-import { dayDirectionsUrls, hasSeaCrossing, dayDriving, durationLabel, tripDifference, weatherReplacement } from "./trip-summary.js?v=31490f77e752962a";
-import { createForecast } from "./trip-forecast.js?v=31490f77e752962a";
-import { createMutationRecovery } from "./mutation-recovery.js?v=31490f77e752962a";
-import { interestPlacesInRegion, normalizeInterestResponse } from "./interest-regions.js?v=31490f77e752962a";
+import { dayDirectionsUrls, hasSeaCrossing, dayDriving, durationLabel, tripDifference, weatherReplacement } from "./trip-summary.js?v=da82ca1e9d9cafa7";
+import { createForecast } from "./trip-forecast.js?v=da82ca1e9d9cafa7";
+import { createMutationRecovery } from "./mutation-recovery.js?v=da82ca1e9d9cafa7";
+import { interestPlacesInRegion, normalizeInterestResponse } from "./interest-regions.js?v=da82ca1e9d9cafa7";
 
-import { createWorkspaceStorage, restoreInterestPreferences } from "./workspace-storage.js?v=31490f77e752962a";
-import { productFetch as fetch, currentAppPath, appRouteUrl, ensureHostedLogin, loadTripHealth, signOutHosted, workspaceAccountScope, accountName } from "./deployment-client.js?v=31490f77e752962a";
+import { createWorkspaceStorage, restoreInterestPreferences } from "./workspace-storage.js?v=da82ca1e9d9cafa7";
+import { productFetch as fetch, currentAppPath, appRouteUrl, ensureHostedLogin, loadTripHealth, signOutHosted, workspaceAccountScope, accountName } from "./deployment-client.js?v=da82ca1e9d9cafa7";
 
 const state = {
   clientBuildId: document.querySelector('meta[name="product-build-id"]')?.content || "",
