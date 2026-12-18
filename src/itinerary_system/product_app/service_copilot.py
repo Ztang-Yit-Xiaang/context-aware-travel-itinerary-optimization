@@ -500,7 +500,7 @@ class CopilotServiceMixin:
                 compiler,
                 session,
                 profile,
-                reading.indoor,
+                reading.indoor.grounded(message, history),
                 facts.get("visitor_forecast"),
                 dialogue_evidence(reading, message),
                 bool(re.search(r"[一-鿿]", message)),

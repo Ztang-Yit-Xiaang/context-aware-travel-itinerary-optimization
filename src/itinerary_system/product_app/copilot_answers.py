@@ -150,19 +150,42 @@ class PickResponse(_StrictModel):
 
 
 class IndoorRequest(_StrictModel):
+    target_quote: str | None = Field(
+        description="Exact user phrase naming a day, date, place or pointing at the selection. Null for general rain or weather requests. The map selection alone is never user evidence."
+    )
     day: int | None
     replace_id: str | None
     keep_hotels: bool
     drive_minutes: int | None
     total_minutes: int | None
     visit_minutes: int | None
-    every_day: bool
+    daily_scope_quote: str | None = Field(
+        description="Exact user words applying a time limit to ALL days, e.g. 每天, 每日, 三天都, per day, every day, daily. Otherwise null, even when no day number is specified."
+    )
     theme: Literal["art", "history", "science", "nature", "maritime", "animation"] | None
     other_requirement: (
         Literal["deadline", "price", "multiple_days", "accessibility", "specific_venue", "other"] | None
     ) = Field(
         description="Null for ordinary indoor, rain, time, taste, preview or hotel requests. Only a separate mandatory constraint that cannot be checked."
     )
+
+    @property
+    def every_day(self):
+        return bool(self.daily_scope_quote)
+
+    def grounded(self, message, history):
+        # A selected pin is context, not an instruction to replace it.
+        sources = [message.casefold(), *(turn.user_message.casefold() for turn in history[-6:])]
+        target = (self.target_quote or "").strip().casefold()
+        daily = (self.daily_scope_quote or "").strip().casefold()
+        changes = {}
+        if not target or not any(target in text for text in sources):
+            changes.update(day=None, replace_id=None)
+        if not daily or (self.drive_minutes is None and self.total_minutes is None):
+            changes["daily_scope_quote"] = None
+        elif not any(daily in text for text in sources):
+            changes["other_requirement"] = "multiple_days"
+        return self.model_copy(update=changes)
 
 
 class TravelTurn(_StrictModel):
@@ -266,15 +289,23 @@ Do not repeat old corrections. The current trip data overrides earlier chat. An 
   Never use it for weather questions alone, refusal of a change, a named destination edit or an
   unrelated question. Use null for indoor otherwise. No search needed for this action. Do not invent
   results. The route engine will check alternatives. Use the displayed itinerary's day and visit ID
-  if specified (visitor_forecast.visits for previews). Null day and replace_id if unspecified.
+  if specified (visitor_forecast.visits for previews). Give target_quote from the user for an
+  explicit day, date, visit, or reference like "this stop". For "下雨了想去室内" or "the rainy day"
+  use null for target_quote, day and replace_id. Let the forecast select the affected visit even
+  if the map highlights a different day. Carry explicit targets only on direct follow-ups.
   Preserve hotels unless explicitly flexible. Use explicit minutes only, converting hours to minutes.
   Distinguish driving from total time (drive + stops + breaks) and duration of the new visit.
-  every_day is true only for an explicit daily limit. Carry prior indoor limits on direct follow-ups.
+  Time limits normally apply to the affected day alone, including when the day is inferred from weather.
+  Quote the user's daily modifier in daily_scope_quote only when the time limit explicitly applies
+  to every day. "每天最多开车3小时" gives "每天" and drive_minutes 180. "当天", "全天", "一天",
+  "that day", a trip length and keeping all hotels never establish a daily limit.
+  Carry limits on direct follow-ups unless the user changes their scope. If different caps have
+  different scopes, mark multiple_days and ask which to apply first.
   Set theme to null unless the user specifies a theme. The planner handles saved tastes.
   Set other_requirement to null when all requests fit. Indoor, weather, two or three complete
   previews, keeping all hotels, tastes, car limits and total hours are all supported together.
   Example: "第三天改室内，酒店不换，车程最多四小时，总共五小时，给我两三个预览" means day 3,
-  keep_hotels true, drive_minutes 240, total_minutes 300, every_day false, other_requirement null.
+  target_quote "第三天", keep_hotels true, drive_minutes 240, total_minutes 300, daily_scope_quote null, other_requirement null.
   Only mark extra mandatory constraints such as an arrival deadline or a ticket price as unsupported.
   If the trip is absent or undated still classify the request. Do not treat rain as a lasting taste.
 - Use general knowledge for suggestions and logistics. Be clear which are ideas outside the plan.
