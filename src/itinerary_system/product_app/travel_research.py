@@ -11,6 +11,7 @@ import urllib.error
 import urllib.request
 from datetime import UTC, datetime
 from functools import lru_cache
+from typing import Literal
 from urllib.parse import urlencode, urlsplit, urlunsplit
 
 import numpy as np
@@ -18,6 +19,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from .persistence import run_blocking_to_completion
 from .travel_preferences import CatalogPin, WebChoice, place_features
+from .trip_planning import SourcedVisit
 
 
 class _Result(BaseModel):
@@ -28,10 +30,15 @@ class _Result(BaseModel):
     source_urls: list[str] = Field(max_length=6)
     us_state: str | None
     public_vehicle_address: str | None
-    address_source: str | None
+    address_source: str | None = Field(
+        pattern=r"^https://",
+        description="Full HTTPS URL of the specific retrieved source page displaying this street address. Copy this URL into source_urls too. Never a title or an excerpt. Null if unknown.",
+    )
     fixed_departure_point: bool
     activity_minutes: int | None
     early_arrival_minutes: int | None
+    flexible_visit: bool | None = None
+    indoor_theme: Literal["art", "science", "nature", "history", "maritime", "animation", "other"] | None = None
 
 
 class _Findings(BaseModel):
@@ -61,6 +68,21 @@ and say what to verify. For a normal attraction with a fixed public entrance set
 For scheduled tours report documented activity duration (upper end for ranges) and REQUIRED
 or recommended early arrival in MINUTES separately, or null. A maximum allowed early entry
 is not an arrival requirement. For flexible visits leave both null. Never invent a timetable."""
+
+
+INDOOR_SEARCH = """
+Find indoor places with flexible, self-guided visits in the indicated California area.
+Use the operator or a public institution as the address source, including ZIP. Look for visitor
+information and hours. Skip closed venues, places closed on the requested weekday, timed tours,
+private locations and outdoor activities. Set flexible_visit true only for a self-guided visit
+whose length visitors can choose. Set activity_minutes null for these even when a typical visit
+length is suggested. Use a retrieved address page URL as address_source. Keep advice under 25 words.
+Set indoor_theme only if indoor exhibits or activities are supported by a retrieved source.
+Reserve animation for animation-specific exhibits. Use other for new types. Include the main
+subject as short tags in both English and Chinese, e.g. ["cinema","电影","museum","culture"].
+Use the actual venue name and address, not a nearby parking lot.
+For general requests look for three distinct options. For a named venue return only that venue.
+"""
 
 
 def _public_url(raw):
@@ -145,8 +167,8 @@ def last_result(history, plan_id):
     return None
 
 
-async def discover(adapter, brief, profile, zh, plan_id):
-    """Return one sourced candidate and explanation. A failed lookup cannot cancel trip editing."""
+async def _search(adapter, brief, zh, *, area=None, weekday=None):
+    """Only a public query, broad area and optional weekday go to the search provider."""
     if not _public_brief(brief):
         return None
     try:
@@ -160,11 +182,16 @@ async def discover(adapter, brief, profile, zh, plan_id):
                 max_tool_calls=3,
                 include=["web_search_call.action.sources"],
                 text_format=_Findings,
-                instructions=INSTRUCTIONS,
+                instructions=INSTRUCTIONS + (INDOOR_SEARCH if area else ""),
                 reasoning={"effort": "low"},
                 max_output_tokens=2800,
                 input=json.dumps(
-                    {"language": "Chinese" if zh else "English", "public_query": brief}, ensure_ascii=False
+                    {
+                        "language": "Chinese" if zh else "English",
+                        "public_query": brief,
+                        **({"area": area, "weekday": weekday} if area else {}),
+                    },
+                    ensure_ascii=False,
                 ),
             )
     except Exception as exc:
@@ -203,20 +230,19 @@ async def discover(adapter, brief, profile, zh, plan_id):
         }
         options.append((point, row, urls[:3], state, address))
 
+    return options
+
+
+async def discover(adapter, brief, profile, zh, plan_id):
+    """Return one sourced candidate and explanation. A failed lookup cannot cancel trip editing."""
+    options = await _search(adapter, brief, zh)
     if not options:
         return None
     # Rank only alternatives matching the search intent. Preserve source order for ties.
     profile.personalize([row[0] for row in options], np.full((len(options), 1), 0.5))
     point, row, urls, state, address = max(options, key=lambda item: item[0]["rank_score"])
     checked = datetime.now(UTC).date().isoformat()
-    pin = None
-    if address and state == "CA":
-        try:
-            lon, lat = await run_blocking_to_completion(_geocode, address, checked)
-            if -124.6 <= lon <= -114 and 32.4 <= lat <= 42.1:
-                pin = CatalogPin(name=row.name, longitude=lon, latitude=lat)
-        except (OSError, http.client.HTTPException, ValueError, KeyError, IndexError, TypeError):
-            pass
+    pin = await _pin(row, address, state, checked)
     minutes = None
     if row.activity_minutes and row.activity_minutes > 0:
         minutes = row.activity_minutes + max(row.early_arrival_minutes or 0, 0)
@@ -232,3 +258,45 @@ async def discover(adapter, brief, profile, zh, plan_id):
         minutes=minutes,
         state=state if re.fullmatch("[A-Z]{2}", state) else None,
     ), row.advice
+
+
+async def _pin(row, address, state, checked):
+    if address and state == "CA":
+        try:
+            lon, lat = await run_blocking_to_completion(_geocode, address, checked)
+            if -124.6 <= lon <= -114 and 32.4 <= lat <= 42.1:
+                return CatalogPin(name=row.name, longitude=lon, latitude=lat)
+        except (OSError, http.client.HTTPException, ValueError, KeyError, IndexError, TypeError):
+            pass
+    return None
+
+
+async def search_indoor(adapter, brief, area, stamp, zh):
+    """Keep only source-matched, geocoded venues. No model or browser coordinates."""
+    found = await _search(adapter, brief, zh, area=area, weekday=stamp.strftime("%A") if stamp else None)
+    checked = datetime.now(UTC).date().isoformat()
+
+    async def resolve(option):
+        _, row, urls, state, address = option
+        if not row.indoor_theme or row.flexible_visit is not True or row.early_arrival_minutes:
+            return None
+        pin = await _pin(row, address, state, checked)
+        if pin is None:
+            return None
+        tags = [s.casefold().strip() for s in row.categories if re.fullmatch(r"[a-zA-Z一-鿿 -]{2,36}", s)]
+        try:
+            visit = SourcedVisit(
+                name=row.name.strip(),
+                address=address,
+                source=urls[0],
+                checked=checked,
+                latitude=pin.latitude,
+                longitude=pin.longitude,
+                categories=list(dict.fromkeys(["indoor", row.indoor_theme, *tags])),
+            )
+        except ValueError:
+            return None
+        return visit
+
+    visits = await asyncio.gather(*(resolve(row) for row in found or []))
+    return [v for v in visits if v]

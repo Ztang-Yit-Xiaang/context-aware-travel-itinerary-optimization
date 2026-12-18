@@ -196,7 +196,8 @@ def _personal_places(compiler, parameters, stops, points, names, access_sources)
         and base not in wanted
         and parameters.total_days > 1
     )
-    indoor = wanted & INDOOR_VISITS.keys()
+    web = [visit.catalog_row() for visit in parameters.web_visits]
+    indoor = (wanted & INDOOR_VISITS.keys()) | {row["place_id"] for row in web}
     needs_base |= "san_luis_obispo_overnight_area" in getattr(parameters, "overnight_ids", ())
     if needs_base or wanted & CITY_VISITS or indoor:
         catalog = json.loads(
@@ -211,6 +212,7 @@ def _personal_places(compiler, parameters, stops, points, names, access_sources)
         rows = [*catalog["places"]]
         if indoor:
             rows.extend(row for row in discovery_places(compiler.repository_root) if row["place_id"] in indoor)
+            rows.extend(web)
         for row in rows:
             key = row["place_id"]
             overnight = needs_base and key == base
@@ -711,10 +713,12 @@ def _verify_map_visits(requested, parameters, plan, bundle):
         ):
             raise WorkspaceError("trip_map_visit_mismatch", 409)
         endpoints[key] = point
-    indoor = set(plan.sequence) & INDOOR_VISITS.keys()
+    web = {v.place_id: v.catalog_row() for v in getattr(parameters, "web_visits", ())}
+    indoor = set(plan.sequence) & (INDOOR_VISITS.keys() | web.keys())
     if not indoor:
         return endpoints
     rows = {r["place_id"]: r for r in discovery_places(Path(__file__).resolve().parents[3])}
+    rows.update(web)
     for stop in plan.selected_stops:
         key = stop.get("poi_id")
         if key not in indoor:
@@ -733,7 +737,17 @@ def _verify_map_visits(requested, parameters, plan, bundle):
             or not 0 <= access["snap_distance_m"] <= 50
             or _haversine_m(*point, *raw) > 51
             or not any(
-                row["entity_id"] == key and (row["latitude"], row["longitude"]) == point
+                row["entity_id"] == key
+                and (row["latitude"], row["longitude"]) == point
+                and (
+                    key not in web
+                    or (
+                        row["source_ref"] == source["source_refs"][0]
+                        and row["name"] == source["name"]
+                        and stop.get("source_list") == source["source_refs"]
+                        and stop.get("place_categories") == source["place_categories"]
+                    )
+                )
                 for row in bundle["place_sources"]
             )
         ):

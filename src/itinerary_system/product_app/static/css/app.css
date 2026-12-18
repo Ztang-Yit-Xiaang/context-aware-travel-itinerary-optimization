@@ -1813,6 +1813,7 @@ body { background: var(--wash); }
 .message-answer .indoor-option small { margin: 0; color: #145d53; font-weight: 650; }
 .message .indoor-option p { margin: 0; font-size: .85rem; line-height: 1.45; }
 .indoor-option strong { overflow-wrap: anywhere; }
+.indoor-option a, .visitor-forecast a { color: #095f58; overflow-wrap: anywhere; text-underline-offset: .15em; }
 .indoor-option summary { cursor: pointer; padding: .5rem 0; font-weight: 600; color: #075d5a; }
 .indoor-option details p { padding: .35rem 0; }
 .indoor-option button { min-height: 44px; width: 100%; }

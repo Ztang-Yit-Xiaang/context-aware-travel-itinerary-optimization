@@ -530,9 +530,22 @@ export function createCopilotController({
       const card = document.createElement("div");
       card.className = "indoor-option";
       const themes = { art: "艺术", science: "科学", animation: "动画", history: "历史", maritime: "海洋", nature: "自然" };
-      const tag = say(item.theme, themes[item.theme]);
-      line(card, "small", say("Day " + day, "第 " + day + " 天") + " · " + tag + (item.fit ? say(" · Taste match", " · 符合偏好") : ""));
+      const source = key.startsWith("web_") && p.web_visits?.find(v => v.name === item.name);
+      const tag = source ? say("Found online", "联网找到") : say(item.theme, themes[item.theme]);
+      const match = item.matched_interests?.length ? say(" · You like ", " · 你喜欢的") + item.matched_interests.join(zh ? "、" : ", ")
+        : item.fit ? say(" · Taste match", " · 符合偏好") : "";
+      line(card, "small", say("Day " + day, "第 " + day + " 天") + " · " + tag + match);
       line(card, "strong", item.name);
+      if (source) {
+        const info = line(card, "p", source.address + " · ");
+        const url = new URL(source.source);
+        if (url.protocol === "https:" && !url.username && !url.password) {
+          const link = line(info, "a", say("Source", "来源") + " ↗ " + url.hostname.replace(/^www\./, ""));
+          link.href = url.href;
+          link.target = "_blank";
+          link.rel = "noopener noreferrer";
+        }
+      }
       line(card, "p", [duration(item.drive) + say(" driving", "车程"),
         duration(p.visit_minutes[key]) + say(" visit", "参观"), duration(item.active) + say(" total", "全天用时")].join(" · "));
       line(card, "p", item.chance == null ? say("Forecast unavailable", "暂无预报")
@@ -1803,9 +1816,9 @@ export function createCopilotController({
     let progress;
     try {
       progress = setTimeout(() => {
-        if (!requestIsCurrent(epoch) || !ephemeralTurn || !/indoor|rain|inside|室内|室內|下雨/i.test(message)) return;
-        ephemeralTurn.assistant_message = /[一-鿿]/.test(message) ? "正在核对行程条件。比较路线和住宿可能需要几十秒，原行程会保留。"
-          : "Checking your request. Comparing routes and stays can take a little longer. Your saved trip stays in place.";
+        if (!requestIsCurrent(epoch) || !ephemeralTurn || !/indoor|rain|inside|museum|aquarium|search|室内|室內|下雨|博物|搜|查找/i.test(message)) return;
+        ephemeralTurn.assistant_message = /[一-鿿]/.test(message) ? "正在核对需求。查找场馆、比较路线和住宿可能需要几十秒，原行程会保留。"
+          : "Checking your request. Looking up places and comparing routes and stays can take a little longer. Your saved trip stays in place.";
         renderConversation(lastConversation);
       }, 8000);
       const payload = await streamMessage(

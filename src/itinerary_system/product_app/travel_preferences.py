@@ -110,6 +110,7 @@ class ChatReward(_Strict):
 
 class IndoorOption(_Strict):
     parameters: IndoorTripParameters
+    matched_interests: list[str] = Field(default_factory=list, max_length=12)
     name: str
     theme: str
     fit: bool

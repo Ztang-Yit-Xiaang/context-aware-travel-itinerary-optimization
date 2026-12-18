@@ -9,7 +9,7 @@ from datetime import date
 from decimal import Decimal
 from typing import Any, ClassVar, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_serializer, model_validator
 
 from ..daily_limits import REST_DAY_MAX_DRIVING_MINUTES, daily_limits_for_pace, required_rest_days
 from .models import CopilotContextV2, CopilotIntentV1, CopilotIntentV2, CopilotInterpretationV1, CopilotInterpretationV2
@@ -100,7 +100,8 @@ class TripPlanParameters(BaseModel):
                 raise ValueError("trip_planning_ids_invalid")
         if set(self.required_place_ids) & set(self.excluded_place_ids):
             raise ValueError("trip_planning_required_excluded_conflict")
-        if not (set(self.required_place_ids) | set(self.excluded_place_ids)) <= self.supported_places:
+        discoveries = {v.place_id for v in getattr(self, "web_visits", ())}
+        if not (set(self.required_place_ids) | set(self.excluded_place_ids)) <= self.supported_places | discoveries:
             raise ValueError("trip_planning_place_not_supported")
         if self.avoid_regions and not self.verify_official:
             raise ValueError("trip_planning_official_check_required")
@@ -231,6 +232,35 @@ class IndividualizedTripParameters(TripPlanParameters):
         return self
 
 
+class SourcedVisit(BaseModel):
+    """Public evidence carried by a checked trip, independent of chat retention."""
+
+    model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
+    name: str = Field(min_length=2, max_length=105)
+    address: str = Field(min_length=8, max_length=160, pattern=r"^\d+ .+CA \d{5}$")
+    source: str = Field(max_length=850, pattern=r"^https://[a-zA-Z0-9.-]+(?:[/?]|$)")
+    checked: str = Field(pattern=r"^\d{4}-\d{2}-\d{2}$")
+    latitude: float = Field(ge=32.4, le=42.1)
+    longitude: float = Field(ge=-124.6, le=-114)
+    categories: list[str] = Field(min_length=2, max_length=10)
+
+    @property
+    def place_id(self):
+        from urllib.parse import urlsplit
+
+        identity = "|".join([self.name.casefold(), "CA", urlsplit(self.source).hostname])
+        return "web_" + hashlib.sha256(identity.encode()).hexdigest()[:20]
+
+    def catalog_row(self):
+        return dict(
+            place_id=self.place_id,
+            name=self.name,
+            source_refs=[self.source],
+            display_coordinate=dict(latitude=self.latitude, longitude=self.longitude),
+            place_categories=self.categories,
+        )
+
+
 class PersonalTripParameters(IndividualizedTripParameters):
     """Start from a traveler's own brief, independently of the current trip's stops."""
 
@@ -241,9 +271,21 @@ class PersonalTripParameters(IndividualizedTripParameters):
     visit_days: dict[str, int]
     visit_minutes: dict[str, int]
     departure_date: str | None = None
+    web_visits: list[SourcedVisit] = Field(default_factory=list, max_length=8)
+
+    @model_serializer(mode="wrap")
+    def serialize_visits(self, handler):
+        # Keep the exact canonical representation of existing signed trips.
+        data = handler(self)
+        if not self.web_visits:
+            data.pop("web_visits", None)
+        return data
 
     @model_validator(mode="after")
     def visit_constraints(self):
+        ids = {v.place_id for v in self.web_visits}
+        if len(ids) != len(self.web_visits) or not ids <= set(self.required_place_ids):
+            raise ValueError("Invalid sourced visits")
         if self.departure_date is not None:
             start = date.fromisoformat(self.departure_date)
             if (
@@ -276,6 +318,7 @@ class IndoorTripParameters(PersonalTripParameters):
     def check_choice(self):
         if (
             self.indoor_id not in INDOOR_VISITS
+            and self.indoor_id not in {v.place_id for v in self.web_visits}
             or self.visit_days.keys() != set(self.required_place_ids)
             or self.visit_minutes.keys() != self.visit_days.keys()
             or self.indoor_id not in self.visit_days

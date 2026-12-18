@@ -87,7 +87,8 @@ export function createForecast({ $, $$, api, escapeHtml: esc, state, getPlan, pr
     map.classList.toggle("at-risk", Boolean(alerts.length));
     map.textContent = stop ? when(stop.date) + " · " + stop.name + " · " + conditions(stop.weather) + nudge + " ›" : label + " ›";
     const evidence = $(".route-view[data-evidence-plan-id]");
-    if ((current.date || data?.timing) && evidence?.dataset.evidencePlanId === current.id) {
+    const sources = data?.base?.web_visits || [];
+    if ((current.date || data?.timing || sources.length) && evidence?.dataset.evidencePlanId === current.id) {
       let box = evidence.querySelector(".visitor-forecast");
       if (!box) {
         box = document.createElement("section");
@@ -97,7 +98,16 @@ export function createForecast({ $, $$, api, escapeHtml: esc, state, getPlan, pr
       const model = [...evidence.querySelectorAll("dt")].find(term => term.textContent === "Weather exposure");
       if (model) model.textContent = "Saved weather model";
       const timing = timeCheck(data);
+      const venues = sources.map(v => {
+        const url = new URL(v.source);
+        if (url.protocol !== "https:" || url.username || url.password) return "";
+        return '<li><strong>' + esc(v.name) + '</strong><span>' + esc(v.address) + '</span>'
+          + '<a target="_blank" rel="noopener noreferrer" href="' + esc(url.href) + '">'
+          + esc(url.hostname.replace(/^www\./, "")) + ' ↗</a> · ' + esc(v.checked) + ' UTC</li>';
+      }).join("");
       box.innerHTML = (timing ? "<h3>Time and stays</h3><p>" + esc(timing) + "</p>" : "")
+        + (venues ? '<h3>Places found online</h3><ul class="forecast-days">' + venues
+          + '</ul><p>Street addresses matched with US Census data. Check opening hours, tickets and parking with the venue.</p>' : "")
         + `<h3>Forecast for your dates · ${esc(label)}</h3>${details}<p>These forecasts can change independently of saved route checks.</p>`;
     }
     $("#forecast-title").textContent = label;

@@ -645,6 +645,11 @@ def create_product_app(
             )
             if replay:
                 return _mutation_response(service, session, replay, x_session_token)
+            for row in rows:
+                if row["type"] == "replan_trip" and row["parameters"].get("web_visits"):
+                    from .indoor_options import require_sourced_offer
+
+                    require_sourced_offer(service, session, row["parameters"])
             domain = service.draft_domain(session)
             operation = service.workspace.add_operation(
                 session,
