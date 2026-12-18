@@ -96,7 +96,8 @@ def test_snap_preview_is_server_owned_non_persistent_and_confirmation_bounded() 
 
 def test_full_trip_pin_requires_an_explicit_checked_visit():
     source = APP.read_text(encoding="utf-8")
-    handler = source[source.index("async function planMapVisit(") : source.index("let planningVisit")]
+    start = source.index("async function planMapVisit(")
+    handler = source[start : source.index("async function previewMapPlan(", start)]
     before_submit = handler[: handler.index("await previewMapPlan(")]
     assert "!roadCheckedPreviewCanConfirm(preview)" in before_submit
     assert "pin.replaceId" in before_submit
