@@ -4757,6 +4757,7 @@ function bindEvents() {
     }
   });
   window.addEventListener("popstate", () => {
+    if (state.planningVisit) state.planningVisit.nextRoute = null;
     const normalized = normalizeRoute(currentAppPath());
     const enteringView = state.route !== normalized;
     state.navigationRevision += 1;
@@ -4770,7 +4771,14 @@ function bindEvents() {
   setupDockResize();
 }
 
-function navigate(route) {
+function navigate(route, showingPreview = false) {
+  // A card click stages and then checks one trip. Opening Checks between
+  // those requests would show the previous route and abandon the second step.
+  if (state.planningVisit && !showingPreview) {
+    state.planningVisit.nextRoute = route;
+    toast("Checking your new route first. The view will open when it’s ready.");
+    return;
+  }
   const normalized = normalizeRoute(route);
   const enteringView = state.route !== normalized;
   if (currentAppPath() !== normalized) history.pushState({}, "", appRouteUrl(normalized));
@@ -6944,7 +6952,7 @@ function bindPinEditor(previousForm) {
   currentForm.addEventListener("submit", event => {
     if (!pin.flexible || !tripHint) return confirmMapWaypoint(event);
     event.preventDefault();
-    if (submit.disabled || planningVisit) return;
+    if (submit.disabled || state.planningVisit) return;
     void planMapVisit(submit);
   });
 }
@@ -7425,6 +7433,7 @@ function normalizeAcceptanceAction(value, expectedDecisionType) {
 }
 
 function previewCanBeAccepted() {
+  if (state.planningVisit) return false;
   const proposal = state.session?.proposal;
   if (state.visitEdit && state.visitEdit.operation === state.session?.draft?.[0]?.operation_id) return false;
   return !pendingSelection && !state.workspaceSyncPending && !state.workspaceConflict && proposal?.state === "eligible" && proposal.acceptance_eligible === true
@@ -7576,9 +7585,8 @@ async function submitAcceptance(decisionType, { targetDecisionId = null, undo = 
         ? personalDays(bundle).map(({visits, end}, i) => `Day ${i+1} · ${visits}\n${end}`)
         : plannedVisits(proposal).map(stop =>
         `Day ${stop.day} · ${stop.attraction_name} · ${durationLabel(stop.visit_duration_minutes)}`);
-      const kept = bundle.parameters.overnight_ids?.length
-        ? "This indoor option keeps the overnight stops from your planning request. Changes below compare with your last saved trip."
-        : "";
+      const kept = forecast.timingForPreview() || (bundle.parameters.overnight_ids?.length
+        ? "This option keeps the overnight stops from your planning request." : "");
       description.textContent = [...places, kept, impact.driving, impact.longest, impact.limited, impact.removed,
         impact.lodging, ...impact.changedNights, impact.kept]
         .filter(Boolean).join("\n");
@@ -10056,13 +10064,13 @@ async function planMapVisit(submit) {
   }
 }
 
-let planningVisit = false;
 async function previewMapPlan(parameters, reviseTripId, focus) {
-  if (planningVisit || state.previewRuntime.status === "PREVIEW_RUNNING" || state.workspaceSyncPending
+  if (state.planningVisit || state.previewRuntime.status === "PREVIEW_RUNNING" || state.workspaceSyncPending
       || state.session.draft[0]?.operation_id !== reviseTripId) return false;
   const sessionId = state.session.session_id;
   const revision = state.navigationRevision;
-  planningVisit = true;
+  state.planningVisit = {};
+  updateAcceptanceControl();
   try {
     toast(reviseTripId ? "Updating your draft and checking the route. Your saved trip is unchanged."
       : parameters.departure_date ? "Rechecking the route and overnight stops for your dates."
@@ -10071,7 +10079,7 @@ async function previewMapPlan(parameters, reviseTripId, focus) {
     if (sessionId !== state.session.session_id || revision !== state.navigationRevision
         || !sameJson(state.session.draft[0]?.parameters, parameters)) return false;
     setMapInteractionMode("select");
-    if (state.route !== "/app/itinerary") navigate("/app/itinerary");
+    if (state.route !== "/app/itinerary") navigate("/app/itinerary", true);
     const navigation = state.navigationRevision;
     const done = await previewDraft();
     if (!done || sessionId !== state.session.session_id || navigation !== state.navigationRevision
@@ -10087,7 +10095,12 @@ async function previewMapPlan(parameters, reviseTripId, focus) {
     }
     return true;
   } finally {
-    planningVisit = false;
+    const nextRoute = state.planningVisit?.nextRoute;
+    state.planningVisit = null;
+    updateAcceptanceControl();
+    if (nextRoute && sessionId === state.session?.session_id
+        && state.session.proposal?.state === "eligible"
+        && sameJson(state.session.draft[0]?.parameters, parameters)) navigate(nextRoute);
   }
 }
 
