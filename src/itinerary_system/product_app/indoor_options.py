@@ -20,6 +20,29 @@ from .trip_planning import INDOOR_VISITS, IndoorTripParameters
 from .trip_replanner import IndoorTimeConflict, check_indoor_time, discovery_places
 from .workspace import WorkspaceError
 
+# Match the specific taste in its original language. Never count a preference
+# for a particular kind of museum as a preference for every museum.
+_THEMES = {
+    "art": (
+        "art museum",
+        "art gallery",
+        "art galleries",
+        "美术馆",
+        "美術館",
+        "艺术馆",
+        "藝術館",
+        "艺术展",
+        "藝術展",
+        "画廊",
+        "畫廊",
+    ),
+    "science": ("science museum", "科学馆", "科學館", "科技馆", "科技館"),
+    "nature": ("natural history museum", "自然历史博物馆", "自然歷史博物館", "自然史博物馆", "自然史博物館"),
+    "history": ("history museum", "历史博物馆", "歷史博物館"),
+    "maritime": ("maritime museum", "海事博物馆", "海事博物館"),
+    "animation": ("animation museum", "动画博物馆", "動畫博物館"),
+}
+
 
 def _nights(bundle):
     return [day["end_anchor_id"] for day in bundle["days"][:-1]]
@@ -77,7 +100,7 @@ def _ranked(root, bundle, old, stamp, profile, request):
         km = _haversine_m(origin["latitude"], origin["longitude"], *point) / 1000
         if km > 165:
             continue
-        tags = [*row["place_categories"], "museum", theme]
+        tags = [*row["place_categories"], "museum", "博物馆", "博物館", theme, *_THEMES[theme]]
         pool.append(
             dict(place_id=key, name=row["name"], point=point, km=km, theme=theme, weather=None, place_categories=tags)
         )
@@ -93,12 +116,18 @@ def _ranked(root, bundle, old, stamp, profile, request):
         if item["feedback"] == -1 or -1 in matches.values() or profile.signals.get(item["theme"]) == -1:
             continue
         focus = request.theme == item["theme"]
+        specific = any(tag.casefold() in _THEMES[item["theme"]] for tag in matches)
         fit = bool(
             interests.intersection(item["place_categories"]) or item["fit_topics"] or matches or item.get("learned_fit")
         )
         item["fit"] = fit
         item["score"] = (
-            item["rank_score"] + 1.5 * focus + 0.15 * fit - item["km"] / 500 - (w["chance"] / 400 if w else 0.4)
+            item["rank_score"]
+            + 1.5 * focus
+            + 0.45 * specific
+            + 0.15 * fit
+            - item["km"] / 500
+            - (w["chance"] / 400 if w else 0.4)
         )
         ranked.append(item)
     return sorted(ranked, key=lambda p: (-p["score"], p["place_id"])), checked
@@ -220,6 +249,11 @@ def indoor_choices(compiler, session, profile, request, forecast, event, zh):
         return stop(
             "Open Plan my own trip and preview a California itinerary first. I can then compare indoor routes against your actual stops and nights.",
             "请先用 Plan my own trip 预览一份加州行程。我就能按你的实际景点和住宿比较室内路线。",
+        )
+    if request.other_requirement == "multiple_days":
+        return stop(
+            "Should the time limits apply just to the rainy day or to every day? I kept your trip unchanged.",
+            "时间上限只算下雨要换行程的那天，还是每天都要满足？行程未更改。",
         )
     if request.other_requirement:
         return stop(

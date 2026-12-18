@@ -204,7 +204,7 @@ def _indoor_context():
         drive_minutes=240,
         total_minutes=300,
         visit_minutes=60,
-        every_day=False,
+        daily_scope_quote=None,
         theme=None,
         other_requirement=None,
     )
@@ -363,3 +363,38 @@ def test_saved_indoor_budget_survives_new_chat_and_forecast_outage(monkeypatch):
     assert indoor._limits(bundle, "golden_gate_bridge", fresh) == dict(
         day_drive_limit=240, day_time_limit=300, every_day=True
     )
+
+
+@pytest.mark.parametrize(
+    "favorite,expected",
+    [("美术馆", ART), ("藝術展", ART), ("art galleries", ART), ("科技館", SCIENCE), ("science museum", SCIENCE)],
+)
+def test_saved_indoor_interests_cross_languages_without_personalizing_every_museum(monkeypatch, favorite, expected):
+    compiler, _, request, _ = _indoor_context()
+    monkeypatch.setattr(indoor, "_readings", lambda *args: None)
+
+    def ranked(sign):
+        profile = TravelProfile(interests={favorite: sign}, signals={"culture": 1, "short_drives": 1})
+        pool, _ = indoor._ranked(
+            compiler.repository_root,
+            compiler._planning_baseline_bundle,
+            "griffith_observatory",
+            date(2027, 1, 3),
+            profile,
+            request,
+        )
+        return [item["place_id"] for item in pool]
+
+    assert ranked(1)[0] == expected
+    excluded = ranked(-1)
+    assert expected not in excluded and (SCIENCE if expected == ART else ART) in excluded
+
+
+def test_trip_wide_time_limit_needs_the_travelers_words():
+    request = _indoor_context()[2]
+    msg = "下雨了想去室内，不想换酒店，车程别超过四小时。"
+    assert not request.grounded(msg, ()).every_day
+    daily = request.model_copy(update={"daily_scope_quote": "每天"})
+    assert daily.grounded(msg, ()).other_requirement == "multiple_days"
+    assert daily.grounded("每天最多开车四小时", ()).every_day
+    assert daily.grounded("换成室内呢？", (SimpleNamespace(user_message="每天四小时车程以内"),)).every_day
