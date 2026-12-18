@@ -1,4 +1,4 @@
-"""Turn an indoor request into independently evaluated, read-only trip choices."""
+"""Turn venue and time requests into independently evaluated, read-only trip choices."""
 
 from __future__ import annotations
 
@@ -20,7 +20,7 @@ from .candidate_discovery import _haversine_m
 from .persistence import run_blocking_to_completion
 from .travel_preferences import IndoorOption, IndoorOptions, PreferenceEvent
 from .travel_research import search_indoor
-from .trip_planning import INDOOR_VISITS, IndoorTripParameters
+from .trip_planning import INDOOR_VISITS, DayFitParameters, IndoorTripParameters, PersonalTripParameters
 from .trip_replanner import IndoorTimeConflict, check_indoor_time, discovery_places
 from .workspace import WorkspaceError
 
@@ -76,13 +76,14 @@ def matches_revision(bundle, params):
 
 
 def require_sourced_offer(service, session, parameters):
-    """Accept new evidence only from this trip's server-side search cards.
+    """Bind new sources and changes to checked cards in this conversation.
 
     Saved evidence can be used after a new chat. Date changes and subsequent
     edits never need to retrieve addresses from the browser or the web again.
     """
-    sources = parameters.get("web_visits")
-    if not sources:
+    sources = parameters.get("web_visits", [])
+    timed = "timed_id" in parameters
+    if not sources and not timed and not (session.draft and "indoor_id" in parameters):
         return
     if not isinstance(sources, list):
         raise WorkspaceError("invalid_trip_planning_parameters", 422)
@@ -101,16 +102,23 @@ def require_sourced_offer(service, session, parameters):
     if not plan_id or plan_id != (proposal.get("child_plan_id") if session.draft else session.accepted_plan_id):
         raise WorkspaceError("trip_revision_mismatch", 409)
     previous = bundle["parameters"]
-    if all(v in previous.get("web_visits", ()) for v in sources):
+    known = all(v in previous.get("web_visits", ()) for v in sources)
+    if known and not timed and not session.draft:
         return
+    if timed and previous.get("timed_id") and parameters.get("departure_date"):
+        if parameters == weather._change(bundle, parameters["departure_date"]):
+            return
     for turn in reversed(service.read_conversation(session).turns):
         offer = (turn.preference_event or {}).get("indoor")
         if not offer or offer["parent_id"] != session.accepted_plan_id:
             continue
         options = [row["parameters"] for row in offer["alternatives"]]
         if parameters in options and (offer["plan_id"] == plan_id or (session.draft and previous in options)):
-            return
-    raise WorkspaceError("trip_revision_mismatch", 409)
+            # Only this exact trip and card can replace a whole preview. A
+            # client-supplied operation ID alone cannot authorize a multi-edit.
+            return (plan_id, parameters)
+    if timed or not known:
+        raise WorkspaceError("trip_revision_mismatch", 409)
 
 
 def _readings(pool, stamp):
@@ -197,6 +205,30 @@ def _ranked(root, bundle, old, stamp, profile, request, discoveries=(), web_only
                 source=source,
             )
         )
+    if request.mode == "flexible" and not web_only:
+        # Use the same public, routable places as the weather planner. No ferry,
+        # guided tours, or park hikes as quick stops to fill spare minutes.
+        places = {p["name"].lower().replace(" ", "_"): p for p in weather.SOCIAL_MUST_GO_PLACES}
+        places.update(weather.COAST_VISITS)
+        for key, tags in weather.TAGS.items():
+            if key in excluded or key not in places or "hiking" in tags or key == "hearst_castle":
+                continue
+            row = places[key]
+            point = row["latitude"], row["longitude"]
+            km = _haversine_m(origin["latitude"], origin["longitude"], *point) / 1000
+            if km <= 165 and label(row["name"]) not in seen:
+                pool.append(
+                    dict(
+                        place_id=key,
+                        name=row["name"],
+                        point=point,
+                        km=km,
+                        theme=tags[0],
+                        weather=None,
+                        place_categories=tags,
+                        source=None,
+                    )
+                )
     checked = _readings(pool, stamp)
     if discoveries:
         profile = _specific_interests(profile, pool)
@@ -205,6 +237,8 @@ def _ranked(root, bundle, old, stamp, profile, request, discoveries=(), web_only
     ranked = []
     for item in pool:
         w = item["weather"]
+        if item["place_id"] in weather.TAGS and stamp and (not w or w["issues"]):
+            continue
         if w and any(issue != "Precipitation" for issue in w["issues"]):
             continue
         matches = profile.matching_interests(item)
@@ -233,23 +267,28 @@ def _ranked(root, bundle, old, stamp, profile, request, discoveries=(), web_only
     return sorted(ranked, key=lambda p: (-p["score"], p["place_id"])), checked
 
 
-def indoor_timing(bundle, params):
-    """Show the same visit, driving and break budget in chat and the trip checks."""
-    day = params.visit_days[params.indoor_id]
+def _drive(bundle, day):
     row = bundle["days"][day - 1]
     path = [row["start_anchor_id"], *row["stop_ids"], row["end_anchor_id"]]
     durations = {(c["origin_id"], c["destination_id"]): c["duration_s"] for c in bundle["route_matrix"]["cells"]}
-    drive = sum(durations[u, v] for u, v in zip(path, path[1:], strict=False) if u != v) / 60
-    active = check_indoor_time(params, row, drive)
-    return dict(drive=math.floor(drive + 0.5), active=math.floor(active + 0.5))
+    return sum(durations[u, v] for u, v in zip(path, path[1:], strict=False) if u != v) / 60
 
 
-def _summary(bundle, item, params):
+def indoor_timing(bundle, params, day=None):
+    """Match itinerary driving labels. Round up the total to avoid overstating spare time."""
+    day = day or params.visit_days[params.focus_id]
+    drive = _drive(bundle, day)
+    active = check_indoor_time(params, bundle["days"][day - 1], drive)
+    return dict(drive=math.floor(drive + 0.5), active=math.ceil(active - 1e-6))
+
+
+def _summary(bundle, item, params, changed=None):
     names = {row["entity_id"]: row["name"] for row in bundle["place_sources"]}
     days = [" → ".join(names[k] for k in [*row["stop_ids"], row["end_anchor_id"]]) for row in bundle["days"]]
     w = item["weather"]
     return IndoorOption(
         parameters=params,
+        **(changed or {}),
         name=item["name"],
         matched_interests=item["matched_interests"],
         theme=item["theme"],
@@ -271,7 +310,8 @@ def _limits(bundle, old, request):
     previous = bundle["parameters"]
     day = bundle["plan"]["day_assignments"][old]
     applies = previous.get("every_day") or (
-        not request.every_day and previous["visit_days"].get(previous.get("indoor_id")) == day
+        not request.every_day
+        and previous["visit_days"].get(previous.get("timed_id") or previous.get("indoor_id")) == day
     )
     drive = request.drive_minutes
     total = request.total_minutes
@@ -282,9 +322,93 @@ def _limits(bundle, old, request):
     )
 
 
-def _compare(compiler, bundle, old, request, pool):
-    # Ephemeral planning bundles never enter the user's draft or durable state.
-    # Clicking a card uses the normal preview and independently checks the route again.
+def _fit_visit(params, gap, key):
+    """Use measured road minutes, never a straight-line estimate or extra time."""
+    if (
+        not params.day_time_limit
+        or gap.day != params.visit_days[key]
+        or gap.active <= params.day_time_limit
+        or (params.day_drive_limit and gap.driving > params.day_drive_limit)
+    ):
+        return None
+    room = params.visit_minutes[key] + params.day_time_limit - gap.active
+    minutes = (room // 5) * 5
+    if minutes < 30:
+        return None
+    return params.model_copy(update={"visit_minutes": {**params.visit_minutes, key: minutes}})
+
+
+def _reschedule(bundle, old, request, stamp, limits, readings):
+    """Offer one reversible change at a time. Keep fixed activities and explicit durations."""
+    day = bundle["plan"]["day_assignments"][old]
+    data = weather._change(bundle, bundle["parameters"].get("departure_date"))
+    base = {k: v for k, v in data.items() if k in PersonalTripParameters.model_fields}
+    names = {row["entity_id"]: row for row in bundle["place_sources"]}
+    targets = bundle["days"][day - 1]["stop_ids"]
+    for key in targets:
+        if key in {"channel_islands", "redwood_national_park", "hearst_castle"}:
+            continue
+        place = names[key]
+        item = dict(
+            name=place["name"], theme="keep", matched_interests=[], fit=False, weather=readings.get(key), score=0.5
+        )
+        if (
+            (request.shorten_quote or key not in bundle["parameters"]["visit_minutes"])
+            and base["visit_minutes"][key] > 30
+            and limits["day_time_limit"]
+        ):
+            if not item["weather"] or not item["weather"]["issues"]:
+                yield item, DayFitParameters(**base, timed_id=key, **limits), key, None
+        if not (request.move_quote and len(targets) > 1 and stamp and key in weather.TAGS | INDOOR_VISITS):
+            continue
+        for offset in (1, -1):
+            dest = day + offset
+            if not 1 <= dest <= len(bundle["days"]) or request.move_to_day not in (None, dest):
+                continue
+            on = stamp + timedelta(days=offset)
+            if (
+                (on.month, on.day) in {(12, 25), (1, 1)}
+                or key in INDOOR_VISITS
+                and on.weekday() in INDOOR_VISITS[key][1]
+            ):
+                continue
+            point = dict(point=(place["latitude"], place["longitude"]), weather=None)
+            _readings([point], on)
+            if not point["weather"] or point["weather"]["issues"]:
+                continue
+            remain = next(k for k in targets if k != key)
+            params = DayFitParameters(
+                **{**base, "visit_days": {**base["visit_days"], key: dest}}, timed_id=remain, **limits
+            )
+            yield dict(item, weather=point["weather"]), params, None, dict(moved_to=dest)
+
+
+def _candidates(bundle, old, request, pool, stamp, readings):
+    limits = dict(**_limits(bundle, old, request), overnight_ids=_nights(bundle) if request.keep_hotels else [])
+    if request.mode == "flexible" and not request.replace_id and not request.add_quote and not request.visit_minutes:
+        yield from _reschedule(bundle, old, request, stamp, limits, readings)
+    for item in pool[:6]:
+        key = item["place_id"]
+        add = bool(request.add_quote)
+        base = weather._change(
+            bundle,
+            bundle["parameters"].get("departure_date"),
+            None if add else old,
+            key,
+            add_day=bundle["plan"]["day_assignments"][old] if add else None,
+            source=item["source"],
+        )
+        base["visit_minutes"][key] = request.visit_minutes or 60
+        if key in weather.TAGS:
+            params = DayFitParameters(**base, timed_id=key, **limits)
+        else:
+            params = IndoorTripParameters(**base, indoor_id=key, **limits)
+        yield item, params, None if request.visit_minutes else key, None
+
+
+def _compare(compiler, bundle, old, request, pool, stamp, readings):
+    # A probe cannot write a draft. Each shorter version runs the same compiler
+    # again, including the independent whole-trip check, before it earns a card.
     with TemporaryDirectory(prefix="trip-choices-") as scratch:
         probe = copy(compiler)
         probe.planning_state_root = Path(scratch)
@@ -292,40 +416,35 @@ def _compare(compiler, bundle, old, request, pool):
         reason = None
         conflicts = []
         start = time.monotonic()
-        for item in pool[:5]:
+        for item, params, trim, changed in _candidates(bundle, old, request, pool, stamp, readings):
             if len(options) == 3 or time.monotonic() - start > 42:
                 break
-            key = item["place_id"]
-            add = bool(request.add_quote)
-            base = weather._change(
-                bundle,
-                bundle["parameters"].get("departure_date"),
-                None if add else old,
-                key,
-                add_day=bundle["plan"]["day_assignments"][old] if add else None,
-                source=item["source"],
-            )
-            base["visit_minutes"][key] = request.visit_minutes or 60
-            params = IndoorTripParameters(
-                **base,
-                indoor_id=key,
-                **_limits(bundle, old, request),
-                overnight_ids=_nights(bundle) if request.keep_hotels else [],
-            )
             try:
-                result = _evaluate(probe, params)
+                try:
+                    result = _evaluate(probe, params)
+                except IndoorTimeConflict as gap:
+                    shorter = _fit_visit(params, gap, trim) if trim else None
+                    if shorter is None:
+                        conflicts.append(gap)
+                        continue
+                    changed = dict(
+                        previous_minutes=params.visit_minutes[trim],
+                        changed_minutes=shorter.visit_minutes[trim],
+                    )
+                    params = shorter
+                    result = _evaluate(probe, params)
+                if result.state != "eligible" or (item["theme"] == "keep" and not changed):
+                    continue
+                child = result.runtime_execution["planning_bundle"]
+                if changed and changed.get("moved_to"):
+                    changed["moved_active"] = indoor_timing(child, params, changed["moved_to"])["active"]
+                options.append((item["score"], _summary(child, item, params, changed)))
             except IndoorTimeConflict as gap:
                 conflicts.append(gap)
-                continue
             except WorkspaceError as exc:
                 reason = exc.code
                 if reason in {"routing_rate_limited", "routing_budget_exceeded", "routing_cache_busy"}:
                     break
-                continue
-            if result.state != "eligible":
-                continue
-            child = result.runtime_execution["planning_bundle"]
-            options.append((item["score"], _summary(child, item, params)))
     return options, reason, conflicts
 
 
@@ -391,7 +510,7 @@ def _target(compiler, session, request, forecast, zh):
             return stop("Which day and stop should I replace?", "想换掉第几天的哪个景点？")
         day = assigned[request.replace_id]
     if day is None:
-        day = alerts[0]["day"] if alerts else session.selected_day
+        day = alerts[0]["day"] if alerts and request.mode == "indoor" else session.selected_day
     targets = [key for key, d in assigned.items() if d == day]
     risky = [v for v in alerts if v["day"] == day]
     old = request.replace_id or (targets[0] if len(targets) == 1 else risky[0]["id"] if len(risky) == 1 else None)
@@ -399,8 +518,22 @@ def _target(compiler, session, request, forecast, zh):
         if not targets:
             return stop("Which day with a planned visit should I add to?", "想在哪个已有行程的日期加一站？")
         old = targets[0]
+    if request.mode == "flexible":
+        if not (request.total_minutes or request.drive_minutes):
+            return stop(
+                "How much time do you have for the day or for driving?", "当天总共能用多少时间，或最多能开多久？"
+            )
+        if (
+            request.move_quote
+            and request.move_to_day is not None
+            and (abs(request.move_to_day - day) != 1 or not 1 <= request.move_to_day <= len(bundle["days"]))
+        ):
+            return stop("Which neighboring day can take a visit?", "可以挪到行程里相邻的哪一天？")
+        if targets and not request.replace_id:
+            durations = {v["poi_id"]: v["visit_duration_minutes"] for v in plan["selected_stops"]}
+            old = old or max(targets, key=durations.get)
     if old not in targets:
-        return stop("Which visit should I swap for an indoor stop?", "想把哪个景点换成室内活动？")
+        return stop("Which day and visit should I change?", "想调整第几天的哪个景点？")
     departure = bundle["parameters"].get("departure_date")
     stamp = date.fromisoformat(departure) + timedelta(days=day - 1) if departure else None
     return bundle, old, stamp
@@ -423,6 +556,10 @@ async def suggest_indoor(adapter, compiler, session, profile, request, forecast,
     if isinstance(target, str):
         return target, event
     bundle, old, stamp = target
+    if request.mode == "flexible" and (not brief or request.keep_visits_quote and not request.add_quote):
+        return await run_blocking_to_completion(
+            indoor_choices, compiler, session, profile, request, forecast, event, zh
+        )
     area = await run_blocking_to_completion(_area, compiler.repository_root, bundle, old)
     query = brief or ("Indoor " + (request.theme or "visitor") + " attractions")
     visits = await search_indoor(adapter, query, area, stamp, zh)
@@ -452,11 +589,42 @@ def indoor_choices(compiler, session, profile, request, forecast, event, zh, dis
     if event:
         profile.learn_topics(event)
         profile.apply_reward(profile.previous_pick(session.accepted_plan_id), event)
-    pool, checked = _ranked(compiler.repository_root, bundle, old, stamp, profile, request, discoveries, web_only)
-    choices, reason, conflicts = _compare(compiler, bundle, old, request, pool)
+    preserve = request.keep_visits_quote and not request.add_quote
+    if preserve:
+        pool, checked = [], (forecast or {}).get("checked_at")
+    else:
+        pool, checked = _ranked(compiler.repository_root, bundle, old, stamp, profile, request, discoveries, web_only)
+    readings = {v["id"]: v["weather"] for v in (forecast or {}).get("visits", ())}
+    original_active = None
+    if request.mode == "flexible" and bundle.get("route_matrix"):
+        from ..daily_limits import break_minutes
+
+        drive = _drive(bundle, day)
+        original_drive = math.floor(drive + 0.5)
+        minutes = sum(
+            r["visit_duration_minutes"] for r in plan["selected_stops"] if plan["day_assignments"][r["poi_id"]] == day
+        )
+        original_active = math.ceil(drive + break_minutes(drive, bundle["parameters"]["pace"]) + minutes)
+        if (
+            preserve
+            and not request.every_day
+            and (not request.total_minutes or original_active <= request.total_minutes)
+            and (not request.drive_minutes or drive <= request.drive_minutes)
+        ):
+            return stop(
+                f"Day {day} already fits. Driving takes {original_drive} min and the day takes {original_active} min including visits and breaks. All stops and stays are unchanged.",
+                f"第 {day} 天原安排已经符合要求，开车 {original_drive} 分钟，含参观和休息共 {original_active} 分钟。所有景点和住宿都保留。",
+            )
+    choices, reason, conflicts = _compare(compiler, bundle, old, request, pool, stamp, readings)
     if not choices:
         if conflicts:
             best = min(conflicts, key=lambda c: c.active)
+            over = max(best.active - (request.total_minutes or 1440), best.driving - (request.drive_minutes or 1440))
+            if over > 0:
+                return stop(
+                    f"None of the checked options fit. Day {best.day} needs {best.driving} min driving and {best.active} min including visits and breaks on one route. That’s {over} min beyond your limit. Could you allow more time or try another day? Nothing changed.",
+                    f"核对过的方案都放不下。第 {best.day} 天其中一条路线开车 {best.driving} 分钟，含参观和休息共 {best.active} 分钟，超出限制 {over} 分钟。可以多留些时间，或换一天试试吗？行程未更改。",
+                )
             return stop(
                 f"Day {best.day} exceeds your budget. One route needs {best.driving} min driving and {best.active} min including visits and breaks. Can you allow that much time? Nothing changed.",
                 f"第 {best.day} 天超出预算。一条实际测算的路线需要开车 {best.driving} 分钟，含参观和休息共 {best.active} 分钟。可以留出这些时间吗？行程未更改。",
@@ -466,6 +634,21 @@ def indoor_choices(compiler, session, profile, request, forecast, event, zh, dis
             return stop(
                 "Road checks are temporarily unavailable. Try again shortly. Nothing changed.",
                 "暂时无法核对道路，请稍后重试。行程未更改。",
+            )
+        if preserve:
+            return stop(
+                "I couldn't fit every stop within those limits. Could I shorten a visit or move one to a neighboring day? Your trip is unchanged.",
+                "保留所有景点时还没有符合限制的方案。可以缩短参观或挪一站到相邻的一天吗？行程未改动。",
+            )
+        if not pool and readings.get(old) and readings[old]["issues"]:
+            return stop(
+                "The original stop has a weather alert and I found no suitable nearby alternative. Check the forecast for other departure dates. I kept your trip unchanged.",
+                "原景点当天有天气预警，附近暂时没找到符合天气和偏好的方案。可以打开天气预报看看其他出发日期。行程未改动。",
+            )
+        if not pool and request.mode == "flexible":
+            return stop(
+                "No nearby option passed the filters. Try another day or check your travel preferences.",
+                "没有符合条件的附近景点。可以换一天试试，或查看已保存的偏好。",
             )
         if not pool:
             return stop(
@@ -484,6 +667,7 @@ def indoor_choices(compiler, session, profile, request, forecast, event, zh, dis
         plan_id=plan["plan_id"],
         original=original,
         checked_at=checked,
+        flexible=request.mode == "flexible" and not request.add_quote,
         alternatives=[option for _, option in choices],
     )
     update = event.model_copy(update={"indoor": offer}) if event else PreferenceEvent(indoor=offer)
@@ -495,8 +679,20 @@ def indoor_choices(compiler, session, profile, request, forecast, event, zh, dis
             f"Day {day} · Add one indoor stop and keep all current visits.",
             f"第 {day} 天 · 加一站室内活动，保留原来所有景点。",
         )
+    if request.mode == "flexible":
+        limit = request.total_minutes or request.drive_minutes
+        focus = say("total", "总用时") if request.total_minutes else say("driving", "车程")
+        headline = say(
+            f"Day {day} · {len(choices)} checked within {limit} min {focus}.",
+            f"第 {day} 天 · {len(choices)} 个方案通过了整程检查，{focus}都在 {limit} 分钟内。",
+        )
+        if original_active is not None:
+            headline += say(
+                f" The original day takes {original_active} min including visits and breaks.",
+                f" 原安排含参观和休息共 {original_active} 分钟。",
+            )
     current = next((v["weather"] for v in (forecast or {}).get("visits", []) if v["id"] == old), None)
-    if current and not request.add_quote:
+    if current and not request.add_quote and not preserve:
         headline += say(
             f" Open-Meteo estimates {current['chance']}% precipitation there.",
             f" 原景点的 Open-Meteo 降水概率为 {current['chance']}%。",

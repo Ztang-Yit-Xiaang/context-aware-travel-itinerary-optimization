@@ -14,7 +14,13 @@ import requests
 from ..blueprint_core import SOCIAL_MUST_GO_PLACES
 from .service_places import COAST_VISITS
 from .travel_preferences import LABELS
-from .trip_planning import PERSONAL_VISITS, IndoorTripParameters, PersonalTripParameters, validate_trip_parameters
+from .trip_planning import (
+    PERSONAL_VISITS,
+    DayFitParameters,
+    IndoorTripParameters,
+    PersonalTripParameters,
+    validate_trip_parameters,
+)
 from .workspace import WorkspaceError
 
 ZONE = "America/Los_Angeles"
@@ -133,9 +139,9 @@ def _change(bundle, departure, old=None, new=None, *, add_day=None, source=None)
     # substitution gets a new check for the requested stop.
     params = bundle["parameters"]
     model = PersonalTripParameters
-    if "indoor_id" in params:
+    if "indoor_id" in params or "timed_id" in params:
         if new is None:
-            model = IndoorTripParameters
+            model = DayFitParameters if "timed_id" in params else IndoorTripParameters
         else:
             params = {k: v for k, v in params.items() if k in PersonalTripParameters.model_fields}
     if params.get("web_visits") or source:
@@ -156,12 +162,19 @@ def _change(bundle, departure, old=None, new=None, *, add_day=None, source=None)
     ).model_dump()
 
 
-def validate_weather_revision(proposal, previous, new):
-    """Permit one explicit replacement or a new start, retaining all other constraints."""
+def validate_weather_revision(proposal, previous, new, *, checked_card=None):
+    """Admit an exact server offer, one explicit replacement, or a date change."""
     bundle = ((proposal or {}).get("runtime_execution") or {}).get("planning_bundle") or {}
     if bundle.get("parameters") == previous and proposal.get("state") == "eligible":
         try:
             params = validate_trip_parameters(new)
+            if (
+                checked_card
+                and checked_card == (proposal.get("child_plan_id"), new)
+                and checked_card[0] == bundle["plan"]["plan_id"]
+                and isinstance(params, (DayFitParameters, IndoorTripParameters))
+            ):
+                return
             if isinstance(params, IndoorTripParameters):
                 from .indoor_options import matches_revision
 
@@ -274,7 +287,7 @@ def trip_forecast(bundle, profile, *, today=None):
     plan = bundle["plan"]
     base = _change(bundle, params.get("departure_date"))
     result = dict(plan_id=plan["plan_id"], departure_date=params.get("departure_date"), base=base, status="undated")
-    if "indoor_id" in params:
+    if "indoor_id" in params or "timed_id" in params:
         from .indoor_options import indoor_timing
 
         result["timing"] = indoor_timing(bundle, validate_trip_parameters(params))

@@ -616,3 +616,148 @@ def test_independent_check_rejects_moved_or_relabelled_web_stop():
     stop["road_access"]["snap_distance_m"] = 50.01
     with pytest.raises(WorkspaceError, match="trip_map_visit_mismatch"):
         _verify_map_visits(params, params, plan, bundle)
+
+
+def test_four_hour_options_retry_only_flexible_visits_and_recheck_eligibility(monkeypatch):
+    compiler, session, request, forecast = _indoor_context()
+    request = request.model_copy(update={"total_minutes": 240, "visit_minutes": None})
+    monkeypatch.setattr(indoor, "_readings", lambda *_: None)
+    attempts = []
+
+    def evaluate(_, p):
+        key = p.focus_id
+        attempts.append((key, p.visit_minutes[key]))
+        # 190.1 road minutes plus a 15 minute break leave 34 whole minutes.
+        check_indoor_time(p, dict(day=2, stop_ids=[key]), 190.1)
+        if key != SCIENCE:
+            return SimpleNamespace(state="ineligible")
+        child = deepcopy(compiler._planning_baseline_bundle)
+        child["days"][1]["stop_ids"] = [key]
+        child["place_sources"] += [dict(entity_id=k, name=k) for k in (key, "lax", "monterey")]
+        child["route_matrix"] = dict(
+            cells=[dict(origin_id=a, destination_id=b, duration_s=5703) for a, b in [("monterey", key), (key, "lax")]]
+        )
+        return SimpleNamespace(state="eligible", runtime_execution={"planning_bundle": child})
+
+    monkeypatch.setattr(indoor, "_evaluate", evaluate)
+
+    def ask(req):
+        return indoor.indoor_choices(
+            compiler, session, TravelProfile(interests={"science": 1}), req, forecast, None, False
+        )
+
+    _, event = ask(request)
+    [card] = event.indoor.alternatives
+    assert (card.parameters.focus_id, card.previous_minutes, card.changed_minutes, card.active) == (
+        SCIENCE,
+        60,
+        30,
+        236,
+    )
+    assert (SCIENCE, 60) in attempts and (SCIENCE, 30) in attempts
+    assert not session.draft
+    for change in (dict(visit_minutes=60), dict(drive_minutes=190), dict(total_minutes=235)):
+        attempts.clear()
+        msg, event = ask(request.model_copy(update=change))
+        assert event is None and "beyond your limit" in msg and all(t == 60 for _, t in attempts)
+
+
+def test_move_requires_current_permission_safe_destination_and_preserves_each_night(monkeypatch):
+    compiler, session, req, forecast = _indoor_context()
+    b = compiler._planning_baseline_bundle
+    key = "uc_berkeley"
+    b["plan"]["day_assignments"][key] = 1
+    b["plan"]["sequence"].append(key)
+    b["plan"]["selected_stops"].append(dict(poi_id=key, visit_duration_minutes=60))
+    b["days"][0]["stop_ids"].append(key)
+    b["place_sources"].append(dict(entity_id=key, name="Berkeley", latitude=37.87, longitude=-122.26))
+    saved = deepcopy(b)
+    request = req.model_copy(
+        update=dict(
+            mode="flexible",
+            total_minutes=240,
+            day=1,
+            visit_minutes=None,
+            move_quote="move",
+            move_to_day=2,
+            shorten_quote="shorten",
+            target_quote="first day",
+            keep_visits_quote="keep every visit",
+        )
+    )
+
+    def options(r):
+        return list(indoor._candidates(b, "golden_gate_bridge", r, [], TODAY, {}))
+
+    def weather(points, stamp):
+        assert stamp == date(2027, 1, 3)
+        for point in points:
+            point["weather"] = dict(chance=0, issues=[] if point["point"][0] == 37.87 else ["Fog"])
+
+    monkeypatch.setattr(indoor, "_readings", weather)
+    moves = [p for _, p, _, c in options(request) if c]
+    assert len(moves) == 1
+    p = moves[0]
+    assert p.overnight_ids == ["monterey"] and p.visit_days[key] == 2 and p.focus_id == "golden_gate_bridge"
+    assert p.visit_minutes == dict.fromkeys(b["plan"]["sequence"], 60)
+    assert validate_trip_parameters(p.model_dump()) == p
+    assert check_indoor_time(p, dict(day=2, stop_ids=[key, "griffith_observatory"]), 210) > 240
+    with pytest.raises(IndoorTimeConflict):
+        check_indoor_time(
+            p.model_copy(update=dict(every_day=True)), dict(day=2, stop_ids=[key, "griffith_observatory"]), 210
+        )
+    now = request.grounded("first day keep every visit", (SimpleNamespace(user_message="shorten or move"),))
+    assert now.move_quote is None and now.shorten_quote is None
+    assert not any(c or trim == "golden_gate_bridge" for _, _, trim, c in options(now))
+    assert b == saved and not session.draft
+
+
+def test_time_card_and_sibling_are_bound_to_server_conversation_and_exact_preview():
+    compiler, session, _, _ = _indoor_context()
+    b = compiler._planning_baseline_bundle
+    a = wx._change(b, "2027-01-02")
+    a.update(
+        timed_id="golden_gate_bridge",
+        day_drive_limit=None,
+        day_time_limit=240,
+        every_day=False,
+        overnight_ids=["monterey"],
+    )
+    a["visit_minutes"]["golden_gate_bridge"] = 45
+    sibling = deepcopy(a)
+    sibling["visit_minutes"]["golden_gate_bridge"] = 30
+    offer = dict(parent_id="plan_1", plan_id="plan_1", alternatives=[dict(parameters=v) for v in (a, sibling)])
+    turns = [SimpleNamespace(preference_event=dict(indoor=offer))]
+    service = SimpleNamespace(
+        compiler_for_session=lambda _: compiler, read_conversation=lambda _: SimpleNamespace(turns=turns)
+    )
+    assert indoor.require_sourced_offer(service, session, a) == ("plan_1", a)
+    b["parameters"] = a
+    b["plan"]["plan_id"] = "child"
+    b["plan"]["selected_stops"][0]["visit_duration_minutes"] = 45
+    session.draft = [SimpleNamespace(parameters=a)]
+    proposal = session.proposal = dict(
+        child_plan_id="child", state="eligible", runtime_execution=dict(planning_bundle=b)
+    )
+    grant = indoor.require_sourced_offer(service, session, sibling)
+    wx.validate_weather_revision(proposal, a, sibling, checked_card=grant)
+    with pytest.raises(WorkspaceError):
+        wx.validate_weather_revision(proposal, a, sibling)
+    for changes in (
+        dict(overnight_ids=[]),
+        dict(day_time_limit=400),
+        dict(visit_days={}),
+        dict(departure_date="2027-01-04"),
+    ):
+        forged = {**sibling, **changes}
+        with pytest.raises(WorkspaceError):
+            indoor.require_sourced_offer(service, session, forged)
+        with pytest.raises(WorkspaceError):
+            wx.validate_weather_revision(proposal, a, forged, checked_card=grant)
+    turns.clear()
+    with pytest.raises(WorkspaceError):
+        indoor.require_sourced_offer(service, session, sibling)
+    later = wx._change(b, "2027-01-07")
+    indoor.require_sourced_offer(service, session, later)
+    wx.validate_weather_revision(proposal, a, later)
+    assert later["day_time_limit"] == 240 and later["overnight_ids"] == ["monterey"]

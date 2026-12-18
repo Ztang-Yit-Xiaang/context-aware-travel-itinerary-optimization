@@ -11,10 +11,12 @@ function conditions(w) {
 
 function timeCheck(data) {
   const p = data?.base;
-  if (!data?.timing || !p?.indoor_id) return "";
+  const key = p?.timed_id || p?.indoor_id;
+  if (!data?.timing || !key) return "";
   const amount = (n, limit) => n + (limit ? " of " + limit : "") + " min";
-  return "Day " + p.visit_days[p.indoor_id] + " · " + amount(data.timing.drive, p.day_drive_limit)
+  return "Day " + p.visit_days[key] + " · " + amount(data.timing.drive, p.day_drive_limit)
     + " driving · " + amount(data.timing.active, p.day_time_limit) + " including visits and breaks."
+    + (p.day_time_limit ? " " + (p.day_time_limit - data.timing.active) + " min left." : "")
     + (p.overnight_ids.length ? " Overnight stops held fixed." : "");
 }
 
@@ -178,5 +180,9 @@ export function createForecast({ $, $$, api, escapeHtml: esc, state, getPlan, pr
     $("#forecast-dialog").close();
     void preview({ ...entry.data.base, departure_date: start }, current.saved ? undefined : state.session.draft[0]?.operation_id);
   }
-  return { update, choose, reschedule };
+  function timingForPreview() {
+    const current = context();
+    return current && !current.saved && entry?.key === current.key ? timeCheck(entry.data) : "";
+  }
+  return { update, choose, reschedule, timingForPreview };
 }

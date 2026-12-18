@@ -659,3 +659,44 @@ test("current-render loading and failure still withdraw acceptance until a fresh
     assert.equal(h.previewCanBeAccepted(), true);
   }
 });
+
+
+test("opening Trip checks while staging a timed card waits for the new preview", async () => {
+  const state = {
+    session: {session_id:"mine", draft:[], proposal:null}, navigationRevision:1,
+    previewRuntime:{status:"IDLE"}, route:"/app/itinerary"
+  };
+  let stage;
+  const gate = new Promise(resolve => { stage = resolve; });
+  const old = {state:"eligible", acceptance_eligible:true, child_plan_id:"old"};
+  state.session.proposal = old;
+  state.acknowledgedPreviewPlanId = "old";
+  state.previewRuntime.status = "PREVIEW_RENDERED";
+  const deps = {
+    state, toast(){}, updateAcceptanceControl(){}, pendingSelection:null,
+    async addDraft(_, p) {
+      await gate;
+      state.session.draft = [{parameters:p}];
+      return true;
+    },
+    setMapInteractionMode(){}, sameJson:(a,b) => JSON.stringify(a) === JSON.stringify(b),
+    async previewDraft() { state.session.proposal = {state:"eligible",child_plan_id:"new"}; return true; },
+    normalizeRoute:s=>s, currentAppPath:()=>"/app/evidence",
+    $:()=>({focus(){}}), document:{scrollingElement:{}},
+    renderAll(){}, window:{matchMedia:()=>({matches:false})}
+  };
+  const code = sourceSection(appSource, "function navigate(", "function recommendedAlternativeId(")
+    + sourceSection(appSource, "function previewCanBeAccepted(", "// The draft bar")
+    + sourceSection(appSource, "async function previewMapPlan(", "async function confirmMapWaypoint(");
+  const ui = loadFunction(code,"{navigate, previewCanBeAccepted, previewMapPlan}",deps);
+  assert.equal(ui.previewCanBeAccepted(),true);
+  const done = ui.previewMapPlan({timed_id:"bridge"});
+  ui.navigate("/app/evidence");
+  assert.equal(state.route,"/app/itinerary");
+  assert.equal(ui.previewCanBeAccepted(),false);
+  stage();
+  assert.equal(await done,true);
+  assert.equal(state.route,"/app/evidence");
+  assert.equal(state.session.proposal.child_plan_id,"new");
+  assert.equal(ui.previewCanBeAccepted(),false);
+});

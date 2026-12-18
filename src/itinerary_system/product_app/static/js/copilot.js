@@ -524,18 +524,26 @@ export function createCopilotController({
     }
     for (const item of offer.alternatives) {
       const p = item.parameters;
-      const key = p.indoor_id;
+      const key = p.timed_id || p.indoor_id;
       const day = p.visit_days[key];
       const selected = target.selected === item;
       const card = document.createElement("div");
       card.className = "indoor-option";
-      const themes = { art: "艺术", science: "科学", animation: "动画", history: "历史", maritime: "海洋", nature: "自然" };
+      const themes = { culture: "文化", coast: "海岸", historical: "历史", museum: "博物馆", art: "艺术", science: "科学", animation: "动画", history: "历史", maritime: "海洋", nature: "自然" };
       const source = key.startsWith("web_") && p.web_visits?.find(v => v.name === item.name);
-      const tag = source ? say("Found online", "联网找到") : say(item.theme, themes[item.theme]);
+      const tag = item.moved_to ? say("Move a stop", "调整日期")
+        : item.theme === "keep" ? say("Keep every stop", "保留所有景点")
+        : source ? say("Found online", "联网找到") : say(item.theme, themes[item.theme] || "附近景点");
       const match = item.matched_interests?.length ? say(" · You like ", " · 你喜欢的") + item.matched_interests.join(zh ? "、" : ", ")
         : item.fit ? say(" · Taste match", " · 符合偏好") : "";
       line(card, "small", say("Day " + day, "第 " + day + " 天") + " · " + tag + match);
       line(card, "strong", item.name);
+      if (item.moved_to) {
+        line(card, "p", say("Move to day " + item.moved_to + " · new day total ",
+          "挪到第 " + item.moved_to + " 天 · 那天共 ") + duration(item.moved_active));
+      } else if (offer.flexible && item.theme !== "keep") {
+        line(card, "p", say("Instead of ", "替换 ") + offer.original);
+      }
       if (source) {
         const info = line(card, "p", source.address + " · ");
         const url = new URL(source.source);
@@ -546,10 +554,26 @@ export function createCopilotController({
           link.rel = "noopener noreferrer";
         }
       }
+      const spent = duration(item.active);
+      const available = p.day_time_limit;
+      if (available) {
+        line(card, "p", spent + " / " + duration(available) + " · "
+          + (available === item.active ? say("no spare time", "没有余量")
+            : duration(available - item.active) + say(" left", "余量")));
+      }
+      if (item.previous_minutes) {
+        const change = item.theme === "keep" ? duration(item.previous_minutes) + " → " : say("Short visit · ", "短访 · ");
+        line(card, "p", change + duration(item.changed_minutes));
+      }
+      const visits = Object.keys(p.visit_days).filter(k => p.visit_days[k] === day);
+      const visiting = visits.reduce((sum, k) => sum + p.visit_minutes[k], 0);
       line(card, "p", [duration(item.drive) + say(" driving", "车程"),
-        duration(p.visit_minutes[key]) + say(" visit", "参观"), duration(item.active) + say(" total", "全天用时")].join(" · "));
-      line(card, "p", item.chance == null ? say("Forecast unavailable", "暂无预报")
-        : item.chance + say("% precipitation", "% 降水概率") + (item.issues.length ? say(" · Rain possible", " · 注意降雨") : ""));
+        duration(visiting) + (visits.length === 1 ? say(" visit", "参观")
+          : say(" across " + visits.length + " stops", "参观（" + visits.length + " 站）")),
+        !available && spent + say(" total", "全天用时")].filter(Boolean).join(" · "));
+      const weatherDay = item.moved_to ? say("Day " + item.moved_to, "第 " + item.moved_to + " 天") + " · " : "";
+      line(card, "p", weatherDay + (item.chance == null ? say("Forecast unavailable", "暂无预报")
+        : item.chance + say("% precipitation", "% 降水概率") + (item.issues.length ? say(" · Rain possible", " · 注意降雨") : "")));
       const details = document.createElement("details");
       line(details, "summary", say("All days & stays", "查看每日行程与住宿"));
       item.days.forEach((dayText, i) => line(details, "p", say("Day " + (i + 1), "第 " + (i + 1) + " 天") + " · " + dayText));
@@ -572,7 +596,8 @@ export function createCopilotController({
         }
       }, selected || !previewWithMapVisits);
       action.className = "secondary";
-      action.setAttribute("aria-label", action.textContent + " · " + item.name);
+      action.setAttribute("aria-label", action.textContent + " · " + item.name
+        + (item.moved_to ? say(" · Day ", " · 第 ") + item.moved_to + say("", " 天") : ""));
       card.append(action);
       group.append(card);
     }
@@ -1803,7 +1828,9 @@ export function createCopilotController({
     ephemeralTurn = {
       client_message_id: envelope.client_message_id,
       user_message: message,
-      assistant_message: "Preparing the visible trip context…",
+      assistant_message: /[一-鿿]/.test(message)
+        ? "正在读取当前行程。比较多条路线时，要逐一核对道路和住宿，可能需要几十秒。"
+        : "Reading your trip… Comparing routes can take a little longer while roads and stays are checked.",
       state: "sending",
     };
     const input = $("#copilot-input");

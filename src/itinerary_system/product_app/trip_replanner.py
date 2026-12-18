@@ -37,9 +37,9 @@ from .trip_planning import (
     CITY_VISITS,
     INDOOR_VISITS,
     POINT_LOBOS,
+    CheckedTripParameters,
     DatedBigSurParameters,
     IndividualizedTripParameters,
-    IndoorTripParameters,
     MapTripParameters,
     PersonalTripParameters,
     TripPlanParameters,
@@ -772,7 +772,7 @@ def check_indoor_time(parameters, day, travel):
 
     d = day["day"]
     active = travel + break_minutes(travel, parameters.pace) + sum(parameters.visit_minutes[k] for k in day["stop_ids"])
-    if parameters.every_day or d == parameters.visit_days[parameters.indoor_id]:
+    if parameters.every_day or d == parameters.visit_days[parameters.focus_id]:
         if (parameters.day_drive_limit is not None and travel > parameters.day_drive_limit + 1e-6) or (
             parameters.day_time_limit is not None and active > parameters.day_time_limit + 1e-6
         ):
@@ -782,7 +782,7 @@ def check_indoor_time(parameters, day, travel):
 
 def _locked_nights(parameters, parent):
     """Map locks use saved nights. An indoor alternative can also pin a checked preview."""
-    if isinstance(parameters, IndoorTripParameters):
+    if isinstance(parameters, CheckedTripParameters):
         return dict(enumerate(parameters.overnight_ids, 1))
     result = {}
     for night in getattr(parameters, "locked_nights", ()):
@@ -985,7 +985,7 @@ def validate_planning_bundle(parent, bundle, *, check_age=True):
             or any(plan.lodging_assignments.get(str(d)) != config.end_anchor_by_day[d] for d in range(1, expected_days))
         ):
             raise WorkspaceError("trip_planning_request_requirements_mismatch", 409)
-    if isinstance(parameters, IndoorTripParameters) and set(plan.sequence) != set(parameters.required_place_ids):
+    if isinstance(parameters, CheckedTripParameters) and set(plan.sequence) != set(parameters.required_place_ids):
         raise WorkspaceError("trip_planning_request_requirements_mismatch", 409)
     previous = None
     for day in bundle["days"]:
@@ -1012,7 +1012,7 @@ def validate_planning_bundle(parent, bundle, *, check_age=True):
             travel += cell.require_duration_s() / 60
         if travel > pace_limits(parameters)[0] + 1e-6:
             raise WorkspaceError("trip_planning_driving_limit_exceeded", 409)
-        if isinstance(parameters, IndoorTripParameters):
+        if isinstance(parameters, CheckedTripParameters):
             check_indoor_time(parameters, day, travel)
     if isinstance(parameters, IndividualizedTripParameters):
         found = planned_rest_days(bundle["days"], matrix, set(bundle["required_stop_ids"]), parameters.pace)

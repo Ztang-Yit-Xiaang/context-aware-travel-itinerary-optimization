@@ -327,6 +327,7 @@ class WorkspaceStore:
         parent_role_by_stop: dict[str, dict[str, Any]] | None = None,
         role_constraints_by_stop: dict[str, tuple[dict[str, Any], ...]] | None = None,
         additional_operations: tuple[dict[str, Any], ...] = (),
+        checked_card: tuple[str, dict] | None = None,
         mutation_request: dict[str, Any] | None = None,
     ) -> DraftOperationV1:
         mutation_request = mutation_request or (payload if "mutation_id" in payload else None)
@@ -374,7 +375,12 @@ class WorkspaceStore:
                 if current.draft[0].parameters.get("end_city") and operations[0].parameters.get("end_city"):
                     from .trip_forecast import validate_weather_revision
 
-                    validate_weather_revision(current.proposal, current.draft[0].parameters, operations[0].parameters)
+                    validate_weather_revision(
+                        current.proposal,
+                        current.draft[0].parameters,
+                        operations[0].parameters,
+                        checked_card=checked_card,
+                    )
                 else:
                     validate_map_revision(current.draft[0].parameters, operations[0].parameters)
                 replacing = True
