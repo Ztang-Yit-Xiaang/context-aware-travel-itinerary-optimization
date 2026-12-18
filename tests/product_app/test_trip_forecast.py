@@ -409,3 +409,210 @@ def test_visible_pin_cannot_override_rain_without_a_grounded_target():
         assert choice.day is None and choice.replace_id is None
     explicit = request.model_copy(update={"target_quote": "第一天"}).grounded("第一天就去室内吧", ())
     assert explicit.day == 1 and explicit.replace_id == "golden_gate_bridge"
+
+
+def _discovery(name="Motor Museum", theme="other", tags=("cars", "汽车")):
+    from itinerary_system.product_app.trip_planning import SourcedVisit
+
+    return SourcedVisit(
+        name=name,
+        address="100 Main St, Los Angeles, CA 90012",
+        source="https://venue.example.org/visit",
+        checked="2027-01-01",
+        latitude=34.06,
+        longitude=-118.28,
+        categories=["indoor", theme, "museum", *tags],
+    )
+
+
+@pytest.mark.parametrize("adding", [False, True])
+def test_checked_search_cards_bind_real_visit_and_source_to_active_session(adding):
+    compiler, session, _, _ = _indoor_context()
+    bundle = compiler._planning_baseline_bundle
+    venue = _discovery()
+    key = venue.place_id
+    old = "griffith_observatory"
+    base = wx._change(bundle, "2027-01-02", None if adding else old, key, add_day=2 if adding else None, source=venue)
+    base["visit_minutes"][key] = 45
+    data = dict(
+        base, indoor_id=key, day_drive_limit=250, day_time_limit=330, every_day=False, overnight_ids=["monterey"]
+    )
+    params = validate_trip_parameters(data)
+    assert params.model_dump() == data
+    assert params.visit_days[key] == 2 and (old in params.visit_days) == adding
+    proposal = {"state": "eligible", "runtime_execution": {"planning_bundle": bundle}}
+    wx.validate_weather_revision(proposal, bundle["parameters"], data)
+    turn = SimpleNamespace(
+        preference_event=dict(indoor=dict(plan_id="plan_1", parent_id="plan_1", alternatives=[dict(parameters=data)]))
+    )
+    service = SimpleNamespace(
+        compiler_for_session=lambda _: compiler, read_conversation=lambda _: SimpleNamespace(turns=[turn])
+    )
+    indoor.require_sourced_offer(service, session, data)
+    for attr, value in [
+        ("address", "100 Other St, Los Angeles, CA 90012"),
+        ("latitude", 35.1),
+        ("source", "https://fake.example.org"),
+    ]:
+        forged = deepcopy(data)
+        forged["web_visits"][0][attr] = value
+        with pytest.raises(WorkspaceError, match="trip_revision_mismatch"):
+            indoor.require_sourced_offer(service, session, forged)
+    with pytest.raises(WorkspaceError):
+        indoor.require_sourced_offer(service, session, {**data, "overnight_ids": []})
+    turn.preference_event["indoor"]["parent_id"] = "another_plan"
+    with pytest.raises(WorkspaceError):
+        indoor.require_sourced_offer(service, session, data)
+    # A saved route can be rescheduled in a new conversation without replaying a card.
+    bundle["parameters"] = data
+    bundle["plan"].update(
+        sequence=data["required_place_ids"],
+        day_assignments=data["visit_days"],
+        selected_stops=[dict(poi_id=k, visit_duration_minutes=m) for k, m in data["visit_minutes"].items()],
+    )
+    later = wx._change(bundle, "2027-01-05")
+    assert later["web_visits"] == data["web_visits"] and later["overnight_ids"] == ["monterey"]
+    indoor.require_sourced_offer(service, session, later)
+    assert "web_visits" not in wx._change(bundle, "2027-01-05", key, ART)
+    with pytest.raises(ValueError):
+        validate_trip_parameters({**later, "web_visits": []})
+
+
+def test_discovered_places_use_saved_tastes_and_screen_weather_and_duplicates(monkeypatch):
+    compiler, _, request, _ = _indoor_context()
+    bundle = compiler._planning_baseline_bundle
+    auto = _discovery()
+    film = _discovery("Cinema Museum", "other", ("film", "电影"))
+    unsafe = _discovery("Film Archive", "other", ("film", "电影"))
+
+    def weather(pool, _):
+        for p in pool:
+            p["weather"] = dict(chance=80, issues=["Thunderstorms"] if p["name"] == unsafe.name else ["Precipitation"])
+
+    monkeypatch.setattr(indoor, "_readings", weather)
+    for interest, expected in [("电影", film), ("汽车", auto)]:
+        pool, _ = indoor._ranked(
+            compiler.repository_root,
+            bundle,
+            "griffith_observatory",
+            None,
+            TravelProfile(interests={interest: 1}),
+            request,
+            [auto, film, unsafe, auto, _discovery("Griffith Observatory")],
+            True,
+        )
+        assert len(pool) == 2 and pool[0]["source"] == expected and pool[0]["fit"]
+    pool, _ = indoor._ranked(
+        compiler.repository_root,
+        bundle,
+        "griffith_observatory",
+        None,
+        TravelProfile(interests={"汽车": -1}),
+        request,
+        [auto],
+        True,
+    )
+    assert not pool
+
+
+def test_compound_interests_rank_specific_venues_before_generic_taste_matches(monkeypatch):
+    compiler, _, request, _ = _indoor_context()
+    profile = TravelProfile(interests={"汽车和电影": 1, "arts and crafts museums": -1}, signals={"culture": 1})
+    monkeypatch.setattr(indoor, "_readings", lambda *_: None)
+    pool, _ = indoor._ranked(
+        compiler.repository_root,
+        compiler._planning_baseline_bundle,
+        "griffith_observatory",
+        None,
+        profile,
+        request,
+        [
+            _discovery("Music Museum", tags=("music", "音乐")),
+            _discovery(),
+            _discovery("Film Museum", tags=("cinema", "电影")),
+        ],
+        True,
+    )
+    assert {item["matched_interests"][0] for item in pool[:2]} == {"汽车", "电影"}
+    assert pool[-1]["name"] == "Music Museum" and not pool[-1]["matched_interests"]
+    assert profile.interests == {"汽车和电影": 1, "arts and crafts museums": -1}
+
+
+def test_venue_lookup_fails_before_search_for_unknown_budget_or_ambiguous_edit(monkeypatch):
+    compiler, session, request, forecast = _indoor_context()
+    monkeypatch.setattr(indoor, "search_indoor", lambda *a: pytest.fail("no search without a valid target"))
+    for req in (
+        request.model_copy(update={"other_requirement": "price"}),
+        request.model_copy(update={"day": 6}),
+        request.model_copy(update={"add_quote": "add", "replace_id": "griffith_observatory"}),
+    ):
+        note, event = asyncio.run(
+            indoor.suggest_indoor(None, compiler, session, TravelProfile(), req, forecast, None, False, None)
+        )
+        assert note and event is None
+    assert request.model_copy(update={"add_quote": "add"}).grounded("replace the museum", ()).other_requirement
+
+
+def test_second_read_is_for_ambiguous_personal_edits_and_keeps_protected_limits(monkeypatch):
+    from itinerary_system.product_app import copilot_answers as answers
+
+    request = _indoor_context()[2].model_copy(update={"day": 2, "replace_id": "old", "target_quote": "old"})
+    reading = answers.TravelTurn.model_construct(action="replace_visit", indoor=None, offline_only=False)
+    facts = dict(personal_visits=[dict(id=k, day=2, name=k) for k in ("old", "keep")])
+    calls = []
+
+    async def resolve(_, context, history, message, prompt, model):
+        calls.append(context)
+        return model(indoor=request, public_search="Indoor film museum")
+
+    monkeypatch.setattr(answers, "_ask_trip", resolve)
+
+    def read(turn, context=facts):
+        return asyncio.run(
+            answers.resolve_venue_intent(None, context, (), "swap old for a film museum, keep the other stop", turn)
+        )
+
+    assert read(reading, {}) is reading
+    for change in (
+        dict(action="discuss"),
+        dict(offline_only=True),
+        dict(indoor=request.model_copy(update={"other_requirement": "deadline"})),
+    ):
+        turn = reading.model_copy(update=change)
+        assert read(turn) is turn
+    updated = read(reading)
+    assert updated.action == "discuss" and updated.indoor.replace_id == "old"
+    assert updated.public_search == "Indoor film museum" and calls == [{"visits": facts["personal_visits"]}]
+
+
+def test_independent_check_rejects_moved_or_relabelled_web_stop():
+    from itinerary_system.product_app.trip_replanner import _verify_map_visits
+
+    v = _discovery()
+    key = v.place_id
+    point = [v.latitude, v.longitude]
+    stop = dict(
+        poi_id=key,
+        attraction_name=v.name,
+        latitude=v.latitude,
+        longitude=v.longitude,
+        source_list=[v.source],
+        place_categories=v.categories,
+        road_access=dict(raw_point=point, status="road_snap_only", snap_distance_m=0.0),
+    )
+    params = SimpleNamespace(web_visits=[v])
+    plan = SimpleNamespace(sequence=[key], selected_stops=[stop])
+    bundle = dict(
+        place_sources=[
+            dict(entity_id=key, name=v.name, latitude=v.latitude, longitude=v.longitude, source_ref=v.source)
+        ]
+    )
+    assert _verify_map_visits(params, params, plan, bundle)[key] == tuple(point)
+    for field, value in [("source_ref", "https://fake.example.org"), ("name", "Other"), ("latitude", 36.5)]:
+        copy = deepcopy(bundle)
+        copy["place_sources"][0][field] = value
+        with pytest.raises(WorkspaceError, match="trip_map_visit_mismatch"):
+            _verify_map_visits(params, params, plan, copy)
+    stop["road_access"]["snap_distance_m"] = 50.01
+    with pytest.raises(WorkspaceError, match="trip_map_visit_mismatch"):
+        _verify_map_visits(params, params, plan, bundle)

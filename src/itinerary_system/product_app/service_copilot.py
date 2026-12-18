@@ -492,11 +492,11 @@ class CopilotServiceMixin:
         facts = await run_blocking_to_completion(self._copilot_trip_facts, session, view, context, profile)
         reading = await read_travel_turn(self.copilot, context, history, message, facts, profile)
         if reading and reading.indoor and reading.action == "discuss" and not reading.offline_only:
-            from .indoor_options import indoor_choices
+            from .indoor_options import suggest_indoor
 
             compiler = await run_blocking_to_completion(self.compiler_for_session, session)
-            note, event = await run_blocking_to_completion(
-                indoor_choices,
+            note, event = await suggest_indoor(
+                self.copilot,
                 compiler,
                 session,
                 profile,
@@ -504,6 +504,7 @@ class CopilotServiceMixin:
                 facts.get("visitor_forecast"),
                 dialogue_evidence(reading, message),
                 bool(re.search(r"[一-鿿]", message)),
+                reading.public_search,
             )
             return answered(context, note), event
         if clarification is not None:
@@ -1098,11 +1099,12 @@ class CopilotServiceMixin:
         )
         if not preview:
             bundle = getattr(compiler, "_planning_baseline_bundle", None)
-        if (
-            bundle
-            and bundle["parameters"].get("departure_date")
-            and (preview or bundle["plan"]["plan_id"] == session.accepted_plan_id)
-        ):
+        current = bundle and (preview or bundle["plan"]["plan_id"] == session.accepted_plan_id)
+        if current and bundle["parameters"].get("end_city"):
+            facts["personal_visits"] = [
+                dict(id=s["poi_id"], name=s["attraction_name"], day=s["day"]) for s in bundle["plan"]["selected_stops"]
+            ]
+        if current and bundle["parameters"].get("departure_date"):
             from .trip_forecast import trip_forecast
 
             forecast = trip_forecast(bundle, profile)
