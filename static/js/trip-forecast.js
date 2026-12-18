@@ -9,6 +9,15 @@ function conditions(w) {
     w.chance + "% precip.", "Gusts " + wind(w.gust) + " mph"].filter(Boolean).join(" · ") : "Forecast unavailable";
 }
 
+function timeCheck(data) {
+  const p = data?.base;
+  if (!data?.timing || !p?.indoor_id) return "";
+  const amount = (n, limit) => n + (limit ? " of " + limit : "") + " min";
+  return "Day " + p.visit_days[p.indoor_id] + " · " + amount(data.timing.drive, p.day_drive_limit)
+    + " driving · " + amount(data.timing.active, p.day_time_limit) + " including visits and breaks."
+    + (p.overnight_ids.length ? " Overnight stops held fixed." : "");
+}
+
 export function createForecast({ $, $$, api, escapeHtml: esc, state, getPlan, preview }) {
   let entry;
   let timer;
@@ -78,7 +87,7 @@ export function createForecast({ $, $$, api, escapeHtml: esc, state, getPlan, pr
     map.classList.toggle("at-risk", Boolean(alerts.length));
     map.textContent = stop ? when(stop.date) + " · " + stop.name + " · " + conditions(stop.weather) + nudge + " ›" : label + " ›";
     const evidence = $(".route-view[data-evidence-plan-id]");
-    if (current.date && evidence?.dataset.evidencePlanId === current.id) {
+    if ((current.date || data?.timing) && evidence?.dataset.evidencePlanId === current.id) {
       let box = evidence.querySelector(".visitor-forecast");
       if (!box) {
         box = document.createElement("section");
@@ -87,7 +96,9 @@ export function createForecast({ $, $$, api, escapeHtml: esc, state, getPlan, pr
       }
       const model = [...evidence.querySelectorAll("dt")].find(term => term.textContent === "Weather exposure");
       if (model) model.textContent = "Saved weather model";
-      box.innerHTML = `<h3>Forecast for your dates · ${esc(label)}</h3>${details}<p>These forecasts can change independently of saved route checks.</p>`;
+      const timing = timeCheck(data);
+      box.innerHTML = (timing ? "<h3>Time and stays</h3><p>" + esc(timing) + "</p>" : "")
+        + `<h3>Forecast for your dates · ${esc(label)}</h3>${details}<p>These forecasts can change independently of saved route checks.</p>`;
     }
     $("#forecast-title").textContent = label;
     $("#forecast-scope").textContent = (current.saved ? "Saved trip" : "Preview") + (current.date ? " · " + current.date : "");

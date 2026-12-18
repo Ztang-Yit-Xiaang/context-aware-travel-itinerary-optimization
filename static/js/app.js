@@ -3,25 +3,25 @@ import {
   normalizePoiCandidateResponse,
   reduceConfirmedMapDraftOperations,
   renderGeographicMap,
-} from "./map.js?v=a18069ae7aa7df22";
+} from "./map.js?v=3774b7b4e28d5a8b";
 import {
   copilotOperationForIntent,
   createCopilotController,
   sameCopilotDraftOperation,
-} from "./copilot.js?v=a18069ae7aa7df22";
+} from "./copilot.js?v=3774b7b4e28d5a8b";
 import {
   disposeCompareWorkspace,
   renderCompareWorkspace,
   resolveCompareSelection,
-} from "./compare.js?v=a18069ae7aa7df22";
+} from "./compare.js?v=3774b7b4e28d5a8b";
 
-import { dayDirectionsUrls, hasSeaCrossing, dayDriving, durationLabel, tripDifference, weatherReplacement } from "./trip-summary.js?v=a18069ae7aa7df22";
-import { createForecast } from "./trip-forecast.js?v=a18069ae7aa7df22";
-import { createMutationRecovery } from "./mutation-recovery.js?v=a18069ae7aa7df22";
-import { interestPlacesInRegion, normalizeInterestResponse } from "./interest-regions.js?v=a18069ae7aa7df22";
+import { dayDirectionsUrls, hasSeaCrossing, dayDriving, durationLabel, tripDifference, weatherReplacement } from "./trip-summary.js?v=3774b7b4e28d5a8b";
+import { createForecast } from "./trip-forecast.js?v=3774b7b4e28d5a8b";
+import { createMutationRecovery } from "./mutation-recovery.js?v=3774b7b4e28d5a8b";
+import { interestPlacesInRegion, normalizeInterestResponse } from "./interest-regions.js?v=3774b7b4e28d5a8b";
 
-import { createWorkspaceStorage, restoreInterestPreferences } from "./workspace-storage.js?v=a18069ae7aa7df22";
-import { productFetch as fetch, currentAppPath, appRouteUrl, ensureHostedLogin, loadTripHealth, signOutHosted, workspaceAccountScope, accountName } from "./deployment-client.js?v=a18069ae7aa7df22";
+import { createWorkspaceStorage, restoreInterestPreferences } from "./workspace-storage.js?v=3774b7b4e28d5a8b";
+import { productFetch as fetch, currentAppPath, appRouteUrl, ensureHostedLogin, loadTripHealth, signOutHosted, workspaceAccountScope, accountName } from "./deployment-client.js?v=3774b7b4e28d5a8b";
 
 const state = {
   clientBuildId: document.querySelector('meta[name="product-build-id"]')?.content || "",
@@ -4152,6 +4152,7 @@ const API_ERROR_COPY = {
   trip_planning_constraints_infeasible: "No route satisfies the trip constraints together. Review the trip length, required stops and daily driving limit before trying again.",
   trip_planning_required_place_unavailable: "A requested stop is unavailable under the current road or weather checks. Undo this draft and try another stop.",
   trip_planning_driving_limit_exceeded: "The validated driving route exceeds your daily driving limit. Increase the limit or change the stops.",
+  trip_indoor_budget_exceeded: "The latest drive and visit times exceed your limit. Keep your trip or ask for a shorter stop.",
   trip_planning_solver_timeout: "The optimizer ran out of time before finding a feasible itinerary. Try a simpler draft or preview again.",
   trip_planning_solver_quality: "The search stopped before it could rule out a much shorter route. We kept your saved trip. Retry or set a daily driving limit.",
   trip_planning_overnight_unavailable: "That overnight is outside this trip or unavailable. Review the trip length and the nights you want to keep.",
@@ -6342,11 +6343,14 @@ function mapPreviewSummaryHtml(proposal, displayed, parent) {
     const impact = mapVisitImpact(proposal, displayed, parent);
     const driving = dayDriving(displayed);
     return `<section class="map-preview-summary" aria-label="Preview changes" data-plan-id="${escapeHtml(displayed.plan_id)}" data-plan-content-hash="${escapeHtml(displayed.content_hash)}">
-      <strong>${escapeHtml(bundle.parameters.start_city)} → ${escapeHtml(bundle.parameters.end_city)}</strong>
+      <details class="preview-itinerary">
+        <summary><strong>${escapeHtml(bundle.parameters.start_city)} → ${escapeHtml(bundle.parameters.end_city)}</strong>
+          <small>${escapeHtml(impact.driving)} See days &amp; stays</small></summary>
       <ol class="personal-route">${personalDays(bundle).map(({visits, end}, i) => `<li><strong>Day ${i+1} · ${durationLabel(driving.get(i+1))} driving</strong>
         <small>${escapeHtml(visits)}</small><small>${escapeHtml(end)}</small></li>`).join("")}</ol>
-      <p>${escapeHtml(impact.driving)} These stays are suggestions. No rooms or tickets have been booked.</p>
+      <p>These stays are suggestions. No rooms or tickets have been booked.</p>
       <p>${bundle.parameters.departure_date ? "Departure " + escapeHtml(bundle.parameters.departure_date) + " · " : ""}Check opening hours before leaving. Save to replace your current route.</p>
+      </details>
     </section>`;
   }
   const days = diffChangedDays(diff) || [];
@@ -7572,7 +7576,10 @@ async function submitAcceptance(decisionType, { targetDecisionId = null, undo = 
         ? personalDays(bundle).map(({visits, end}, i) => `Day ${i+1} · ${visits}\n${end}`)
         : plannedVisits(proposal).map(stop =>
         `Day ${stop.day} · ${stop.attraction_name} · ${durationLabel(stop.visit_duration_minutes)}`);
-      description.textContent = [...places, impact.driving, impact.longest, impact.limited, impact.removed,
+      const kept = bundle.parameters.overnight_ids?.length
+        ? "This indoor option keeps the overnight stops from your planning request. Changes below compare with your last saved trip."
+        : "";
+      description.textContent = [...places, kept, impact.driving, impact.longest, impact.limited, impact.removed,
         impact.lodging, ...impact.changedNights, impact.kept]
         .filter(Boolean).join("\n");
     }
