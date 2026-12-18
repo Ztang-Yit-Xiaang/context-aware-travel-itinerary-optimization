@@ -198,6 +198,7 @@ def _indoor_context():
     )
     session = SimpleNamespace(accepted_plan_id="plan_1", selected_day=1, draft=[], proposal=None)
     request = IndoorRequest(
+        target_quote=None,
         day=None,
         replace_id=None,
         keep_hotels=True,
@@ -398,3 +399,13 @@ def test_trip_wide_time_limit_needs_the_travelers_words():
     assert daily.grounded(msg, ()).other_requirement == "multiple_days"
     assert daily.grounded("每天最多开车四小时", ()).every_day
     assert daily.grounded("换成室内呢？", (SimpleNamespace(user_message="每天四小时车程以内"),)).every_day
+
+
+def test_visible_pin_cannot_override_rain_without_a_grounded_target():
+    request = _indoor_context()[2].model_copy(update={"day": 1, "replace_id": "golden_gate_bridge"})
+    generic = "下雨了想去室内，又不想换酒店。"
+    for quote in (None, "Golden Gate Bridge"):
+        choice = request.model_copy(update={"target_quote": quote}).grounded(generic, ())
+        assert choice.day is None and choice.replace_id is None
+    explicit = request.model_copy(update={"target_quote": "第一天"}).grounded("第一天就去室内吧", ())
+    assert explicit.day == 1 and explicit.replace_id == "golden_gate_bridge"

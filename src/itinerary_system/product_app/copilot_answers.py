@@ -150,6 +150,9 @@ class PickResponse(_StrictModel):
 
 
 class IndoorRequest(_StrictModel):
+    target_quote: str | None = Field(
+        description="Exact user phrase naming a day, date, place or pointing at the selection. Null for general rain or weather requests. The map selection alone is never user evidence."
+    )
     day: int | None
     replace_id: str | None
     keep_hotels: bool
@@ -171,13 +174,18 @@ class IndoorRequest(_StrictModel):
         return bool(self.daily_scope_quote)
 
     def grounded(self, message, history):
-        # Only the traveler's words can extend this change to unrelated days.
-        quote = (self.daily_scope_quote or "").strip().casefold()
-        if not quote or (self.drive_minutes is None and self.total_minutes is None):
-            return self.model_copy(update={"daily_scope_quote": None})
-        if quote in message.casefold() or any(quote in turn.user_message.casefold() for turn in history[-6:]):
-            return self
-        return self.model_copy(update={"other_requirement": "multiple_days"})
+        # A selected pin is context, not an instruction to replace it.
+        sources = [message.casefold(), *(turn.user_message.casefold() for turn in history[-6:])]
+        target = (self.target_quote or "").strip().casefold()
+        daily = (self.daily_scope_quote or "").strip().casefold()
+        changes = {}
+        if not target or not any(target in text for text in sources):
+            changes.update(day=None, replace_id=None)
+        if not daily or (self.drive_minutes is None and self.total_minutes is None):
+            changes["daily_scope_quote"] = None
+        elif not any(daily in text for text in sources):
+            changes["other_requirement"] = "multiple_days"
+        return self.model_copy(update=changes)
 
 
 class TravelTurn(_StrictModel):
@@ -281,7 +289,10 @@ Do not repeat old corrections. The current trip data overrides earlier chat. An 
   Never use it for weather questions alone, refusal of a change, a named destination edit or an
   unrelated question. Use null for indoor otherwise. No search needed for this action. Do not invent
   results. The route engine will check alternatives. Use the displayed itinerary's day and visit ID
-  if specified (visitor_forecast.visits for previews). Null day and replace_id if unspecified.
+  if specified (visitor_forecast.visits for previews). Give target_quote from the user for an
+  explicit day, date, visit, or reference like "this stop". For "下雨了想去室内" or "the rainy day"
+  use null for target_quote, day and replace_id. Let the forecast select the affected visit even
+  if the map highlights a different day. Carry explicit targets only on direct follow-ups.
   Preserve hotels unless explicitly flexible. Use explicit minutes only, converting hours to minutes.
   Distinguish driving from total time (drive + stops + breaks) and duration of the new visit.
   Time limits normally apply to the affected day alone, including when the day is inferred from weather.
@@ -294,7 +305,7 @@ Do not repeat old corrections. The current trip data overrides earlier chat. An 
   Set other_requirement to null when all requests fit. Indoor, weather, two or three complete
   previews, keeping all hotels, tastes, car limits and total hours are all supported together.
   Example: "第三天改室内，酒店不换，车程最多四小时，总共五小时，给我两三个预览" means day 3,
-  keep_hotels true, drive_minutes 240, total_minutes 300, daily_scope_quote null, other_requirement null.
+  target_quote "第三天", keep_hotels true, drive_minutes 240, total_minutes 300, daily_scope_quote null, other_requirement null.
   Only mark extra mandatory constraints such as an arrival deadline or a ticket price as unsupported.
   If the trip is absent or undated still classify the request. Do not treat rain as a lasting taste.
 - Use general knowledge for suggestions and logistics. Be clear which are ideas outside the plan.
