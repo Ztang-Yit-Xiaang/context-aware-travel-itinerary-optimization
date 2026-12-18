@@ -1113,7 +1113,9 @@ class CopilotServiceMixin:
                 **(
                     {
                         "indoor_day_minutes": {
-                            "day": bundle["parameters"]["visit_days"][bundle["parameters"]["indoor_id"]],
+                            "day": forecast["base"]["visit_days"][
+                                forecast["base"].get("timed_id") or forecast["base"]["indoor_id"]
+                            ],
                             **forecast["timing"],
                         }
                     }

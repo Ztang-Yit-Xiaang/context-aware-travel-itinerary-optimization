@@ -16,7 +16,7 @@ import numpy as np
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from ..interest_model import CULTURE_CATEGORIES, NATURE_CATEGORIES
-from .trip_planning import IndoorTripParameters
+from .trip_planning import DayFitParameters, IndoorTripParameters
 
 Topic = Literal["nature", "culture", "coast", "hiking", "short_drives"]
 LABELS = {
@@ -109,7 +109,11 @@ class ChatReward(_Strict):
 
 
 class IndoorOption(_Strict):
-    parameters: IndoorTripParameters
+    parameters: IndoorTripParameters | DayFitParameters
+    previous_minutes: int | None = None
+    moved_to: int | None = None
+    moved_active: int | None = None
+    changed_minutes: int | None = None
     matched_interests: list[str] = Field(default_factory=list, max_length=12)
     name: str
     theme: str
@@ -127,6 +131,7 @@ class IndoorOptions(_Strict):
     plan_id: str
     original: str
     checked_at: str | None
+    flexible: bool = False
     alternatives: list[IndoorOption] = Field(min_length=1, max_length=3)
 
 

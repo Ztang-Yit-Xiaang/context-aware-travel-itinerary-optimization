@@ -645,16 +645,18 @@ def create_product_app(
             )
             if replay:
                 return _mutation_response(service, session, replay, x_session_token)
+            checked_card = None
             for row in rows:
-                if row["type"] == "replan_trip" and row["parameters"].get("web_visits"):
+                if row["type"] == "replan_trip":
                     from .indoor_options import require_sourced_offer
 
-                    require_sourced_offer(service, session, row["parameters"])
+                    checked_card = require_sourced_offer(service, session, row["parameters"])
             domain = service.draft_domain(session)
             operation = service.workspace.add_operation(
                 session,
                 {**rows[0], "expected_revision": payload["expected_revision"]},
                 additional_operations=tuple(rows[1:]),
+                checked_card=checked_card,
                 mutation_request=payload if "mutation_id" in payload else None,
                 valid_stop_ids=service.valid_stops(session.run_id, trip_id=session.trip_id),
                 parent_stop_ids=domain.pop("parent_targets"),

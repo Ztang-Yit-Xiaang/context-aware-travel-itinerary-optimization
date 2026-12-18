@@ -304,10 +304,9 @@ class PersonalTripParameters(IndividualizedTripParameters):
         return self
 
 
-class IndoorTripParameters(PersonalTripParameters):
+class CheckedTripParameters(PersonalTripParameters):
     """Bind a checked alternative to its visit day, route limits and overnight stops."""
 
-    indoor_id: str
     day_drive_limit: int | None = Field(ge=1, le=1440)
     day_time_limit: int | None = Field(ge=1, le=1440)
     every_day: bool
@@ -317,15 +316,43 @@ class IndoorTripParameters(PersonalTripParameters):
     @model_validator(mode="after")
     def check_choice(self):
         if (
-            self.indoor_id not in INDOOR_VISITS
-            and self.indoor_id not in {v.place_id for v in self.web_visits}
-            or self.visit_days.keys() != set(self.required_place_ids)
+            self.visit_days.keys() != set(self.required_place_ids)
             or self.visit_minutes.keys() != self.visit_days.keys()
-            or self.indoor_id not in self.visit_days
+            or self.focus_id not in self.visit_days
             or self.overnight_ids
             and len(self.overnight_ids) != self.total_days - 1
         ):
+            raise ValueError("Invalid checked alternative")
+        return self
+
+
+class IndoorTripParameters(CheckedTripParameters):
+    indoor_id: str
+
+    @property
+    def focus_id(self):
+        return self.indoor_id
+
+    @model_validator(mode="after")
+    def indoor_venue(self):
+        if self.indoor_id not in INDOOR_VISITS and self.indoor_id not in {v.place_id for v in self.web_visits}:
             raise ValueError("Invalid indoor alternative")
+        return self
+
+
+class DayFitParameters(CheckedTripParameters):
+    """A checked day can also keep its original stops or use outdoor ones."""
+
+    timed_id: str
+
+    @property
+    def focus_id(self):
+        return self.timed_id
+
+    @model_validator(mode="after")
+    def requires_budget(self):
+        if self.day_drive_limit is None and self.day_time_limit is None:
+            raise ValueError("Missing day limit")
         return self
 
 
@@ -519,7 +546,9 @@ def validate_trip_parameters(parameters: Any) -> TripPlanParameters:
     if type(parameters) is not dict:
         raise ValueError("trip_planning_parameters_invalid")
     model = (
-        IndoorTripParameters
+        DayFitParameters
+        if "timed_id" in parameters
+        else IndoorTripParameters
         if "indoor_id" in parameters
         else PersonalTripParameters
         if "end_city" in parameters
