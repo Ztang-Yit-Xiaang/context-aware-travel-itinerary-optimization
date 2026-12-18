@@ -1,4 +1,4 @@
-import { addInterestAreaLayers, addInterestPointLayers } from "./interest-regions.js?v=da82ca1e9d9cafa7";
+import { addInterestAreaLayers, addInterestPointLayers } from "./interest-regions.js?v=3b185370a9aadf54";
 
 const EXPECTED_GEOGRAPHY_SCHEMA = "product-geography-v2";
 const EXPECTED_MAP_SCHEMA = "product-map-configuration-v2";
