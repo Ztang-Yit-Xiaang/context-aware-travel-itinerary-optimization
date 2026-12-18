@@ -116,7 +116,7 @@ def _fetch(points, window):
     return datetime.now(UTC).isoformat(), result
 
 
-def _change(bundle, departure, old=None, new=None):
+def _change(bundle, departure, old=None, new=None, *, add_day=None, source=None):
     """Pin the actual itinerary, including visits filled in by the solver."""
     plan = bundle["plan"]
     ids = list(plan["sequence"])
@@ -126,15 +126,25 @@ def _change(bundle, departure, old=None, new=None):
         ids[ids.index(old)] = new
         days[new] = days.pop(old)
         minutes.pop(old)
+    elif add_day is not None:
+        ids.append(new)
+        days[new] = add_day
     # A reschedule keeps the verified budget and nights. An explicit new
     # substitution gets a new check for the requested stop.
     params = bundle["parameters"]
     model = PersonalTripParameters
     if "indoor_id" in params:
-        if old is None:
+        if new is None:
             model = IndoorTripParameters
         else:
             params = {k: v for k, v in params.items() if k in PersonalTripParameters.model_fields}
+    if params.get("web_visits") or source:
+        from .trip_planning import SourcedVisit
+
+        visits = [row for row in params.get("web_visits", []) if SourcedVisit.model_validate(row).place_id != old]
+        if source:
+            visits.append(source.model_dump())
+        params = {**params, "web_visits": visits}
     return model.model_validate(
         {
             **params,
@@ -180,7 +190,12 @@ def _alternatives(bundle, places, profile, grids, start, today, visits):
     plan = bundle["plan"]
     assigned = plan["day_assignments"]
     affected = [v for v in visits if v["weather"] and v["weather"]["issues"]]
-    if start < today or not affected or len(assigned) > 8 or not set(assigned) <= PERSONAL_VISITS:
+    if (
+        start < today
+        or not affected
+        or len(assigned) > 8
+        or not set(assigned) <= PERSONAL_VISITS | {v.place_id for v in validate_trip_parameters(params).web_visits}
+    ):
         return []
     shifts = []
     if all(v["weather"] for v in visits):

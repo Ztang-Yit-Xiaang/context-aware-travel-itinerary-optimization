@@ -288,3 +288,41 @@ def test_web_calls_are_counted_in_existing_budget(tmp_path):
     client = BudgetedClient(NS(responses=NS(parse=parse)), budget, RuntimeError)
     asyncio.run(client.responses.parse())
     assert budget.spent_usd() == Decimal("0.01075")
+
+
+def test_indoor_evidence_needs_geocoding_and_retrieved_address_and_flexible_visit(monkeypatch):
+    rows = []
+
+    async def parse(**kwargs):
+        assert "Santa Barbara" in kwargs["input"] and kwargs["tool_choice"] == "required"
+        return NS(
+            status="completed",
+            output_parsed=research._Findings(options=rows),
+            output=[NS(type="web_search_call", status="completed", action=NS(sources=[NS(url=URL)]))],
+        )
+
+    adapter = NS(model="test", timeout_seconds=3, _require_client=lambda: NS(responses=NS(parse=parse)))
+
+    def search():
+        return asyncio.run(research.search_indoor(adapter, "art museum", "Santa Barbara", None, False))
+
+    monkeypatch.setattr(research, "_geocode", lambda *_: (-119.70, 34.42))
+    flexible = _entry(flexible_visit=True, indoor_theme="art", activity_minutes=120, early_arrival_minutes=None)
+    rows.extend(
+        [
+            flexible,
+            flexible.model_copy(update={"address_source": "https://other.example.org"}),
+            flexible.model_copy(update={"flexible_visit": False}),
+        ]
+    )
+    result = search()
+    assert len(result) == 1 and result[0].source == URL and result[0].latitude == 34.42
+    rows[:] = [
+        flexible.model_copy(update={"early_arrival_minutes": 30}),
+        flexible.model_copy(update={"indoor_theme": None}),
+        flexible.model_copy(update={"fixed_departure_point": False}),
+    ]
+    assert not search()
+    rows[:] = [flexible]
+    monkeypatch.setattr(research, "_geocode", lambda *_: (-99.4, 40.2))
+    assert not search()
