@@ -95,42 +95,40 @@ def current_options(session, profile):
     ]
 
 
-def comparison_reply(profile, reading, message):
-    """The model can resolve a reference but cannot invent a destination or a reward."""
-    reply = reading.option_reply
-    source, offer = profile.comparison
-    event = PreferenceEvent(comparison_ref=source)
-    quote = reply.quote.strip()
-    if (
-        reply.intent != "choose"
-        or not reply.number
-        or reply.number > len(offer.alternatives)
-        or not quote
-        or quote not in message
-        or re.search(
-            r"[?？]|\b(?:not|never|don.t|if|maybe|might|instead of|could we|what|when|why|how)\b|"
-            r"不[要选選去]|别|別|如果|假如|可能|[吗嗎]|或[者是]|[几幾]分|多久|怎[么麼]",
-            message,
-            re.I,
-        )
-    ):
-        return reading.answer, event
-    index = reply.number - 1
-    # Ground ordinals independently. A number belonging to a day, duration
-    # or party size is not a reference to a card.
-    refs = [
+def _referenced_card(cards, quote):
+    """Resolve references against the displayed order, never the driving day or a time."""
+    refs = {
         i
         for i, (en, cn) in enumerate(zip(("first", "second", "third"), "一二三", strict=True))
         if re.search(
             rf"\b{en}\b(?!\s+(?:day|night|stop|hour|minute|week)\b)|"
             rf"\b(?:option|choice|plan|number)\s*#?\s*{i + 1}\b|#{i + 1}\b|"
-            rf"(?:第\s*|方案\s*|选项\s*|選項\s*)[{i + 1}{cn}](?!\s*(?:\d|十|[天日站晚周夜]|小[时時]|分))|"
-            rf"(?<![\d十])[{i + 1}{cn}]\s*[個个](?!\s*(?:小[时時]|[钟鐘]|人|月|景[点點]))",
+            rf"\b(?:pick|choose|take)\s+{i + 1}\s*(?:please)?[.!]?\s*$|"
+            rf"(?:第|方案|选项|選項)\s*[{i + 1}{cn}](?!\s*(?:\d|十|[天日站晚周夜]|[个個]?\s*小[时時]|分))|"
+            rf"[选選]\s*[{i + 1}{cn}]\s*[吧了]?[.。!！]?\s*$|"
+            rf"^\s*[{i + 1}{cn}][.。!！]?\s*$",
             quote,
             re.I,
         )
-    ]
-    name = offer.alternatives[index].name
+    }
+    if re.search(
+        r"\b(?:last|final) (?:one|option|card|plan|choice)\b|最[后後]那?(?:一|1)?[个個项項种種张張](?!\s*(?:小[时時]|星期|月|景[点點]))",
+        quote,
+        re.I,
+    ):
+        refs.add(len(cards) - 1)
+    if len(cards) == 3 and re.search(r"\bmiddle (?:one|option|card|plan|choice)\b|中[间間]那?[个個项項]", quote, re.I):
+        refs.add(1)
+    if len(cards) == 2:
+        if re.search(r"\bformer\b|前者", quote, re.I):
+            refs.add(0)
+        if re.search(r"\blatter\b|[后後]者", quote, re.I):
+            refs.add(1)
+    # A travel-time comparison identifies a choice only when there is a
+    # unique winner at the precision the traveler can see.
+    if re.search(r"\b(?:shortest drive|least driving)\b|[车車]程最短|开车最少|開車最少", quote, re.I):
+        least = min(c.drive for c in cards)
+        refs.update(i for i, c in enumerate(cards) if c.drive == least)
     if not refs:
         # A partial name or theme must distinguish a single card. Never
         # assign credit to one of two museums for "the museum".
@@ -143,18 +141,48 @@ def comparison_reply(profile, reading, message):
             "theatre",
             "national",
         }
-        for i, card in enumerate(offer.alternatives):
+        for i, card in enumerate(cards):
             if (
                 card.name.casefold() in quote.casefold()
                 or words.intersection(re.findall(r"[a-z]{4,}", card.name.casefold()))
                 or any(tag in quote.casefold() for tag in THEMES.get(card.theme, ()))
             ):
-                refs.append(i)
-    if refs != [index]:
-        return reading.answer, event
+                refs.add(i)
+    return next(iter(refs)) if len(refs) == 1 else None
+
+
+def comparison_reply(profile, reading, message):
+    """The model can resolve a reference but cannot invent a destination or a reward."""
+    reply = reading.option_reply
+    source, offer = profile.comparison
+    event = PreferenceEvent(comparison_ref=source)
+    quote = reply.quote.strip()
+    chinese = re.search(r"[\u3400-\u9fff]", message)
+    clarify = (
+        "想先看看哪个方案？可以说方案编号，或直接点预览。行程还没有更改。"
+        if chinese
+        else "Which option should we look at? Say its number or open a preview. Your trip is unchanged."
+    )
+    if reply.intent != "choose":
+        return reading.answer.strip() or clarify, event
+    if (
+        not quote
+        or quote not in message
+        or re.search(
+            r"[?？]|\b(?:not|never|don.t|won.t|can.t|wouldn.t|if|maybe|might|instead of|could we|what|when|why|how)\b|"
+            r"不[要选選去]|别|別|如果|假如|可能|[吗嗎]|或[者是]|[几幾]分|多久|怎[么麼]",
+            message,
+            re.I,
+        )
+    ):
+        return clarify, event
+    index = _referenced_card(offer.alternatives, quote)
+    if index is None or index >= len(offer.alternatives) or (reply.number and index != reply.number - 1):
+        return clarify, event
+    name = offer.alternatives[index].name
     note = (
         f"先选第 {index + 1} 个方案，{name}。可以预览整条路线，保存后才会更新行程。"
-        if re.search(r"[\u3400-\u9fff]", message)
+        if chinese
         else f"Your pick is option {index + 1}, {name}. Preview the full route before saving it to your trip."
     )
     return note, event.model_copy(update={"choice_index": index})

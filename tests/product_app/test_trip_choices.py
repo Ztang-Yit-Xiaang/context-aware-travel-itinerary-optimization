@@ -232,6 +232,23 @@ def test_discard_invalidates_a_preview_and_reset_cannot_resurrect_it(tmp_path):
         ("Let's go to the museum", None),
         ("Let's take the Berkeley one", None),
         ("Let's go with option 3.", 2),
+        ("最后一个，就选第三个吧。", 2),
+        ("就最後那一個", 2),
+        ("Let's do the last one.", 2),
+        ("The final option please.", 2),
+        ("3", 2),
+        ("I'll take 3.", 2),
+        ("I'll take 3 hours", None),
+        ("选3吧", 2),
+        ("最后一个小时", None),
+        ("I wouldn’t take the last one.", None),
+        ("I'd take the middle one.", None),
+        ("Let's stay for the last day", None),
+        ("我还有最后一天", None),
+        ("I can't choose between the first and last one", None),
+        ("选一个吧", None),
+        ("就选2个小时的", None),
+        ("Let's take the shortest drive", None),
         ("Lawrence Hall of Science it is.", 2),
         ("第三个比第一个多开多久？", None),
         ("Don't choose the third.", None),
@@ -264,6 +281,32 @@ def test_choice_grounded_against_the_displayed_answer_even_if_the_reader_is_wron
         [answer, message(event.model_copy(update={"comparison_ref": "copilot_turn_" + "e" * 32}), 2)]
     ).choices
     assert bool(TravelProfile.replay([answer, message(event, 2)]).choices) == (index is not None)
+
+
+def test_references_follow_visible_card_count_and_rounded_times():
+    options = offer()
+    cards = options.alternatives
+    assert indoor._referenced_card(cards, "中间那个") == 1
+    assert indoor._referenced_card(cards, "随便选一个吧") is None
+    assert indoor._referenced_card(cards, "the middle one") == 1
+    assert indoor._referenced_card(cards[:2], "the middle one") is None
+    assert indoor._referenced_card(cards[:2], "the last one") == 1
+    assert indoor._referenced_card(cards[:2], "选后者") == 1
+    assert indoor._referenced_card(cards, "选后者") is None
+    assert indoor._referenced_card(cards, "最短车程的是哪个") is None
+    assert indoor._referenced_card(cards, "选车程最短的那个") is None
+    cards[1] = cards[1].model_copy(update={"drive": 68})
+    assert indoor._referenced_card(cards, "选车程最短的那个") == 1
+    assert indoor._referenced_card(cards, "the one with the least driving") == 1
+    assert indoor._referenced_card(cards, "the last one with the shortest drive") is None
+    profile = TravelProfile.replay([message(PreferenceEvent(indoor=options))])
+    for quote in ("the middle one", "the shortest drive"):
+        reading = SimpleNamespace(option_reply=OptionReply(number=None, intent="choose", quote=quote), answer="")
+        note, event = indoor.comparison_reply(profile, reading, quote)
+        assert event.choice_index == 1 and "UC Berkeley" in note
+        reading.option_reply = reading.option_reply.model_copy(update={"number": 3})
+        note, event = indoor.comparison_reply(profile, reading, quote)
+        assert event.choice_index is None and "unchanged" in note
 
 
 def test_only_current_comparison_is_referable():

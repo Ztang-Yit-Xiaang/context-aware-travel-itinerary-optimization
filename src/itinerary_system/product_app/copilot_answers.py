@@ -317,7 +317,10 @@ When trip_facts includes current_options, these numbered cards are the only curr
 For a follow-up about these options set action discuss, indoor null and option_reply with an exact
 quote of the whole relevant clause. Use choose only for a clear decision to take ONE identifiable
 option, e.g. "let's go with the third one", "就选第二个吧". Return its 1-based number, keeping
-the displayed order. This shortlists it for preview. Nothing is saved or changed. Use discuss for
+the displayed order. Resolve "the last one" or "最后一个" against the actual number of
+cards, "the middle one" as 2 of 3. Use the whole phrase, never just the word "one".
+A unique shortest drive can identify a card. Never resolve ties by guessing.
+This shortlists it for preview. Nothing is saved or changed. Use discuss for
 a question, browsing, conditional, negation, another person's opinion or ambiguous comparison.
 Never infer a stated taste from a choice or browsing. Answer comparisons from the supplied times
 and overnight stops. Visit minutes are provided separately. Never derive them from the rounded driving and total times, which can include breaks. For a new search or a new time or route constraint set option_reply to null.
