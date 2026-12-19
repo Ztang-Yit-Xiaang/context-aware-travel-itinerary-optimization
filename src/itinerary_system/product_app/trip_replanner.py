@@ -1148,19 +1148,20 @@ def compile_trip_replan(compiler, operations, *, read_only=False, refresh_expire
                         cells.update(road_table(subset).cells)
                 matrix = RouteMatrix("route_matrix_" + stable_content_hash(points), context, tuple(ids), cells)
             cells = dict(matrix.cells)
-            # Compare uses the original route. Copying every unused pair's polyline into a
-            # map preview duplicates the entire network in the signed request and the UI.
-            parent_pairs = None
-            if fresh or isinstance(parameters, MapTripParameters):
-                _, anchors, _ = compiler._runtime_inputs()
-                parent_pairs = set()
-                for row in compiler.parent_plan["ordered_days"]:
-                    d = row["day"]
-                    path = [anchors.start_anchor_by_day[d], *row["stop_ids"], anchors.end_anchor_by_day[d]]
-                    parent_pairs.update(zip(path, path[1:], strict=False))
+            # Compare uses the original route, so only the parent's legs keep their polylines.
+            # Copying every unused pair's polyline duplicates the whole road network into the
+            # stored request and the session (75 MB for a default trip, over the 8 MiB file
+            # limit of the hosted store). The chosen legs are routed below, and later edits
+            # route any other pair they need.
+            _, anchors, _ = compiler._runtime_inputs()
+            parent_pairs = set()
+            for row in compiler.parent_plan["ordered_days"]:
+                d = row["day"]
+                path = [anchors.start_anchor_by_day[d], *row["stop_ids"], anchors.end_anchor_by_day[d]]
+                parent_pairs.update(zip(path, path[1:], strict=False))
             for raw in compiler._base_bundle.route_matrix["cells"]:
                 pair = (raw["origin_id"], raw["destination_id"])
-                if parent_pairs is not None and pair not in parent_pairs:
+                if pair not in parent_pairs:
                     continue
                 if pair in cells and len(raw.get("geometry", [])) >= 2:
                     cells[pair] = replace(cells[pair], geometry=tuple(tuple(p) for p in raw["geometry"]))

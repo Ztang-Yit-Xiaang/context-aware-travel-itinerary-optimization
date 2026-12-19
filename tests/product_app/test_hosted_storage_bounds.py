@@ -1,0 +1,264 @@
+"""Hosted state stays inside the store's hard limits (8 MiB a file, 64 MiB a namespace).
+
+A commit over a limit poisons the store and restarts the process, and the next write fails the
+same way. These cases cover the paths that used to get there: a whole-trip preview that copied
+every road polyline, previews that were never deleted, and edits after an accepted replan.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import tempfile
+import urllib.parse
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import pytest
+
+from itinerary_system.product_app import postgres_state
+from itinerary_system.product_app import trip_replanner as replanner
+from itinerary_system.product_app.copilot import DeterministicCopilotAdapter
+from itinerary_system.product_app.official_travel import OFFICIAL_URLS
+from itinerary_system.product_app.persistence import LocalStateLayout
+from itinerary_system.product_app.registry import ProductRunRegistry
+from itinerary_system.product_app.routing_runtime import RuntimeRoutingService
+from itinerary_system.product_app.service import ProductService
+from itinerary_system.product_app.trip_planning import IndividualizedTripParameters
+from tests.product_app import test_hosted as hosted_tests
+from tests.product_app.test_postgres_state import Database, store_at, write
+
+ROOT = Path(__file__).resolve().parents[2]
+hosted_factory = hosted_tests.hosted_factory
+offline_network = hosted_tests.offline_network
+settings = hosted_tests.settings
+
+
+def _metres(a, b):
+    la1, lo1, la2, lo2 = map(math.radians, (*a, *b))
+    h = math.sin((la2 - la1) / 2) ** 2 + math.cos(la1) * math.cos(la2) * math.sin((lo2 - lo1) / 2) ** 2
+    return 12_742_000 * math.asin(math.sqrt(h))
+
+
+class _StraightRoads:
+    """An offline OSRM-shaped transport: straight 21-point roads at 27 m/s, 10% longer than the crow flies."""
+
+    def fetch(self, url, **_kwargs):
+        path = urllib.parse.urlsplit(url).path
+        operation = path.split("/")[1]
+        points = [tuple(reversed([float(x) for x in c.split(",")])) for c in path.split("/")[-1].split(";")]
+        if operation == "nearest":
+            return {"code": "Ok", "waypoints": [{"location": [points[0][1], points[0][0]], "distance": 1.0}]}
+        if operation == "route":
+            a, b = points
+            distance = max(_metres(a, b) * 1.1, 1)
+            line = [[a[1] + (b[1] - a[1]) * i / 20, a[0] + (b[0] - a[0]) * i / 20] for i in range(21)]
+            return {
+                "code": "Ok",
+                "routes": [
+                    {
+                        "distance": distance,
+                        "duration": distance / 27,
+                        "geometry": {"type": "LineString", "coordinates": line},
+                    }
+                ],
+                "waypoints": [{"distance": 1.0, "location": line[0]}, {"distance": 1.0, "location": line[-1]}],
+            }
+        table = [
+            [max(_metres(a, b) * 1.1, 1) if i != j else 0 for j, b in enumerate(points)] for i, a in enumerate(points)
+        ]
+        located = [{"distance": 1.0, "location": [p[1], p[0]]} for p in points]
+        return {
+            "code": "Ok",
+            "distances": table,
+            "durations": [[x / 27 for x in row] for row in table],
+            "sources": located,
+            "destinations": located,
+        }
+
+
+def _open_official_sources(
+    *, big_sur, hearst, channel_islands=False, redwood=False, yosemite=False, visitor_access=False
+):
+    names = (["big_sur_park"] if big_sur else []) + (["highway_1"] if big_sur or visitor_access else [])
+    names += ["hearst_castle"] if hearst else []
+    assert not (channel_islands or redwood or yosemite or visitor_access)
+    return [
+        {
+            "source_id": name,
+            "url": OFFICIAL_URLS[name],
+            "retrieved_at": datetime.now(UTC).isoformat(),
+            "body_sha256": "0" * 64,
+            "excerpt": "",
+            "source_dates": [],
+            "scope": "",
+            "status": "retrieved",
+            "park_access": "open",
+            "big_sur_highway_closure": False,
+            "private_vehicle_to_castle": None,
+        }
+        for name in names
+    ]
+
+
+@pytest.fixture(scope="module")
+def accepted_replan():
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(replanner, "read_official_sources", _open_official_sources)
+        service = ProductService(
+            ProductRunRegistry(ROOT, ROOT / "configs/product_app_registry.json"),
+            Path(tempfile.mkdtemp(prefix="storage-bounds-")),
+            copilot=DeterministicCopilotAdapter(),
+        )
+        session, _token, _view = service.create_session(service.registry.default.run_id)
+        compiler = service.compiler_for_session(session)
+        compiler.planning_router = RuntimeRoutingService(base_url="http://127.0.0.1:5000", transport=_StraightRoads())
+        parameters = IndividualizedTripParameters(total_days=8, pace="active")
+        compiled = compiler.compile(
+            [{"type": "replan_trip", "target": "trip", "parameters": parameters.model_dump()}],
+            accepted_plan_id=compiler.parent_plan_id,
+        )
+        bundle = compiled.runtime_execution["planning_bundle"]
+        yield compiler, compiled, bundle
+
+
+def _day_pairs(plan, start_by_day, end_by_day):
+    pairs = set()
+    for row in plan["ordered_days"]:
+        path = [start_by_day[row["day"]], *row["stop_ids"], end_by_day[row["day"]]]
+        pairs.update(zip(path, path[1:], strict=False))
+    return pairs
+
+
+def test_whole_trip_preview_keeps_polylines_only_for_the_original_and_chosen_routes(accepted_replan):
+    compiler, compiled, bundle = accepted_replan
+    assert compiled.state == "eligible"
+    # Before the fix every unused pair kept its polyline: 75 MB for this preview on disk.
+    assert len(json.dumps(bundle, separators=(",", ":"))) < postgres_state.MAX_FILE_BYTES // 4
+    _, parent_days, _ = compiler._runtime_inputs()
+    allowed = _day_pairs(compiler.parent_plan, parent_days.start_anchor_by_day, parent_days.end_anchor_by_day)
+    allowed |= {(day["start_anchor_id"], day["end_anchor_id"]) for day in bundle["days"] if not day["stop_ids"]} | {
+        pair
+        for day in bundle["days"]
+        for path in [[day["start_anchor_id"], *day["stop_ids"], day["end_anchor_id"]]]
+        for pair in zip(path, path[1:], strict=False)
+    }
+    drawn = {
+        (cell["origin_id"], cell["destination_id"])
+        for cell in bundle["route_matrix"]["cells"]
+        if len(cell.get("geometry") or ()) >= 2
+    }
+    assert drawn <= allowed
+    assert len(drawn) < len(bundle["route_matrix"]["cells"]) / 4
+
+
+@pytest.mark.parametrize(
+    ("stop", "day"),
+    [("hollywood_walk_of_fame", 6), ("santa_barbara_county_courthouse", 7), ("griffith_observatory", 6)],
+)
+def test_moving_a_stop_after_an_accepted_replan_routes_the_new_legs_instead_of_failing(accepted_replan, stop, day):
+    compiler, compiled, bundle = accepted_replan
+    child = compiler.for_parent(compiled.child_plan, planning_bundle=bundle)
+    # These moves used to raise IndexError (HTTP 500) on a leg the plan had only a table time for.
+    moved = child.compile(
+        [{"type": "set_stop_day", "target": stop, "parameters": {"day": day}}],
+        accepted_plan_id=child.parent_plan_id,
+    )
+    assert moved.state in {"eligible", "rejected"}
+    legs = {(leg["origin_id"], leg["destination_id"]) for leg in moved.route_legs}
+    cells = {(c["origin_id"], c["destination_id"]): c for c in moved.source_bundle.route_matrix["cells"]}
+    assert all(len(cells[pair].get("geometry") or ()) >= 2 for pair in legs)
+
+
+def test_trip_request_files_are_written_without_indentation(tmp_path):
+    path = tmp_path / "trip_plans" / "request.json"
+    LocalStateLayout._atomic_json_write(path, {"schema_version": "trip-planning-bundle-v1", "rows": [[1, 2]] * 50})
+    assert "\n " not in path.read_text(encoding="utf-8")
+
+
+def test_reclaim_keeps_only_trip_requests_that_a_live_proposal_names(tmp_path, monkeypatch):
+    service = ProductService(
+        ProductRunRegistry(ROOT, ROOT / "configs/product_app_registry.json"),
+        tmp_path,
+        copilot=DeterministicCopilotAdapter(),
+    )
+    kept = {"runtime_execution": {"planning_bundle": {"request_id": "trip_request_keep"}}}
+    monkeypatch.setattr(service.workspace, "reclaim_idle_sessions", lambda: [kept, {"state": "eligible"}])
+    plans = tmp_path / "trip_plans"
+    for name in ("keep", "unused", "accepted_elsewhere"):
+        write(plans, f"{name}.json", b"{}")
+    service.reclaim_storage()
+    assert sorted(path.name for path in plans.iterdir()) == ["keep.json"]
+
+
+def test_reclaim_deletes_idle_sessions_and_keeps_recent_ones(tmp_path, monkeypatch):
+    service = ProductService(
+        ProductRunRegistry(ROOT, ROOT / "configs/product_app_registry.json"),
+        tmp_path,
+        copilot=DeterministicCopilotAdapter(),
+    )
+    recent, _token, _view = service.create_session(service.registry.default.run_id)
+    service.workspace.reclaim_idle_sessions()
+    assert service.workspace.get(recent.session_id).session_id == recent.session_id
+    monkeypatch.setattr(service.workspace, "SESSION_EVICTION_IDLE", timedelta(0))
+    service.workspace.reclaim_idle_sessions()
+    assert recent.session_id not in service.workspace._sessions
+    assert not list((tmp_path / "sessions").glob(f"{recent.session_id}*"))
+
+
+def test_store_reports_committed_usage(tmp_path):
+    database = Database()
+    database.seed({"sessions/a.json": b"x" * 10, "trip_plans/b.json": b"y" * 30})
+    store = store_at(tmp_path, database)
+    store.restore()
+    assert store.usage == (2, 40)
+    with store.transaction():
+        write(store.state_root, "trip_plans/c.json", b"z" * 5)
+        (store.state_root / "trip_plans/b.json").unlink()
+    assert store.usage == (2, 15)
+
+
+class _NearlyFullStore(hosted_tests.FakeStore):
+    def __init__(self, state_root, size):
+        super().__init__(state_root)
+        self.size = size
+
+    @property
+    def usage(self):
+        return (10, self.size)
+
+
+def _with_reclaim(monkeypatch, store, freed_to):
+    calls = []
+
+    def reclaim(_service):
+        calls.append(True)
+        if freed_to is not None:
+            store.size = freed_to
+
+    monkeypatch.setattr(ProductService, "reclaim_storage", reclaim)
+    return calls
+
+
+def test_near_the_limit_the_hosted_app_frees_space_before_a_write(hosted_factory, tmp_path, monkeypatch):
+    store = _NearlyFullStore(tmp_path / "cache", int(postgres_state.MAX_TOTAL_BYTES * 0.9))
+    calls = _with_reclaim(monkeypatch, store, freed_to=1024)
+    with hosted_factory(store=store) as bundle:
+        response = bundle.client.post("/api/sessions", json={}, headers=hosted_tests.owner_headers(bundle))
+        assert response.status_code == 200, response.text
+        assert calls == [True]
+        assert not store.poisoned and not bundle.owner_poison_reports
+
+
+def test_a_full_store_refuses_writes_without_restarting(hosted_factory, tmp_path, monkeypatch):
+    store = _NearlyFullStore(tmp_path / "cache", int(postgres_state.MAX_TOTAL_BYTES * 0.9))
+    calls = _with_reclaim(monkeypatch, store, freed_to=None)
+    with hosted_factory(store=store) as bundle:
+        response = bundle.client.post("/api/sessions", json={}, headers=hosted_tests.owner_headers(bundle))
+        assert response.status_code == 503
+        assert response.json() == {"detail": "hosted_state_capacity"}
+        assert calls == [True]
+        assert not store.poisoned and not bundle.owner_poison_reports
+        store.size = 1024
+        retried = bundle.client.post("/api/sessions", json={}, headers=hosted_tests.owner_headers(bundle))
+        assert retried.status_code == 200, retried.text

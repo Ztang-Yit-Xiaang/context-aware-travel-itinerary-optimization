@@ -103,7 +103,11 @@ def apply_edit_route_evidence(base: dict[str, Any], evidence: dict[str, Any]) ->
                 )
             ):
                 raise ValueError("invalid additive road")
-            if pair in original:
+            if pair in original and len(original[pair].get("geometry") or ()) < 2:
+                # A whole-trip plan keeps road-table times without a road for pairs it
+                # did not drive. A checked road for that pair replaces the table value.
+                rerouted.add(pair)
+            elif pair in original:
                 # A registered leg may only change in a derived matrix for
                 # the exact original entrances with checked replacement access.
                 old = original[pair]["geometry"]

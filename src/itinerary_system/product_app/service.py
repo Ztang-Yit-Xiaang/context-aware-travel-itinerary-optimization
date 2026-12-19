@@ -653,17 +653,39 @@ class ProductService(PlacesServiceMixin, CopilotServiceMixin):
             raise WorkspaceError("acceptance_pointer_conflict", 409)
         return compiler
 
+    def _discard_departed_visitor_trips(self) -> None:
+        # Visitor trips live only as long as their session; drop the ones whose session is gone
+        # so stored decisions stay bounded by the active visitors, not by every past visitor.
+        live = self.workspace.live_trip_ids()
+        for stale in self.acceptance.trip_ids():
+            if VISITOR_TRIP_MARKER in stale and stale not in live:
+                self.acceptance.discard_trip(stale)
+
+    def reclaim_storage(self) -> None:
+        """Delete state that no live session can use again, for a store with a hard size limit.
+
+        Sessions idle past the eviction window go first. A whole-trip request file is a cache:
+        an accepted plan keeps its own copy of the bundle, and a pending preview is kept only
+        while a live session's proposal names it. Any other request is computed again if asked.
+        """
+        proposals = self.workspace.reclaim_idle_sessions()
+        if self.isolate_session_trips:
+            self._discard_departed_visitor_trips()
+        referenced = {
+            str(((proposal.get("runtime_execution") or {}).get("planning_bundle") or {}).get("request_id") or "")
+            for proposal in proposals
+        }
+        if self._planning_state_root.is_dir():
+            for path in self._planning_state_root.glob("*.json"):
+                if "trip_request_" + path.stem not in referenced:
+                    path.unlink(missing_ok=True)
+
     def create_session(self, run_id: str) -> tuple[Any, str, dict[str, Any]]:
         bundle, view = self.load(run_id)
         record = self.registry.get(run_id)
         trip_id = record.trip_id
         if self.isolate_session_trips:
-            # Visitor trips live only as long as their session; drop the ones whose session is gone
-            # so stored decisions stay bounded by the active visitors, not by every past visitor.
-            live = self.workspace.live_trip_ids()
-            for stale in self.acceptance.trip_ids():
-                if VISITOR_TRIP_MARKER in stale and stale not in live:
-                    self.acceptance.discard_trip(stale)
+            self._discard_departed_visitor_trips()
             # A visitor's own trip starts from the original plan, not from anyone's accepted change.
             trip_id = f"{record.trip_id}{VISITOR_TRIP_MARKER}{uuid4().hex[:20]}"
             self.acceptance.ensure_pointer(trip_id=trip_id, run_id=run_id, original_plan=bundle.parent_plan)

@@ -42,6 +42,25 @@ from .provider_spend import SpendReservations, WeeklySpendBudget
 from .runtime import PRODUCT_ID, ProductRuntime
 
 MAX_HOSTED_RESPONSE_BYTES = 16 * 1024 * 1024
+# A store that commits over its limits poisons and restarts the process, and the next
+# write fails the same way. Free unused state well before the limit; past the second
+# mark, refuse writes with a plain 503 instead. One request writes far less than the gap.
+STORAGE_RECLAIM_FRACTION = 0.75
+STORAGE_REFUSE_FRACTION = 0.85
+# A cleanup reads every session, so run it at most this often per store.
+STORAGE_RECLAIM_INTERVAL_SECONDS = 60.0
+
+
+def _storage_above(store: Any, fraction: float) -> bool:
+    from .postgres_state import MAX_FILES, MAX_TOTAL_BYTES
+
+    usage = getattr(store, "usage", None)
+    if not isinstance(usage, tuple):
+        return False
+    files, size = usage
+    return files > MAX_FILES * fraction or size > MAX_TOTAL_BYTES * fraction
+
+
 # EX_TEMPFAIL: a non-zero code, so the host's on-failure restart policy starts a fresh process.
 POISONED_STORE_EXIT_CODE = 75
 POISONED_STORE_EXIT_DELAY_SECONDS = 0.5
@@ -388,8 +407,11 @@ class HostedBoundary:
         accounts=None,
         owner_poisoned=None,
         owner_committed=None,
+        owner_runtime=None,
     ) -> None:
         self.app, self.settings, self.store, self.auth, self.lock = app, settings, store, auth, lock
+        self.owner_runtime = owner_runtime
+        self._reclaimed_at: dict[int, float] = {}
         self.guest_workspace = guest_workspace
         self.accounts = accounts
         self.owner_poisoned = owner_poisoned
@@ -489,6 +511,26 @@ class HostedBoundary:
                 # this lock separately, only when writing the owner's ledger.
                 if store is self.store:
                     await request.enter_async_context(self.lock)
+                last_reclaim = self._reclaimed_at.get(id(store))
+                if _storage_above(store, STORAGE_RECLAIM_FRACTION) and (
+                    last_reclaim is None or time.monotonic() - last_reclaim >= STORAGE_RECLAIM_INTERVAL_SECONDS
+                ):
+                    self._reclaimed_at[id(store)] = time.monotonic()
+                    runtime = (
+                        self.owner_runtime
+                        if store is self.store
+                        else getattr(getattr(core, "state", None), "product_runtime", None)
+                    )
+                    service = getattr(runtime, "service", None)
+                    if service is not None:
+
+                        async def reclaim():
+                            await asyncio.to_thread(service.reclaim_storage)
+
+                        await run_in_store_transaction(store, reclaim)
+                if scope.get("method") not in {"GET", "HEAD"} and _storage_above(store, STORAGE_REFUSE_FRACTION):
+                    await reject("hosted_state_capacity", 503)
+                    return
 
                 async def body():
                     if diagnostic:
@@ -774,6 +816,7 @@ def create_hosted_app(
         accounts=accounts,
         owner_poisoned=owner_poisoned,
         owner_committed=owner_committed,
+        owner_runtime=runtime,
     )
     app.add_middleware(
         CORSMiddleware,

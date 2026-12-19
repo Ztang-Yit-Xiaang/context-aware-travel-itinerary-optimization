@@ -377,9 +377,12 @@ class LocalStateLayout:
         with path.open(mode, encoding="utf-8", newline="\n") as handle:
             # Session reads also persist the access time. Route coordinates can
             # otherwise generate millions of tiny writes while holding the lock.
+            # A whole-trip request holds a full road matrix; indenting it more than doubles
+            # its size in a store with a hard byte limit.
             session = payload.get("schema_version") in (
                 SESSION_SNAPSHOT_SCHEMA_VERSION,
                 MUTATION_SNAPSHOT_SCHEMA_VERSION,
+                "trip-planning-bundle-v1",
             )
             handle.write(
                 json.dumps(

@@ -1617,6 +1617,27 @@ class WorkspaceStore:
                 self._purge_expired_locked()
                 return {session.trip_id for session in self._sessions.values() if not self._is_expired(session)}
 
+    def reclaim_idle_sessions(self) -> list[dict[str, Any]]:
+        """Free storage: delete expired sessions and those idle past SESSION_EVICTION_IDLE.
+
+        A session someone used within the eviction window is kept. Returns the
+        proposals of the sessions that remain, so callers can keep their evidence.
+        """
+        with self._lock:
+            with self._snapshots.locked():
+                self._refresh_locked()
+                self._purge_expired_locked()
+                cutoff = datetime.now(UTC) - self.SESSION_EVICTION_IDLE
+                for session in tuple(self._sessions.values()):
+                    try:
+                        idle = datetime.fromisoformat(session.last_accessed_at) < cutoff
+                    except ValueError:
+                        idle = True
+                    if idle or self._is_expired(session):
+                        self._snapshots.delete(session.session_id)
+                        self._sessions.pop(session.session_id, None)
+                return [deepcopy(session.proposal) for session in self._sessions.values() if session.proposal]
+
     def _evict_idle_session_locked(self) -> None:
         # The caller holds the shared layout lock and has just refreshed every
         # session, so last_accessed_at is current across processes.

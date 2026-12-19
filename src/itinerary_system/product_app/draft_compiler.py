@@ -662,7 +662,9 @@ class FrozenDraftCompiler(DraftVerificationMixin, OperationCompilersMixin):
         from .routing_runtime import RUNTIME_ROUTING_PROVIDERS, RuntimeRoutingError, RuntimeRoutingService
 
         matrix, _, _ = self._runtime_inputs()
-        missing = set(required - matrix.cells.keys())
+        # A whole-trip plan stores road-table times for pairs it did not drive. Those
+        # cells have no checked road, so a leg that now uses one must be routed too.
+        missing = {pair for pair in required if pair not in matrix.cells or len(matrix.cells[pair].geometry) < 2}
         # When a new leg uses parking, connect the original return leg at
         # the same lot. Do not change unrelated days or the registered plan.
         parking = {}
@@ -670,7 +672,7 @@ class FrozenDraftCompiler(DraftVerificationMixin, OperationCompilersMixin):
             adjacent = [
                 (pair, matrix.cells[pair], 0 if pair[0] == node else -1)
                 for pair in required
-                if node in pair and pair in matrix.cells
+                if node in pair and pair not in missing
             ]
             checked = next(
                 (
