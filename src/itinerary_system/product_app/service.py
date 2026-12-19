@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import math
+from collections.abc import Callable
 from copy import deepcopy
 from dataclasses import replace
 from datetime import timedelta
@@ -19,7 +20,7 @@ from ..product_dashboard_adapter import load_product_dashboard_source
 from ..product_dashboard_view_models import build_plan_assessment, build_product_dashboard_view_model
 from ..research_artifacts import stable_content_hash
 from .acceptance import AcceptanceError, AcceptanceStore
-from .conversations import ConversationRepository
+from .conversations import ConversationError, ConversationRepository
 from .copilot import (
     CopilotAdapter,
 )
@@ -661,24 +662,61 @@ class ProductService(PlacesServiceMixin, CopilotServiceMixin):
             if VISITOR_TRIP_MARKER in stale and stale not in live:
                 self.acceptance.discard_trip(stale)
 
-    def reclaim_storage(self) -> None:
+    def _session_has_work(self, session: ProductSession) -> bool:
+        """Whether deleting this session would lose something its visitor made.
+
+        A visitor trip is discarded with its last session, so an accepted change on it counts.
+        So does a chat: its turns and any pending model request are read back through the
+        session. Anything that cannot be read is treated as work and kept.
+        """
+        try:
+            if VISITOR_TRIP_MARKER in session.trip_id and self.acceptance.load_pointer(session.trip_id)["revision"]:
+                return True
+            if session.conversation_id is None:
+                return False
+            conversation = self.conversations.get(session.conversation_id, session.session_id)
+            return bool(conversation.turns) or bool(
+                self.conversations.dispatch_history(session.conversation_id, session.session_id)
+            )
+        except (AcceptanceError, ConversationError, WorkspaceError):
+            return True
+
+    def reclaim_storage(self, *, enough: Callable[[], bool] | None = None) -> None:
         """Delete state that no live session can use again, for a store with a hard size limit.
 
-        Sessions idle past the eviction window go first. A whole-trip request file is a cache:
-        an accepted plan keeps its own copy of the bundle, and a pending preview is kept only
-        while a live session's proposal names it. Any other request is computed again if asked.
+        Caches and expired sessions go first: a whole-trip request file is a cache (an accepted
+        plan keeps its own copy of the bundle, and a pending preview is kept only while a live
+        session's proposal names it), and any other request is computed again if asked. Only if
+        ``enough()`` still says the store is short do idle sessions go, and then only the ones
+        that hold no draft, preview, accepted change or chat. A visitor who comes back inside
+        the session lifetime finds their work; when nothing safe is left to free, the caller
+        refuses new writes instead.
         """
-        proposals = self.workspace.reclaim_idle_sessions()
+
+        def drop_unreferenced_requests(proposals: list[dict[str, Any]]) -> None:
+            referenced = {
+                str(((proposal.get("runtime_execution") or {}).get("planning_bundle") or {}).get("request_id") or "")
+                for proposal in proposals
+            }
+            if self._planning_state_root.is_dir():
+                for path in self._planning_state_root.glob("*.json"):
+                    if "trip_request_" + path.stem not in referenced:
+                        path.unlink(missing_ok=True)
+
+        drop_unreferenced_requests(self.workspace.reclaim_idle_sessions())
         if self.isolate_session_trips:
             self._discard_departed_visitor_trips()
-        referenced = {
-            str(((proposal.get("runtime_execution") or {}).get("planning_bundle") or {}).get("request_id") or "")
-            for proposal in proposals
-        }
-        if self._planning_state_root.is_dir():
-            for path in self._planning_state_root.glob("*.json"):
-                if "trip_request_" + path.stem not in referenced:
-                    path.unlink(missing_ok=True)
+        if enough is not None and enough():
+            return
+        # Read each idle session's trip and chat before taking the workspace lock again; the
+        # locked step re-checks that the session is still idle and still has no draft.
+        empty = frozenset(
+            session.session_id for session in self.workspace.idle_sessions() if not self._session_has_work(session)
+        )
+        if empty:
+            self.workspace.reclaim_idle_sessions(evict=empty, enough=enough)
+            if self.isolate_session_trips:
+                self._discard_departed_visitor_trips()
 
     def create_session(self, run_id: str) -> tuple[Any, str, dict[str, Any]]:
         bundle, view = self.load(run_id)

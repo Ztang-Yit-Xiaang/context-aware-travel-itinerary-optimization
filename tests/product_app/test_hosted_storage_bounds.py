@@ -183,7 +183,7 @@ def test_reclaim_keeps_only_trip_requests_that_a_live_proposal_names(tmp_path, m
         copilot=DeterministicCopilotAdapter(),
     )
     kept = {"runtime_execution": {"planning_bundle": {"request_id": "trip_request_keep"}}}
-    monkeypatch.setattr(service.workspace, "reclaim_idle_sessions", lambda: [kept, {"state": "eligible"}])
+    monkeypatch.setattr(service.workspace, "reclaim_idle_sessions", lambda **_rules: [kept, {"state": "eligible"}])
     plans = tmp_path / "trip_plans"
     for name in ("keep", "unused", "accepted_elsewhere"):
         write(plans, f"{name}.json", b"{}")
@@ -191,19 +191,82 @@ def test_reclaim_keeps_only_trip_requests_that_a_live_proposal_names(tmp_path, m
     assert sorted(path.name for path in plans.iterdir()) == ["keep.json"]
 
 
-def test_reclaim_deletes_idle_sessions_and_keeps_recent_ones(tmp_path, monkeypatch):
-    service = ProductService(
+def _idle(service, session, hours):
+    """Set a session's last use back, as if its visitor had been away."""
+    snapshots = service.workspace._snapshots
+    with snapshots.locked():
+        saved = snapshots.load(session.session_id)
+        saved.last_accessed_at = (datetime.now(UTC) - timedelta(hours=hours)).isoformat()
+        snapshots.save(saved)
+
+
+def _plain_service(root, **runtime):
+    from types import SimpleNamespace
+
+    return ProductService(
         ProductRunRegistry(ROOT, ROOT / "configs/product_app_registry.json"),
-        tmp_path,
+        root,
         copilot=DeterministicCopilotAdapter(),
+        **(
+            {"runtime_config": SimpleNamespace(routing_base_url=None, copilot_adapter="deterministic", **runtime)}
+            if runtime
+            else {}
+        ),
     )
-    recent, _token, _view = service.create_session(service.registry.default.run_id)
-    service.workspace.reclaim_idle_sessions()
-    assert service.workspace.get(recent.session_id).session_id == recent.session_id
-    monkeypatch.setattr(service.workspace, "SESSION_EVICTION_IDLE", timedelta(0))
-    service.workspace.reclaim_idle_sessions()
-    assert recent.session_id not in service.workspace._sessions
-    assert not list((tmp_path / "sessions").glob(f"{recent.session_id}*"))
+
+
+def test_reclaim_deletes_idle_empty_sessions_oldest_first_until_there_is_room(tmp_path):
+    service = _plain_service(tmp_path)
+    run = service.registry.default.run_id
+    oldest, older, recent = (service.create_session(run)[0] for _ in range(3))
+    _idle(service, oldest, 5)
+    _idle(service, older, 3)
+    # Room after one deletion: the cleanup stops there and the next-oldest session stays.
+    service.reclaim_storage(enough=lambda: len(service.workspace._sessions) <= 2)
+    assert oldest.session_id not in service.workspace._sessions
+    assert {older.session_id, recent.session_id} <= set(service.workspace._sessions)
+    # Still short of room: every idle session that holds nothing goes; the one in use stays.
+    service.reclaim_storage(enough=lambda: False)
+    assert set(service.workspace._sessions) == {recent.session_id}
+    assert not list((tmp_path / "sessions").glob(f"{older.session_id}*"))
+
+
+def test_reclaim_with_room_after_the_caches_leaves_every_session(tmp_path):
+    service = _plain_service(tmp_path)
+    idle, _token, _view = service.create_session(service.registry.default.run_id)
+    _idle(service, idle, 5)
+    write(tmp_path / "trip_plans", "unused.json", b"{}")
+    service.reclaim_storage(enough=lambda: True)
+    assert idle.session_id in service.workspace._sessions
+    assert not list((tmp_path / "trip_plans").iterdir())
+
+
+def test_reclaim_keeps_an_idle_session_that_has_a_draft_or_a_chat(tmp_path):
+    from tests.product_app.test_conversations import turn
+
+    service = _plain_service(tmp_path)
+    run = service.registry.default.run_id
+    drafting, chatting, empty = (service.create_session(run)[0] for _ in range(3))
+    domain = service.draft_domain(drafting)
+    service.workspace.add_operation(
+        drafting,
+        {
+            "type": "keep_stop",
+            "target": "golden_gate_bridge",
+            "parameters": {},
+            "source": "test",
+            "expected_revision": drafting.revision,
+        },
+        valid_stop_ids=service.valid_stops(run, trip_id=drafting.trip_id),
+        parent_stop_ids=domain.pop("parent_targets"),
+        **domain,
+    )
+    chatting = service.workspace.get(chatting.session_id)
+    service.conversations.append_turn(chatting.conversation_id, chatting.session_id, turn())
+    for session in (drafting, chatting, empty):
+        _idle(service, session, 5)
+    service.reclaim_storage(enough=lambda: False)
+    assert set(service.workspace._sessions) == {drafting.session_id, chatting.session_id}
 
 
 def test_store_reports_committed_usage(tmp_path):
@@ -216,6 +279,41 @@ def test_store_reports_committed_usage(tmp_path):
         write(store.state_root, "trip_plans/c.json", b"z" * 5)
         (store.state_root / "trip_plans/b.json").unlink()
     assert store.usage == (2, 15)
+
+
+def test_a_cancelled_request_waits_for_the_cleanup_thread_before_its_transaction_ends(tmp_path):
+    import asyncio
+    import threading
+
+    from itinerary_system.product_app import hosted
+
+    started, release, order = threading.Event(), threading.Event(), []
+
+    class Cleanup:
+        def reclaim_storage(self, *, enough):
+            started.set()
+            release.wait(30)
+            order.append("cleanup finished")
+
+    store = hosted_tests.FakeStore(tmp_path / "cache")
+    store.restore()
+
+    async def scenario():
+        task = asyncio.ensure_future(hosted.reclaim_store(Cleanup(), store))
+        await asyncio.to_thread(started.wait, 30)
+        task.cancel()
+        for _ in range(50):  # Let the cancellation reach the transaction; no timed wait.
+            await asyncio.sleep(0)
+        order.append("released")
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    asyncio.run(scenario())
+    # The transaction used to roll back while the thread was still deleting files.
+    assert order == ["released", "cleanup finished"]
+    assert store.events[-1] == "rollback"
+    assert store.events.index("rollback") == len(store.events) - 1
 
 
 class _NearlyFullStore(hosted_tests.FakeStore):
@@ -231,7 +329,7 @@ class _NearlyFullStore(hosted_tests.FakeStore):
 def _with_reclaim(monkeypatch, store, freed_to):
     calls = []
 
-    def reclaim(_service):
+    def reclaim(_service, *, enough=None):
         calls.append(True)
         if freed_to is not None:
             store.size = freed_to

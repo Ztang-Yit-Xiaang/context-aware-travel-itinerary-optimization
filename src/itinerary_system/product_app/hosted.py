@@ -61,6 +61,38 @@ def _storage_above(store: Any, fraction: float) -> bool:
     return files > MAX_FILES * fraction or size > MAX_TOTAL_BYTES * fraction
 
 
+def _cache_above(store: Any, fraction: float) -> bool:
+    """Like _storage_above, for the files a cleanup has left on disk and not yet committed."""
+    from .postgres_state import MAX_FILES, MAX_TOTAL_BYTES
+
+    root = getattr(store, "state_root", None)
+    if root is None or not Path(root).is_dir():
+        return True  # Unknown: go on freeing what is safe to free.
+    files = size = 0
+    for path in Path(root).rglob("*"):
+        try:
+            if path.is_file():
+                files, size = files + 1, size + path.stat().st_size
+        except OSError:
+            return True
+    return files > MAX_FILES * fraction or size > MAX_TOTAL_BYTES * fraction
+
+
+async def reclaim_store(service: Any, store: Any) -> None:
+    """Free unused state in its own store transaction, until the cache is under the first mark.
+
+    The cleanup deletes files in a worker thread. A cancelled request waits for that thread
+    before the transaction ends, so no file is deleted after the rollback.
+    """
+
+    async def reclaim():
+        await run_blocking_to_completion(
+            service.reclaim_storage, enough=lambda: not _cache_above(store, STORAGE_RECLAIM_FRACTION)
+        )
+
+    await run_in_store_transaction(store, reclaim)
+
+
 # EX_TEMPFAIL: a non-zero code, so the host's on-failure restart policy starts a fresh process.
 POISONED_STORE_EXIT_CODE = 75
 POISONED_STORE_EXIT_DELAY_SECONDS = 0.5
@@ -523,11 +555,7 @@ class HostedBoundary:
                     )
                     service = getattr(runtime, "service", None)
                     if service is not None:
-
-                        async def reclaim():
-                            await asyncio.to_thread(service.reclaim_storage)
-
-                        await run_in_store_transaction(store, reclaim)
+                        await reclaim_store(service, store)
                 if scope.get("method") not in {"GET", "HEAD"} and _storage_above(store, STORAGE_REFUSE_FRACTION):
                     await reject("hosted_state_capacity", 503)
                     return
