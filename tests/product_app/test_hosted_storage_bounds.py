@@ -164,10 +164,25 @@ def test_moving_a_stop_after_an_accepted_replan_routes_the_new_legs_instead_of_f
         [{"type": "set_stop_day", "target": stop, "parameters": {"day": day}}],
         accepted_plan_id=child.parent_plan_id,
     )
-    assert moved.state in {"eligible", "rejected"}
+    # Each of these moves fits the trip's rules on the offline roads: the outcome is known.
+    assert moved.state == "eligible" and moved.child_plan["day_assignments"][stop] == day
     legs = {(leg["origin_id"], leg["destination_id"]) for leg in moved.route_legs}
+    _, days, _ = child._runtime_inputs()
+    # A day with no stop that starts and ends at one hotel has no road to drive.
+    required = {
+        pair
+        for pair in _day_pairs(moved.child_plan, days.start_anchor_by_day, days.end_anchor_by_day)
+        if pair[0] != pair[1]
+    }
+    assert legs == required and len(legs) >= 16
+    before = _day_pairs(compiled.child_plan, days.start_anchor_by_day, days.end_anchor_by_day)
+    new = legs - before
+    # The move creates roads the accepted plan never drove; each one is drawn, not only timed.
+    assert new and any(stop in pair for pair in new)
     cells = {(c["origin_id"], c["destination_id"]): c for c in moved.source_bundle.route_matrix["cells"]}
-    assert all(len(cells[pair].get("geometry") or ()) >= 2 for pair in legs)
+    for pair in sorted(legs):
+        cell = cells[pair]
+        assert len(cell.get("geometry") or ()) >= 2 and cell["duration_s"] > 0 and cell["distance_m"] > 0, pair
 
 
 def test_trip_request_files_are_written_without_indentation(tmp_path):

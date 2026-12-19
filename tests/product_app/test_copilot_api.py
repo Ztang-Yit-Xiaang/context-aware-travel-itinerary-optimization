@@ -516,3 +516,64 @@ def test_deterministic_mode_is_network_free_and_w5_decisions_remain_blocked(
         )
         assert response.status_code == 422
         assert response.json() == {"detail": "acceptance_confirmation_required"}
+
+
+def test_message_status_is_read_only_owner_only_and_retry_fields_are_validated(api) -> None:
+    client, service = api
+    session, headers = _session(client)
+    sent = f"client_message_{uuid4().hex}"
+    path = f"/api/sessions/{session['session_id']}/copilot/messages"
+
+    # Nothing is known about a message that was never sent, and a malformed identity is refused.
+    assert client.get(f"{path}/{sent}/status", headers=headers).status_code == 404
+    assert client.get(f"{path}/message-not-canonical/status", headers=headers).status_code == 422
+    assert _message(client, session, headers, client_message_id=sent).status_code == 200
+    before = service.conversations.dispatch_history(
+        service.workspace.get(session["session_id"]).conversation_id, session["session_id"]
+    )
+
+    # Only the session's own token reads the status, and reading changes nothing.
+    assert client.get(f"{path}/{sent}/status").status_code in {401, 403}
+    _other, other_headers = _session(client)
+    assert client.get(f"{path}/{sent}/status", headers=other_headers).status_code in {401, 403}
+    status = client.get(f"{path}/{sent}/status", headers=headers)
+    assert status.status_code == 200
+    body = status.json()
+    assert body["client_message_id"] == sent and body["state"] == "completed" and body["can_retry"] is False
+    assert (
+        service.conversations.dispatch_history(
+            service.workspace.get(session["session_id"]).conversation_id, session["session_id"]
+        )
+        == before
+    )
+
+    def retry(**fields):
+        return client.post(
+            path,
+            headers=headers,
+            json={
+                "expected_revision": session["revision"],
+                "client_message_id": f"client_message_{uuid4().hex}",
+                "message": "Review the safer repair",
+                **fields,
+            },
+        )
+
+    other = f"client_message_{uuid4().hex}"
+    # A retry names its message and the confirmation count together, in their exact types.
+    for fields in (
+        {"retry_of": sent},
+        {"retry_generation": 0},
+        {"retry_of": "message-not-canonical", "retry_generation": 0},
+        {"retry_of": sent, "retry_generation": "0"},
+        {"retry_of": sent, "retry_generation": True},
+        {"retry_of": sent, "retry_generation": -1},
+        {"retry_of": sent, "retry_generation": 1001},
+        {"retry_of": other, "retry_generation": 0, "client_message_id": other},
+    ):
+        assert retry(**fields).status_code == 422, fields
+    # A retry cannot attach to a message this conversation never sent, or reopen a finished one.
+    unknown = retry(retry_of=other, retry_generation=0)
+    assert unknown.status_code == 409 and unknown.json() == {"detail": "copilot_retry_target_unknown"}
+    finished = retry(retry_of=sent, retry_generation=body["generation"])
+    assert finished.status_code == 409 and finished.json() == {"detail": "copilot_operation_completed"}

@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import os
 from contextlib import contextmanager
+from dataclasses import replace
 from uuid import uuid4
 
 import pytest
@@ -49,7 +50,7 @@ class _Deployment:
     def __init__(self, factory, tmp_path, provider, connect_workspace, connect_steps, namespace, dsn=DSN):
         self.factory, self.tmp_path, self.provider = factory, tmp_path, provider
         self.connect_workspace, self.connect_steps = connect_workspace, connect_steps
-        self.namespace, self.dsn, self.starts = namespace, dsn, 0
+        self.namespace, self.dsn, self.starts, self.settings = namespace, dsn, 0, None
 
     @contextmanager
     def process(self):
@@ -68,18 +69,24 @@ class _Deployment:
                 model="fake-model", api_key="unused", client=self.provider
             )
 
-        with self.factory(store=workspace, step_store=steps, configure=configure) as bundle:
+        with self.factory(
+            store=workspace, step_store=steps, configure=configure, chosen_settings=self.settings
+        ) as bundle:
             bundle.steps = steps
             yield bundle
 
 
-def _open_chat(bundle):
-    created = bundle.client.post("/api/sessions", headers=hosted_tests.owner_headers(bundle), json={})
-    assert created.status_code == 200
+def _open_chat(bundle, *, visitor=False):
+    """A session of the signed-in owner, or of a public-trial visitor who sends no sign-in."""
+    sign_in = {} if visitor else {"Authorization": hosted_tests.TOKEN}
+    base = {"Origin": hosted_tests.FRONTEND, "X-Product-Build-Id": bundle.app.state.product_runtime.build_id}
+    created = bundle.client.post("/api/sessions", headers={**base, **sign_in}, json={})
+    assert created.status_code == 200, created.text
     chat = {
         "session_id": created.json()["session"]["session_id"],
         "token": created.json()["mutation_token"],
         "revision": created.json()["session"]["revision"],
+        "sign_in": sign_in,
     }
     conversation = bundle.client.get(f"/api/sessions/{chat['session_id']}/conversation", headers=_headers(bundle, chat))
     assert conversation.status_code == 200
@@ -87,7 +94,12 @@ def _open_chat(bundle):
 
 
 def _headers(bundle, chat):
-    return hosted_tests.owner_headers(bundle, **{"X-Session-Token": chat["token"]})
+    return {
+        "Origin": hosted_tests.FRONTEND,
+        "X-Product-Build-Id": bundle.app.state.product_runtime.build_id,
+        "X-Session-Token": chat["token"],
+        **chat["sign_in"],
+    }
 
 
 def _post(bundle, chat, message_id, **retry):
@@ -103,10 +115,14 @@ def _post(bundle, chat, message_id, **retry):
     )
 
 
-def _status(bundle, chat, message_id):
-    response = bundle.client.get(
+def _read_status(bundle, chat, message_id):
+    return bundle.client.get(
         f"/api/sessions/{chat['session_id']}/copilot/messages/{message_id}/status", headers=_headers(bundle, chat)
     )
+
+
+def _status(bundle, chat, message_id):
+    response = _read_status(bundle, chat, message_id)
     assert response.status_code == 200
     return response.json()
 
@@ -191,6 +207,34 @@ def test_finished_steps_are_not_sent_again_when_the_reply_was_lost(deployment) -
         assert rebuilt.status_code == 200
         assert rebuilt.json()["turn"]["interpretation"]["state"] == "proposal_ready"
         assert _counts(provider) == (1, 1)
+
+
+def test_a_public_visitor_keeps_the_record_too_and_cannot_read_another_visitors(deployment, settings) -> None:
+    # On the public trial every visitor shares the owner's store. A lost commit there used to
+    # roll back the visitor's send record together with everybody's workspace changes.
+    deployment.settings = replace(settings, public_trial=True)
+    provider = deployment.provider
+    provider.fail[B] = [TimeoutError()]
+    message_id = _id()
+    with deployment.process() as bundle:
+        visitor = _open_chat(bundle, visitor=True)
+        other = _open_chat(bundle, visitor=True)
+        assert not bundle.auth.calls, "a public trial never asks for a sign-in"
+        bundle.store.lose_commit = True
+        assert _post(bundle, visitor, message_id).status_code == 503
+    assert _counts(provider) == (1, 1)
+    with deployment.process() as bundle:
+        status = _status(bundle, visitor, message_id)
+        assert [(step["name"], step["state"]) for step in status["steps"]] == [(A, "completed"), (B, "unknown")]
+        # Another visitor's session knows nothing of this message, and cannot retry it.
+        assert _read_status(bundle, other, message_id).status_code == 404
+        stolen = _post(bundle, other, _id(), retry_of=message_id, retry_generation=status["generation"])
+        assert stolen.status_code == 409 and stolen.json() == {"detail": "copilot_retry_target_unknown"}
+        assert _counts(provider) == (1, 1)
+        assert _post(bundle, visitor, message_id).status_code == 409
+        confirmed = _post(bundle, visitor, _id(), retry_of=message_id, retry_generation=status["generation"])
+        assert confirmed.status_code == 200, confirmed.text
+        assert _counts(provider) == (1, 2)
 
 
 def test_a_request_is_not_sent_when_its_record_cannot_be_committed(deployment) -> None:
