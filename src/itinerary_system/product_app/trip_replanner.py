@@ -674,6 +674,41 @@ def _road_leg(routing, origin, destination, points, avoid_big_sur):
     )
 
 
+def _official_sources(compiler, **scope):
+    """Read the official pages. Versions compared together share one read of each scope.
+
+    A comparison checks several versions of one trip within seconds, and each used to read
+    the same pages again. The comparison's probe carries a batch: the first version reads a
+    scope and the others receive a copy with the same retrieval time and page hashes. A read
+    that failed fails for the whole batch. A preview or a refresh has no batch and reads the
+    pages itself, so a draft the traveler can save never rests on a comparison's read.
+    """
+    batch = getattr(compiler, "official_source_batch", None)
+    if batch is None:
+        return read_official_sources(**scope)
+    key = tuple(sorted(scope.items()))
+    if key not in batch:
+        try:
+            batch[key] = read_official_sources(**scope)
+        except WorkspaceError as error:
+            batch[key] = error
+    held = batch[key]
+    if isinstance(held, WorkspaceError):
+        raise WorkspaceError(held.code, held.status_code)
+    return deepcopy(held)
+
+
+def road_table_requests(ids):
+    """Point sets whose road tables together hold every directed pair of a trip over 25 points.
+
+    Each set joins two different groups of twelve. Every group is in at least one set, so a
+    set also holds the pairs inside its two groups: a table of one group alone adds no pair.
+    """
+    ids = sorted(ids)
+    groups = [ids[i : i + 12] for i in range(0, len(ids), 12)]
+    return [group + other for i, group in enumerate(groups) for other in groups[i + 1 :]]
+
+
 def _matrix_record(matrix):
     cells = [asdict(value) for _, value in sorted(matrix.cells.items())]
     digest = _hash(cells)
@@ -1095,7 +1130,8 @@ def compile_trip_replan(compiler, operations, *, read_only=False, refresh_expire
                     }
                     for day, stop_ids in enumerate(fixed_stops, 1)
                 ]
-            official = read_official_sources(
+            official = _official_sources(
+                compiler,
                 big_sur=not dated,
                 hearst=not dated,
                 channel_islands=CHANNEL_ISLANDS in required,
@@ -1149,12 +1185,9 @@ def compile_trip_replan(compiler, operations, *, read_only=False, refresh_expire
                 # Keep each router request within its 25-point bound while
                 # retaining a complete directed matrix for the longer trip.
                 ids = sorted(points)
-                groups = [ids[i : i + 12] for i in range(0, len(ids), 12)]
                 cells = {}
-                for i, group in enumerate(groups):
-                    for other in groups[i:]:
-                        subset = {key: points[key] for key in set(group + other)}
-                        cells.update(road_table(subset).cells)
+                for subset in road_table_requests(ids):
+                    cells.update(road_table({key: points[key] for key in subset}).cells)
                 matrix = RouteMatrix("route_matrix_" + stable_content_hash(points), context, tuple(ids), cells)
             cells = dict(matrix.cells)
             # Compare uses the original route, so only the parent's legs keep their polylines.

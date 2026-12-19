@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import math
+import threading
 from datetime import UTC, date, datetime, timedelta
 from functools import lru_cache
-from time import time
+from time import monotonic, time
 from zoneinfo import ZoneInfo
 
 import numpy as np
@@ -120,6 +121,38 @@ def _fetch(points, window):
     if not any(any(grid.values()) for grid in result):
         raise ValueError("No readable forecast")
     return datetime.now(UTC).isoformat(), result
+
+
+# A chat turn builds the trip's facts every time. During a forecast outage each turn used to
+# send the same request again. The chat now leaves a failed grid alone for this long; the
+# weather panel, which the traveler opens or reloads, still asks at once.
+FAILURE_BACKOFF_SECONDS = 60
+_fetch_guard = threading.Lock()
+_fetch_locks: dict[tuple, threading.Lock] = {}
+_recent_failures: dict[tuple, float] = {}
+
+
+def _forecast(points, *, wait_after_failure=False):
+    """Fetch one grid. Identical requests in flight share one call."""
+    with _fetch_guard:
+        if len(_fetch_locks) > 200:  # Grids of trips nobody is asking about any more.
+            _fetch_locks.clear()
+        lock = _fetch_locks.setdefault(points, threading.Lock())
+    with lock:
+        # A caller that waited here reads the first caller's reply from the cache below, or
+        # its failure from the record, instead of sending the request a second time.
+        failed = _recent_failures.get(points)
+        if wait_after_failure and failed is not None and monotonic() - failed < FAILURE_BACKOFF_SECONDS:
+            raise ValueError("Forecast unavailable; not asked again yet")
+        try:
+            result = _fetch(points, int(time() // 900))
+        except (requests.RequestException, ValueError, TypeError):
+            if len(_recent_failures) > 200:
+                _recent_failures.clear()
+            _recent_failures[points] = monotonic()
+            raise
+        _recent_failures.pop(points, None)
+        return result
 
 
 def _change(bundle, departure, old=None, new=None, *, add_day=None, source=None):
@@ -281,7 +314,7 @@ def _alternatives(bundle, places, profile, grids, start, today, visits):
     return (swaps[:1] + shifts[:1] + swaps[1:] + shifts[1:])[:3]
 
 
-def trip_forecast(bundle, profile, *, today=None):
+def trip_forecast(bundle, profile, *, today=None, wait_after_failure=False):
     today = today or datetime.now(ZoneInfo(ZONE)).date()
     params = bundle["parameters"]
     plan = bundle["plan"]
@@ -311,7 +344,7 @@ def trip_forecast(bundle, profile, *, today=None):
     keys = sorted((set(plan["sequence"]) | TAGS.keys()) & places.keys())
     points = tuple((round(places[k]["latitude"], 3), round(places[k]["longitude"], 3)) for k in keys)
     try:
-        checked, forecasts = _fetch(points, int(time() // 900))
+        checked, forecasts = _forecast(points, wait_after_failure=wait_after_failure)
     except (requests.RequestException, ValueError, TypeError):
         return {**result, "status": "unavailable"}
     grids = dict(zip(keys, forecasts, strict=True))

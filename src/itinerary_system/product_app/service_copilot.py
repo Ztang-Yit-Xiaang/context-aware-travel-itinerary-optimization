@@ -665,6 +665,17 @@ class CopilotServiceMixin:
             # A reaction to this pick is separate from asking to revisit a past favorite.
             quote = (reading.previous_favorite_quote or "").strip().strip('"“”「」')
             recall = quote and quote in message and not (reading.pick_response and quote in reading.pick_response.quote)
+            web_reply = []
+
+            async def public_search(event):
+                found = await discover(self.copilot, search, profile, zh, context.accepted_plan_id)
+                if not found:
+                    return None
+                event = event.model_copy(update={"research": found[0]}) if event else PreferenceEvent(research=found[0])
+                note = " 尚未核實是否在搜尋半徑內。" if zh else " Distance from your stop is unverified."
+                web_reply.append(True)
+                return answered(context, found[1] + note, day_ids=[day]), event
+
             result, event = await nearby_reply(
                 context,
                 profile,
@@ -681,18 +692,11 @@ class CopilotServiceMixin:
                 adapter=self.copilot,
                 criteria=reading.nearby_criteria,
                 basis="prior_positive" if recall else reading.nearby_basis,
+                search=public_search if search else None,
             )
-            if search and not (event and event.offer):
-                found = await discover(self.copilot, search, profile, zh, context.accepted_plan_id)
-                if found:
-                    event = (
-                        event.model_copy(update={"research": found[0]}) if event else PreferenceEvent(research=found[0])
-                    )
-                    note = " 尚未核實是否在搜尋半徑內。" if zh else " Distance from your stop is unverified."
-                    return answered(context, found[1] + note, day_ids=[day]), event
             # The inventory decides the pick. A first-pass guess could name
             # another destination and disagree with both the pin and feedback.
-            if not reading.separate_question:
+            if web_reply or not reading.separate_question:
                 return result, event
         elif action in ("add_visit", "replace_visit"):
             result, visit = await run_blocking_to_completion(
@@ -1184,7 +1188,9 @@ class CopilotServiceMixin:
         if current and bundle["parameters"].get("departure_date"):
             from .trip_forecast import trip_forecast
 
-            forecast = trip_forecast(bundle, profile)
+            # Read for every chat turn: a forecast that just failed is reported as unavailable
+            # instead of being requested again for each message.
+            forecast = trip_forecast(bundle, profile, wait_after_failure=True)
             facts["visitor_forecast"] = {
                 "scope": "preview" if preview else "saved",
                 **(

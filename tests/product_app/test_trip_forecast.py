@@ -366,6 +366,74 @@ def test_saved_indoor_budget_survives_new_chat_and_forecast_outage(monkeypatch):
     )
 
 
+def test_a_forecast_outage_is_not_requested_again_for_every_chat_turn(monkeypatch):
+    # Three questions in a row built the chat facts three times and sent three identical
+    # requests to a forecast service that had just timed out.
+    bundle, profile = _bundle(), TravelProfile()
+    requests_sent = []
+
+    def down(points, window):
+        requests_sent.append(points)
+        raise requests.Timeout
+
+    monkeypatch.setattr(wx, "_fetch", down)
+    for _question in ("driving", "budget", "stops"):
+        result = wx.trip_forecast(bundle, profile, today=TODAY, wait_after_failure=True)
+        # Unavailable weather is said to be unavailable; it never reads as clear weather.
+        assert result["status"] == "unavailable" and all(visit["weather"] is None for visit in result["visits"])
+    assert len(requests_sent) == 1
+    # The weather panel is the traveler's own request: it asks at once.
+    assert wx.trip_forecast(bundle, profile, today=TODAY)["status"] == "unavailable"
+    assert len(requests_sent) == 2
+    # Another trip's grid is a different request and is not held back.
+    other = _bundle()
+    other["place_sources"][0]["latitude"] = 37.5
+    wx.trip_forecast(other, profile, today=TODAY, wait_after_failure=True)
+    assert len(requests_sent) == 3 and requests_sent[2] != requests_sent[0]
+    # After the wait the chat asks again, and a reply ends the wait.
+    clock = [wx.monotonic() + wx.FAILURE_BACKOFF_SECONDS + 1]
+    monkeypatch.setattr(wx, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(wx, "_fetch", lambda points, window: (requests_sent.append(points), _rain(points, window))[1])
+    assert wx.trip_forecast(bundle, profile, today=TODAY, wait_after_failure=True)["status"] == "complete"
+    assert len(requests_sent) == 4 and requests_sent[0] not in wx._recent_failures
+
+
+def test_identical_forecast_requests_in_flight_share_one_call(monkeypatch):
+    import threading
+
+    bundle, profile = _bundle(), TravelProfile()
+    started, release, sent = threading.Event(), threading.Event(), []
+    wx._fetch.cache_clear()
+
+    class Reply:
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            raise ValueError("unreadable")  # Every waiting caller must see this one failure.
+
+    def slow_get(*args, **kwargs):
+        sent.append(kwargs["params"])
+        started.set()
+        assert release.wait(10)
+        return Reply()
+
+    monkeypatch.setattr(wx.requests, "get", slow_get)
+    results = []
+    first = threading.Thread(target=lambda: results.append(wx.trip_forecast(bundle, profile, today=TODAY)))
+    first.start()
+    assert started.wait(10)
+    second = threading.Thread(
+        target=lambda: results.append(wx.trip_forecast(bundle, profile, today=TODAY, wait_after_failure=True))
+    )
+    second.start()
+    release.set()
+    first.join(10)
+    second.join(10)
+    assert [result["status"] for result in results] == ["unavailable", "unavailable"]
+    assert len(sent) == 1
+
+
 @pytest.mark.parametrize(
     "favorite,expected",
     [("美术馆", ART), ("藝術展", ART), ("art galleries", ART), ("科技館", SCIENCE), ("science museum", SCIENCE)],

@@ -852,6 +852,90 @@ def test_nearby_match_only_receives_the_place_part_of_a_mixed_question(workspace
         assert event is None
 
 
+def _nearby_run(context, *, places, radius=1, found=True, criteria="art museum"):
+    """One nearby request with a model and a public search; returns the reply and both counts."""
+    from itinerary_system.product_app.copilot_answers import NearbyMatch, answered
+    from itinerary_system.product_app.travel_preferences import nearby_reply
+
+    model, web = [], []
+
+    async def parse(**kwargs):
+        model.append(json.loads(kwargs["input"].split("<trip_facts>")[1].split("</trip_facts>")[0])["options"])
+        reply = NearbyMatch(index=0 if places else None, explanation="No museum is listed; try the old town.")
+        return SimpleNamespace(output_parsed=reply)
+
+    async def inventory(*_):
+        return {
+            "poi_predictions": [
+                dict(
+                    place_id=name,
+                    name=name,
+                    place_categories=["museum"],
+                    distance_from_focus_km=0.6,
+                    interest_probability_mean=0.8,
+                )
+                for name in places
+            ],
+            "search_context": {"stop_id": "stearns_wharf", "name": "Stearns Wharf"},
+            "place_data": {"status": "bundled_fallback"},
+        }
+
+    async def search(event):
+        web.append(event)
+        return (answered(context, "The Museum of Contemporary Art is on State Street."), event) if found else None
+
+    adapter = SimpleNamespace(
+        model="test", timeout_seconds=5, _require_client=lambda: SimpleNamespace(responses=SimpleNamespace(parse=parse))
+    )
+    result, event = asyncio.run(
+        nearby_reply(
+            context,
+            TravelProfile(),
+            "Is there an art museum nearby?",
+            inventory,
+            6,
+            radius,
+            "visitor_area",
+            False,
+            None,
+            None,
+            adapter=adapter,
+            criteria=criteria,
+            search=search,
+        )
+    )
+    return result.assistant_message, event, len(model), len(web)
+
+
+def test_an_empty_local_list_is_searched_before_the_model_is_asked_about_nothing(workspace):
+    # The model was asked to match an empty list, and the search result then replaced its reply.
+    context, _ = workspace
+    text, event, model, web = _nearby_run(context, places=[])
+    assert "Museum of Contemporary Art" in text and event is None
+    assert (model, web) == (0, 1)
+    # The search found nothing: the model still gives its general suggestion, once, and the
+    # search is not repeated after it.
+    text, event, model, web = _nearby_run(context, places=[], found=False)
+    assert "try the old town" in text and event is None
+    assert (model, web) == (1, 1)
+
+
+def test_local_places_are_still_ranked_by_the_model_and_an_offer_needs_no_search(workspace):
+    context, _ = workspace
+    text, event, model, web = _nearby_run(context, places=["City Art Museum"])
+    assert event.offer.name == "City Art Museum" and "Museum of Contemporary Art" not in text
+    assert (model, web) == (1, 0)
+
+
+@pytest.mark.parametrize("radius", [0, 35])
+def test_a_radius_the_traveler_must_correct_is_not_searched(workspace, radius):
+    # 35 km already needed a new radius from the traveler, and a public search still ran.
+    context, _ = workspace
+    text, event, model, web = _nearby_run(context, places=[], radius=radius)
+    assert "Choose a radius from 1 to 25 km" in text and event is None
+    assert (model, web) == (0, 0)
+
+
 def test_reranking_gets_only_relevant_reactions_and_general_picks_avoid_repeats(workspace):
     from itinerary_system.product_app.copilot_answers import NearbyMatch
     from itinerary_system.product_app.travel_preferences import RatedPlace, nearby_reply

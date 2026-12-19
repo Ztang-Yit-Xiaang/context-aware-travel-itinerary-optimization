@@ -534,6 +534,8 @@ def _compare(compiler, bundle, old, request, pool, stamp, readings):
     with TemporaryDirectory(prefix="trip-choices-") as scratch:
         probe = copy(compiler)
         probe.planning_state_root = Path(scratch)
+        # The versions compared here read the same official pages; they share one read.
+        probe.official_source_batch = {}
         options = []
         reason = None
         conflicts = []

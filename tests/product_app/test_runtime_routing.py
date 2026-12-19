@@ -437,3 +437,58 @@ def test_default_transport_enforces_redirect_body_limit_and_timeout() -> None:
             expected_origin="http://127.0.0.1:5000",
         )
     assert str(error.value) == "routing_timeout"
+
+
+@pytest.mark.parametrize(("count", "tables"), [(26, 3), (27, 3), (36, 3), (37, 6), (49, 10)])
+def test_a_long_trip_asks_for_no_road_table_that_adds_no_pair(count: int, tables: int) -> None:
+    # A 26-point trip sent six tables. Three of them held one group of twelve alone, and every
+    # pair in them was already in a table that joins two groups.
+    from itinerary_system.product_app.trip_replanner import road_table_requests
+
+    ids = [f"stop_{i:02d}" for i in range(count)]
+    points = {key: (34.0 + i * 0.05, -120.0 + (i * 7 % 11) * 0.04) for i, key in enumerate(ids)}
+    unreachable = {(ids[3], ids[-1]), (ids[-1], ids[-2])}
+    sent: list[list[str]] = []
+
+    def road_table(subset: list[str]) -> dict[tuple[str, str], tuple[float, float, int] | None]:
+        """A router's table: a cell depends on its two points only, and records its request."""
+        sent.append(sorted(subset))
+        cells: dict[tuple[str, str], tuple[float, float, int] | None] = {}
+        for origin in subset:
+            for destination in subset:
+                if origin == destination:
+                    continue
+                (lat, lon), (other_lat, other_lon) = points[origin], points[destination]
+                # One-way roads: the two directions of a pair differ.
+                metres = 1000 * (abs(lat - other_lat) + abs(lon - other_lon)) + (40 if origin < destination else 90)
+                cells[origin, destination] = (
+                    None if (origin, destination) in unreachable else (metres, metres / 21, len(sent) - 1)
+                )
+        return cells
+
+    def collect(requests: list[list[str]]) -> dict[tuple[str, str], tuple[float, float, int] | None]:
+        cells: dict[tuple[str, str], tuple[float, float, int] | None] = {}
+        for subset in requests:
+            cells.update(road_table(subset))
+        return cells
+
+    requests = road_table_requests(reversed(ids))
+    assert requests == road_table_requests(ids), "the same trip always asks in the same order"
+    assert len(requests) == tables and all(len(subset) == len(set(subset)) <= 24 for subset in requests)
+    cells = collect(requests)
+    asked = list(sent)
+    # The earlier request list: every group also alone, and with itself first.
+    groups = [ids[i : i + 12] for i in range(0, count, 12)]
+    sent.clear()
+    earlier = collect([list(dict.fromkeys(group + other)) for i, group in enumerate(groups) for other in groups[i:]])
+    assert len(sent) == tables + len(groups)
+
+    assert set(cells) == {(a, b) for a in ids for b in ids if a != b} == set(earlier)
+    for pair, cell in cells.items():
+        before = earlier[pair]
+        # Same direction, distance, time and unreachable pairs as the longer request list.
+        assert (cell is None) == (before is None) == (pair in unreachable)
+        if cell is not None and before is not None:
+            assert cell[:2] == before[:2]
+            # The cell names a request that really held both of its points.
+            assert set(pair) <= set(asked[cell[2]])

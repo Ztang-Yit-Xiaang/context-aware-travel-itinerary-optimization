@@ -84,3 +84,12 @@ def offline_nearby_transport(monkeypatch):
 
     monkeypatch.setattr("itinerary_system.product_app.nearby_places._fetch", unavailable)
     return original
+
+
+@pytest.fixture(autouse=True)
+def forecast_failures_forgotten():
+    # The chat waits a minute before asking a failed forecast grid again. One test's outage
+    # must not hold back the next test's forecast.
+    from itinerary_system.product_app import trip_forecast
+
+    trip_forecast._recent_failures.clear()

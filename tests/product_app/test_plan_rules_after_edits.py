@@ -290,6 +290,88 @@ def four_hour_day():
         yield Trip().replan(parameters)
 
 
+def test_versions_compared_together_share_one_read_of_the_official_pages(four_hour_day, monkeypatch):
+    # Three cards of one comparison read Big Sur, Highway 1 and Hearst Castle three times.
+    from itinerary_system.product_app import indoor_options as indoor
+
+    trip = four_hour_day
+    compiler = trip.compiler
+    saved = compiler._planning_baseline_bundle
+    reads, compiled = [], []
+
+    def counted(**scope):
+        reads.append(scope)
+        return _open_official_sources(**scope)
+
+    def three_versions(bundle, *_rest):
+        for minutes in (30, 35, 40):
+            data = {
+                **bundle["parameters"],
+                "visit_minutes": {**bundle["parameters"]["visit_minutes"], GRIFFITH: minutes},
+            }
+            yield {"theme": "shorter", "score": minutes}, DayFitParameters(**data), None, {"changed_minutes": minutes}
+
+    def card(child, _item, params, _changed):
+        compiled.append(child)
+        return params.visit_minutes[GRIFFITH]
+
+    monkeypatch.setattr(replanner, "read_official_sources", counted)
+    monkeypatch.setattr(indoor, "_candidates", three_versions)
+    monkeypatch.setattr(indoor, "_summary", card)
+    options, reason, conflicts = indoor._compare(compiler, saved, GRIFFITH, None, [], None, {})
+    assert (sorted(options), reason, conflicts) == ([(30, 30), (35, 35), (40, 40)], None, [])
+    # Each card is a trip of its own, checked on its own, on the same reading of the pages.
+    assert len({child["plan"]["content_hash"] for child in compiled}) == 3
+    assert len({child["request_id"] for child in compiled}) == 3
+    pages = [
+        [(row["source_id"], row["retrieved_at"], row["body_sha256"]) for row in child["official_sources"]]
+        for child in compiled
+    ]
+    assert pages[0] == pages[1] == pages[2] and len(pages[0]) == 3
+    assert len(reads) == 1
+    # A card cannot change the pages another card received.
+    compiled[0]["official_sources"][0]["park_access"] = "closed"
+    assert compiled[1]["official_sources"][0]["park_access"] == "open"
+    # The comparison left no batch on the session's compiler: a new comparison reads again,
+    # and so does the preview that makes the draft the traveler can save.
+    assert not hasattr(compiler, "official_source_batch")
+    indoor._compare(compiler, saved, GRIFFITH, None, [], None, {})
+    assert len(reads) == 2
+    preview = trip.preview(
+        {"type": "replan_trip", "target": "trip", "parameters": compiled[0]["parameters"]},
+    )
+    assert preview["state"] == "eligible" and len(reads) == 3
+    trip.service.workspace.clear_draft(trip._refresh())
+
+
+def test_one_comparison_never_shares_pages_across_scopes_or_hides_a_failed_read(monkeypatch):
+    reads = []
+
+    def reader(**scope):
+        reads.append(scope)
+        if scope["hearst"]:
+            raise WorkspaceError("official_source_unavailable", 409)
+        return [{"source_id": "highway_1", "retrieved_at": f"read {len(reads)}"}]
+
+    monkeypatch.setattr(replanner, "read_official_sources", reader)
+    probe = SimpleNamespace(official_source_batch={})
+    coast = replanner._official_sources(probe, big_sur=True, hearst=False)
+    assert replanner._official_sources(probe, big_sur=True, hearst=False) == coast and len(reads) == 1
+    # Another scope is another set of pages.
+    assert replanner._official_sources(probe, big_sur=False, hearst=False, visitor_access=True) != coast
+    assert len(reads) == 2
+    # A failed read stays a failure for every version of the comparison; nothing stands in for it.
+    for _version in range(3):
+        with pytest.raises(WorkspaceError, match="official_source_unavailable"):
+            replanner._official_sources(probe, big_sur=True, hearst=True)
+    assert len(reads) == 3
+    # Without a comparison every caller reads the pages itself.
+    alone = SimpleNamespace()
+    replanner._official_sources(alone, big_sur=True, hearst=False)
+    replanner._official_sources(alone, big_sur=True, hearst=False)
+    assert len(reads) == 5
+
+
 def _visit_minutes(trip, stop):
     return next(row["visit_duration_minutes"] for row in trip.plan["selected_stops"] if row["poi_id"] == stop)
 

@@ -1198,7 +1198,33 @@ async def preference_reply(adapter, context, profile, message, nearby):
     return await nearby_reply(context, profile, message, nearby, day, radius, area, another, requested_topic, event)
 
 
-async def nearby_reply(
+async def nearby_reply(*args, search=None, **options):
+    """Answer a request for a nearby place from the local list, then from a public search.
+
+    `search(event)` is the public search the traveler's message allows. It returns the final
+    reply and event, or None when it found nothing. It runs at most once: before the model
+    when the local list has nothing to rank, otherwise after a local reply that offers no
+    place. A radius the traveler must correct first is never searched.
+    """
+    radius = args[5]
+    if search is None or not 1 <= radius <= 25:
+        return await _local_reply(*args, **options)
+    tried = []
+
+    async def once(event):
+        if not tried:
+            tried.append(await search(event))
+        return tried[0]
+
+    result, event = await _local_reply(*args, search=once, **options)
+    if tried and tried[0]:
+        return tried[0]
+    if not (event and event.offer):
+        return await once(event) or (result, event)
+    return result, event
+
+
+async def _local_reply(
     context,
     profile,
     message,
@@ -1213,6 +1239,7 @@ async def nearby_reply(
     adapter=None,
     criteria=None,
     basis=None,
+    search=None,
 ):
     from .copilot_answers import answered, match_nearby
 
@@ -1292,6 +1319,13 @@ async def nearby_reply(
         explanation = "你之前對這個地點有好感。" if zh else "You responded positively to this place before."
     elif adapter and (criteria or profile.interests):
         candidates = ranked[:150]
+        if not candidates and search is not None:
+            # Nothing local to rank. A model reply about an empty list would be replaced by
+            # what the search finds, so the search goes first; the model explains only when
+            # the search finds nothing.
+            found = await search(event)
+            if found:
+                return found
         match = await match_nearby(adapter, profile, criteria, focus["name"], candidates, zh=zh)
         if match:
             explanation = match.explanation.strip()
