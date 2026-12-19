@@ -7,7 +7,6 @@ its trip context belong to one chat. Trip feasibility is never a model input.
 
 from __future__ import annotations
 
-import asyncio
 import re
 from dataclasses import dataclass, field
 from typing import Literal
@@ -17,6 +16,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from ..interest_model import CULTURE_CATEGORIES, NATURE_CATEGORIES
 from .choice_learning import HISTORY_LIMIT, THEMES, ChoiceModel, TripChoice
+from .provider_spend import parse_within
 from .trip_planning import DayFitParameters, IndoorTripParameters
 
 Topic = Literal["nature", "culture", "coast", "hiking", "short_drives"]
@@ -706,7 +706,14 @@ def _local_signals(message):
     ):
         if not re.search(_LIKES, part, re.I):
             continue
-        negative = re.search(r"don['’]t|do not|not into|no longer|dislike|hate|avoid|不|[討讨][厭厌]", part, re.I)
+        # A Chinese 不 negates the opinion only on its verb: 不喜歡海邊 dislikes the coast,
+        # while 喜歡不擁擠的海邊 likes an uncrowded coast.
+        negative = re.search(
+            r"don['’]t|do not|not into|no longer|dislike|hate|avoid"
+            r"|不(?:太|大|是很|怎麼|怎么)?(?:喜[歡欢]|[愛爱]|想|要|偏[愛爱好])|[討讨][厭厌]",
+            part,
+            re.I,
+        )
         for key, pattern in _TOPICS.items():
             if re.search(pattern, part, re.I):
                 # The stored topic is short drives. Disliking long drives has positive polarity.
@@ -719,18 +726,19 @@ async def _read_preferences(adapter, message):
     from .openai_copilot import OpenAICopilotError, _classify_error, _normalized_error
 
     try:
-        async with asyncio.timeout(adapter.timeout_seconds):
-            result = await adapter._require_client().responses.parse(
-                model=adapter.model,
-                instructions=READ_INSTRUCTIONS,
-                input=message,
-                text_format=PreferenceReading,
-                reasoning={"effort": "low"},
-                max_output_tokens=1000,
-                tools=[],
-                store=False,
-                timeout=adapter.timeout_seconds,
-            )
+        result = await parse_within(
+            adapter._require_client(),
+            adapter.timeout_seconds,
+            model=adapter.model,
+            instructions=READ_INSTRUCTIONS,
+            input=message,
+            text_format=PreferenceReading,
+            reasoning={"effort": "low"},
+            max_output_tokens=1000,
+            tools=[],
+            store=False,
+            timeout=adapter.timeout_seconds,
+        )
     except TimeoutError as exc:
         raise OpenAICopilotError("openai_timeout", 504, diagnostic_code="local_timeout") from exc
     except OpenAICopilotError:

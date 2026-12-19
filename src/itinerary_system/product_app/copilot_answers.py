@@ -22,6 +22,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from ..daily_limits import pace_limits_summary, rest_days
 from .models import CopilotContextV1, CopilotHighlightsV1, CopilotIntentV1, CopilotInterpretationV1, CopilotTurnV1
+from .provider_spend import parse_within
 from .travel_preferences import Signal, Topic, TravelProfile, is_trip_pick
 from .trip_planning import _number as _trip_number
 
@@ -1427,18 +1428,19 @@ async def _ask_trip(adapter, facts, history, message, instructions, schema):
 
     client = adapter._require_client()
     try:
-        async with asyncio.timeout(adapter.timeout_seconds):
-            response = await client.responses.parse(
-                model=adapter.model,
-                instructions=instructions,
-                input=_prompt_input(facts, _recent(history), message),
-                text_format=schema,
-                reasoning={"effort": "low"},
-                max_output_tokens=2_200,
-                store=False,
-                tools=[],
-                timeout=adapter.timeout_seconds,
-            )
+        response = await parse_within(
+            client,
+            adapter.timeout_seconds,
+            model=adapter.model,
+            instructions=instructions,
+            input=_prompt_input(facts, _recent(history), message),
+            text_format=schema,
+            reasoning={"effort": "low"},
+            max_output_tokens=2_200,
+            store=False,
+            tools=[],
+            timeout=adapter.timeout_seconds,
+        )
     except asyncio.CancelledError:
         raise
     except TimeoutError as exc:

@@ -428,7 +428,10 @@ class ConversationRepository:
         if not self.account_preferences and self._preferences.root.exists():
             for path in self._preferences.paths():
                 if _SESSION_ID.fullmatch(path.stem) and path.suffix == ".json":
-                    if now.timestamp() - path.stat().st_mtime >= RETENTION.total_seconds():
+                    # The saved time, not the file time: the hosted store rewrites every file
+                    # when it restores, which would keep old preferences forever.
+                    saved = SavedPreferences.model_validate(self._preferences.read(path))
+                    if now - self._parse_timestamp(saved.updated_at) >= RETENTION:
                         self._preferences.delete(path)
         return len(expired)
 

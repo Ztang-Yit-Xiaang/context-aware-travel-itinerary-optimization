@@ -93,6 +93,20 @@ _FALSE_EXECUTION_CLAIMS = (
         r"cancelled|canceled)\b",
         re.IGNORECASE,
     ),
+    # The same claims in Chinese, where the reply follows the traveler's language. Each needs a
+    # completion marker (已, 了, 好, 成功), so an offer such as 我可以幫你預訂 still passes.
+    re.compile(
+        r"(?:我|我們|我们|副駕|副驾|行程助手)(?:已經|已经|已)?(?:幫你|帮你|為你|为你|替你)?"
+        r"(?:預訂|预订|訂|订|預約|预约|付款|支付|付了|購買|购买|買|买|取消|退訂|退订|聯繫|联系|"
+        r"寄|發送|发送|確認|确认|出票|刷卡|扣款)(?:好|了|完成|成功)"
+        r"|(?:我|我們|我们)(?:已經|已经|已)(?:幫你|帮你|為你|为你|替你)?"
+        r"(?:預訂|预订|訂|订|預約|预约|付款|支付|購買|购买|買|买|取消|退訂|退订|聯繫|联系|"
+        r"寄|發送|发送|確認|确认|出票|刷卡|扣款)"
+    ),
+    re.compile(
+        r"(?:訂單|订单|預訂|预订|訂位|订位|房間|房间|機票|机票|門票|门票|車票|车票|付款|信用卡|卡)"
+        r"(?:已經|已经|已)(?:被)?(?:確認|确认|完成|成功|取消|付款|支付|扣款|預訂|预订|訂好|订好|刷)"
+    ),
 )
 _STOP_REMOVAL_REQUEST = re.compile(
     r"\b(?:remove|delete|exclude|skip|drop)\b|\b(?:do not|don't|dont)\s+want\s+to\s+(?:go\s+to|visit|include)\b",

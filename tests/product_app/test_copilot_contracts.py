@@ -345,6 +345,11 @@ def test_validation_rejects_stale_or_malformed_context() -> None:
         "I booked and paid successfully.",
         "Your reservation has been confirmed.",
         "We charged your card for the ticket.",
+        "我已經幫你預訂了飯店。",
+        "我帮你订好了酒店。",
+        "你的訂單已確認。",
+        "机票已经预订成功。",
+        "信用卡已扣款。",
     ),
 )
 def test_validation_rejects_false_external_execution_claims(message: str) -> None:
@@ -372,3 +377,19 @@ def test_deterministic_adapter_does_not_silently_use_history() -> None:
     assert result.state == "clarification_required"
     assert result.permission is None
     assert result.schema_version == "copilot-interpretation-v1"
+
+
+@pytest.mark.parametrize(
+    "message",
+    ("我可以幫你查飯店，但無法替你預訂。", "預訂需要你自己到官方網站完成。", "I can't book hotels for you."),
+)
+def test_validation_keeps_replies_that_only_offer_or_refuse_an_external_action(message: str) -> None:
+    interpretation = CopilotInterpretationV1(
+        state="unsupported",
+        assistant_message=message,
+        intents=(CopilotIntentV1(type="external_action_not_supported"),),
+    )
+
+    assert (
+        validate_copilot_interpretation(context=context(), interpretation=interpretation).assistant_message == message
+    )

@@ -122,3 +122,60 @@ def test_concurrent_calls_cannot_all_pass_the_same_check(tmp_path) -> None:
     # Each in-flight call holds USD 0.10, so at most three start against a USD 0.25 cap.
     assert len(started) <= 3 and len(refused) == 10 - len(started)
     assert budget.spent_usd() <= Decimal("0.25")
+
+
+def test_a_paid_reply_that_arrived_in_time_is_not_lost_while_its_charge_waits(tmp_path):
+    # The deadline covers the provider wait only. A reply that arrived in time is returned
+    # even when the ledger queue is slower than the deadline, instead of a timeout after payment.
+    from itinerary_system.product_app.provider_spend import BudgetedClient, parse_within
+
+    async def exercise():
+        gate = asyncio.Lock()
+        budget = WeeklySpendBudget(tmp_path / "charges.json", limit_usd=Decimal("1"), settlement_lock=gate)
+
+        async def parse(**kwargs):
+            return SimpleNamespace(usage=_usage(0, 1000), output=[], output_parsed="reply")
+
+        client = SimpleNamespace(
+            responses=BudgetedClient(SimpleNamespace(responses=SimpleNamespace(parse=parse)), budget, RuntimeError)
+        )
+        async with gate:
+            call = asyncio.create_task(parse_within(client, 0.05, model="m"))
+            await asyncio.sleep(0.2)
+            assert not call.done()
+        response = await call
+        assert response.output_parsed == "reply"
+        assert budget.spent_usd() == Decimal("0.0045")
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("ending", ["timeout", "cancel"])
+def test_a_sent_call_that_times_out_or_is_cancelled_is_charged_its_reservation(tmp_path, ending):
+    from itinerary_system.product_app.provider_spend import RESERVATION_USD, BudgetedClient, parse_within
+
+    async def exercise():
+        budget = WeeklySpendBudget(tmp_path / "charges.json", limit_usd=Decimal("1"))
+        sent = asyncio.Event()
+
+        async def parse(**kwargs):
+            sent.set()
+            await asyncio.sleep(10)
+
+        client = SimpleNamespace(
+            responses=BudgetedClient(SimpleNamespace(responses=SimpleNamespace(parse=parse)), budget, RuntimeError)
+        )
+        if ending == "timeout":
+            with pytest.raises(TimeoutError):
+                await parse_within(client, 0.05, model="m")
+        else:
+            call = asyncio.create_task(parse_within(client, 30, model="m"))
+            await sent.wait()
+            call.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await call
+        assert budget.spent_usd() == RESERVATION_USD
+        # The reservation itself is released: only the recorded charge remains.
+        budget.release(budget.reserve())
+
+    asyncio.run(exercise())

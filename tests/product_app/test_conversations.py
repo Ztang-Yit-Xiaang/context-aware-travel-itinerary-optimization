@@ -206,3 +206,34 @@ def test_capacity_and_turn_limits_never_truncate_active_data(tmp_path: Path, mon
     with assert_code("conversation_turn_limit_reached"):
         repository.append_turn(first.conversation_id, first_owner.session_id, turn("second"))
     assert repository.get(first.conversation_id, first_owner.session_id) == saved
+
+
+def test_preferences_expire_by_their_saved_time_not_the_file_time(tmp_path: Path) -> None:
+    # The hosted store restores every file on restart, so a file's modified time is the
+    # restart time. Retention must follow the time the preferences were saved.
+    import os
+
+    clock = Clock(datetime(2026, 8, 5, tzinfo=UTC))
+    preferences = tmp_path / "state" / "preferences"
+    preferences.mkdir(parents=True)
+
+    def saved(session_id: str, updated: datetime) -> Path:
+        path = preferences / f"{session_id}.json"
+        record = {
+            "version": f"copilot_turn_{uuid4().hex}",
+            "updated_at": updated.isoformat(),
+            "signals": {},
+            "ratings": [],
+        }
+        path.write_text(json.dumps(record), encoding="utf-8")
+        return path
+
+    old = saved(f"session_{uuid4().hex}", clock.value - timedelta(days=31))
+    recent = saved(f"session_{uuid4().hex}", clock.value - timedelta(days=1))
+    restored = clock.value.timestamp()
+    os.utime(old, (restored, restored))
+    os.utime(recent, (restored - 60 * 86400, restored - 60 * 86400))
+
+    ConversationRepository(tmp_path / "state", clock=clock).purge_expired()
+    assert not old.exists()
+    assert recent.exists()

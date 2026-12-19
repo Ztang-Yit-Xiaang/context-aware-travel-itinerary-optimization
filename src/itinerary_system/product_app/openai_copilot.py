@@ -11,6 +11,7 @@ from typing import Any, Literal, get_args
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
+from .provider_spend import parse_within
 from .trip_planning import (
     BIXBY,
     POINT_LOBOS,
@@ -474,8 +475,7 @@ class OpenAICopilotAdapter:
             OpenAIInterpretationSchemaV2 if isinstance(context, CopilotContextV2) else OpenAIInterpretationSchemaV1
         )
         try:
-            async with asyncio.timeout(self.timeout_seconds):
-                response = await self._request_once(client, bundle, response_schema=response_schema)
+            response = await self._request_once(client, bundle, response_schema=response_schema)
         except asyncio.CancelledError:
             raise
         except TimeoutError as exc:
@@ -615,19 +615,20 @@ class OpenAICopilotAdapter:
         message unchanged, so the traveler gets the original local question."""
         try:
             client = self._require_client()
-            async with asyncio.timeout(self.timeout_seconds):
-                response = await client.responses.parse(
-                    model=self.model,
-                    instructions=PLACE_TRANSLATION_INSTRUCTIONS,
-                    input=place_translation_input(context, message),
-                    text_format=PlaceTranslationSchemaV1,
-                    reasoning={"effort": "low"},
-                    text={"verbosity": "low"},
-                    max_output_tokens=600,
-                    store=False,
-                    tools=[],
-                    timeout=self.timeout_seconds,
-                )
+            response = await parse_within(
+                client,
+                self.timeout_seconds,
+                model=self.model,
+                instructions=PLACE_TRANSLATION_INSTRUCTIONS,
+                input=place_translation_input(context, message),
+                text_format=PlaceTranslationSchemaV1,
+                reasoning={"effort": "low"},
+                text={"verbosity": "low"},
+                max_output_tokens=600,
+                store=False,
+                tools=[],
+                timeout=self.timeout_seconds,
+            )
         except asyncio.CancelledError:
             raise
         except Exception:
@@ -643,7 +644,9 @@ class OpenAICopilotAdapter:
         # The durable service reservation authorizes exactly one attempt. Even a
         # transient transport error may have reached the provider and incurred usage.
         try:
-            return await client.responses.parse(
+            return await parse_within(
+                client,
+                self.timeout_seconds,
                 model=self.model,
                 instructions=bundle.instructions,
                 input=bundle.input,
@@ -658,7 +661,8 @@ class OpenAICopilotAdapter:
                 tools=[],
                 timeout=self.timeout_seconds,
             )
-        except asyncio.CancelledError:
+        except (asyncio.CancelledError, TimeoutError):
+            # The local deadline is reported as a timeout by the caller, not as a provider error.
             raise
         except Exception as exc:
             raise _normalized_error(_classify_error(exc), exc) from exc

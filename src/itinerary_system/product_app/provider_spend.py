@@ -124,13 +124,18 @@ class WeeklySpendBudget:
             self._reservations.held = max(Decimal(0), self._reservations.held - amount)
 
     async def settle(self, usage: Any, web_calls: int) -> None:
+        await self.settle_cost(usage_cost(usage) + WEB_CALL_USD * web_calls)
+
+    async def settle_cost(self, cost: Decimal) -> None:
         # Queue only the charge, never the provider wait. The owner is already
         # inside its transaction. Private callers need the owner's FIFO first.
         async with self._settlement_lock or nullcontext():
-            await asyncio.to_thread(self.record, usage, web_calls)
+            await asyncio.to_thread(self.charge, cost)
 
     def record(self, usage: Any, web_calls: int = 0) -> Decimal:
-        cost = usage_cost(usage) + WEB_CALL_USD * web_calls
+        return self.charge(usage_cost(usage) + WEB_CALL_USD * web_calls)
+
+    def charge(self, cost: Decimal) -> Decimal:
         if cost <= 0:
             return cost
         with self._transaction(), self._reservations.lock:
@@ -150,13 +155,22 @@ class BudgetedClient:
         self._on_limit = on_limit
         self.responses = self
 
-    async def parse(self, **kwargs: Any) -> Any:
+    async def parse(self, *, local_timeout: float | None = None, **kwargs: Any) -> Any:
+        """Send one call. ``local_timeout`` bounds the provider wait only, never the charge."""
         try:
             held = self._budget.reserve()
         except SpendLimitReached:
             raise self._on_limit() from None
         try:
-            response = await self._client.responses.parse(**kwargs)
+            try:
+                async with asyncio.timeout(local_timeout):
+                    response = await self._client.responses.parse(**kwargs)
+            except (asyncio.CancelledError, TimeoutError):
+                # The request may already have reached the provider, which bills it even
+                # though no usage comes back. Charge the held amount so a cancelled or
+                # timed-out call still counts toward the cap.
+                await run_to_completion(self._budget.settle_cost(held))
+                raise
             usage = getattr(response, "usage", None)
             web_calls = sum(
                 getattr(item, "type", None) == "web_search_call" for item in getattr(response, "output", ()) or ()
@@ -167,3 +181,17 @@ class BudgetedClient:
             return response
         finally:
             self._budget.release(held)
+
+
+async def parse_within(client: Any, seconds: float, **kwargs: Any) -> Any:
+    """Call ``client.responses.parse`` with a local deadline on the provider wait.
+
+    With a spend budget the charge is settled after the response arrives. That step is not
+    under the deadline, so a paid response that arrived in time is never thrown away as a
+    timeout while it waits for the ledger.
+    """
+    responses = client.responses
+    if isinstance(responses, BudgetedClient):
+        return await responses.parse(local_timeout=seconds, **kwargs)
+    async with asyncio.timeout(seconds):
+        return await responses.parse(**kwargs)

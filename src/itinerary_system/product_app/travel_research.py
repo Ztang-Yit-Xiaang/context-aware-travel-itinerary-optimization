@@ -18,6 +18,7 @@ import numpy as np
 from pydantic import BaseModel, ConfigDict, Field
 
 from .persistence import run_blocking_to_completion
+from .provider_spend import parse_within
 from .travel_preferences import CatalogPin, WebChoice, place_features
 from .trip_planning import SourcedVisit
 
@@ -172,28 +173,29 @@ async def _search(adapter, brief, zh, *, area=None, weekday=None):
     if not _public_brief(brief):
         return None
     try:
-        async with asyncio.timeout(adapter.timeout_seconds):
-            response = await adapter._require_client().responses.parse(
-                model=adapter.model,
-                store=False,
-                timeout=adapter.timeout_seconds,
-                tools=[{"type": "web_search"}],
-                tool_choice="required",
-                max_tool_calls=3,
-                include=["web_search_call.action.sources"],
-                text_format=_Findings,
-                instructions=INSTRUCTIONS + (INDOOR_SEARCH if area else ""),
-                reasoning={"effort": "low"},
-                max_output_tokens=2800,
-                input=json.dumps(
-                    {
-                        "language": "Chinese" if zh else "English",
-                        "public_query": brief,
-                        **({"area": area, "weekday": weekday} if area else {}),
-                    },
-                    ensure_ascii=False,
-                ),
-            )
+        response = await parse_within(
+            adapter._require_client(),
+            adapter.timeout_seconds,
+            model=adapter.model,
+            store=False,
+            timeout=adapter.timeout_seconds,
+            tools=[{"type": "web_search"}],
+            tool_choice="required",
+            max_tool_calls=3,
+            include=["web_search_call.action.sources"],
+            text_format=_Findings,
+            instructions=INSTRUCTIONS + (INDOOR_SEARCH if area else ""),
+            reasoning={"effort": "low"},
+            max_output_tokens=2800,
+            input=json.dumps(
+                {
+                    "language": "Chinese" if zh else "English",
+                    "public_query": brief,
+                    **({"area": area, "weekday": weekday} if area else {}),
+                },
+                ensure_ascii=False,
+            ),
+        )
     except Exception as exc:
         # Do not retry or leak provider errors, keys or raw search data.
         from .openai_copilot import OpenAICopilotError
