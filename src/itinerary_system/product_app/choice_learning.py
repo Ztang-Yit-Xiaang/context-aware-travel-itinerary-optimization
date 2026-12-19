@@ -101,6 +101,7 @@ class TripChoice(BaseModel):
     opened: list[int] = Field(default_factory=list, max_length=3)
     operation: str | None = Field(default=None, pattern=r"^operation_[a-f0-9]{32}$")
     pick: int | None = None
+    by_drive: bool = False
     via: Literal["preview", "map", "chat", "save"] = "preview"
     decision: str | None = Field(default=None, pattern=r"^decision_[a-f0-9]{32}$")
     undone: bool = False
@@ -112,6 +113,7 @@ class TripChoice(BaseModel):
             or any(not 0 <= i < len(self.arms) for i in self.opened)
             or (self.pick is not None and not 0 <= self.pick < len(self.arms))
             or (self.pick is None) != (self.via == "preview")
+            or (self.by_drive and self.via not in {"chat", "save"})
             or (self.decision is not None) != (self.via == "save")
             or (self.undone and not self.decision)
         ):
@@ -140,6 +142,7 @@ class ChoiceModel:
 
     def __init__(self, history):
         self.samples = [row for row in history if row.indices()]
+        self.drive_weight = 0.0
         if not self.samples:
             return
         self.slot = {key: i for i, key in enumerate(dict.fromkeys(a.key for row in self.samples for a in row.arms))}
@@ -147,6 +150,11 @@ class ChoiceModel:
         for age, row in enumerate(reversed(self.samples)):
             x = np.array([self._features(a, row.flexible) for a in row.arms])
             seen = row.indices()
+            if row.by_drive:
+                # A unique shortest drive reveals a tradeoff, not a venue
+                # preference. Fit an independent binary feature for it.
+                x.fill(0)
+                x[seen[0], -1] = 1
             other = [i for i in range(len(x)) if i not in seen]
             # Split one reward between pairs. Pooling the other arms into
             # a single mean hides reversals when a third arm is never chosen.
@@ -158,12 +166,13 @@ class ChoiceModel:
         z, w = np.array(design), np.array(weights)
         self.precision = np.eye(z.shape[1]) + (z.T * w) @ z
         self.theta = np.linalg.solve(self.precision, z.T @ w)
+        self.drive_weight = float(self.theta[-1])
 
     def _features(self, arm, flexible):
         # A shared theme transfers to unseen places. Separate context and
         # identity terms keep a single venue or a time crunch from dominating.
         n = len(TOPICS)
-        x = np.zeros(3 * n + len(self.slot))
+        x = np.zeros(3 * n + len(self.slot) + 1)
         if arm.topic in TOPICS:
             i = TOPICS.index(arm.topic)
             x[i] = 1

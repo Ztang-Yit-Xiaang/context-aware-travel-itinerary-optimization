@@ -309,6 +309,54 @@ def test_references_follow_visible_card_count_and_rounded_times():
         assert event.choice_index is None and "unchanged" in note
 
 
+@pytest.mark.parametrize("final", [1, 2])
+def test_shortest_drive_learns_time_only_and_save_inherits_the_reason_only_for_that_route(tmp_path, final):
+    repo = ConversationRepository(tmp_path, account_preferences=True)
+    owner = session()
+    chat = repo.get_or_create(owner)
+    options = offer()
+    options.alternatives[1] = options.alternatives[1].model_copy(update={"drive": 56})
+    answer = message(PreferenceEvent(indoor=options))
+    repo.append_turn(chat.conversation_id, owner.session_id, answer)
+    text = "就选车程最短的那个吧"
+    reply = SimpleNamespace(option_reply=OptionReply(number=2, quote=text, intent="choose"))
+    _, event = indoor.comparison_reply(TravelProfile.replay([answer]), reply, text)
+    assert event.by_drive and event.choice_index == 1
+    repo.append_turn(chat.conversation_id, owner.session_id, replace(message(event, 2), user_message=text))
+
+    def reload():
+        return ConversationRepository(tmp_path, account_preferences=True).travel_profile(owner.session_id)
+
+    profile = reload()
+    prior = TravelProfile().drive_penalty()
+    chat_weight = profile.drive_penalty()
+    assert prior < chat_weight < TravelProfile(signals={"short_drives": 1}).drive_penalty()
+    assert scored(profile) == [0.5] * 3
+    assert profile.choice_summary()["less_driving"] and not profile.choice_summary()["themes"]
+    profile.signals["short_drives"] = -1
+    assert profile.drive_penalty() == prior and "less_driving" not in profile.choice_summary()
+
+    op = action(final, options)
+    repo.record_choice(owner, "preview", op)
+    saved = "decision_" + "a" * 32
+    repo.record_choice(owner, "save", op, decision=saved)
+    profile = reload()
+    if final == 1:
+        assert profile.drive_penalty() > chat_weight
+        assert scored(profile) == [0.5] * 3 and not profile.choice_summary()["themes"]
+    else:
+        assert profile.drive_penalty() == prior and scored(profile)[2] > 0.5
+    repo.record_choice(
+        owner,
+        "rollback",
+        history=[
+            dict(decision_id=saved, decision_type="accept_repair"),
+            dict(decision_id="decision_" + "b" * 32, decision_type="keep_original"),
+        ],
+    )
+    assert reload().drive_penalty() == prior and scored(reload()) == [0.5] * 3
+
+
 def test_only_current_comparison_is_referable():
     options = offer()
     answer = message(PreferenceEvent(indoor=options))

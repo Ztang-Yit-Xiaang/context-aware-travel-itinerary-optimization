@@ -141,6 +141,7 @@ class IndoorOptions(_Strict):
 class PreferenceEvent(_Strict):
     comparison_ref: str | None = Field(default=None, pattern=r"^copilot_turn_[a-f0-9]{32}$")
     choice_index: int | None = Field(default=None, ge=0, le=2)
+    by_drive: bool = False
     indoor: IndoorOptions | None = None
     research: WebChoice | None = None
     reaction: ChatReward | None = None
@@ -155,7 +156,11 @@ class PreferenceEvent(_Strict):
 
     @model_validator(mode="after")
     def valid_event(self):
-        if (self.choice_index is not None and not self.comparison_ref) or (self.comparison_ref and self.indoor):
+        if (
+            (self.choice_index is not None and not self.comparison_ref)
+            or (self.comparison_ref and self.indoor)
+            or (self.by_drive and self.choice_index is None)
+        ):
             raise ValueError("invalid_choice")
         if any(value not in (-1, 1) for value in self.signals.values()):
             raise ValueError("invalid_signal")
@@ -221,7 +226,7 @@ class TravelProfile:
     choices: list[TripChoice] = field(default_factory=list)
     comparison: tuple[str, IndoorOptions] | None = None
 
-    def record_pick(self, index, operation=None):
+    def record_pick(self, index, operation=None, *, by_drive=False):
         if not self.comparison:
             return False
         source, offer = self.comparison
@@ -244,7 +249,7 @@ class TravelProfile:
             if row.via == "map" and row.pick != index:
                 row.pick, row.via = None, "preview"
         else:
-            row.pick, row.via = index, "chat"
+            row.pick, row.via, row.by_drive = index, "chat", by_drive
         if not self.version:
             self.version = source
         return True
@@ -309,7 +314,7 @@ class TravelProfile:
         elif prior and event.comparison_ref == prior[0]:
             self.comparison = prior
             if learn and event.choice_index is not None and event.choice_index < len(prior[1].alternatives):
-                selected = self.record_pick(event.choice_index)
+                selected = self.record_pick(event.choice_index, by_drive=event.by_drive)
         if event.offer:
             self.latest = (turn.turn_id, event.offer)
             self.last_pick = event.offer
@@ -390,9 +395,21 @@ class TravelProfile:
                 learned[key] = direction
         return learned
 
+    def drive_penalty(self):
+        """Interpolate between the existing default and explicit shorter-drive rankings."""
+        stated = self.signals.get("short_drives")
+        if stated is not None:
+            return 1 / 90 if stated == 1 else 1 / 540
+        if not any(c.by_drive and not c.undone for c in self.choices):
+            return 1 / 540
+        return (1 + 5 * ChoiceModel(self.choices).drive_weight) / 540
+
     def choice_summary(self):
-        result = ChoiceModel(self.choices).summary()
+        model = ChoiceModel(self.choices)
+        result = model.summary()
         if result:
+            if model.drive_weight > 0.16 and "short_drives" not in self.signals:
+                result["less_driving"] = True
 
             def allowed(theme):
                 tags = [theme]
@@ -495,6 +512,9 @@ class TravelProfile:
                     or (manual_category and any(x[i, :2]))
                 ):
                     continue
+                if "short_drives" not in self.signals:
+                    # Only exact marginal driving minutes supply this feature.
+                    offset[i] += model.drive_weight * x[i, -1]
                 offset[i] += evidence[i]
                 bonus[i] += exploration[i]
                 if evidence[i] > 0.16:
@@ -763,6 +783,8 @@ def _summary_text(profile, zh):
     choices = profile.choice_summary()
     if choices:
         count = sum(choices["counts"].values())
+        if choices.get("less_driving"):
+            lines.append("你選過車程較短的方案。" if zh else "You’ve chosen a shorter drive before. ")
         themes = choices["themes"]
         names = {
             "art": "藝術",

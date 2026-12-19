@@ -211,3 +211,13 @@ test("an older choice read cannot mask a save or overwrite the session and chat"
   assert.match(summary(), /1 saved/);
   assert.deepEqual(h.state.session, session());
 });
+
+test("a shortest-drive choice need not imply a taste for its venue", async () => {
+  const h = harness(() => ({session: session(), conversation: conversation("current"), preferences: {
+    scope: "account", trip_choices: {counts: {chat: 1}, less_driving: true, themes: []}
+  }}));
+  assert.equal(await h.controller.restore({ announce: false }), true);
+  const text = h.element("#tastes-summary").textContent;
+  assert.match(text, /chosen a shorter drive/);
+  assert.doesNotMatch(text, /cultural stops|You might enjoy/);
+});

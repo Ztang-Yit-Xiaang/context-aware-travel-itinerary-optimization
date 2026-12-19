@@ -168,10 +168,11 @@ class ConversationRepository:
                 else:
                     profile.choices.remove(row)
             elif action == "save":
+                row.by_drive = row.by_drive and row.pick == row.opened[-1]
                 row.pick, row.via, row.decision = row.opened[-1], "save", decision
                 row.operation = None
             elif action == "map" and (row.via != "chat" or row.pick != row.opened[-1]):
-                row.pick, row.via = row.opened[-1], "map"
+                row.pick, row.via, row.by_drive = row.opened[-1], "map", False
             else:
                 return False
             return True

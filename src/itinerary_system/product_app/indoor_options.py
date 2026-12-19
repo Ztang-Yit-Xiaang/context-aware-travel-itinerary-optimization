@@ -95,6 +95,11 @@ def current_options(session, profile):
     ]
 
 
+_SHORTEST_DRIVE = re.compile(
+    r"\b(?:shortest drive|least driving)\b|[车車]程最短|[开開][车車]最少|最少[开開][车車]", re.I
+)
+
+
 def _referenced_card(cards, quote):
     """Resolve references against the displayed order, never the driving day or a time."""
     refs = {
@@ -126,7 +131,7 @@ def _referenced_card(cards, quote):
             refs.add(1)
     # A travel-time comparison identifies a choice only when there is a
     # unique winner at the precision the traveler can see.
-    if re.search(r"\b(?:shortest drive|least driving)\b|[车車]程最短|开车最少|開車最少", quote, re.I):
+    if _SHORTEST_DRIVE.search(quote):
         least = min(c.drive for c in cards)
         refs.update(i for i, c in enumerate(cards) if c.drive == least)
     if not refs:
@@ -176,7 +181,8 @@ def comparison_reply(profile, reading, message):
         )
     ):
         return clarify, event
-    index = _referenced_card(offer.alternatives, quote)
+    by_drive = bool(_SHORTEST_DRIVE.search(message))
+    index = _referenced_card(offer.alternatives, message if by_drive else quote)
     if index is None or index >= len(offer.alternatives) or (reply.number and index != reply.number - 1):
         return clarify, event
     name = offer.alternatives[index].name
@@ -185,7 +191,7 @@ def comparison_reply(profile, reading, message):
         if chinese
         else f"Your pick is option {index + 1}, {name}. Preview the full route before saving it to your trip."
     )
-    return note, event.model_copy(update={"choice_index": index})
+    return note, event.model_copy(update={"choice_index": index, "by_drive": by_drive})
 
 
 def require_sourced_offer(service, session, parameters):
@@ -773,8 +779,8 @@ def indoor_choices(compiler, session, profile, request, forecast, event, zh, dis
             "No checked route fit all those limits. Try a 30-minute visit or allow more time for driving. I kept your trip unchanged.",
             "还没有通过全部检查的路线。可以试试只参观 30 分钟，或放宽车程限制。行程未更改。",
         )
-    short = profile.signals.get("short_drives") == 1
-    choices.sort(key=lambda p: p[0] - p[1].drive / (90 if short else 540), reverse=True)
+    drive_penalty = profile.drive_penalty()
+    choices.sort(key=lambda p: p[0] - p[1].drive * drive_penalty, reverse=True)
     original = next(row["name"] for row in bundle["place_sources"] if row["entity_id"] == old)
     offer = IndoorOptions(
         parent_id=session.accepted_plan_id,

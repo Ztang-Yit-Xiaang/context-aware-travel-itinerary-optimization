@@ -747,7 +747,9 @@ export function createCopilotController({
         const options = event.indoor || (event.comparison_ref
           && lastConversation.turns.find(row => row.turn_id === event.comparison_ref)?.preference_event?.indoor);
         if (options) {
-          appendIndoorOptions(copy, options, zh, event.choice_index);
+          const pick = event.comparison_ref && lastConversation.turns.findLast(row =>
+            row.preference_event?.comparison_ref === event.comparison_ref && Number.isInteger(row.preference_event.choice_index));
+          appendIndoorOptions(copy, options, zh, pick?.preference_event?.choice_index);
         } else if (event.visit?.nearby && showNearbyPick) {
           actions.append(button("map", zh ? "在地圖確認停留" : "Review visit on map",
             () => showNearbyPick(event.visit.nearby, event.visit), event.visit.plan_id !== getState().session?.accepted_plan_id));
@@ -863,6 +865,7 @@ export function createCopilotController({
       const counts = Object.entries(labels).filter(([key]) => choices.counts[key])
         .map(([key, label]) => choices.counts[key] + " " + label);
       parts.push("Route choices · " + counts.join(" · ") + ".");
+      if (choices.less_driving) parts.push("You’ve chosen a shorter drive before.");
       const themes = { art: "art galleries", science: "science exhibits", nature: "nature stops", history: "historic sites",
         animation: "animation exhibits", culture: "cultural stops", maritime: "maritime exhibits",
         hiking: "hikes", museum: "museums", coast: "coastal stops" };
