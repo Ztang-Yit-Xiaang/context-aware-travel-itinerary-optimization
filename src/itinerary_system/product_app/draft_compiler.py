@@ -610,8 +610,13 @@ class FrozenDraftCompiler(DraftVerificationMixin, OperationCompilersMixin):
                     stops.remove(target)
             days[day].insert(0, target) if role == "origin" else days[day].append(target)
             endpoints[role] = target
+        removed = {row["target"] for row in operations if row["type"] in {"replace_nearby", "remove_stop"}}
         for row in operations:
             if row["type"] == "set_stop_order":
+                if row["target"] in removed:
+                    # The same draft takes this stop out of the trip. That is the conflict to
+                    # report, not a position that no longer exists.
+                    raise WorkspaceError("draft_conflicts_with_replacement", 409)
                 stops = days[row["parameters"]["day"]]
                 if row["target"] not in stops or row["parameters"]["sequence_index"] >= len(stops):
                     raise WorkspaceError("draft_order_index_invalid", 409)

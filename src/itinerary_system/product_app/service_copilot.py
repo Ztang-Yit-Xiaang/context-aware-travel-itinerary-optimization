@@ -1250,7 +1250,9 @@ class CopilotServiceMixin:
         ``failed`` (the provider refused it), ``executing`` (a request of this process is
         waiting for it) or ``unknown`` (sent, no result recorded). ``generation`` goes back
         with a confirmed retry. ``completed_by`` names the message whose reply finished the
-        request, which may be a retry of this one.
+        request, which may be a retry of this one. A message this conversation never received
+        (the page stopped waiting before the request arrived) is ``not_received``: an ordinary
+        answer, so the page can send it as its first attempt.
         """
         conversation = self._conversation_for(session)
         turn = next((row for row in conversation.turns if row.client_message_id == client_message_id), None)
@@ -1263,10 +1265,10 @@ class CopilotServiceMixin:
             None,
         )
         recorded, finished = self._copilot_operation_result(session, conversation, client_message_id)
-        if turn is None and record is None and recorded is None:
-            raise CopilotServiceError("copilot_message_unknown", 404)
         steps = (recorded or {}).get("steps", [])
-        if finished is not None:
+        if turn is None and record is None and recorded is None:
+            state = "not_received"
+        elif finished is not None:
             state = "completed"
         elif any(step["state"] == "executing" for step in steps) or (
             turn is None and record is not None and record["outcome"] == "pending" and not steps

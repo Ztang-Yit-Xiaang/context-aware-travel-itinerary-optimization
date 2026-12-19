@@ -74,8 +74,7 @@ const controller = createCopilotController({
   api: async (path, options) => {
     apiCalls.push({ path, method: options?.method || "GET" });
     if (path.endsWith("/status")) {
-      if (!status) throw Object.assign(new Error("copilot_message_unknown"), { code: "copilot_message_unknown", status: 404 });
-      return status;
+      return status || { state: "not_received", can_retry: false, generation: 0, steps: [] };
     }
     return { session, conversation: { schema_version: "product-conversation-v1", conversation_id: "conversation_fixture",
       session_id: "synthetic", trip_id: "synthetic-trip", run_id: "synthetic-run", revision: turns.length, turns: [...turns] } };

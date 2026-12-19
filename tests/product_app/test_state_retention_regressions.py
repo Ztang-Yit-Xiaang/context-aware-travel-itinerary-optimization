@@ -18,6 +18,7 @@ from itinerary_system.product_app import workspace as workspace_module
 from itinerary_system.product_app.api import create_product_app
 from itinerary_system.product_app.conversations import ConversationError, ConversationRepository
 from itinerary_system.product_app.copilot import DeterministicCopilotAdapter
+from itinerary_system.product_app.copilot_steps import StepJournal
 from itinerary_system.product_app.draft_compiler import _operation_record, _route_matrix
 from itinerary_system.product_app.models import CopilotTurnV1
 from itinerary_system.product_app.official_travel import OFFICIAL_URLS
@@ -173,6 +174,10 @@ def test_conversation_delete_and_rollback_exclude_concurrent_read(tmp_path, monk
     service = ProductService.__new__(ProductService)
     service.workspace = store
     service.conversations = ConversationRepository(tmp_path)
+    # Deleting a conversation also removes its stored model step results.
+    service.copilot_steps = StepJournal(tmp_path / "copilot_steps")
+    service._copilot_step_namespace = ""
+    service.isolate_session_trips = False
     original = service.read_conversation(owner)
     timestamp = datetime.now(UTC).isoformat()
     service.conversations.append_turn(

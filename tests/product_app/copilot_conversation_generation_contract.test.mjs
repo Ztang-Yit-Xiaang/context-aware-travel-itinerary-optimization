@@ -205,12 +205,10 @@ test("captured proposal action cannot act after its conversation has been delete
 });
 
 test("old SSE callback cannot update an explicit Retry reusing the same message identity", async () => {
-  // Retry reads the message's saved status first. The server holds nothing for this one
-  // (404), so the same identity is sent as its first attempt.
-  const h = harness(async (_h, path) => {
-    if (path.endsWith("/status")) throw Object.assign(new Error("copilot_message_unknown"), { status: 404 });
-    return reply(session());
-  });
+  // Retry reads the message's saved status first. The server never received this one, so
+  // the same identity is sent as its first attempt.
+  const h = harness(async (_h, path) => path.endsWith("/status")
+    ? { state: "not_received", can_retry: false, generation: 0, steps: [] } : reply(session()));
   const first = h.submit("RETRY_SAME_ID");
   const firstOptions = h.streamOptions;
   h.stream.reject(Object.assign(new Error("Aborted"), { name: "AbortError" }));

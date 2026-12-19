@@ -524,8 +524,11 @@ def test_message_status_is_read_only_owner_only_and_retry_fields_are_validated(a
     sent = f"client_message_{uuid4().hex}"
     path = f"/api/sessions/{session['session_id']}/copilot/messages"
 
-    # Nothing is known about a message that was never sent, and a malformed identity is refused.
-    assert client.get(f"{path}/{sent}/status", headers=headers).status_code == 404
+    # A message that never arrived is an ordinary answer (the page then sends it as a first
+    # attempt), and a malformed identity is refused.
+    absent = client.get(f"{path}/{sent}/status", headers=headers)
+    assert absent.status_code == 200
+    assert (absent.json()["state"], absent.json()["can_retry"], absent.json()["steps"]) == ("not_received", False, [])
     assert client.get(f"{path}/message-not-canonical/status", headers=headers).status_code == 422
     assert _message(client, session, headers, client_message_id=sent).status_code == 200
     before = service.conversations.dispatch_history(

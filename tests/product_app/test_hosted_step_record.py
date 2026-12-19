@@ -227,7 +227,7 @@ def test_a_public_visitor_keeps_the_record_too_and_cannot_read_another_visitors(
         status = _status(bundle, visitor, message_id)
         assert [(step["name"], step["state"]) for step in status["steps"]] == [(A, "completed"), (B, "unknown")]
         # Another visitor's session knows nothing of this message, and cannot retry it.
-        assert _read_status(bundle, other, message_id).status_code == 404
+        assert _read_status(bundle, other, message_id).json()["state"] == "not_received"
         stolen = _post(bundle, other, _id(), retry_of=message_id, retry_generation=status["generation"])
         assert stolen.status_code == 409 and stolen.json() == {"detail": "copilot_retry_target_unknown"}
         assert _counts(provider) == (1, 1)

@@ -180,8 +180,10 @@ def test_a_retry_cannot_attach_to_a_message_the_conversation_does_not_hold(chat)
     with pytest.raises(CopilotServiceError, match="copilot_retry_target_unknown"):
         _send(service, session, token, _id(), retry_of=_id(), retry_generation=0)
     assert provider.sent == []
-    with pytest.raises(CopilotServiceError, match="copilot_message_unknown"):
-        service.copilot_message_status(session, _id())
+    # A message the conversation never received is an ordinary answer, and offers no retry.
+    absent = service.copilot_message_status(session, _id())
+    assert (absent["state"], absent["can_retry"], absent["steps"]) == ("not_received", False, [])
+    assert provider.sent == []
 
 
 def _roll_back_workspace(state: Path, saved: Path) -> None:

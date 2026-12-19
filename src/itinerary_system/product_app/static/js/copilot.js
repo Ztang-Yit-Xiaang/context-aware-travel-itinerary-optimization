@@ -1066,12 +1066,18 @@ export function createCopilotController({
       if (!originIsCurrent(origin)) return;
       retry.disabled = false;
       if (error.status === 404) {
-        // The server holds nothing for this message, so sending it is a first attempt.
+        // A server from before this route existed. It never sends a known message identity
+        // twice, so the same identity is safe to send.
         return startMessage(turn.user_message, { clientMessageId: turn.client_message_id });
       }
       return show(zh ? "暂时查不到这条请求的状态，没有重新发送。请稍后再试。" : "The status of this request could not be read. Nothing was sent again; try again in a moment.");
     }
     if (!originIsCurrent(origin)) return;
+    if (status?.state === "not_received") {
+      // The request never reached the server, so sending it is its first attempt.
+      retry.disabled = false;
+      return startMessage(turn.user_message, { clientMessageId: turn.client_message_id });
+    }
     const plan = copilotRetryPlan(status, zh);
     show(plan.summary);
     choices.replaceChildren();
