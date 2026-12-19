@@ -384,7 +384,16 @@ def discover_interest_regions(
                 "place_categories": row["place"]["place_categories"],
             }
         )
-    personalized = bool(profile and (profile.signals or profile.chat_scores or profile.ratings or profile.interests))
+    personalized = bool(
+        profile
+        and (
+            profile.signals
+            or profile.chat_scores
+            or profile.ratings
+            or profile.interests
+            or any(r.indices() for r in profile.choices)
+        )
+    )
     if personalized:
         profile.personalize(predictions, prediction["draws"], manual_category=nature_preference != 0)
         for point, draws in zip(predictions, prediction["draws"], strict=True):

@@ -490,7 +490,22 @@ class CopilotServiceMixin:
                 return keep, None
 
         facts = await run_blocking_to_completion(self._copilot_trip_facts, session, view, context, profile)
+        from .indoor_options import comparison_reply, current_options
+
+        options = current_options(session, profile)
+        if options:
+            facts["current_options"] = options
         reading = await read_travel_turn(self.copilot, context, history, message, facts, profile)
+        if (
+            options
+            and reading
+            and reading.option_reply
+            and reading.action == "discuss"
+            and not reading.public_search
+            and not reading.indoor
+        ):
+            note, event = comparison_reply(profile, reading, message)
+            return answered(context, note), event
         if reading and reading.indoor and reading.action == "discuss" and not reading.offline_only:
             from .indoor_options import suggest_indoor
 
@@ -584,6 +599,11 @@ class CopilotServiceMixin:
         if action == "discuss":
             if finding:
                 return answered(context, finding[1], day_ids=reading.day_ids, stop_ids=reading.stop_ids), event
+            # A practical follow-up (e.g. parking) need not repeat the card
+            # number. Retain this conversation's still-valid menu without
+            # granting a reward or reviving an old plan after an edit.
+            if options and not event and not reading.public_search and not reading.indoor:
+                event = PreferenceEvent(comparison_ref=profile.comparison[0])
             return reply, event
 
         if action == "nearby":

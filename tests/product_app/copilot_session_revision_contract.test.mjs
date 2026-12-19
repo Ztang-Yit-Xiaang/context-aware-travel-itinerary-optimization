@@ -183,3 +183,61 @@ test("Indoor cards switch only a matching preview and never replace unrelated ed
   assert.equal(indoorPreviewTarget(fromPreview, saved), null);
   assert.equal(indoorPreviewTarget(fromPreview, unrelated).revise, "op");
 });
+
+test("an older choice read cannot mask a save or overwrite the session and chat", async () => {
+  const reads = [deferred(), deferred(), deferred()];
+  const reply = (kind, label) => ({ session: session(), conversation: conversation(label),
+    preferences: { version: "choice", scope: "account", trip_choices: {
+      counts: { [kind]: 1 }, themes: ["science"] } } });
+  let calls = 0;
+  const h = harness(() => calls++ === 0 ? reply("chat", "current") : reads[calls - 2].promise);
+  assert.equal(await h.controller.restore({ announce: false }), true);
+  const slow = h.controller.refreshChoices();
+  const fast = h.controller.refreshChoices();
+  reads[0].resolve(reply("preview", "old"));
+  await slow;
+  reads[1].resolve(reply("save", "different"));
+  await fast;
+  const summary = () => h.element("#tastes-summary").textContent;
+  assert.match(summary(), /1 saved/);
+  assert.doesNotMatch(summary(), /previewed/);
+  assert.match(h.text(), /current/);
+  assert.doesNotMatch(h.text(), /different/);
+  const foreign = h.controller.refreshChoices();
+  const cross = reply("map", "bad");
+  cross.session.session_id = cross.conversation.session_id = "someone-else";
+  reads[2].resolve(cross);
+  await foreign;
+  assert.match(summary(), /1 saved/);
+  assert.deepEqual(h.state.session, session());
+});
+
+test("a shortest-drive choice need not imply a taste for its venue", async () => {
+  const h = harness(() => ({session: session(), conversation: conversation("current"), preferences: {
+    scope: "account", trip_choices: {counts: {chat: 1}, less_driving: true, themes: []}
+  }}));
+  assert.equal(await h.controller.restore({ announce: false }), true);
+  const text = h.element("#tastes-summary").textContent;
+  assert.match(text, /chosen a shorter drive/);
+  assert.doesNotMatch(text, /cultural stops|You might enjoy/);
+});
+
+test("a neutral follow-up keeps the last in-menu pick and all preview controls", async () => {
+  const thread = conversation("options");
+  const menu = { parent_id: "parent", plan_id: "parent", original: "Bridge", alternatives:
+    ["science", "art"].map(name => ({ name, theme: name, drive: 40, active: 100, days: ["Stay"],
+      parameters: { indoor_id: name, visit_days: {[name]: 1}, visit_minutes: {[name]: 60} } })) };
+  const step = (id, text, event) => ({ ...conversation(text).turns[0], turn_id: id,
+    preference_event: event, interpretation: {state: "answered", intents: []} });
+  thread.turns = [
+    step("offer", "Here are options", {indoor: menu}),
+    step("first", "Option two", {comparison_ref: "offer", choice_index: 1}),
+    step("next", "Option one", {comparison_ref: "offer", choice_index: 0}),
+    step("last", "Park and walk.", {comparison_ref: "offer"})
+  ];
+  const h = harness(() => ({session:session(25), conversation:thread}));
+  assert.equal(await h.controller.restore({ announce: false }), true);
+  assert.match(h.text(), /Park and walk\..*Option 1 · Your pick/);
+  assert.doesNotMatch(h.text(), /Option 2 · Your pick/);
+  assert.equal((h.text().match(/Preview trip/g) || []).length, 2);
+});

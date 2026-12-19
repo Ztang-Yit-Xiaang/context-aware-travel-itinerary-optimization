@@ -17,35 +17,13 @@ import requests
 
 from . import trip_forecast as weather
 from .candidate_discovery import _haversine_m
+from .choice_learning import THEMES
 from .persistence import run_blocking_to_completion
 from .travel_preferences import IndoorOption, IndoorOptions, PreferenceEvent
 from .travel_research import search_indoor
 from .trip_planning import INDOOR_VISITS, DayFitParameters, IndoorTripParameters, PersonalTripParameters
 from .trip_replanner import IndoorTimeConflict, check_indoor_time, discovery_places
 from .workspace import WorkspaceError
-
-# Match the specific taste in its original language. Never count a preference
-# for a particular kind of museum as a preference for every museum.
-_THEMES = {
-    "art": (
-        "art museum",
-        "art gallery",
-        "art galleries",
-        "美术馆",
-        "美術館",
-        "艺术馆",
-        "藝術館",
-        "艺术展",
-        "藝術展",
-        "画廊",
-        "畫廊",
-    ),
-    "science": ("science museum", "科学馆", "科學館", "科技馆", "科技館"),
-    "nature": ("natural history museum", "自然历史博物馆", "自然歷史博物館", "自然史博物馆", "自然史博物館"),
-    "history": ("history museum", "历史博物馆", "歷史博物館"),
-    "maritime": ("maritime museum", "海事博物馆", "海事博物館"),
-    "animation": ("animation museum", "动画博物馆", "動畫博物館"),
-}
 
 
 def _nights(bundle):
@@ -73,6 +51,149 @@ def matches_revision(bundle, params):
     return all(record.get(k) == v for k, v in base.items()) and (
         not params.overnight_ids or params.overnight_ids == _nights(bundle)
     )
+
+
+def current_options(session, profile):
+    """Expose only a still-previewable comparison from this conversation."""
+    if not profile.comparison:
+        return []
+    source, offer = profile.comparison
+    if offer.parent_id != session.accepted_plan_id:
+        return []
+    if session.draft:
+        proposal = session.proposal or {}
+        if (
+            len(session.draft) != 1
+            or proposal.get("state") != "eligible"
+            or (
+                proposal.get("child_plan_id") != offer.plan_id
+                and not any(session.draft[0].parameters == c.parameters.model_dump() for c in offer.alternatives)
+            )
+        ):
+            return []
+    elif offer.plan_id != session.accepted_plan_id:
+        return []
+    pick = next((r.pick for r in profile.choices if r.source == source and not r.undone and not r.decision), None)
+    return [
+        dict(
+            number=i + 1,
+            selected_in_comparison=pick == i,
+            name=c.name,
+            theme=c.theme,
+            driving_minutes=c.drive,
+            day=c.parameters.visit_days[c.parameters.focus_id],
+            visit_minutes=c.parameters.visit_minutes[c.parameters.focus_id],
+            all_visits_minutes=sum(
+                c.parameters.visit_minutes[key]
+                for key, d in c.parameters.visit_days.items()
+                if d == c.parameters.visit_days[c.parameters.focus_id]
+            ),
+            total_limit_minutes=c.parameters.day_time_limit,
+            total_minutes=c.active,
+            days_and_stays=c.days,
+            precipitation_percent=c.chance,
+        )
+        for i, c in enumerate(offer.alternatives)
+    ]
+
+
+_SHORTEST_DRIVE = re.compile(
+    r"\b(?:shortest drive|least driving)\b|[车車]程最短|[开開][车車]最少|最少[开開][车車]", re.I
+)
+
+
+def _referenced_card(cards, quote):
+    """Resolve references against the displayed order, never the driving day or a time."""
+    refs = {
+        i
+        for i, (en, cn) in enumerate(zip(("first", "second", "third"), "一二三", strict=True))
+        if re.search(
+            rf"\b{en}\b(?!\s+(?:day|night|stop|hour|minute|week)\b)|"
+            rf"\b(?:option|choice|plan|number)\s*#?\s*{i + 1}\b|#{i + 1}\b|"
+            rf"\b(?:pick|choose|take)\s+{i + 1}\s*(?:please)?[.!]?\s*$|"
+            rf"(?:第|方案|选项|選項)\s*[{i + 1}{cn}](?!\s*(?:\d|十|[天日站晚周夜]|[个個]?\s*小[时時]|分))|"
+            rf"[选選]\s*[{i + 1}{cn}]\s*[吧了]?[.。!！]?\s*$|"
+            rf"^\s*[{i + 1}{cn}][.。!！]?\s*$",
+            quote,
+            re.I,
+        )
+    }
+    if re.search(
+        r"\b(?:last|final) (?:one|option|card|plan|choice)\b|最[后後]那?(?:一|1)?[个個项項种種张張](?!\s*(?:小[时時]|星期|月|景[点點]))",
+        quote,
+        re.I,
+    ):
+        refs.add(len(cards) - 1)
+    if len(cards) == 3 and re.search(r"\bmiddle (?:one|option|card|plan|choice)\b|中[间間]那?[个個项項]", quote, re.I):
+        refs.add(1)
+    if len(cards) == 2:
+        if re.search(r"\bformer\b|前者", quote, re.I):
+            refs.add(0)
+        if re.search(r"\blatter\b|[后後]者", quote, re.I):
+            refs.add(1)
+    # A travel-time comparison identifies a choice only when there is a
+    # unique winner at the precision the traveler can see.
+    if _SHORTEST_DRIVE.search(quote):
+        least = min(c.drive for c in cards)
+        refs.update(i for i, c in enumerate(cards) if c.drive == least)
+    if not refs:
+        # A partial name or theme must distinguish a single card. Never
+        # assign credit to one of two museums for "the museum".
+        words = set(re.findall(r"[a-z]{4,}", quote.casefold())) - {
+            "museum",
+            "hall",
+            "university",
+            "park",
+            "center",
+            "theatre",
+            "national",
+        }
+        for i, card in enumerate(cards):
+            if (
+                card.name.casefold() in quote.casefold()
+                or words.intersection(re.findall(r"[a-z]{4,}", card.name.casefold()))
+                or any(tag in quote.casefold() for tag in THEMES.get(card.theme, ()))
+            ):
+                refs.add(i)
+    return next(iter(refs)) if len(refs) == 1 else None
+
+
+def comparison_reply(profile, reading, message):
+    """The model can resolve a reference but cannot invent a destination or a reward."""
+    reply = reading.option_reply
+    source, offer = profile.comparison
+    event = PreferenceEvent(comparison_ref=source)
+    quote = reply.quote.strip()
+    chinese = re.search(r"[\u3400-\u9fff]", message)
+    clarify = (
+        "想先看看哪个方案？可以说方案编号，或直接点预览。行程还没有更改。"
+        if chinese
+        else "Which option should we look at? Say its number or open a preview. Your trip is unchanged."
+    )
+    if reply.intent != "choose":
+        return reading.answer.strip() or clarify, event
+    if (
+        not quote
+        or quote not in message
+        or re.search(
+            r"[?？]|\b(?:not|never|don.t|won.t|can.t|wouldn.t|if|maybe|might|instead of|could we|what|when|why|how)\b|"
+            r"不[要选選去]|别|別|如果|假如|可能|[吗嗎]|或[者是]|[几幾]分|多久|怎[么麼]",
+            message,
+            re.I,
+        )
+    ):
+        return clarify, event
+    by_drive = bool(_SHORTEST_DRIVE.search(message))
+    index = _referenced_card(offer.alternatives, message if by_drive else quote)
+    if index is None or index >= len(offer.alternatives) or (reply.number and index != reply.number - 1):
+        return clarify, event
+    name = offer.alternatives[index].name
+    note = (
+        f"先选第 {index + 1} 个方案，{name}。可以预览整条路线，保存后才会更新行程。"
+        if chinese
+        else f"Your pick is option {index + 1}, {name}. Preview the full route before saving it to your trip."
+    )
+    return note, event.model_copy(update={"choice_index": index, "by_drive": by_drive})
 
 
 def require_sourced_offer(service, session, parameters):
@@ -190,7 +311,7 @@ def _ranked(root, bundle, old, stamp, profile, request, discoveries=(), web_only
         if km > 165:
             continue
         seen.add(name)
-        tags = [*row["place_categories"], "indoor", theme, *_THEMES.get(theme, ())]
+        tags = [*row["place_categories"], "indoor", theme, *THEMES.get(theme, ())]
         if not source or "museum" in tags or "museum" in name:
             tags.extend(["museum", "博物馆", "博物館", "indoor museum", "室内博物馆", "室內博物館"])
         pool.append(
@@ -232,6 +353,8 @@ def _ranked(root, bundle, old, stamp, profile, request, discoveries=(), web_only
     checked = _readings(pool, stamp)
     if discoveries:
         profile = _specific_interests(profile, pool)
+    for item in pool:
+        item["choice_context"] = request.mode == "flexible"
     profile.personalize(pool, np.full((len(pool), 1), 0.5))
     interests = set(bundle["parameters"]["interests"])
     ranked = []
@@ -246,9 +369,7 @@ def _ranked(root, bundle, old, stamp, profile, request, discoveries=(), web_only
             continue
         focus = request.theme == item["theme"]
         specific = (
-            bool(matches)
-            if item["source"]
-            else any(tag.casefold() in _THEMES.get(item["theme"], ()) for tag in matches)
+            bool(matches) if item["source"] else any(tag.casefold() in THEMES.get(item["theme"], ()) for tag in matches)
         )
         item["matched_interests"] = list(matches)[:3]
         fit = bool(
@@ -293,6 +414,7 @@ def _summary(bundle, item, params, changed=None):
         matched_interests=item["matched_interests"],
         theme=item["theme"],
         fit=item["fit"],
+        choice_fit=item.get("choice_fit", False),
         **indoor_timing(bundle, params),
         chance=w["chance"] if w else None,
         issues=w["issues"] if w else [],
@@ -659,8 +781,8 @@ def indoor_choices(compiler, session, profile, request, forecast, event, zh, dis
             "No checked route fit all those limits. Try a 30-minute visit or allow more time for driving. I kept your trip unchanged.",
             "还没有通过全部检查的路线。可以试试只参观 30 分钟，或放宽车程限制。行程未更改。",
         )
-    short = profile.signals.get("short_drives") == 1
-    choices.sort(key=lambda p: p[0] - p[1].drive / (90 if short else 540), reverse=True)
+    drive_penalty = profile.drive_penalty()
+    choices.sort(key=lambda p: p[0] - p[1].drive * drive_penalty, reverse=True)
     original = next(row["name"] for row in bundle["place_sources"] if row["entity_id"] == old)
     offer = IndoorOptions(
         parent_id=session.accepted_plan_id,

@@ -700,3 +700,18 @@ test("opening Trip checks while staging a timed card waits for the new preview",
   assert.equal(state.session.proposal.child_plan_id,"new");
   assert.equal(ui.previewCanBeAccepted(),false);
 });
+
+test("only an intentional tap on the current card's stop carries choice evidence", () => {
+  const state = { session: { proposal: { state: "eligible", child_plan_id: "child" },
+    draft: [{ operation_id: "selected", parameters: { indoor_id: "gallery" } }] }, mapInteraction: {} };
+  const select = loadFunction(sourceSection(appSource, "function selectMapStop(", "function selectRouteLeg("),
+    "selectMapStop", { state, resetPoiDiscovery() {}, selectContext: patch => patch });
+  const point = { plan_id: "child", day: 2, stop_id: "gallery" };
+  const tap = { ...point, mapTap: true };
+  assert.equal(select(point).choice_operation_id, undefined);
+  assert.equal(select(tap).choice_operation_id, "selected");
+  assert.equal(select({ ...tap, plan_id: "old" }).choice_operation_id, undefined);
+  assert.equal(select({ ...tap, stop_id: "hotel" }).choice_operation_id, undefined);
+  state.session.proposal.state = "ineligible";
+  assert.equal(select(tap).choice_operation_id, undefined);
+});

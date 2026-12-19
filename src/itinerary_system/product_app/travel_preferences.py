@@ -16,6 +16,7 @@ import numpy as np
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from ..interest_model import CULTURE_CATEGORIES, NATURE_CATEGORIES
+from .choice_learning import HISTORY_LIMIT, THEMES, ChoiceModel, TripChoice
 from .trip_planning import DayFitParameters, IndoorTripParameters
 
 Topic = Literal["nature", "culture", "coast", "hiking", "short_drives"]
@@ -58,7 +59,7 @@ class RatedPlace(Place):
 
 
 class SavedPreferences(_Strict):
-    """No transcript, trip, coordinates, identity or pending feedback target."""
+    """Bounded preference evidence, without transcripts, coordinates or itineraries."""
 
     version: str = Field(pattern=r"^copilot_turn_[a-f0-9]{32}$")
     updated_at: str
@@ -67,6 +68,7 @@ class SavedPreferences(_Strict):
     interests: dict[str, Literal[-1, 1]] = Field(default_factory=dict, max_length=12)
     chat_scores: dict[Topic, Literal[-5, -4, -3, -2, -1, 1, 2, 3, 4, 5]] = Field(default_factory=dict)
     ratings: list[RatedPlace] = Field(max_length=100)
+    choices: list[TripChoice] = Field(default_factory=list, max_length=HISTORY_LIMIT)
 
 
 class CatalogPin(_Strict):
@@ -118,6 +120,7 @@ class IndoorOption(_Strict):
     name: str
     theme: str
     fit: bool
+    choice_fit: bool = False
     drive: int
     active: int
     chance: float | None
@@ -136,6 +139,9 @@ class IndoorOptions(_Strict):
 
 
 class PreferenceEvent(_Strict):
+    comparison_ref: str | None = Field(default=None, pattern=r"^copilot_turn_[a-f0-9]{32}$")
+    choice_index: int | None = Field(default=None, ge=0, le=2)
+    by_drive: bool = False
     indoor: IndoorOptions | None = None
     research: WebChoice | None = None
     reaction: ChatReward | None = None
@@ -150,6 +156,12 @@ class PreferenceEvent(_Strict):
 
     @model_validator(mode="after")
     def valid_event(self):
+        if (
+            (self.choice_index is not None and not self.comparison_ref)
+            or (self.comparison_ref and self.indoor)
+            or (self.by_drive and self.choice_index is None)
+        ):
+            raise ValueError("invalid_choice")
         if any(value not in (-1, 1) for value in self.signals.values()):
             raise ValueError("invalid_signal")
         if (self.reward_for is None) != (self.reward is None) or self.reward not in (None, -1, 1):
@@ -160,6 +172,7 @@ class PreferenceEvent(_Strict):
         evidence = bool(
             self.visit
             or self.indoor
+            or self.comparison_ref
             or self.offer
             or self.signals
             or self.experience
@@ -210,6 +223,45 @@ class TravelProfile:
     chat_scores: dict[str, int] = field(default_factory=dict)
     interests: dict[str, int] = field(default_factory=dict)
 
+    choices: list[TripChoice] = field(default_factory=list)
+    comparison: tuple[str, IndoorOptions] | None = None
+
+    def record_pick(self, index, operation=None, *, by_drive=False):
+        if not self.comparison:
+            return False
+        source, offer = self.comparison
+        row = next((r for r in self.choices if r.source == source), None)
+        if row and row.undone:
+            self.choices.remove(row)
+            row = None
+        if row is None:
+            row = TripChoice.from_offer(source, offer)
+            if row is None:
+                return False
+            self.choices = [*self.choices, row][-HISTORY_LIMIT:]
+        if row.decision:
+            return False
+        if operation:
+            if row.operation == operation:
+                return False
+            row.operation = operation
+            row.opened = [i for i in row.opened if i != index] + [index]
+            if row.via == "map" and row.pick != index:
+                row.pick, row.via = None, "preview"
+        else:
+            row.pick, row.via, row.by_drive = index, "chat", by_drive
+        if not self.version:
+            self.version = source
+        return True
+
+    def record_preview(self, parent_id, operation):
+        if not self.comparison or self.comparison[1].parent_id != parent_id:
+            return False
+        for i, card in enumerate(self.comparison[1].alternatives):
+            if card.parameters.model_dump() == operation.parameters:
+                return self.record_pick(i, operation.operation_id)
+        return False
+
     def learn_topics(self, event):
         # Experiences are weak, reversible evidence. An explicit correction wins.
         self.signals.update(event.signals)
@@ -251,10 +303,18 @@ class TravelProfile:
         """Only the previous answer in this chat is eligible for a rating."""
         previous = self.latest or self.web_pick
         self.latest = None
+        prior, self.comparison = self.comparison, None
         self.web_pick = None
         if turn.state != "completed" or not turn.preference_event:
             return False
         event = PreferenceEvent.model_validate(turn.preference_event)
+        selected = False
+        if event.indoor:
+            self.comparison = (turn.turn_id, event.indoor)
+        elif prior and event.comparison_ref == prior[0]:
+            self.comparison = prior
+            if learn and event.choice_index is not None and event.choice_index < len(prior[1].alternatives):
+                selected = self.record_pick(event.choice_index, by_drive=event.by_drive)
         if event.offer:
             self.latest = (turn.turn_id, event.offer)
             self.last_pick = event.offer
@@ -265,12 +325,13 @@ class TravelProfile:
         if event.reset:
             self.last_pick = None
             self.ratings.clear()
+            self.choices.clear()
             self.signals.clear()
             self.chat_scores.clear()
             self.interests.clear()
             self.reset_at = turn.completed_at
         rewarded = self.apply_reward(previous, event)
-        if event.reset or event.signals or event.experience or event.interests or rewarded:
+        if event.reset or event.signals or event.experience or event.interests or rewarded or selected:
             self.learn_topics(event)
             self.version = turn.turn_id
             return True
@@ -288,6 +349,7 @@ class TravelProfile:
             version=self.version,
             updated_at=updated_at,
             reset_at=self.reset_at,
+            choices=self.choices,
             signals=self.signals,
             chat_scores=self.chat_scores,
             interests=self.interests,
@@ -333,6 +395,35 @@ class TravelProfile:
                 learned[key] = direction
         return learned
 
+    def drive_penalty(self):
+        """Interpolate between the existing default and explicit shorter-drive rankings."""
+        stated = self.signals.get("short_drives")
+        if stated is not None:
+            return 1 / 90 if stated == 1 else 1 / 540
+        if not any(c.by_drive and not c.undone for c in self.choices):
+            return 1 / 540
+        return (1 + 5 * ChoiceModel(self.choices).drive_weight) / 540
+
+    def choice_summary(self):
+        model = ChoiceModel(self.choices)
+        result = model.summary()
+        if result:
+            if model.drive_weight > 0.16 and "short_drives" not in self.signals:
+                result["less_driving"] = True
+
+            def allowed(theme):
+                tags = [theme]
+                if theme in THEMES:
+                    tags.extend([*THEMES[theme], "indoor", "museum", "博物馆", "博物館"])
+                if self.signals.get(theme) == -1 or (
+                    self.signals.get("culture") == -1 and set(tags) & CULTURE_CATEGORIES
+                ):
+                    return False
+                return -1 not in self.matching_interests(dict(name=theme, place_categories=tags)).values()
+
+            result["themes"] = [t for t in result["themes"] if allowed(t)]
+        return result
+
     def summary(self):
         return {
             "version": self.version,
@@ -343,6 +434,7 @@ class TravelProfile:
             "feedback_count": len(self.ratings),
             "chat_reaction_count": sum(getattr(o, "via_chat", False) for o, _ in self.ratings),
             "policy": "linucb-v1",
+            "trip_choices": self.choice_summary(),
             "recent_ratings": [
                 {"place": o.name, "reward": r, "via_chat": getattr(o, "via_chat", False)} for o, r in self.ratings[-5:]
             ],
@@ -406,7 +498,28 @@ class TravelProfile:
             variance = unseen + np.sum(actions * uncertainty, axis=1)
             prior_variance = 1 + np.sum(x * x, axis=1)
             bonus = 0.12 * np.sqrt(np.clip(variance / prior_variance, 0, 1))
-        if self.signals or self.chat_scores or self.ratings or self.interests:
+        for point in points:
+            point.pop("choice_fit", None)
+        model = ChoiceModel(self.choices)
+        if model.samples:
+            evidence, exploration = model.predict(points)
+            for i, point in enumerate(points):
+                # A manual map filter, rating or directly stated taste wins.
+                if (
+                    point["place_id"] in rated
+                    or self.matching_interests(point)
+                    or any(value and label in self.signals for value, label in zip(x[i], LABELS, strict=True))
+                    or (manual_category and any(x[i, :2]))
+                ):
+                    continue
+                if "short_drives" not in self.signals:
+                    # Only exact marginal driving minutes supply this feature.
+                    offset[i] += model.drive_weight * x[i, -1]
+                offset[i] += evidence[i]
+                bonus[i] += exploration[i]
+                if evidence[i] > 0.16:
+                    point["choice_fit"] = True
+        if self.signals or self.chat_scores or self.ratings or self.interests or model.samples:
             odds_factor = np.exp(-np.clip(offset, -6, 6))[:, None]
             draws[:] = draws / (draws + (1 - draws) * odds_factor)
         for i, point in enumerate(points):
@@ -452,7 +565,10 @@ class TravelProfile:
             if include_unchecked:
                 option["matching_interests"] = self.matching_interests(option)
                 option["taste_match"] = option["rank_score"] > 0.5 and bool(
-                    option["matching_interests"] or option["fit_topics"] or option.get("learned_fit")
+                    option["matching_interests"]
+                    or option["fit_topics"]
+                    or option.get("learned_fit")
+                    or option.get("choice_fit")
                 )
             option.pop("rank_score")
             option["stop_id"] = option.pop("place_id")
@@ -663,6 +779,38 @@ def _summary_text(profile, zh):
                 + label
                 + sep.join(items)
                 + ("。" if zh else ". ")
+            )
+    choices = profile.choice_summary()
+    if choices:
+        count = sum(choices["counts"].values())
+        if choices.get("less_driving"):
+            lines.append("你選過車程較短的方案。" if zh else "You’ve chosen a shorter drive before. ")
+        themes = choices["themes"]
+        names = {
+            "art": "藝術",
+            "science": "科學",
+            "nature": "自然",
+            "coast": "海岸",
+            "maritime": "海事",
+            "animation": "動畫",
+            "history": "歷史",
+            "hiking": "步道",
+            "museum": "博物館",
+            "culture": "文化",
+        }
+        if zh:
+            lines.append(
+                f"我參考了 {count} 組方案的選擇。"
+                + (
+                    "你可能會想看看" + sep.join(names[t] for t in themes) + "類的景點。"
+                    if themes
+                    else "還沒有明顯的類型傾向。"
+                )
+            )
+        else:
+            lines.append(
+                f"I used {count} route comparison{'s' if count != 1 else ''}. "
+                + ("You might enjoy " + sep.join(themes) + " stops. " if themes else "No clear pattern yet. ")
             )
     if profile.ratings:
         lines.append(_feedback_text(profile, zh))

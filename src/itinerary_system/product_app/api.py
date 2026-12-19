@@ -56,6 +56,7 @@ SELECTION_FIELDS = frozenset(
         "selected_segment_id",
         "selected_candidate_id",
         "selected_alternative_id",
+        "choice_operation_id",
     }
 )
 OPERATION_FIELDS = frozenset({"expected_revision", "type", "target", "parameters", "source", "evidence_refs"})
@@ -429,7 +430,24 @@ def create_product_app(
         alternative_id = payload.get("selected_alternative_id")
         if alternative_id and alternative_id not in service.valid_alternatives(session.run_id):
             raise WorkspaceError("invalid_selected_alternative")
+        focus = payload.get("choice_operation_id")
+        if focus:
+            preview = session.proposal or {}
+            op = session.draft[0] if len(session.draft) == 1 else None
+            if not (
+                op
+                and op.operation_id == focus
+                and op.type == "replan_trip"
+                and preview.get("state") == "eligible"
+                and preview.get("acceptance_eligible") is True
+                and stop_id
+                and stop_id == (op.parameters.get("timed_id") or op.parameters.get("indoor_id"))
+                and op.parameters["visit_days"].get(stop_id) == day
+            ):
+                raise WorkspaceError("invalid_selected_stop", 422)
         service.select(session, payload, x_session_token)
+        if focus:
+            service.conversations.record_choice(session, "map", op)
         if "mutation_id" in payload:
             return _mutation_response(
                 service, session, service.workspace.replay_mutation(session, "selection", payload), x_session_token
@@ -725,6 +743,7 @@ def create_product_app(
             mutation_id=payload.get("mutation_id"),
             copilot_draft_ids=payload.get("copilot_draft_ids"),
         )
+        service.conversations.record_choice(session, "discard", operation)
         if "mutation_id" in payload:
             return _mutation_response(
                 service, session, service.workspace.replay_mutation(session, "undo", payload), x_session_token
@@ -874,6 +893,12 @@ def create_product_app(
                 service.workspace.expect_revision(session, source_revision)
                 if session.proposal != proposal:
                     service.workspace.set_proposal(session, proposal, payload["expected_revision"])
+                    if (
+                        len(session.draft) == 1
+                        and proposal.get("state") == "eligible"
+                        and proposal.get("acceptance_eligible") is True
+                    ):
+                        service.conversations.record_choice(session, "preview", session.draft[0])
                 return {"proposal": proposal, "session": session.public_dict()}
 
         try:
