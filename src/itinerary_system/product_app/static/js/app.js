@@ -4619,7 +4619,7 @@ function openTripBrief() {
   if (state.session.draft.length) return toast("Save or undo the pending changes first. Your trip text will stay here.", true);
   if (copilot.isBusy() || state.mutationRecovery?.blocked) return toast("Finish the pending action before planning another trip.", true);
   $("#brief-notice").textContent = state.workspace.interaction.provider === "openai"
-    ? "Your text goes to OpenAI and appears in your chat. Stated tastes can guide future trips. Review the stops before previewing."
+    ? "Your text goes to OpenAI and appears in chat. Personal interests can guide future trips. For a one-time request, say “just for this trip.”"
     : "Offline demo · Only recognized places and details will appear. Check the list before previewing.";
   $("#trip-brief").showModal();
 }
@@ -4671,7 +4671,7 @@ function bindEvents() {
     brief.value = text;
     brief.focus();
   };
-  $("#brief-story").addEventListener("click", () => example("Plan a 3-day drive from San Francisco to Los Angeles. I love coastal views. Spend an hour at Golden Gate Bridge, visit Hearst Castle on day 2 and end with Stearns Wharf."));
+  $("#brief-story").addEventListener("click", () => example("Plan a 3-day drive from San Francisco to Los Angeles. Just for this trip, favor coastal views.\nDay 1 at Golden Gate Bridge (60 min)\nDay 2 at Hearst Castle\nDay 3 at Stearns Wharf."));
   $("#brief-days").addEventListener("click", () => example("San Francisco to Los Angeles\nDay 1: Golden Gate Bridge (60 min)\nDay 2: Hearst Castle\nDay 3: Stearns Wharf"));
   $("#brief-form").addEventListener("submit", event => {
     event.preventDefault();
