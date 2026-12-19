@@ -24,19 +24,31 @@ The OpenAI adapter extracts a topic, sentiment and source quote from the current
 
 An account can also learn from personal travel stories without tapping either rating button. A model reading needs a reaction grounded in the user's own words. Each accepted story contributes at most one step per topic. These scores saturate at ±5, can cancel each other and count less than a stated preference. A direct correction clears the conversation score for that topic and takes precedence. Reset travel preferences clears both kinds of feedback. A new chat keeps the account preferences but starts without a pending recommendation to rate.
 
-The recommender uses a contextual bandit, implemented in `travel_preferences.py`. Its actions are individual nearby catalog places. The feature vector contains category indicators, measured driving convenience and an identity feature. An explicit rating of the previous offer contributes a reward of +1 or −1. Reading, zooming, asking a question or accepting a trip supplies no reward. One completed offer receives at most one rating. Replaying the same client message does not repeat the update.
+The recommender uses a contextual bandit, implemented in `travel_preferences.py`. Its actions are individual nearby catalog places. The feature vector contains category indicators, measured driving convenience and an identity feature. An explicit rating of the previous offer contributes a reward of +1 or −1. Reading, zooming and asking a question leave the rating history unchanged. One completed offer receives at most one rating. Replaying the same client message does not repeat the update.
 
 The active profile’s ridge fit uses `A = I + Σxxᵀ` and `b = Σrx`. Stated tastes set an initial log-odds offset and the fitted reward term adjusts the existing interest draws. The map and list use the adjusted draws. A LinUCB exploration bonus only affects ranking. It uses the square root of remaining feature variance divided by prior variance, so a place does not earn a larger exploration bonus simply by having more tags. A beach tag or physical beach name carries more weight than a coastal viewpoint. A shop name containing “Beach” alone supplies no coast signal. The latest explicit dislike removes the place from suggested picks while keeping it inspectable at the end of the list. The displayed intervals describe variation in the base model draws conditional on the adjustments. They do not measure uncertainty in the learned personal weights. Numerical scores are uncalibrated.
 
 A correction replaces the stated value for that topic. The category selector overrides the nature/culture part of the stated prior. When enough evidence is available, the panel distinguishes stated preferences from patterns estimated from at least two distinct rated places. Asking which existing stop fits your tastes limits the choices to stops that passed the saved weather check. A day's driving time can break a tie when you prefer short drives. It conveys no preference for a short visit.
 
+### Learning from route choices
+
+When Copilot offers two or three checked routes for a time budget or indoor visit, ask “How much longer is the third one?” to compare them. Say “Let’s go with the third one” to highlight it. Only **Preview trip** starts another route check. **Review & save** still requires a separate confirmation.
+
+Each comparison contributes at most one observation. A successful preview is weak evidence. Opening every option is neutral. A deliberate tap on the proposed stop, a choice in chat or saving the trip can replace that evidence. Automatically centering the map, switching days, repeated requests, unrelated edits and single-option suggestions earn no credit. Discarding a preview withdraws its signal. Undo follows the saved decision history, so other choices survive.
+
+The app fits a small contextual bandit in **choice_learning.py** inside each private workspace. For each observed choice it compares the chosen features with the other options shown. Weighted ridge regression estimates relative preferences for themes, the type of request and individual venues. A small uncertainty term affects ordering only. A lower relative score never bans an option. The weather, overnight, time and road checks stay independent.
+
+The initial weights for preview, map tap, chat choice and save are 0.10, 0.28, 0.50 and 1.00. Each is shared across the pairs in that comparison. Older evidence loses half its weight after 20 newer active comparisons. These are design choices for an uncalibrated ranking model. The traveler may have picked a venue for a reason the model cannot see.
+
+Stored comparisons contain broad categories, place fingerprints, the type of comparison, interaction state and opaque identifiers for matching previews and undo. OpenAI reads conversation context and can see a summary of likely themes and counts. The app fits its own ranking weights without fine-tuning the OpenAI model.
+
 ### What survives a new chat
 
 Open **Copilot → Travel preferences** to see the current scope and ratings. **+ New chat** starts an empty conversation and keeps the trip and profile. A rating must refer to the previous suggestion in that chat. No pending offer crosses over. Deleting or expiring a chat does not erase the account profile.
 
-* Private sign-in uses the verified Supabase user’s PostgreSQL workspace. The profile holds the current topic values, the latest 100 ratings (place ID, name, features and reward) and reconciliation metadata. It has no transcript or coordinates. Chat messages still have their own 30-day inactivity limit.
+* Private sign-in uses the verified account’s PostgreSQL workspace. The profile holds current topic values, the latest 100 ratings (place ID, name, features and reward), up to 64 route comparisons and reconciliation metadata. It has no transcript or coordinates. Chat messages still have their own 30-day inactivity limit.
 * Public trial and local demo profiles belong to one session. Their files are eligible for cleanup 30 days after the last profile write. Starting a different session does not inherit those tastes.
-* **Clear saved preferences** or “重置我的旅行偏好” clears the active tastes and ratings. The original messages remain until separately deleted or expired. A reset timestamp prevents older messages from restoring the profile. Relevant preferences may be included with OpenAI requests. The app updates the individual recommendation policy. It never trains shared OpenAI weights.
+* **Clear saved preferences** or “重置我的旅行偏好” clears tastes, ratings and route comparisons. The original messages remain until separately deleted or expired. A reset timestamp prevents older messages from restoring the profile. Relevant preferences may be included with OpenAI requests. The app updates the individual recommendation policy. It never trains shared OpenAI weights.
 
 ### Editing a stop
 
