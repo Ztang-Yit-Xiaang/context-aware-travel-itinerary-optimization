@@ -165,7 +165,8 @@ class IndoorRequest(_StrictModel):
         description="Exact words requiring ALL current VISITS to remain, e.g. 景点全保留. Keeping hotels alone never implies this.",
     )
     shorten_quote: str | None = Field(
-        default=None, description="Exact words allowing shorter visits at existing stops. Otherwise null."
+        default=None,
+        description="Exact words explicitly allowing less time at an existing visit. Swapping a stop or giving a budget alone always means null.",
     )
     move_to_day: int | None = Field(
         default=None,
@@ -212,6 +213,22 @@ class IndoorRequest(_StrictModel):
             quote = (getattr(self, field) or "").strip()
             if not quote or quote.casefold() not in message.casefold():
                 changes[field] = None
+        # A literal quote can still be the wrong evidence. A swap is not
+        # permission to trim a duration the traveler explicitly scheduled.
+        swap = r"\b(?:swap\w*|replac\w*|substitut\w*|switch\w*)\b|[换換替]"
+        trim = r"(?:\b(?:shorten\w*|shorter|less time|cut|trim\w*|reduc\w*|briefer)\b|[缩縮]短|[减減]少|[压壓][缩縮]|少[待留逛玩]|短[一點点些])"
+        shorten = (self.shorten_quote or "").casefold()
+        if shorten and (
+            (re.search(swap, shorten) and not re.search(trim, shorten))
+            or re.search(r"(?:\b(?:not|never|without|don['’]t|can['’]t)\s+|不[要能許许想]?|[別别])" + trim, sources[0])
+        ):
+            changes["shorten_quote"] = None
+        move = (self.move_quote or "").casefold()
+        if re.search(swap, move) and not re.search(
+            r"\b(?:days|(?:another|next|previous|to) day|mov\w*|shift\w*|reschedul\w*)\b|挪|移|改到|[另隔]一天|[换換]天",
+            move,
+        ):
+            changes["move_quote"] = None
         if self.add_quote and (not addition or not any(addition in text for text in sources)):
             changes["other_requirement"] = "other"
         if not target or not any(target in text for text in sources):
@@ -363,7 +380,8 @@ never a rating or a requirement. Never claim the user explicitly told you those 
   a venue, bad weather or a verb. Even if the saved day already fits, show checked options
   when the traveler is open to substitutions. Set action discuss, fill indoor with mode flexible unless
   a rain plan or indoor venue is wanted (mode indoor). Only for retaining every visit give keep_visits_quote. A hotel or overnight lock alone always leaves this field null. "只有4个小时，又不想换酒店" means total_minutes 240, keep_hotels true, not driving
-  or visit duration. A total time budget alone leaves shorten_quote and move_quote null.
+  or visit duration. Permission to swap, e.g. "可以替换景点", is not permission to shorten,
+  move or add a visit. It leaves shorten_quote, move_quote and add_quote null, as does a budget alone.
   Do not infer a target from map context. With no explicit swap leave
   replace_id null. Use shorten_quote or move_quote only for explicit permission. Never use
   this for merely asking how long a trip takes, a new trip, or setting one visit duration.
@@ -1751,6 +1769,20 @@ async def resolve_venue_intent(adapter, facts, history, message, reading):
         return reading
     if reading.indoor:
         request = reading.indoor.grounded(message, history)
+        # An unnamed swap with a budget is a comparison, even if the
+        # top-level action suggests a map edit. Retain the whole request,
+        # including any constraints the route checker needs to reject.
+        if (
+            request.mode == "flexible"
+            and (request.total_minutes is not None or request.drive_minutes is not None)
+            and (
+                reading.action in {"replace_visit", "edit_request"}
+                or (reading.action == "add_visit" and request.add_quote)
+            )
+            and not (reading.place_name or reading.public_search or reading.use_last_result or reading.option_reply)
+            and request.other_requirement != "specific_venue"
+        ):
+            return reading.model_copy(update={"action": "discuss"})
         if request.other_requirement not in {None, "specific_venue"}:
             return reading
         if (
@@ -1794,7 +1826,8 @@ current durations, a comparison of options already shown, or any unrelated edit.
 An available budget with permission to substitute visits calls for alternatives even
 if the current trip already fits. Keeping lodging alone leaves keep_visits_quote null.
 No explicit swap means null replace_id. A total time budget alone is supported, not a
-visit duration. Only quote explicit permission to shorten existing stops or move to another day.
+visit duration. Swapping stops alone leaves shorten_quote, move_quote and add_quote null.
+Only quote explicit permission to shorten existing stops or move to another day.
 For a replacement, use replace_id from visits for the OLD visit the user wishes to remove, never
 a place to keep. Resolve aliases in any language. Copy exact evidence about the old stop or day
 into target_quote. A request to ADD has add_quote, day if stated, and null replace_id. Never
