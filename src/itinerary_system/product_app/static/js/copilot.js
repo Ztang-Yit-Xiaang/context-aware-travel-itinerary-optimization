@@ -22,6 +22,47 @@ export function copilotCapacityBlock(error) {
   return null;
 }
 
+// What the recovery panel says and offers for a message that did not finish, from the
+// server's read-only status. Retry is never decided from an error string: a step the server
+// finished is reused, and a step with no saved result is sent again only after "confirm".
+export function copilotRetryPlan(status, zh = false) {
+  const steps = Array.isArray(status?.steps) ? status.steps : [];
+  const reused = steps.filter(step => step.state === "completed" && step.reusable).length;
+  const repeated = steps.filter(step => step.state === "completed" && !step.reusable).length;
+  const unknown = steps.filter(step => step.state === "unknown").length;
+  const failed = steps.filter(step => step.state === "failed").length;
+  if (status?.state === "completed") {
+    return { action: "show_result", completedBy: status.completed_by || null,
+      summary: zh ? "这条请求已经有回复了，没有再发送任何请求。" : "This request already has a reply. Nothing was sent again." };
+  }
+  if (status?.state === "executing") {
+    return { action: "wait", summary: zh ? "这条请求还在处理中。稍后再查看，不要重复发送。" : "This request is still running. Check again in a moment; nothing was sent again." };
+  }
+  if (!status?.can_retry) {
+    return { action: "none", summary: zh ? "暂时无法确认这条请求的状态。" : "The status of this request could not be confirmed." };
+  }
+  const parts = [];
+  if (!steps.length) {
+    parts.push(status.state === "unknown"
+      ? (zh ? "这条请求可能已经发出，但没有保存下任何步骤的结果。" : "This request may already have been sent, and no result was saved for it.")
+      : (zh ? "这条请求没有发出任何模型请求。" : "No model request was sent for this message."));
+  }
+  if (reused) parts.push(zh ? `已完成 ${reused} 步，结果已保存，会直接使用，不再发送。` : `${reused} step${reused === 1 ? "" : "s"} finished and will be reused, not sent again.`);
+  if (unknown) parts.push(zh ? `有 ${unknown} 步已经发出，但没有收到可保存的结果，对方可能已经处理。` : `${unknown} step${unknown === 1 ? " was" : "s were"} sent without a saved result and may already have been processed.`);
+  if (failed) parts.push(zh ? `有 ${failed} 步被服务方拒绝。` : `${failed} step${failed === 1 ? " was" : "s were"} refused by the provider.`);
+  if (repeated) parts.push(zh ? `有 ${repeated} 步的结果无法保存，再次尝试时需要重新发送。` : `${repeated} finished step${repeated === 1 ? "" : "s"} could not be saved and would be sent again.`);
+  const unfinished = unknown + failed + repeated;
+  return {
+    action: "confirm",
+    generation: Number.isInteger(status.generation) ? status.generation : 0,
+    summary: parts.join(zh ? "" : " "),
+    confirmLabel: steps.length
+      ? (zh ? "再次尝试未完成步骤" : (unfinished === 1 ? "Retry unfinished step" : "Retry unfinished steps"))
+      : (zh ? "重新发送" : "Send again"),
+    viewLabel: zh ? "查看上次结果" : "View last result",
+  };
+}
+
 const EDIT_INTENT_TYPES = new Set([
   ...TYPED_EDIT_INTENT_TYPES,
   "replan_trip",
@@ -990,21 +1031,75 @@ export function createCopilotController({
 
   function buildRecoveryActions(turn) {
     const origin = conversationOrigin();
+    const zh = /[\u3400-\u9fff]/.test(turn.user_message || "");
     const guarded = action => () => originIsCurrent(origin) ? action()
       : toast("This request belongs to a previous conversation. Send a new message for the current conversation.", true);
+    const recovery = document.createElement("div");
+    recovery.className = "copilot-recovery";
     const actions = document.createElement("div");
     actions.className = "copilot-recovery-actions";
     actions.setAttribute("aria-label", "Message recovery actions");
-    actions.append(
-      button("retry", "Retry", guarded(() => startMessage(turn.user_message, {
-        // Reconcile interrupted dispatches with their original ID. A recorded
-        // failure is final, so an explicit retry needs a fresh request.
-        clientMessageId: turn.state === "failed" && turn.error_code !== "copilot_outcome_unknown"
-          ? null : turn.client_message_id,
-      }))),
-      button("edit", "Edit message", guarded(() => editMessage(turn.user_message))),
-    );
-    return actions;
+    const detail = document.createElement("p");
+    detail.className = "copilot-recovery-detail";
+    detail.setAttribute("role", "status");
+    detail.hidden = true;
+    const choices = document.createElement("div");
+    choices.className = "copilot-recovery-choices";
+    choices.hidden = true;
+    const retry = button("retry", zh ? "重试" : "Retry", guarded(() => reviewRetry(turn, { origin, zh, retry, detail, choices })));
+    actions.append(retry, button("edit", zh ? "编辑消息" : "Edit message", guarded(() => editMessage(turn.user_message))));
+    recovery.append(actions, detail, choices);
+    return recovery;
+  }
+
+  // Retry first asks the server what it knows about the message. That read sends nothing to
+  // the model. Only the confirm button below starts a new attempt, and only of the steps the
+  // server has no saved result for.
+  async function reviewRetry(turn, { origin, zh, retry, detail, choices }) {
+    if (requestActive || retry.disabled) return;
+    retry.disabled = true;
+    const show = text => { detail.textContent = text; detail.hidden = false; };
+    let status;
+    try {
+      status = await api(`/api/sessions/${encodeURIComponent(origin.sessionId)}/copilot/messages/${encodeURIComponent(turn.client_message_id)}/status`);
+    } catch (error) {
+      if (!originIsCurrent(origin)) return;
+      retry.disabled = false;
+      if (error.status === 404) {
+        // The server holds nothing for this message, so sending it is a first attempt.
+        return startMessage(turn.user_message, { clientMessageId: turn.client_message_id });
+      }
+      return show(zh ? "暂时查不到这条请求的状态，没有重新发送。请稍后再试。" : "The status of this request could not be read. Nothing was sent again; try again in a moment.");
+    }
+    if (!originIsCurrent(origin)) return;
+    const plan = copilotRetryPlan(status, zh);
+    show(plan.summary);
+    choices.replaceChildren();
+    if (plan.action === "show_result") {
+      await restoreConversation({ announce: false });
+      const reply = plan.completedBy && [...document.querySelectorAll("#conversation article")]
+        .findLast(article => article.dataset.clientMessageId === plan.completedBy);
+      reply?.scrollIntoView({ block: "nearest" });
+      // The conversation was drawn again, so the note goes to the live status line.
+      setLifecycle("idle", plan.summary);
+      return;
+    }
+    retry.disabled = false;
+    if (plan.action !== "confirm") return;
+    const view = button("history", plan.viewLabel, async () => {
+      // Reads the saved conversation again. No request is sent to the model.
+      if (originIsCurrent(origin)) await restoreConversation({ announce: true });
+    });
+    const confirm = button("retry", plan.confirmLabel, () => {
+      if (!originIsCurrent(origin) || requestActive || confirm.disabled) return;
+      // One confirmation is one attempt: the button cannot fire twice, and the server
+      // honours the count it reported only once.
+      confirm.disabled = true;
+      retry.disabled = true;
+      startMessage(turn.user_message, { retryOf: turn.client_message_id, retryGeneration: plan.generation });
+    });
+    choices.append(view, confirm);
+    choices.hidden = false;
   }
 
   function stopName(stopId) {
@@ -1834,7 +1929,7 @@ export function createCopilotController({
     }
   }
 
-  async function startMessage(rawMessage, { clientMessageId = null } = {}) {
+  async function startMessage(rawMessage, { clientMessageId = null, retryOf = null, retryGeneration = null } = {}) {
     const origin = conversationOrigin();
     if (previewActionActive || (getState().undoPending || getState().mutationRecovery?.blocked || getState().workspaceConflict || getState().workspaceSyncPending)) return toast("Wait for the draft action to finish. Your message has not been sent.", true);
     if (pendingConversationReset) return toast("Wait for this conversation to finish resetting. Your message has not been sent.", true);
@@ -1854,6 +1949,8 @@ export function createCopilotController({
       ...(state.session.conversation_id ? { conversation_id: state.session.conversation_id } : {}),
       client_message_id: clientMessageId || `client_message_${crypto.randomUUID().replaceAll("-", "")}`,
       message,
+      // A confirmed retry continues the earlier message's operation on the server.
+      ...(retryOf ? { retry_of: retryOf, retry_generation: retryGeneration ?? 0 } : {}),
     };
     const epoch = requestEpoch + 1;
     requestEpoch = epoch;
@@ -1927,6 +2024,13 @@ export function createCopilotController({
         ephemeralTurn.assistant_message = capacityBlock;
         setLifecycle("blocked", capacityBlock);
         renderConversation(lastConversation);
+      } else if (error.code === "copilot_operation_completed") {
+        // Another retry of this request already finished: show its reply instead.
+        ephemeralTurn = null;
+        await restoreConversation({ announce: false });
+        if (!requestIsCurrent(epoch)) return;
+        renderConversation(lastConversation);
+        setLifecycle("idle", "This request already has a reply. Nothing was sent again.");
       } else if (error.name === "AbortError") {
         ephemeralTurn.state = "cancelled";
         ephemeralTurn.assistant_message = "Stopped waiting locally. No itinerary change was made. Provider processing or usage may already have occurred.";

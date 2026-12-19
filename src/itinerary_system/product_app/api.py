@@ -64,6 +64,7 @@ REVISION_FIELDS = frozenset({"expected_revision"})
 MUTATION_FIELDS = frozenset({"mutation_id"})
 ACCEPTANCE_FIELDS = frozenset({"expected_revision", "confirmation", "idempotency_key"})
 MESSAGE_FIELDS = frozenset({"expected_revision", "client_message_id", "message"})
+CLIENT_MESSAGE_ID = r"client_message_[0-9a-f]{32}"
 COPILOT_STREAM_SCHEMA_VERSION = "copilot-stream-v1"
 DELETE_ALL_CONVERSATIONS_FIELDS = frozenset({"expected_revision", "confirmation"})
 PERMISSION_FIELDS = frozenset({"expected_revision", "permission", "decision", "proposal_id", "scope", "expires_at"})
@@ -910,6 +911,20 @@ def create_product_app(
         diagnostic.evaluated(proposal)
         return response
 
+    @app.get("/api/sessions/{session_id}/copilot/messages/{client_message_id}/status")
+    async def copilot_message_status(
+        session_id: str,
+        client_message_id: str,
+        x_session_token: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        # Read-only: looking at an earlier message never sends a model request.
+        _validate_session_id(session_id)
+        if not re.fullmatch(CLIENT_MESSAGE_ID, client_message_id):
+            raise HTTPException(status_code=422, detail="request_validation_failed")
+        service = runtime.require_service()
+        session = service.workspace.authenticate(session_id, x_session_token)
+        return await asyncio.to_thread(service.copilot_message_status, session, client_message_id)
+
     @app.post("/api/sessions/{session_id}/copilot/messages")
     async def copilot_message(
         session_id: str,
@@ -927,6 +942,8 @@ def create_product_app(
                 expected_revision=payload["expected_revision"],
                 client_message_id=payload["client_message_id"],
                 message=payload["message"],
+                retry_of=payload.get("retry_of"),
+                retry_generation=payload.get("retry_generation"),
             )
 
         request_id = f"copilot_request_{uuid4().hex}"
@@ -965,6 +982,8 @@ def create_product_app(
                     expected_revision=payload["expected_revision"],
                     client_message_id=payload["client_message_id"],
                     message=payload["message"],
+                    retry_of=payload.get("retry_of"),
+                    retry_generation=payload.get("retry_generation"),
                 )
             except asyncio.CancelledError:
                 raise
@@ -1316,15 +1335,28 @@ async def _copilot_message_payload(
 ) -> dict[str, Any]:
     payload = validate_envelope(
         await security.read_bounded_json(request),
-        allowed=MESSAGE_FIELDS | {"conversation_id"},
+        allowed=MESSAGE_FIELDS | {"conversation_id", "retry_of", "retry_generation"},
         required=MESSAGE_FIELDS,
     )
     _validate_revision(payload)
     if "conversation_id" in payload:
         _validate_conversation_id(payload)
     client_message_id = payload.get("client_message_id")
-    if not isinstance(client_message_id, str) or not re.fullmatch(r"client_message_[0-9a-f]{32}", client_message_id):
+    if not isinstance(client_message_id, str) or not re.fullmatch(CLIENT_MESSAGE_ID, client_message_id):
         raise HTTPException(status_code=422, detail="request_validation_failed")
+    # A retry names the message it continues and the confirmation count the traveler saw.
+    if ("retry_of" in payload) != ("retry_generation" in payload):
+        raise HTTPException(status_code=422, detail="request_validation_failed")
+    if "retry_of" in payload:
+        retry_of, generation = payload["retry_of"], payload["retry_generation"]
+        if (
+            not isinstance(retry_of, str)
+            or not re.fullmatch(CLIENT_MESSAGE_ID, retry_of)
+            or retry_of == client_message_id
+            or type(generation) is not int
+            or not 0 <= generation <= 1_000
+        ):
+            raise HTTPException(status_code=422, detail="request_validation_failed")
     message = payload.get("message")
     if not isinstance(message, str) or not message.strip() or len(message) > 2_000:
         raise HTTPException(status_code=422, detail="request_validation_failed")

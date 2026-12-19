@@ -1136,10 +1136,23 @@ def _fake_sdk_journey(tmp_path, *, plan_context="original"):
         )
         retry = page.locator(".copilot-recovery-actions").last.get_by_role("button", name="Retry", exact=True)
         expect(retry).to_be_visible()
-        reconciled = case.send(message, expected="turn.failed", action=retry)
-        assert reconciled["code"] == "copilot_outcome_unknown" and reconciled["retryable"] is False
-        assert case.turns[-1]["input"]["client_message_id"] == envelope["client_message_id"]
+        # Retry reads the saved status of the same message. It opens no stream and sends nothing
+        # to the provider; a new attempt needs the separate confirmation it then offers.
+        streams_before_retry = page.evaluate("window.__conversationStreams.length")
+        with page.expect_response(
+            lambda response: response.url.endswith(f"/copilot/messages/{envelope['client_message_id']}/status")
+        ) as checked:
+            retry.click()
+        assert checked.value.request.method == "GET" and checked.value.status == 200
+        reconciled = checked.value.json()
+        assert reconciled["state"] == "unknown" and reconciled["can_retry"] is True
+        assert reconciled["client_message_id"] == envelope["client_message_id"]
+        choices = page.locator(".copilot-recovery-choices").last
+        expect(choices.get_by_role("button", name="View last result", exact=True)).to_be_visible()
+        expect(choices.get_by_role("button", name="Retry unfinished step", exact=True)).to_be_visible()
+        assert page.evaluate("window.__conversationStreams.length") == streams_before_retry
         assert len(sdk.calls) == 1
+        _write_json(case.evidence / "status_after_retry_click.json", reconciled)
         after = case.server.service.conversations.dispatch_record(
             conversation.conversation_id, sid, envelope["client_message_id"], message
         )

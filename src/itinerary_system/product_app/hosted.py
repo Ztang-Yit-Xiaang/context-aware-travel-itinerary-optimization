@@ -9,6 +9,7 @@ import http.client
 import json
 import os
 import re
+import shutil
 import sys
 import tempfile
 import threading
@@ -21,7 +22,7 @@ from dataclasses import dataclass, field, replace
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
-from uuid import UUID
+from uuid import UUID, uuid5
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -29,6 +30,7 @@ from fastapi.responses import JSONResponse, Response
 from starlette.datastructures import MutableHeaders
 
 from .config import ProductConfigError, ProductRuntimeConfig
+from .copilot_steps import StepJournal
 from .models import ComponentHealthV1
 from .persistence import run_blocking_to_completion
 from .preview_diagnostics import (
@@ -338,6 +340,9 @@ class HostedSettings:
 class HostedRuntimeConfig(ProductRuntimeConfig):
     frontend_origin: str = ""
     hosted_spend_budget: WeeklySpendBudget | None = field(default=None, repr=False)
+    # Which model requests each chat operation sent, kept outside the workspace snapshot.
+    copilot_step_journal: StepJournal | None = field(default=None, repr=False)
+    copilot_step_namespace: str = ""
 
     @property
     def allowed_authorities(self) -> frozenset[str]:
@@ -620,7 +625,12 @@ class HostedBoundary:
             await send(message)
 
 
-def _hosted_workspace(settings, root, cache, *, store=None, router=None, spend_budget=None):
+def step_record_namespace(owner_id: str) -> str:
+    """The state namespace of the model-request record, derived from the deployment's owner."""
+    return str(uuid5(UUID(owner_id), "copilot-steps-v1"))
+
+
+def _hosted_workspace(settings, root, cache, *, store=None, router=None, spend_budget=None, step_journal=None):
     if store is None:
         from .postgres_state import PostgresStateStore
 
@@ -642,6 +652,8 @@ def _hosted_workspace(settings, root, cache, *, store=None, router=None, spend_b
         openai_model=settings.openai_model,
         openai_weekly_budget_usd=settings.openai_weekly_budget_usd,
         hosted_spend_budget=spend_budget,
+        copilot_step_journal=step_journal,
+        copilot_step_namespace=settings.owner_id,
         isolate_session_trips=settings.public_trial,
         account_preferences=not settings.public_trial,
     )
@@ -662,11 +674,18 @@ def create_hosted_app(
     auth: Any = None,
     router: Any = None,
     on_owner_poisoned: Any = exit_for_restart,
+    step_store: Any = None,
 ) -> FastAPI:
     """One worker with bounded private workspaces and durable state per verified UID.
 
     A poisoned owner store cannot recover in this process, so on_owner_poisoned runs once
     (by default it exits the process for a restart). A poisoned guest store is rebuilt instead.
+
+    ``step_store`` holds the record of sent model requests. A request's workspace transaction
+    stays open while the model answers and is rolled back when the request fails, so that
+    record has a store of its own: each entry is committed in a short transaction before the
+    request leaves. Without a database (an injected ``store`` in tests) the record is kept on
+    disk for the life of the process.
     """
     settings = settings or HostedSettings.from_environment()
     root = (repository_root or Path(__file__).resolve().parents[3]).resolve()
@@ -693,8 +712,21 @@ def create_hosted_app(
         limit_usd=settings.openai_weekly_budget_usd,
         reservations=reservations,
     )
+    # Never inside a workspace cache: a workspace store commits and rolls back everything there.
+    steps_directory = Path(tempfile.mkdtemp(prefix="itinerary-hosted-steps-"))
+    if step_store is None and store is None:
+        from .postgres_state import PostgresStateStore
+
+        step_store = PostgresStateStore(
+            steps_directory / "state", settings.database_url, step_record_namespace(settings.owner_id)
+        )
+    if step_store is not None:
+        step_store.restore()
+        step_journal = StepJournal(step_store.state_root, transaction=step_store.transaction)
+    else:
+        step_journal = StepJournal(steps_directory / "state")
     core, store, runtime = _hosted_workspace(
-        settings, root, cache, store=store, router=router, spend_budget=spend_budget
+        settings, root, cache, store=store, router=router, spend_budget=spend_budget, step_journal=step_journal
     )
     # A guest request owns a different database transaction. Charge the shared
     # ledger inside its own owner transaction, never before its manifest check.
@@ -715,9 +747,13 @@ def create_hosted_app(
     idle = {}
     owner_poison_reported = False
 
+    def state_poisoned():
+        # The step record has no rebuild path either: only a fresh restore makes it usable.
+        return store.poisoned or bool(getattr(step_store, "poisoned", False))
+
     def owner_poisoned():
         nonlocal owner_poison_reported
-        if store.poisoned and not owner_poison_reported:
+        if state_poisoned() and not owner_poison_reported:
             owner_poison_reported = True
             on_owner_poisoned()
 
@@ -727,7 +763,12 @@ def create_hosted_app(
             guest_cache = Path(loading.enter_context(tempfile.TemporaryDirectory(prefix="itinerary-guest-")))
             # A cancellation waits for the build thread, so the directory is never deleted under it.
             guest_core, guest_store, _ = await run_blocking_to_completion(
-                _hosted_workspace, guest_settings, root, guest_cache, spend_budget=guest_budget
+                _hosted_workspace,
+                guest_settings,
+                root,
+                guest_cache,
+                spend_budget=guest_budget,
+                step_journal=step_journal,
             )
             await loading.enter_async_context(guest_core.router.lifespan_context(guest_core))
             return guest_core, guest_store, loading.pop_all()
@@ -774,6 +815,7 @@ def create_hosted_app(
                 await lifetime.aclose()
             if ephemeral is not None:
                 ephemeral.cleanup()
+            shutil.rmtree(steps_directory, ignore_errors=True)
 
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
     app.state.product_runtime, app.state.hosted_store = runtime, store
@@ -792,7 +834,7 @@ def create_hosted_app(
         # Never queue behind the serial lock: a slow request or a flood of unauthenticated
         # health checks must not delay each other or real users. Answer from memory, and
         # probe the store deeply only when the lock is idle and no recent success vouches for it.
-        ready = not store.poisoned
+        ready = not state_poisoned()
         now = time.monotonic()
         if ready and health.probe_due(now) and not serial.busy():
             health.last_probe = now

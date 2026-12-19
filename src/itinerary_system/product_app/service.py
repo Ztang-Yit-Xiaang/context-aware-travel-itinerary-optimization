@@ -24,6 +24,7 @@ from .conversations import ConversationError, ConversationRepository
 from .copilot import (
     CopilotAdapter,
 )
+from .copilot_steps import StepJournal
 from .draft_compiler import CANONICAL_OPERATIONS, FrozenDraftCompiler
 from .evaluated_stop_edits import build_role_constraint_evidence
 from .geography_v2 import build_geographic_workspace_v2
@@ -153,6 +154,12 @@ class ProductService(PlacesServiceMixin, CopilotServiceMixin):
         )
         self.copilot = copilot if copilot is not None else self._configured_copilot(runtime_config)
         self._copilot_locks: dict[str, asyncio.Lock] = {}
+        # Which model requests each chat operation sent. A hosted runtime passes a journal kept
+        # outside the workspace snapshot, so a rolled-back request cannot erase a sent request.
+        self.copilot_steps = getattr(runtime_config, "copilot_step_journal", None) or StepJournal(
+            Path(state_root) / "copilot_steps"
+        )
+        self._copilot_step_namespace = str(getattr(runtime_config, "copilot_step_namespace", "") or "")
         self._bundles: dict[str, Any] = {}
         self._views: dict[str, dict[str, Any]] = {}
         self._geographies: dict[str, dict[str, Any]] = {}

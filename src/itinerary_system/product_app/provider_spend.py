@@ -21,6 +21,7 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
+from .copilot_steps import current_operation
 from .persistence import LocalStateLayout, run_to_completion
 
 SCHEMA_VERSION = "openai-spend-v1"
@@ -233,7 +234,17 @@ async def parse_within(client: Any, seconds: float, **kwargs: Any) -> Any:
     With a spend budget the charge is settled after the response arrives. That step is not
     under the deadline, so a paid response that arrived in time is never thrown away as a
     timeout while it waits for the ledger.
+
+    Inside a chat operation the request is registered before it is sent, and a step the
+    operation already finished is returned from its record without a request.
     """
+    operation = current_operation()
+    if operation is None:
+        return await _parse_within(client, seconds, kwargs)
+    return await operation.request(kwargs, lambda: _parse_within(client, seconds, kwargs))
+
+
+async def _parse_within(client: Any, seconds: float, kwargs: dict[str, Any]) -> Any:
     responses = client.responses
     if isinstance(responses, BudgetedClient):
         return await responses.parse(local_timeout=seconds, **kwargs)
