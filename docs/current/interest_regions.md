@@ -30,6 +30,12 @@ The active profile’s ridge fit uses `A = I + Σxxᵀ` and `b = Σrx`. Stated t
 
 A correction replaces the stated value for that topic. The category selector overrides the nature/culture part of the stated prior. When enough evidence is available, the panel distinguishes stated preferences from patterns estimated from at least two distinct rated places. Asking which existing stop fits your tastes limits the choices to stops that passed the saved weather check. A day's driving time can break a tie when you prefer short drives. It conveys no preference for a short visit.
 
+### Starting a trip with personal interests
+
+In **Plan my own trip**, combine an itinerary with a sentence like “I love science museums.” Copilot reads both in one request. Put your own preferences outside the day-by-day entries. Copied schedule rows are excluded from preference evidence, including numbered and bulleted days. An unrecognized requirement still needs clarification before the proposal or its preferences can be saved.
+
+For a signed-in traveler, a verified taste can inform later suggestions, even in another chat. “I love science museums” can move a science museum higher in a list of checked options. It does not require a museum visit or imply that the traveler enjoys every cultural stop. Specifying a required visit still constrains the trip. The offline parser recognizes only a limited set of themes.
+
 ### Learning from route choices
 
 When Copilot offers two or three checked routes, use **Compare options** to see driving, visit time, the day total, precipitation and overnight stops side by side. A total time limit also shows how much time is left. Open **All days & overnight stops** to see the rest of the trip. Reading or closing this view sends no chat message and carries no preference weight.

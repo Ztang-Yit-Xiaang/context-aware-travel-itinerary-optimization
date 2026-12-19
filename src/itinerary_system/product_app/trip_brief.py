@@ -7,10 +7,11 @@ from datetime import datetime
 from typing import Literal
 from zoneinfo import ZoneInfo
 
-from pydantic import BaseModel, ConfigDict, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
+from .copilot_answers import TasteEvidence
 from .models import CopilotIntentV1, CopilotIntentV2, CopilotInterpretationV1, CopilotInterpretationV2
-from .travel_preferences import PreferenceEvent, _local_signals
+from .travel_preferences import PreferenceEvent, _local_signals, dialogue_evidence
 from .trip_planning import CITY_VISITS, PLACE_ALIASES, PersonalTripParameters
 
 PLACES = {
@@ -37,7 +38,9 @@ PLACES = {
     "elephant_seal": ("Elephant Seal Vista Point", "Piedras Blancas Elephant Seal Rookery", "elephant seal", "象海豹"),
     "santa_barbara": ("Santa Barbara", "圣巴巴拉", "聖塔芭芭拉"),
 }
-DAY = re.compile(r"\bday\s*(\d+)\b|第\s*(\d+)\s*天", re.I)
+# Pasted schedules often use bulleted or numbered days. Recognize the same
+# rows when verifying pinned stops and when excluding copied prose from memory.
+DAY = re.compile(r"(?:[-*•]\s*|\d{1,2}[.)]\s+)?(?:\bday\s*(\d+)\b|第\s*(\d+)\s*天)", re.I)
 INTRO = "Plan my California trip\n"
 
 
@@ -75,6 +78,7 @@ class _Brief(_Input):
     pace: Literal["relaxed", "balanced", "active"] | None
     drive_minutes: int | None
     interests: list[Literal["nature", "culture", "coast"]]
+    tastes: list[TasteEvidence] = Field(default_factory=list, max_length=5)
     avoid_big_sur: bool
     unresolved: list[str]
     departure_date: str | None = None
@@ -89,7 +93,16 @@ Only attach a day if specified, and minutes for an explicit stay, never driving.
 highest day in a pasted schedule. Missing values are null or empty. City endpoints are airport anchors
 (SF/SFO and LA/LAX), not visits. A named city visit is a city center, not an attraction in that city.
 Do not double-count Santa Barbara when the request only specifies its wharf or courthouse.
-Use interests for positive themes. Use avoid_big_sur for avoiding that corridor.
+Use interests only for broad positive themes requested for THIS itinerary. Use avoid_big_sur for avoiding that corridor.
+Extract the traveler's own lasting preferences separately in tastes. Quote the exact clause including
+the subject and reaction, preserving negations. A personal taste is optional guidance, never a required
+stop or an unresolved request. Use topic other for a specific interest like "science museums" or "独立书店".
+Keep the exact phrase as subject and specific_interest. Never broaden that into a general theme.
+Use stated for explicit preferences and experience for clear enjoyment or aversion in a personal memory.
+Return [] for tastes when uncertain. Never learn from pasted day lists, companions, quoted text, addresses,
+personal or sensitive details, or a one-time request. Keep every named visit and hard requirement separate.
+For example "I love science museums" is a taste. "I must visit a science museum" is a requirement.
+If a requirement has no matching place or cannot be represented, include it in unresolved even with a taste.
 The optimizer fills open days. Requests to suggest places, choose the remaining stops, or decide which day
 to visit are supported. Leave those visits or days unspecified and do not list those requests in unresolved.
 Only for a stated departure, copy the date wording into departure_quote and resolve departure_date
@@ -236,7 +249,13 @@ async def plan_from_text(adapter, profile, text):
             + detail
         )
     # A visit on someone else's itinerary does not become a permanent like.
-    signals = _local_signals("\n".join(line for line in text.splitlines() if not DAY.match(line.strip())))
+    prose = "\n".join(line for line in text.splitlines() if not DAY.match(line.strip()))
+    if online:
+        event = dialogue_evidence(brief, prose)
+    else:
+        offline = _local_signals(prose)
+        event = PreferenceEvent(signals=offline) if offline else None
+    signals = event.signals if event else {}
     saved = profile.summary()
     tastes = {**saved["inferred_topics"], **saved["chat_topics"], **saved["topics"], **signals}
     interests = brief.interests or [k for k in ("nature", "culture", "coast") if tastes.get(k) == 1]
@@ -275,6 +294,11 @@ async def plan_from_text(adapter, profile, text):
     )
     if interests and not brief.interests and not signals:
         message += " 已参考你的旅行偏好。" if zh else " I used your saved interests for open days."
+    if event and event.interests:
+        for sign, en, cn in ((1, "favor", "优先推荐"), (-1, "avoid suggesting", "少推荐")):
+            labels = ("、" if zh else ", ").join(k for k, v in event.interests.items() if v == sign)
+            if labels:
+                message += f" 以后会{cn}{labels}。" if zh else f" I’ll {en} {labels}."
     if not online:
         message += (
             " 本地模式只能识别部分地点，请核对未列出的要求。"
@@ -285,4 +309,4 @@ async def plan_from_text(adapter, profile, text):
         state="proposal_ready",
         assistant_message=message,
         intents=(CopilotIntentV2(type="replan_trip", parameters=params.model_dump()),),
-    ), (PreferenceEvent(signals=signals) if signals else None)
+    ), event
