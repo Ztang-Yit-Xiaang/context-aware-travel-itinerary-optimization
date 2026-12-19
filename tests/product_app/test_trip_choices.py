@@ -586,3 +586,71 @@ def test_recover_missing_budget_cards_without_inferring_a_choice(monkeypatch, me
     assert read(text="Does the current route already take six hours?") is first
     request = None
     assert read(text="Was that 60 minutes for the tour?") is first
+
+
+@pytest.mark.parametrize(
+    "quote",
+    [
+        "可以替换景点",
+        "第4天总共只有6个小时，可以替换景点，不换酒店。",
+        "可以換掉一站",
+        "Day one, you can swap the stop, keep all my hotels.",
+    ],
+)
+def test_permission_to_swap_does_not_shorten_an_explicit_visit(quote):
+    compiler, _, request, _ = _indoor_context()
+    bundle = compiler._planning_baseline_bundle
+    key = "golden_gate_bridge"
+    bundle["parameters"]["visit_minutes"][key] = 210
+    request = request.model_copy(
+        update=dict(mode="flexible", total_minutes=240, visit_minutes=None, shorten_quote=quote, move_quote=quote)
+    )
+    grounded = request.grounded(quote, ())
+    assert not grounded.shorten_quote and not grounded.move_quote
+    for negative, word in (
+        ("you can swap but don't shorten visits", "shorten"),
+        ("可以换景点，不要缩短原来的停留", "缩短"),
+    ):
+        assert not request.model_copy(update={"shorten_quote": word}).grounded(negative, ()).shorten_quote
+    assert not list(indoor._candidates(bundle, key, grounded, [], None, {}))
+    for permission in ("可以替换或者缩短停留", "swap or shorten a visit", "shorten"):
+        allowed = request.model_copy(update={"shorten_quote": permission}).grounded(permission, ())
+        assert allowed.shorten_quote == permission
+        assert any(trim == key for _, _, trim, _ in indoor._candidates(bundle, key, allowed, [], None, {}))
+
+
+@pytest.mark.parametrize("action", ["replace_visit", "edit_request", "add_visit"])
+def test_unnamed_budget_edit_compares_checked_options_and_retains_all_limits(monkeypatch, action):
+    from itinerary_system.product_app import copilot_answers as answers
+
+    add = "Add another stop" if action == "add_visit" else None
+    message = f"Day 1, just four hours total. {add or 'You can swap stops'}, keep my hotel."
+    facts = dict(personal_visits=[dict(id="old", day=1, name="Bridge")])
+    request = _indoor_context()[2].model_copy(
+        update=dict(mode="flexible", day=1, target_quote="Day 1", total_minutes=240, keep_hotels=True, add_quote=add)
+    )
+    first = answers.TravelTurn.model_construct(action=action, place_name=None, indoor=request)
+
+    async def no_more_context(*args):
+        return None
+
+    monkeypatch.setattr(answers, "_ask_trip", no_more_context)
+
+    def read(turn):
+        return asyncio.run(answers.resolve_venue_intent(None, facts, (), message, turn))
+
+    if add:
+        ambiguous = first.model_copy(update=dict(indoor=request.model_copy(update=dict(add_quote=None))))
+        assert read(ambiguous) is ambiguous
+    for extra in (None, "deadline"):
+        limits = request.model_copy(update=dict(other_requirement=extra))
+        result = read(first.model_copy(update={"indoor": limits}))
+        assert result.action == "discuss" and result.indoor == limits and not result.option_reply
+    for change in (
+        dict(offline_only=True),
+        dict(place_name="Berkeley"),
+        dict(use_last_result=True),
+        dict(public_search="museum"),
+    ):
+        turn = first.model_copy(update=change)
+        assert read(turn) is turn
