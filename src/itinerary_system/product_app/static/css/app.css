@@ -1809,7 +1809,7 @@ body { background: var(--wash); }
 /* Checked alternatives are part of the conversation, on both screen sizes. */
 .indoor-choices { display: grid; gap: .65rem; margin-top: .65rem; min-width: 0; }
 .indoor-option { display: grid; gap: .4rem; padding: .8rem; background: #f6faf9; border: 1px solid #caddd8; border-radius: 12px; }
-.indoor-option:first-child { background: #eaf6f2; border-color: #99c8bb; }
+.indoor-option:first-of-type { background: #eaf6f2; border-color: #99c8bb; }
 .indoor-option.picked { background: #e6f6f1; border-color: #00796e; box-shadow: inset 3px 0 #00796e; }
 .message-answer .indoor-option small { margin: 0; color: #145d53; font-weight: 650; }
 .message .indoor-option p { margin: 0; font-size: .85rem; line-height: 1.45; }
@@ -1818,3 +1818,47 @@ body { background: var(--wash); }
 .indoor-option summary { cursor: pointer; padding: .5rem 0; font-weight: 600; color: #075d5a; }
 .indoor-option details p { padding: .35rem 0; }
 .indoor-option button { min-height: 44px; width: 100%; }
+
+/* Compare the checked options from one Copilot answer, in their original order. */
+.trip-options { width: min(780px, 96vw); font-size: 14px; line-height: 1.4; overflow-wrap: anywhere; overscroll-behavior: contain; }
+.trip-options header { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; justify-content: space-between; padding: 20px 24px 14px; background: white; }
+.trip-options header span, .trip-options thead span { display: block; color: var(--teal-dark); font-size: 12px; font-weight: 750; }
+.trip-options h2 { margin: 3px 0 0; font: 600 27px/1.18 Georgia, serif; }
+.trip-options-body { padding: 0 24px 22px; }
+.trip-option-limits { padding: 10px 14px; border-radius: 10px; color: var(--teal-dark); background: var(--teal-soft); font-weight: 650; }
+.trip-options table { border-collapse: collapse; table-layout: fixed; width: 100%; text-align: center; font-variant-numeric: tabular-nums; }
+.trip-options th, .trip-options td { padding: 9px 7px; }
+.trip-options tr > :first-child { width: 112px; text-align: left; }
+.trip-options thead th { padding-block: 18px; vertical-align: top; font-size: 16px; }
+.trip-options thead span { margin-bottom: 5px; }
+.trip-options thead small { font-size: 12px; font-weight: 500; }
+.trip-options tbody tr { border-block: 1px solid var(--line); }
+.trip-options tbody th { color: var(--muted); font-weight: 550; font-size: 13px; }
+.trip-options tbody td { font-weight: 650; }
+.trip-option-saving { color: var(--teal-dark); background: #edf8f5; }
+.trip-options tfoot button { width: 100%; min-height: 44px; padding: 0 6px; }
+.trip-options tfoot button:disabled { opacity: 1; color: var(--teal-dark); background: var(--teal-soft); border-color: #9dc8be; }
+.trip-option-key { display: none; }
+.trip-option-difference { margin: 4px 0 12px; color: var(--teal-dark); font-weight: 650; text-align: center; }
+.trip-options details { border-block: 1px solid var(--line); padding: 0 4px; }
+.trip-options summary { padding: 13px 0; color: var(--teal-dark); cursor: pointer; font-weight: 650; }
+.trip-options details b { display: block; margin: 5px 0; }
+.trip-options details div { margin-bottom: 8px; }
+.trip-options-body > small { margin-top: 12px; font-size: 12px; color: var(--muted); }
+@media (max-width: 600px) {
+  .trip-options { font-size: 13px; }
+  .trip-options header { padding: 14px 12px 10px; }
+  .trip-options h2 { font-size: 22px; }
+  .trip-options-body { padding: 0 10px 14px; }
+  .trip-option-limits { padding: 8px; }
+  .trip-options tr > :first-child { width: 64px; }
+  .trip-options th, .trip-options td { padding: 7px 3px; }
+  .trip-options thead th { font-size: 13px; padding-block: 12px; }
+  .trip-options tbody th, .trip-options tfoot button { font-size: 12px; }
+}
+@media (max-width: 379px) {
+  .trip-option-key { display: grid; gap: 6px; margin: 12px 0 0; padding-inline-start: 22px; font-weight: 650; }
+  .trip-option-key li::marker { color: var(--teal); }
+  .trip-option-key + table .trip-option-name { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .trip-option-key + table thead th { padding-bottom: 2px; }
+}

@@ -32,7 +32,9 @@ A correction replaces the stated value for that topic. The category selector ove
 
 ### Learning from route choices
 
-When Copilot offers two or three checked routes for a time budget or indoor visit, ask “How much longer is the third one?” to compare them. Say “Let’s go with the third one” to highlight it. Only **Preview trip** starts another route check. **Review & save** still requires a separate confirmation.
+When Copilot offers two or three checked routes, use **Compare options** to see driving, visit time, the day total, precipitation and overnight stops side by side. A total time limit also shows how much time is left. Open **All days & overnight stops** to see the rest of the trip. Reading or closing this view sends no chat message and carries no preference weight.
+
+You can still ask “How much longer is the third one?” or say “Let’s go with the third one” to highlight it. The comparison keeps the same numbering as the chat. **Preview** checks the route again and opens it on the map. You can switch between these options while reviewing the same trip. **Review & save** requires a separate confirmation.
 
 Each comparison contributes at most one observation. A successful preview is weak evidence. Opening every option is neutral. A deliberate tap on the proposed stop, a choice in chat or saving the trip can replace that evidence. Automatically centering the map, switching days, repeated requests, unrelated edits and single-option suggestions earn no credit. Discarding a preview withdraws its signal. Undo follows the saved decision history, so other choices survive.
 
