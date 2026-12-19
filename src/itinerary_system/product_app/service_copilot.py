@@ -599,6 +599,11 @@ class CopilotServiceMixin:
         if action == "discuss":
             if finding:
                 return answered(context, finding[1], day_ids=reading.day_ids, stop_ids=reading.stop_ids), event
+            # A practical follow-up (e.g. parking) need not repeat the card
+            # number. Retain this conversation's still-valid menu without
+            # granting a reward or reviving an old plan after an edit.
+            if options and not event and not reading.public_search and not reading.indoor:
+                event = PreferenceEvent(comparison_ref=profile.comparison[0])
             return reply, event
 
         if action == "nearby":

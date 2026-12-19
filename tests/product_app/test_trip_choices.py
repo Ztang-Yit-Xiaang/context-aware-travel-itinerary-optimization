@@ -357,6 +357,45 @@ def test_shortest_drive_learns_time_only_and_save_inherits_the_reason_only_for_t
     assert reload().drive_penalty() == prior and scored(reload()) == [0.5] * 3
 
 
+def test_practical_followup_keeps_current_cards_without_giving_credit(monkeypatch):
+    from itinerary_system.product_app import service_copilot
+    from itinerary_system.product_app.copilot_answers import TravelTurn
+
+    owner = session()
+    first = message(PreferenceEvent(indoor=offer()))
+    selected = message(PreferenceEvent(comparison_ref=first.turn_id, choice_index=1), 2)
+    profile = TravelProfile.replay([first, selected])
+    context = SimpleNamespace(accepted_plan_id=owner.accepted_plan_id, allowed_days=[1], allowed_stop_ids=[])
+    service = SimpleNamespace(copilot=None, _copilot_trip_facts=lambda *args: {})
+
+    async def read(adapter, context, history, text, facts, profile):
+        assert bool(facts.get("current_options")) == (owner.accepted_plan_id == "plan-original")
+        if facts.get("current_options"):
+            assert [c["number"] for c in facts["current_options"] if c["selected_in_comparison"]] == [2]
+        return TravelTurn.model_construct(
+            action="discuss", answer="Park and walk.", day_ids=[1], stop_ids=[], tastes=[]
+        )
+
+    monkeypatch.setattr(service_copilot, "read_travel_turn", read)
+
+    def followup():
+        return asyncio.run(
+            service_copilot.CopilotServiceMixin._travel_dialogue(
+                service, owner, {}, context, (), profile, "这个是要先停车再走吗？"
+            )
+        )
+
+    scores = scored(profile)
+    for second in (3, 4):
+        reply, event = followup()
+        assert reply.assistant_message == "Park and walk."
+        assert event.comparison_ref == first.turn_id and event.choice_index is None
+        assert not profile.observe(message(event, second))
+        assert len(indoor.current_options(owner, profile)) == 3 and scored(profile) == scores
+    owner.accepted_plan_id = "other"
+    assert followup()[1] is None
+
+
 def test_only_current_comparison_is_referable():
     options = offer()
     answer = message(PreferenceEvent(indoor=options))

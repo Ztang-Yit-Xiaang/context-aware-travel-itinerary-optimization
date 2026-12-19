@@ -221,3 +221,23 @@ test("a shortest-drive choice need not imply a taste for its venue", async () =>
   assert.match(text, /chosen a shorter drive/);
   assert.doesNotMatch(text, /cultural stops|You might enjoy/);
 });
+
+test("a neutral follow-up keeps the last in-menu pick and all preview controls", async () => {
+  const thread = conversation("options");
+  const menu = { parent_id: "parent", plan_id: "parent", original: "Bridge", alternatives:
+    ["science", "art"].map(name => ({ name, theme: name, drive: 40, active: 100, days: ["Stay"],
+      parameters: { indoor_id: name, visit_days: {[name]: 1}, visit_minutes: {[name]: 60} } })) };
+  const step = (id, text, event) => ({ ...conversation(text).turns[0], turn_id: id,
+    preference_event: event, interpretation: {state: "answered", intents: []} });
+  thread.turns = [
+    step("offer", "Here are options", {indoor: menu}),
+    step("first", "Option two", {comparison_ref: "offer", choice_index: 1}),
+    step("next", "Option one", {comparison_ref: "offer", choice_index: 0}),
+    step("last", "Park and walk.", {comparison_ref: "offer"})
+  ];
+  const h = harness(() => ({session:session(25), conversation:thread}));
+  assert.equal(await h.controller.restore({ announce: false }), true);
+  assert.match(h.text(), /Park and walk\..*Option 1 · Your pick/);
+  assert.doesNotMatch(h.text(), /Option 2 · Your pick/);
+  assert.equal((h.text().match(/Preview trip/g) || []).length, 2);
+});

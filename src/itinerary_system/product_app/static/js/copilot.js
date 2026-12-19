@@ -971,7 +971,10 @@ export function createCopilotController({
   function revealOptions(container) {
     const message = container.lastElementChild;
     if (!message?.querySelector?.(".indoor-choices")) return;
-    const target = message.querySelector(".indoor-option.picked") || message;
+    // On a follow-up show the answer first. Only a fresh pick warrants
+    // jumping directly to its card.
+    const pickedNow = Number.isInteger(lastConversation?.turns?.at(-1)?.preference_event?.choice_index);
+    const target = (pickedNow && message.querySelector(".indoor-option.picked")) || message;
     container.scrollTop += target.getBoundingClientRect().top - container.getBoundingClientRect().top;
   }
 

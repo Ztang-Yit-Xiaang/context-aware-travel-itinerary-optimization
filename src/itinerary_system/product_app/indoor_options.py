@@ -57,7 +57,7 @@ def current_options(session, profile):
     """Expose only a still-previewable comparison from this conversation."""
     if not profile.comparison:
         return []
-    _, offer = profile.comparison
+    source, offer = profile.comparison
     if offer.parent_id != session.accepted_plan_id:
         return []
     if session.draft:
@@ -73,9 +73,11 @@ def current_options(session, profile):
             return []
     elif offer.plan_id != session.accepted_plan_id:
         return []
+    pick = next((r.pick for r in profile.choices if r.source == source and not r.undone and not r.decision), None)
     return [
         dict(
             number=i + 1,
+            selected_in_comparison=pick == i,
             name=c.name,
             theme=c.theme,
             driving_minutes=c.drive,
