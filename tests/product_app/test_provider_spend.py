@@ -119,8 +119,9 @@ def test_concurrent_calls_cannot_all_pass_the_same_check(tmp_path) -> None:
 
     results = asyncio.run(burst())
     refused = [r for r in results if isinstance(r, OpenAICopilotError)]
-    # Each in-flight call holds USD 0.10, so at most three start against a USD 0.25 cap.
-    assert len(started) <= 3 and len(refused) == 10 - len(started)
+    # Each in-flight call holds USD 0.10. Two fit under a USD 0.25 cap; a third would hold
+    # USD 0.30, and it used to start because the check ran before its own amount was added.
+    assert len(started) == 2 and len(refused) == 8
     assert budget.spent_usd() <= Decimal("0.25")
 
 
@@ -177,5 +178,104 @@ def test_a_sent_call_that_times_out_or_is_cancelled_is_charged_its_reservation(t
         assert budget.spent_usd() == RESERVATION_USD
         # The reservation itself is released: only the recorded charge remains.
         budget.release(budget.reserve())
+
+    asyncio.run(exercise())
+
+
+def test_a_lone_call_still_starts_while_any_budget_is_left(tmp_path):
+    # The concurrency rule does not take the last part of the weekly budget away from a
+    # single call: sequential use is admitted exactly as before.
+    budget = WeeklySpendBudget(tmp_path / "spend.json", limit_usd=Decimal("0.25"))
+    budget.charge(Decimal("0.24"))
+    held = budget.reserve()
+    with pytest.raises(SpendLimitReached):
+        budget.reserve()
+    budget.release(held)
+    budget.charge(Decimal("0.01"))
+    with pytest.raises(SpendLimitReached):
+        budget.reserve()
+
+
+def test_the_sdk_timeout_is_charged_like_a_local_timeout(tmp_path):
+    # openai.APITimeoutError is not the built-in TimeoutError. The reservation was released
+    # and nothing was recorded for a request that may have reached the provider.
+    from itinerary_system.product_app.provider_spend import RESERVATION_USD, BudgetedClient
+
+    class APIConnectionError(Exception):
+        pass
+
+    class APITimeoutError(APIConnectionError):
+        pass
+
+    try:
+        from openai import APITimeoutError as SdkTimeout
+    except ImportError:  # The SDK is optional; the name is what the check reads.
+        SdkTimeout = APITimeoutError
+    assert "APITimeoutError" in {cls.__name__ for cls in SdkTimeout.__mro__}
+
+    async def exercise(error):
+        budget = WeeklySpendBudget(tmp_path / f"{type(error).__name__}.json", limit_usd=Decimal("1"))
+
+        async def parse(**kwargs):
+            raise error
+
+        client = BudgetedClient(SimpleNamespace(responses=SimpleNamespace(parse=parse)), budget, RuntimeError)
+        with pytest.raises(type(error)):
+            await client.parse(model="m")
+        budget.release(budget.reserve())  # The reservation itself was released.
+        return budget.spent_usd()
+
+    assert asyncio.run(exercise(APITimeoutError("timed out"))) == RESERVATION_USD
+    # A connection that was refused never reached the provider and is not charged.
+    assert asyncio.run(exercise(APIConnectionError("refused"))) == Decimal(0)
+
+
+def test_a_failed_ledger_write_never_replaces_the_reply_or_the_cancellation(tmp_path):
+    from itinerary_system.product_app.provider_spend import RESERVATION_USD, BudgetedClient
+
+    async def exercise():
+        budget = WeeklySpendBudget(tmp_path / "charges.json", limit_usd=Decimal("0.10"))
+        broken = [True]
+        write = budget.charge
+
+        def charge(cost):
+            if broken[0]:
+                raise OSError("ledger unavailable")
+            return write(cost)
+
+        budget.charge = charge
+        calls = []
+        sent = asyncio.Event()
+
+        async def parse(**kwargs):
+            calls.append(kwargs)
+            if kwargs.get("hang"):
+                sent.set()
+                await asyncio.sleep(30)
+            return SimpleNamespace(usage=_usage(0, 1000), output=[], output_parsed="reply")
+
+        client = BudgetedClient(SimpleNamespace(responses=SimpleNamespace(parse=parse)), budget, RuntimeError)
+        # The paid reply is returned; raising the ledger error made the caller ask again.
+        response = await client.parse(model="m")
+        assert response.output_parsed == "reply" and len(calls) == 1
+        assert budget.spent_usd() == Decimal("0.0045")
+        # A cancelled call is still a cancellation, and its held amount still counts.
+        call = asyncio.create_task(client.parse(model="m", hang=True))
+        await sent.wait()
+        call.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await call
+        assert budget.spent_usd() == Decimal("0.0045") + RESERVATION_USD
+        # The pending amounts hold the cap in this process although nothing was written.
+        assert not (tmp_path / "charges.json").exists()
+        with pytest.raises(RuntimeError):
+            await client.parse(model="m")
+        assert len(calls) == 2
+        # The next charge that can be written records the pending amounts with it, once.
+        broken[0] = False
+        write(Decimal("0.001"))
+        assert budget.spent_usd() == Decimal("0.0045") + RESERVATION_USD + Decimal("0.001")
+        again = WeeklySpendBudget(tmp_path / "charges.json", limit_usd=Decimal("1"))
+        assert again.spent_usd() == Decimal("0.0045") + RESERVATION_USD + Decimal("0.001")
 
     asyncio.run(exercise())

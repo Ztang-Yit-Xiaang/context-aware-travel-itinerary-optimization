@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import threading
 import time
 from collections.abc import Callable
@@ -67,6 +68,9 @@ class SpendReservations:
 
     lock: threading.Lock = field(default_factory=threading.Lock)
     held: Decimal = Decimal(0)
+    # Cost of calls that were sent but whose ledger write failed. It counts toward the cap in
+    # this process and is written with the next charge that succeeds.
+    unsettled: Decimal = Decimal(0)
 
 
 class WeeklySpendBudget:
@@ -102,9 +106,13 @@ class WeeklySpendBudget:
             raise ValueError("spend_ledger_invalid")
         return [entry for entry in entries if now - float(entry[0]) < self.window_seconds]
 
+    def _spent_locked(self) -> Decimal:
+        recorded = sum((Decimal(entry[1]) for entry in self._entries(self.clock())), Decimal(0))
+        return recorded + self._reservations.unsettled
+
     def spent_usd(self) -> Decimal:
         with self._reservations.lock:
-            return sum((Decimal(entry[1]) for entry in self._entries(self.clock())), Decimal(0))
+            return self._spent_locked()
 
     def ensure_available(self) -> None:
         if self.spent_usd() >= self.limit_usd:
@@ -113,8 +121,12 @@ class WeeklySpendBudget:
     def reserve(self) -> Decimal:
         """Hold room for one call, or refuse when spent plus held amounts reach the cap."""
         with self._reservations.lock:
-            spent = sum((Decimal(entry[1]) for entry in self._entries(self.clock())), Decimal(0))
-            if spent + self._reservations.held >= self.limit_usd:
+            spent, held = self._spent_locked(), self._reservations.held
+            # A lone call may start while any budget is left, as before. A call that starts
+            # while others are in flight must fit under the cap together with what they hold:
+            # the check used to run before this call's own amount was added, so a USD 0.25
+            # cap admitted three calls holding USD 0.10 each.
+            if spent + held >= self.limit_usd or (held > 0 and spent + held + RESERVATION_USD > self.limit_usd):
                 raise SpendLimitReached("weekly_spend_limit_reached")
             self._reservations.held += RESERVATION_USD
             return RESERVATION_USD
@@ -135,14 +147,22 @@ class WeeklySpendBudget:
     def record(self, usage: Any, web_calls: int = 0) -> Decimal:
         return self.charge(usage_cost(usage) + WEB_CALL_USD * web_calls)
 
+    def defer(self, cost: Decimal) -> None:
+        """Keep a charge that could not be written, so the cap still counts it."""
+        if cost > 0:
+            with self._reservations.lock:
+                self._reservations.unsettled += cost
+
     def charge(self, cost: Decimal) -> Decimal:
         if cost <= 0:
             return cost
         with self._transaction(), self._reservations.lock:
             now = self.clock()
-            entries = [*self._entries(now), [now, str(cost)]]
+            owed = self._reservations.unsettled
+            entries = [*self._entries(now), [now, str(cost + owed)]]
             self.path.parent.mkdir(parents=True, exist_ok=True)
             LocalStateLayout._atomic_json_write(self.path, {"schema_version": SCHEMA_VERSION, "entries": entries})
+            self._reservations.unsettled -= owed
         return cost
 
 
@@ -165,11 +185,13 @@ class BudgetedClient:
             try:
                 async with asyncio.timeout(local_timeout):
                     response = await self._client.responses.parse(**kwargs)
-            except (asyncio.CancelledError, TimeoutError):
-                # The request may already have reached the provider, which bills it even
-                # though no usage comes back. Charge the held amount so a cancelled or
-                # timed-out call still counts toward the cap.
-                await run_to_completion(self._budget.settle_cost(held))
+            except BaseException as error:
+                if isinstance(error, (asyncio.CancelledError, TimeoutError)) or _provider_timed_out(error):
+                    # The request may already have reached the provider, which bills it even
+                    # though no usage comes back. Charge the held amount so a cancelled or
+                    # timed-out call still counts toward the cap. The SDK reports its own
+                    # timeout as APITimeoutError, which is not the built-in TimeoutError.
+                    await self._charge(held)
                 raise
             usage = getattr(response, "usage", None)
             web_calls = sum(
@@ -177,10 +199,32 @@ class BudgetedClient:
             )
             if web_calls or usage is not None:
                 # Once usage is known, finish even if the browser disconnects in the queue.
-                await run_to_completion(self._budget.settle(usage, web_calls))
+                await self._charge(usage_cost(usage) + WEB_CALL_USD * web_calls)
             return response
         finally:
             self._budget.release(held)
+
+    async def _charge(self, cost: Decimal) -> None:
+        """Record a charge. A ledger failure never replaces the call's own outcome.
+
+        A reply that was paid for is still returned, and a cancellation or timeout is still
+        raised as itself. The amount stays counted in this process and is written with the
+        next charge, so a failed ledger write is not a reason to call the model again.
+        """
+
+        async def settle() -> None:
+            try:
+                await self._budget.settle_cost(cost)
+            except Exception:
+                self._budget.defer(cost)
+                logging.getLogger(__name__).warning("A model charge could not be recorded and stays pending.")
+
+        await run_to_completion(settle())
+
+
+def _provider_timed_out(error: BaseException) -> bool:
+    # Matched by name: the OpenAI SDK is optional here and is never imported for this check.
+    return any(cls.__name__ == "APITimeoutError" for cls in type(error).__mro__)
 
 
 async def parse_within(client: Any, seconds: float, **kwargs: Any) -> Any:
