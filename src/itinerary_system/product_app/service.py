@@ -823,11 +823,13 @@ class ProductService(PlacesServiceMixin, CopilotServiceMixin):
             },
             proposal_identity=proposal_identity,
         )
+        operation = session.draft[0] if len(session.draft) == 1 else None
         self.workspace.apply_acceptance(
             session,
             expected_revision=expected_revision,
             accepted_plan_id=result.pointer["accepted_plan_id"],
         )
+        self.conversations.record_choice(session, "save", operation, decision=result.decision["decision_id"])
         return self._acceptance_response(result, session)
 
     def keep_original_plan(
@@ -874,6 +876,7 @@ class ProductService(PlacesServiceMixin, CopilotServiceMixin):
             expected_revision=expected_revision,
             accepted_plan_id=result.pointer["accepted_plan_id"],
         )
+        self.conversations.record_choice(session, "rollback", history=self.acceptance.history(session.trip_id))
         return self._acceptance_response(result, session)
 
     def rollback_acceptance(
@@ -950,6 +953,7 @@ class ProductService(PlacesServiceMixin, CopilotServiceMixin):
             expected_revision=expected_revision,
             accepted_plan_id=result.pointer["accepted_plan_id"],
         )
+        self.conversations.record_choice(session, "rollback", history=self.acceptance.history(session.trip_id))
         return self._acceptance_response(result, session)
 
     def acceptance_history(self, session: ProductSession) -> dict[str, Any]:

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import re
 import time
 from collections.abc import Callable
@@ -13,6 +14,7 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
+from .choice_learning import reconcile_decisions
 from .models import (
     ConversationV1,
     CopilotHighlightsV1,
@@ -139,7 +141,55 @@ class ConversationRepository:
         except (OSError, TypeError, ValueError):
             raise ConversationError("preference_store_invalid") from None
 
-    def _profile_locked(self, session_id, turns):
+    def record_choice(self, session, action, operation=None, *, decision=None, history=()):
+        """Credit only completed server actions. Do not advance the chat replay cutoff."""
+        if action != "rollback" and (
+            not operation
+            or operation.type != "replan_trip"
+            or not (operation.parameters.get("indoor_id") or operation.parameters.get("timed_id"))
+        ):
+            return
+
+        def update(profile):
+            if action == "preview":
+                return profile.record_preview(session.accepted_plan_id, operation)
+            if action == "rollback":
+                if not profile.choices:
+                    return False
+                reconcile_decisions(profile.choices, history)
+                return True
+            row = next((r for r in profile.choices if r.operation == operation.operation_id), None)
+            if not row or row.decision or not row.opened:
+                return False
+            if action == "discard":
+                if row.via == "chat" and row.pick != row.opened[-1]:
+                    row.opened.clear()
+                    row.operation = None
+                else:
+                    profile.choices.remove(row)
+            elif action == "save":
+                row.pick, row.via, row.decision = row.opened[-1], "save", decision
+                row.operation = None
+            elif action == "map" and (row.via != "chat" or row.pick != row.opened[-1]):
+                row.pick, row.via = row.opened[-1], "map"
+            else:
+                return False
+            return True
+
+        try:
+            with self._files.locked():
+                turns = ()
+                if action == "preview":
+                    if not session.conversation_id:
+                        return
+                    turns = self._load_owned_locked(session.conversation_id, session.session_id).turns
+                self._profile_locked(session.session_id, turns, update=update)
+        except (OSError, StateLockTimeoutError, TypeError, ValueError):
+            # A preference file issue must never turn a committed trip action
+            # into a failed or repeatable mutation.
+            logging.getLogger(__name__).warning("Trip choice could not be synchronized (%s)", action)
+
+    def _profile_locked(self, session_id, turns, *, update=None):
         # The hosted runtime already selected a private database namespace
         # using the verified UID. Never accept a profile key from the client.
         key = "account" if self.account_preferences else session_id
@@ -151,6 +201,7 @@ class ConversationRepository:
             saved_at = self._parse_timestamp(saved.updated_at)
             profile = TravelProfile(
                 version=saved.version,
+                choices=saved.choices,
                 signals=saved.signals,
                 chat_scores=saved.chat_scores,
                 interests=saved.interests,
@@ -167,6 +218,10 @@ class ConversationRepository:
                 continue
             if profile.observe(turn, learn=saved_at is None or completed > saved_at):
                 changed_at = turn.completed_at
+        if update and update(profile) and not changed_at:
+            # The first preview can create the snapshot. Its source turn is
+            # already complete. Later clicks must not skip a concurrent reply.
+            changed_at = saved.updated_at if saved_at is not None else turns[-1].completed_at
         if changed_at:
             record = profile.snapshot(changed_at)
             self._preferences.write(path, record.model_dump(), validate=SavedPreferences.model_validate)
@@ -893,7 +948,12 @@ class ConversationRepository:
             try:
                 validated = PreferenceEvent.model_validate(payload["preference_event"])
                 if interpretation.state != "answered" and (
-                    validated.offer or validated.visit or validated.indoor or validated.reset or validated.reward_for
+                    validated.offer
+                    or validated.visit
+                    or validated.indoor
+                    or validated.comparison_ref
+                    or validated.reset
+                    or validated.reward_for
                 ):
                     raise ValueError("invalid_action_event")
                 event = validated.model_dump()
