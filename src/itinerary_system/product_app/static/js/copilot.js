@@ -624,8 +624,8 @@ export function createCopilotController({
       group.append(card);
       rows.push({ item, day, visiting, match, picked, selected, action });
     }
-    line(group, "small", checked + say("Time includes driving, visits and rest breaks. Check opening hours, tickets and parking before leaving. Preview rechecks the route and replaces only the current preview.",
-      "用时含车程、参观和休息。请另核实开放时间、门票及停车。预览会重新验路，只替换当前预览。"));
+    line(group, "small", checked + say("We round up the total time for driving, visits and breaks to whole minutes. Check opening hours, tickets and parking. Preview rechecks the route and replaces only the current preview.",
+      "全天用时含车程、参观和休息，不足一分钟按一分钟计。请另核实开放时间、门票及停车。预览会重新验路，只替换当前预览。"));
     copy.append(group);
   }
 

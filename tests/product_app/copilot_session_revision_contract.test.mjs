@@ -309,6 +309,15 @@ test("comparing both routes and closing never requests a turn, changes a trip or
   assert.deepEqual(h.state.session, sessionBefore);
 });
 
+test("time left uses the checked daily total even when displayed driving minutes round down", async () => {
+  const h = await compareRoutes([route("Art", 25, {active:86}), route("Science", 45)]);
+  h.find("Compare 2 options").click();
+  assert.match(h.comparison(), /Driving 25 min 45 min/);
+  assert.match(h.comparison(), /Day total 1h 26m 1h 45m/);
+  assert.match(h.comparison(), /Time left 2h 34m 2h 15m/);
+  assert.match(h.comparison(), /round up to whole minutes/);
+});
+
 test("the three-way comparison preserves ranking, picked and preview states, and uses one guarded switch", async () => {
   const rows = [route("Art", 40), route("Zoo", 25, {choice_fit:true}), route("Sea", 45, {matched_interests:["otters"]})];
   const h = await compareRoutes(rows, {preview:0, picked:2});

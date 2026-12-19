@@ -123,7 +123,7 @@ export function showTripOptionComparison(group, rows, zh, checked) {
     if (same) line(details, "div", same);
     else rows.forEach(({item}, index) => line(details, "div", option(index) + " · " + item.days[i]));
   });
-  line(body, "small", checked + say("Day totals include breaks. Check opening hours, tickets and parking. Preview rechecks the route before you save.",
-    "全天用时含休息。请另核实开放时间、门票和停车。预览会重新验路，确认保存后才会修改行程。"));
+  line(body, "small", checked + say("Day totals include breaks and round up to whole minutes. Check opening hours, tickets and parking. Preview rechecks the route before you save.",
+    "全天用时含休息，不足一分钟按一分钟计。请另核实开放时间、门票和停车。预览会重新验路，确认保存后才会修改行程。"));
   dialog.showModal();
 }
