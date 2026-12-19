@@ -94,6 +94,7 @@ def test_reject_unverifiable_trip_inputs(change):
 @pytest.mark.parametrize("issue", ["unknown", "invented", "missing", "wrong day", "extra request", None])
 def test_structured_brief_preserves_requirements_without_guessing_tastes(monkeypatch, issue):
     async def extract(adapter, facts, history, message, instructions, schema):
+        assert "Piedras Blancas Elephant Seal Rookery" in facts["places"]["elephant_seal"]
         assert not history and set(facts["places"]) == PERSONAL_VISITS
         visit = {"place_id": "hearst_castle", "quote": "Hearst Castle", "day": 2, "minutes": None, "skip": False}
         if issue == "unknown":
