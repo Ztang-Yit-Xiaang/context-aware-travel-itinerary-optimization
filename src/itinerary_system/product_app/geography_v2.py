@@ -133,7 +133,10 @@ def _plan_geography(
     plan_id = str(plan.get("plan_id") or "")
     content_hash = str(plan.get("content_hash") or "")
     sequence = tuple(str(value) for value in plan.get("sequence") or () if str(value))
-    if not plan_id or not content_hash or len(sequence) < 2:
+    # One stop is a route only with its day's roads from the start and to the end: a round
+    # trip from one city. Each of those legs is still audited below. One stop with no declared
+    # legs has no road at all and stays invalid.
+    if not plan_id or not content_hash or len(sequence) < (1 if route_specs else 2):
         raise GeographyV2Error("plan_geography_invalid")
     stop_lookup = {
         str(stop.get("stop_id") or stop.get("poi_id") or ""): stop

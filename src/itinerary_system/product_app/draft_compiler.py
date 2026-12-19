@@ -442,10 +442,7 @@ class FrozenDraftCompiler(DraftVerificationMixin, OperationCompilersMixin):
             raise WorkspaceError("draft_evaluated_operation_combination_unsupported", 409)
         self._validate_operations(normalized)
         self._reject_conflicts(normalized)
-        if self._coherent_product and (
-            any(row["type"] in {"move_day", "set_stop_day", "remove_stop"} for row in normalized)
-            or self._has_endpoint_role_edit(normalized)
-        ):
+        if self._coherent_product and self.changes_day_routes(normalized):
             prepared = self._prepare_day_routes(normalized, read_only=read_only)
             if prepared is not self:
                 compiled = prepared.compile(normalized, accepted_plan_id=accepted_plan_id, read_only=read_only)
@@ -629,6 +626,17 @@ class FrozenDraftCompiler(DraftVerificationMixin, OperationCompilersMixin):
             raise WorkspaceError("trip_endpoint_position_conflict", 409)
         return days
 
+    def changes_day_routes(self, operations: Iterable[dict[str, Any]]) -> bool:
+        """Whether these edits put a day's stops on roads the accepted plan may not hold.
+
+        A new stop order drives new legs as much as a move does. The preview fetches any leg
+        the plan has no checked road for; acceptance replays that evidence and fetches nothing.
+        """
+        rows = tuple(operations)
+        return any(
+            row["type"] in {"move_day", "set_stop_day", "remove_stop", "set_stop_order"} for row in rows
+        ) or self._has_endpoint_role_edit(rows)
+
     def _prepare_day_routes(self, operations: tuple[dict[str, Any], ...], *, read_only: bool) -> FrozenDraftCompiler:
         """Fetch absent directed roads once, then replay the exact additive evidence."""
         _, config, _ = self._runtime_inputs()
@@ -759,7 +767,19 @@ class FrozenDraftCompiler(DraftVerificationMixin, OperationCompilersMixin):
                 apply_edit_route_evidence(self._base_bundle.route_matrix, evidence)
                 cache.parent.mkdir(parents=True, exist_ok=True)
                 LocalStateLayout._atomic_json_write(cache, evidence)
-        accumulated = [*(self._route_evidence or {}).get("cells", []), *evidence["cells"]]
+        # A pair routed again above had no usable road in the evidence so far: a map stop's
+        # direct leg through a corridor this plan avoids, or a leg to an entrance cars cannot
+        # reach. The new road replaces exactly that directed pair. A pair repeated for any
+        # other reason is still refused when the evidence is applied.
+        routed_again = {(row["origin_id"], row["destination_id"]) for row in evidence["cells"]}
+        accumulated = [
+            *(
+                row
+                for row in (self._route_evidence or {}).get("cells", [])
+                if (row["origin_id"], row["destination_id"]) not in routed_again
+            ),
+            *evidence["cells"],
+        ]
         complete = edit_route_evidence(self._edit_route_base, accumulated)
         return self.for_parent(self.parent_plan, route_evidence=complete)
 

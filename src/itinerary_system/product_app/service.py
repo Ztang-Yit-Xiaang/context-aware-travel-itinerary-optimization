@@ -774,8 +774,8 @@ class ProductService(PlacesServiceMixin, CopilotServiceMixin):
         compiled = compiler.compile(
             session.draft,
             accepted_plan_id=session.accepted_plan_id,
-            read_only=any(operation.type in {"move_day", "set_stop_day", "remove_stop"} for operation in session.draft)
-            or compiler._has_endpoint_role_edit(tuple(operation.as_dict() for operation in session.draft)),
+            # Acceptance replays the roads the preview fetched; it never routes a new leg.
+            read_only=compiler.changes_day_routes(operation.as_dict() for operation in session.draft),
         )
         child = deepcopy(compiled.child_plan or {})
         diff = deepcopy(compiled.diff or {})

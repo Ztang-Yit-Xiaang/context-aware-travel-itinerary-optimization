@@ -30,6 +30,11 @@ DRIVING_ACCESS = {
 }
 
 
+# A road re-fetched for the same place may snap a few metres away; about 28 m, the same
+# allowance trip_replanner gives a dated plan's access points.
+ENDPOINT_TOLERANCE = 0.00025
+
+
 def at_parking(node, coordinate):
     return all(abs(a - b) <= 0.00012 for a, b in zip(coordinate, DRIVING_ACCESS[node][1], strict=True))
 
@@ -67,6 +72,12 @@ def apply_edit_route_evidence(base: dict[str, Any], evidence: dict[str, Any]) ->
     if evidence != expected or not evidence["cells"]:
         raise WorkspaceError("route_edit_evidence_invalid", 409)
     original = {(row["origin_id"], row["destination_id"]): row for row in base["cells"]}
+    # Where each place's checked roads begin and end in the registered matrix.
+    known_points: dict[str, list[Any]] = {}
+    for row in base["cells"]:
+        if len(row.get("geometry") or ()) >= 2:
+            known_points.setdefault(row["origin_id"], []).append(row["geometry"][0])
+            known_points.setdefault(row["destination_id"], []).append(row["geometry"][-1])
     pairs = set()
     rerouted = set()
     nodes = set(base["entity_ids"])
@@ -111,7 +122,17 @@ def apply_edit_route_evidence(base: dict[str, Any], evidence: dict[str, Any]) ->
             ):
                 # A whole-trip plan keeps road-table times without a road for pairs it
                 # did not drive, and a plan that avoids Big Sur replaces a registered
-                # road through the corridor with a checked road outside it.
+                # road through the corridor with a checked road outside it. Either way the
+                # new road must still start and end where the plan's places are.
+                old = original[pair].get("geometry") or ()
+                for i, node in ((0, pair[0]), (-1, pair[1])):
+                    expected = [old[i]] if len(old) >= 2 else known_points.get(node, ())
+                    if (
+                        expected
+                        and not any(math.dist(cell.geometry[i], point) <= ENDPOINT_TOLERANCE for point in expected)
+                        and not (node in DRIVING_ACCESS and at_parking(node, cell.geometry[i]))
+                    ):
+                        raise ValueError("replacement road moved an endpoint")
                 rerouted.add(pair)
             elif pair in original:
                 # A registered leg may only change in a derived matrix for
