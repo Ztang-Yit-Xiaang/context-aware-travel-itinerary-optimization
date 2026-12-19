@@ -1810,6 +1810,7 @@ body { background: var(--wash); }
 .indoor-choices { display: grid; gap: .65rem; margin-top: .65rem; min-width: 0; }
 .indoor-option { display: grid; gap: .4rem; padding: .8rem; background: #f6faf9; border: 1px solid #caddd8; border-radius: 12px; }
 .indoor-option:first-child { background: #eaf6f2; border-color: #99c8bb; }
+.indoor-option.picked { background: #e6f6f1; border-color: #00796e; box-shadow: inset 3px 0 #00796e; }
 .message-answer .indoor-option small { margin: 0; color: #145d53; font-weight: 650; }
 .message .indoor-option p { margin: 0; font-size: .85rem; line-height: 1.45; }
 .indoor-option strong { overflow-wrap: anywhere; }

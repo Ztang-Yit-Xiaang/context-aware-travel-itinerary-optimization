@@ -3,25 +3,25 @@ import {
   normalizePoiCandidateResponse,
   reduceConfirmedMapDraftOperations,
   renderGeographicMap,
-} from "./map.js?v=3b185370a9aadf54";
+} from "./map.js?v=4bcb72b57ca5baaf";
 import {
   copilotOperationForIntent,
   createCopilotController,
   sameCopilotDraftOperation,
-} from "./copilot.js?v=3b185370a9aadf54";
+} from "./copilot.js?v=4bcb72b57ca5baaf";
 import {
   disposeCompareWorkspace,
   renderCompareWorkspace,
   resolveCompareSelection,
-} from "./compare.js?v=3b185370a9aadf54";
+} from "./compare.js?v=4bcb72b57ca5baaf";
 
-import { dayDirectionsUrls, hasSeaCrossing, dayDriving, durationLabel, tripDifference, weatherReplacement } from "./trip-summary.js?v=3b185370a9aadf54";
-import { createForecast } from "./trip-forecast.js?v=3b185370a9aadf54";
-import { createMutationRecovery } from "./mutation-recovery.js?v=3b185370a9aadf54";
-import { interestPlacesInRegion, normalizeInterestResponse } from "./interest-regions.js?v=3b185370a9aadf54";
+import { dayDirectionsUrls, hasSeaCrossing, dayDriving, durationLabel, tripDifference, weatherReplacement } from "./trip-summary.js?v=4bcb72b57ca5baaf";
+import { createForecast } from "./trip-forecast.js?v=4bcb72b57ca5baaf";
+import { createMutationRecovery } from "./mutation-recovery.js?v=4bcb72b57ca5baaf";
+import { interestPlacesInRegion, normalizeInterestResponse } from "./interest-regions.js?v=4bcb72b57ca5baaf";
 
-import { createWorkspaceStorage, restoreInterestPreferences } from "./workspace-storage.js?v=3b185370a9aadf54";
-import { productFetch as fetch, currentAppPath, appRouteUrl, ensureHostedLogin, loadTripHealth, signOutHosted, workspaceAccountScope, accountName } from "./deployment-client.js?v=3b185370a9aadf54";
+import { createWorkspaceStorage, restoreInterestPreferences } from "./workspace-storage.js?v=4bcb72b57ca5baaf";
+import { productFetch as fetch, currentAppPath, appRouteUrl, ensureHostedLogin, loadTripHealth, signOutHosted, workspaceAccountScope, accountName } from "./deployment-client.js?v=4bcb72b57ca5baaf";
 
 const state = {
   clientBuildId: document.querySelector('meta[name="product-build-id"]')?.content || "",
@@ -5695,7 +5695,12 @@ function interestExplorerHtml() {
   if (preferences) {
     const reactions = preferences.chat_reaction_count || 0;
     const ratings = preferences.feedback_count - reactions;
-    tastes.push(`${ratings} place ${ratings === 1 ? "rating" : "ratings"}`);
+    if (ratings) tastes.push(`${ratings} place ${ratings === 1 ? "rating" : "ratings"}`);
+    const counts = preferences.trip_choices?.counts;
+    if (counts) {
+      const n = Object.values(counts).reduce((a,b) => a + b, 0);
+      tastes.push(n + " route choice" + (n === 1 ? "" : "s"));
+    }
     if (reactions) tastes.push(`${reactions} chat reaction${reactions === 1 ? "" : "s"}`);
   }
   const percent = value => `${Math.round(value * 100)}%`;
@@ -5704,7 +5709,7 @@ function interestExplorerHtml() {
     ${response ? `<p>${points.length === 1 ? "1 place" : points.length + " places"} within ${response.search_context.radius_km} km of <strong>${escapeHtml(response.search_context.name)}</strong> in a straight line. Driving distances may be longer.</p>` : ""}
     ${preferences ? `<p class="interest-learning">Saved preferences · ${tastes.join(" · ")}. ${view.naturePreference ? "Manual category selected." : "Personalized ranking."}</p>` : ""}
     ${!previewExploration ? `<details class="interest-help"><summary>How to personalize these places</summary>
-      <p>Tell Copilot what you enjoy, such as “I like coastal walks and prefer to avoid museums.” Ask for a nearby pick, then use Like or Dislike. Your ratings guide future picks. Open Travel preferences in Copilot to review or clear them.</p>
+      <p>Tell Copilot what you enjoy, such as “I like coastal walks and prefer to avoid museums.” Comparing routes, choosing a stop and saving a trip can also guide suggestions. Ratings are optional. Open Travel preferences in Copilot to review or clear them.</p>
       <p>Say “Reset travel preferences” to clear this ranking history. Your messages stay in the conversation.</p></details>` : ""}
     ${previewExploration ? '<p class="interest-region-caveat">Browsing near the preview route. Your saved trip is unchanged. Road and travel updates may be out of date.</p>' : ""}
     <div class="interest-region-legend" aria-label="Interest layer legend"><span><i class="interest-density-swatch" aria-hidden="true"></i>Lower → higher model density</span><span><i class="interest-required-swatch" aria-hidden="true"></i>Confirmed must-go</span></div>
@@ -6847,7 +6852,7 @@ function renderMap() {
     interestMassLevel: state.interestRegions.massLevel,
     selectedInterestId: state.interestRegions.selectedId,
     onSelectInterest: selectInterestPlace,
-    onSelectStop: selectMapStop,
+    onSelectStop: selection => selectMapStop({ ...selection, mapTap: true }),
     onSelectRouteLeg: selectRouteLeg,
     onSelectCandidate: (candidate) => selectPoiCandidate(candidate.candidate_id),
     onSelectCustomWaypoint: (waypoint) => selectCustomWaypoint(waypoint.waypoint_id),
@@ -7639,12 +7644,14 @@ async function submitAcceptance(decisionType, { targetDecisionId = null, undo = 
       toast("The trip changed while the decision was saving. Reload that trip to review its saved decision.", true);
       return;
     }
+    const refreshChoices = !acceptRepair || bundle?.parameters?.timed_id || bundle?.parameters?.indoor_id;
     state.session = normalized.session;
     state.workspace = normalized.workspace;
     state.tripPreviewPlanId = null;
     syncPreviewRuntimeFromSession();
     state.typedImpact = { status: "idle", response: null, error: null };
     renderAll();
+    if (refreshChoices) void copilot.refreshChoices();
     toast(acceptRepair
       ? "Trip saved. You can review or undo this change in your itinerary."
       : undo || rollback ? "Change undone. Your previous trip is back."
@@ -9125,6 +9132,7 @@ async function updateSelection(patch) {
         selected_segment_id: Object.hasOwn(patch, "selected_segment_id") ? patch.selected_segment_id : state.session.selected_segment_id,
         selected_candidate_id: selectedCandidateId,
         selected_alternative_id: Object.hasOwn(patch, "selected_alternative_id") ? patch.selected_alternative_id : state.session.selected_alternative_id,
+        ...(patch.choice_operation_id ? { choice_operation_id: patch.choice_operation_id } : {}),
     });
     if (!ownsSession(payload?.session)) throw new Error("The selection response did not match its workspace.");
     saved = true;
@@ -9156,6 +9164,7 @@ async function updateSelection(patch) {
     state.session = payload.session;
     syncPreviewRuntimeFromSession();
     renderAll();
+    if (patch.choice_operation_id) void copilot.refreshChoices();
     await loadDraftImpactPreview();
     return true;
   } catch (error) {
@@ -9632,7 +9641,14 @@ function selectMapStop(selection) {
   state.mapInteraction.exploratoryPin = null;
   state.mapInteraction.snapPreview = null;
   state.mapInteraction.snapState = "idle";
+  // Automatic camera focus follows every card preview. Only a later,
+  // deliberate tap on its highlighted stop is a selection signal.
+  const op = state.session.draft?.[0];
+  const focus = op?.parameters?.timed_id || op?.parameters?.indoor_id;
+  const picked = selection.mapTap && stopId && stopId === focus && state.session.proposal?.state === "eligible"
+    && selection.plan_id === state.session.proposal.child_plan_id;
   return selectContext({
+    ...(picked ? { choice_operation_id: op.operation_id } : {}),
     selected_day: selection.selected_day ?? selection.day ?? state.session.selected_day,
     selected_stop_id: stopId || null,
     selected_segment_id: null,
@@ -10502,6 +10518,7 @@ async function undoDraftOperations(copilotIds) {
     if (pendingSelection && !(await pendingSelection)) return toast("Selection could not be updated. No undo was sent.", true);
     const payload = await submitDraftMutation("undo", copilotIds ? { copilot_draft_ids: copilotIds } : {});
     installDraftMutationSession(payload.session, payload);
+    if (payload.undone?.parameters?.timed_id || payload.undone?.parameters?.indoor_id) void copilot.refreshChoices();
     committed = true;
     syncPreviewRuntimeFromSession();
     state.tripPreviewPlanId = null;
@@ -10638,6 +10655,8 @@ async function previewDraft(options = null) {
     if (state.route !== "/app/map" && normalized.proposal.state !== "eligible") toast(normalized.proposal.message, true);
     renderAll();
     copilot.previewStateChanged();
+    const params = normalized.session.draft[0]?.parameters;
+    if (normalized.proposal.state === "eligible" && (params?.indoor_id || params?.timed_id)) void copilot.refreshChoices();
     if (state.route === "/app/map" && normalized.proposal.state === "ineligible") {
       $(".draft-blocker")?.scrollIntoView({block: "nearest"});
     }
