@@ -8,7 +8,7 @@ export function copilotDisclosure(provider, browser) {
     ? "Before you send, visible trip context, your message, and a bounded recent conversation window are sent to OpenAI."
     : local ? "Demo chat requests stay on this computer." : "Demo chat goes to the trip server. No external language model is used.";
   return destination + " " + storage + " expire after 30 days without a new turn."
-    + (provider === "openai" ? " Travel tastes you share can guide future chats. Review or clear them in Travel preferences. Relevant saved preferences may also be sent. Public place searches can use web search and the US Census address service." : "");
+    + (provider === "openai" ? " For compared routes, previews and picks help rank suggestions. Saving counts most. Undo removes that choice. Review or clear Travel preferences. Relevant saved preferences may also be sent. Public place searches can use web search and the US Census address service." : "");
 }
 
 export function copilotCapacityBlock(error) {
@@ -362,6 +362,7 @@ export function createCopilotController({
   let lastInterpretation = null;
   let lastConversation = null;
   let preferenceVersion = null;
+  let choiceRead = 0;
   let ephemeralTurn = null;
   const localNotes = [];
   let renderedTurnCount = 0;
@@ -504,7 +505,7 @@ export function createCopilotController({
     $$(".quick-prompts button").forEach((control) => { control.disabled = active || previewActionActive || !available() || Boolean(pendingConversationReset) || Boolean((getState().undoPending || getState().mutationRecovery?.blocked || getState().workspaceConflict || getState().workspaceSyncPending)); });
   }
 
-  function appendIndoorOptions(copy, offer, zh) {
+  function appendIndoorOptions(copy, offer, zh, chosen) {
     const say = (en, cn) => zh ? cn : en;
     const duration = n => n < 60 ? say(n + " min", n + " 分钟")
       : Math.floor(n / 60) + say(" h", " 小时") + (n % 60 ? " " + n % 60 + say(" min", " 分钟") : "");
@@ -529,14 +530,20 @@ export function createCopilotController({
       const selected = target.selected === item;
       const card = document.createElement("div");
       card.className = "indoor-option";
+      const number = offer.alternatives.indexOf(item) + 1;
+      const picked = chosen === number - 1;
+      if (picked) card.classList.add("picked");
       const themes = { culture: "文化", coast: "海岸", historical: "历史", museum: "博物馆", art: "艺术", science: "科学", animation: "动画", history: "历史", maritime: "海洋", nature: "自然" };
       const source = key.startsWith("web_") && p.web_visits?.find(v => v.name === item.name);
       const tag = item.moved_to ? say("Move a stop", "调整日期")
         : item.theme === "keep" ? say("Keep every stop", "保留所有景点")
         : source ? say("Found online", "联网找到") : say(item.theme, themes[item.theme] || "附近景点");
       const match = item.matched_interests?.length ? say(" · You like ", " · 你喜欢的") + item.matched_interests.join(zh ? "、" : ", ")
+        : item.choice_fit ? say(" · Based on your choices", " · 根据之前的选择推荐")
         : item.fit ? say(" · Taste match", " · 符合偏好") : "";
-      line(card, "small", say("Day " + day, "第 " + day + " 天") + " · " + tag + match);
+      line(card, "small", say("Option " + number, "方案 " + number)
+        + (picked ? say(" · Your pick", " · 已选") : "")
+        + " · " + say("Day " + day, "第 " + day + " 天") + " · " + tag + match);
       line(card, "strong", item.name);
       if (item.moved_to) {
         line(card, "p", say("Move to day " + item.moved_to + " · new day total ",
@@ -719,7 +726,7 @@ export function createCopilotController({
     }
     if (role === "assistant" && turn?.interpretation?.state === "answered") {
       article.classList.add("message-answer");
-      const answerActions = turn.preference_event?.indoor || turn.preference_event?.visit || (turn.preference_event?.offer && showNearbyPick)
+      const answerActions = turn.preference_event?.indoor || turn.preference_event?.comparison_ref || turn.preference_event?.visit || (turn.preference_event?.offer && showNearbyPick)
         ? null : buildAnswerActions(turn.interpretation, text);
       const event = turn.preference_event;
       if (event?.research) appendResearch(copy, event.research, /[\u3400-\u9fff]/.test(turn.user_message), event.visit);
@@ -737,8 +744,10 @@ export function createCopilotController({
         const send = text => () => {
           if (lastConversation?.turns?.at(-1)?.turn_id === turn.turn_id) void startMessage(text);
         };
-        if (event.indoor) {
-          appendIndoorOptions(copy, event.indoor, zh);
+        const options = event.indoor || (event.comparison_ref
+          && lastConversation.turns.find(row => row.turn_id === event.comparison_ref)?.preference_event?.indoor);
+        if (options) {
+          appendIndoorOptions(copy, options, zh, event.choice_index);
         } else if (event.visit?.nearby && showNearbyPick) {
           actions.append(button("map", zh ? "在地圖確認停留" : "Review visit on map",
             () => showNearbyPick(event.visit.nearby, event.visit), event.visit.plan_id !== getState().session?.accepted_plan_id));
@@ -848,11 +857,24 @@ export function createCopilotController({
       const recent = profile.recent_ratings?.at(-1);
       if (recent) parts.push(`You ${recent.reward === 1 ? "liked" : "disliked"} ${recent.place}.`);
     }
+    const choices = profile?.trip_choices;
+    if (choices?.counts) {
+      const labels = { preview: "previewed", map: "picked on the map", chat: "picked in chat", save: "saved" };
+      const counts = Object.entries(labels).filter(([key]) => choices.counts[key])
+        .map(([key, label]) => choices.counts[key] + " " + label);
+      parts.push("Route choices · " + counts.join(" · ") + ".");
+      const themes = { art: "art galleries", science: "science exhibits", nature: "nature stops", history: "historic sites",
+        animation: "animation exhibits", culture: "cultural stops", maritime: "maritime exhibits",
+        hiking: "hikes", museum: "museums", coast: "coastal stops" };
+      const hints = choices.themes.map(key => themes[key]).filter(Boolean);
+      if (hints.length) parts.push("You might enjoy " + hints.join(" or ") + ".");
+      parts.push("Each comparison counts once. Saving carries the most weight. Undo removes that choice.");
+    }
     const hasMemory = parts.length > 0 || count > 0;
     $("#forget-tastes").hidden = !hasMemory;
     $("#tastes-title").textContent = "Travel preferences" + (count
       ? ` · ${count} rating${count > 1 ? "s" : ""}` : hasMemory ? " · Saved" : "");
-    $("#tastes-summary").textContent = parts.join(" ") || "Tell me what you enjoy, or rate a nearby pick.";
+    $("#tastes-summary").textContent = parts.join(" ") || "Compare routes or tell me what you enjoy. Ratings are optional.";
     $("#tastes-scope").textContent = !profile ? "Loading preferences…" : profile.scope === "account"
       ? "Saved to your account across chats and sign-ins. New chats start without previous messages."
       : "Kept across new chats in this session only. New chats start without previous messages.";
@@ -880,7 +902,8 @@ export function createCopilotController({
     lastInterpretation = null;
     const turns = conversation?.turns || [];
     const version = conversation?.preferences
-      ? conversation.preferences.version : turns.findLast(turn => turn.preference_event)?.turn_id ?? null;
+      ? JSON.stringify([conversation.preferences.version, conversation.preferences.trip_choices])
+      : turns.findLast(turn => turn.preference_event)?.turn_id ?? null;
     renderPreferences(conversation?.preferences);
     if (version !== preferenceVersion) {
       preferenceVersion = version;
@@ -889,7 +912,7 @@ export function createCopilotController({
     let interactiveIndex = -1;
     for (let index = turns.length - 1; index >= 0; index -= 1) {
       const turn = turns[index];
-      if (turn.preference_event?.indoor) break;
+      if (turn.preference_event?.indoor || turn.preference_event?.comparison_ref) break;
       if (turn.state === "failed" || turn.interpretation?.state === "proposal_ready"
           || (turn.interpretation?.state === "clarification_required" && turn.user_message?.startsWith("Plan my California trip\n"))) {
         interactiveIndex = index;
@@ -935,13 +958,18 @@ export function createCopilotController({
     const grew = turnCount > renderedTurnCount;
     renderedTurnCount = turnCount;
     container.scrollTop = wasNearBottom || grew || !container.clientHeight ? container.scrollHeight : previousScrollTop;
-    if (turns.at(-1)?.preference_event?.indoor && !ephemeralTurn && (grew || wasNearBottom)) {
-      const message = container.lastElementChild;
-      if (message?.querySelector?.(".indoor-choices")) {
-        container.scrollTop += message.getBoundingClientRect().top - container.getBoundingClientRect().top;
-      }
+    const latest = turns.at(-1)?.preference_event;
+    if ((latest?.indoor || latest?.comparison_ref) && !ephemeralTurn && (grew || wasNearBottom)) {
+      revealOptions(container);
     }
     lastRenderedRevision = getState().session?.revision;
+  }
+
+  function revealOptions(container) {
+    const message = container.lastElementChild;
+    if (!message?.querySelector?.(".indoor-choices")) return;
+    const target = message.querySelector(".indoor-option.picked") || message;
+    container.scrollTop += target.getBoundingClientRect().top - container.getBoundingClientRect().top;
   }
 
   function button(icon, label, action, disabled = false) {
@@ -1949,6 +1977,30 @@ export function createCopilotController({
     await startMessage(input.value);
   }
 
+  // Read updated preferences without applying an older session or touching
+  // the proposal while an automatic map focus is still in flight.
+  async function refreshChoices() {
+    const origin = conversationOrigin();
+    const current = lastConversation;
+    if (!current || !available() || !origin.sessionId || requestActive) return;
+    const { revision, draft } = getState().session;
+    const operation = draft?.[0]?.operation_id;
+    const id = ++choiceRead;
+    const matches = () => id === choiceRead && current === lastConversation && originIsCurrent(origin)
+      && !requestActive && operation === getState().session.draft?.[0]?.operation_id;
+    try {
+      const payload = await api("/api/sessions/" + encodeURIComponent(origin.sessionId) + "/conversation");
+      if (!matches() || !validConversation(payload) || !payload.preferences
+          || !Number.isSafeInteger(payload.session.revision) || payload.session.revision < revision
+          || payload.session.session_id !== origin.sessionId || payload.session.accepted_plan_id !== origin.acceptedPlanId
+          || payload.session.draft?.[0]?.operation_id !== operation
+          || payload.conversation.conversation_id !== current.conversation_id) return;
+      renderConversation({ ...current, preferences: payload.preferences });
+    } catch {
+      if (matches()) toast("Couldn't refresh travel preferences. Reopen your trip to check them.", true);
+    }
+  }
+
   function open(opener) {
     if (!available()) return toast("The selected Copilot provider is unavailable.", true);
     dockOpener = opener;
@@ -1957,6 +2009,7 @@ export function createCopilotController({
     updateDockSemantics();
     const conversation = $("#conversation");
     conversation.scrollTop = conversation.scrollHeight;
+    revealOptions(conversation);
     if (window.matchMedia("(max-width: 820px)").matches) $("#close-copilot").focus({ preventScroll: true });
     else $("#copilot-input").focus();
   }
@@ -2146,7 +2199,7 @@ export function createCopilotController({
     $("#close-transcript-settings").addEventListener("click", closeSettings);
     $("#new-chat")?.addEventListener("click", newChat);
     $("#forget-tastes")?.addEventListener("click", () => {
-      if (window.confirm("Clear your saved travel preferences and place ratings across chats? Messages will stay.")) {
+      if (window.confirm("Clear saved preferences, route choices and ratings across chats? Your trip and messages will stay.")) {
         $("#saved-tastes").open = false;
         void startMessage("Reset travel preferences.");
       }
@@ -2177,6 +2230,6 @@ export function createCopilotController({
     if (getState().mutationRecovery?.blocked || getPreviewState()?.status === "PARENT_RENDERED") syncPreviewLifecycle();
   }
 
-  return { available, bind, close, open, startMessage, previewStateChanged, restore, update,
+  return { available, bind, close, open, startMessage, previewStateChanged, restore, refreshChoices, update,
     isBusy: () => requestActive || previewActionActive || Boolean(pendingConversationReset) };
 }
