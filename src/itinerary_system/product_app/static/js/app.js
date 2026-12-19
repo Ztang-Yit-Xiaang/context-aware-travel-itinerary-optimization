@@ -4152,6 +4152,8 @@ const API_ERROR_COPY = {
   trip_planning_constraints_infeasible: "No route satisfies the trip constraints together. Review the trip length, required stops and daily driving limit before trying again.",
   trip_planning_required_place_unavailable: "A requested stop is unavailable under the current road or weather checks. Undo this draft and try another stop.",
   trip_planning_driving_limit_exceeded: "The validated driving route exceeds your daily driving limit. Increase the limit or change the stops.",
+  trip_planning_dated_profile_requires_clarification: "This trip was planned with rest days, and the dated swap cannot check them. Your saved trip is unchanged. Ask for a new whole-trip plan with your travel dates instead.",
+  trip_planning_extension_profile_requires_clarification: "This trip was planned with a pace, interests or rest days that the extra Yosemite days cannot keep. Your saved trip is unchanged. Ask for a new whole-trip plan with the longer stay instead.",
   trip_indoor_budget_exceeded: "The latest drive and visit times exceed your limit. Keep your trip or ask for a shorter stop.",
   trip_planning_solver_timeout: "The optimizer ran out of time before finding a feasible itinerary. Try a simpler draft or preview again.",
   trip_planning_solver_quality: "The search stopped before it could rule out a much shorter route. We kept your saved trip. Retry or set a daily driving limit.",

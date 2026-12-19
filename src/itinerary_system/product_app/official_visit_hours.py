@@ -24,14 +24,22 @@ VISIT_SOURCES = {
 }
 
 
-def california_visit_access(start_date, day_assignments, *, place_points=None):
-    """Project sourced hours and stated transfer allowances onto local calendar days."""
+def california_visit_access(start_date, day_assignments, *, place_points=None, require_all=True):
+    """Project sourced hours and stated transfer allowances onto local calendar days.
+
+    The planner passes the whole reviewed stop set. A later edit may drop a reviewed stop or
+    add another place: with ``require_all=False`` each reviewed stop still in the plan gets a
+    row for the day it is now on, and a place without reviewed hours gets no row, so it is
+    never reported as confirmed open.
+    """
     start = date.fromisoformat(start_date)
-    if day_assignments.keys() != VISIT_SOURCES.keys():
+    if require_all and day_assignments.keys() != VISIT_SOURCES.keys():
         raise ValueError("official_visit_hours_stop_set_mismatch")
     place_points = place_points or {}
     rows = {}
     for stop, day in day_assignments.items():
+        if stop not in VISIT_SOURCES:
+            continue
         visit_date = start + timedelta(days=day - 1)
         row = {
             "date": visit_date.isoformat(),

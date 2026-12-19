@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from copy import deepcopy
 from dataclasses import replace
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -12,6 +13,7 @@ from ..daily_limits import daily_limit_fields, daily_limits_for_pace
 from ..pipeline_runner import (
     PipelineRunContext,
     RefreshPolicy,
+    _evaluator_config_from_day_route_config,
     run_deterministic_context_aware_heuristic_executor,
 )
 from ..repair.day_route_solver import DayRouteSolverConfig
@@ -68,6 +70,12 @@ class DraftVerificationMixin:
                 repair_request=request,
                 route_matrix=route_matrix,
                 day_route_config=day_config,
+                # A lock or keep alone runs here. It is checked under the accepted plan's rules
+                # like every direct edit; the executor adds the request's own limits on top.
+                evaluator_config=replace(
+                    _evaluator_config_from_day_route_config(day_config, parent_plan=self._parent_artifact),
+                    **self._evaluator_rule_fields(day_config),
+                ),
                 publication_mode=True,
             )
         except TimeoutError as exc:
@@ -150,11 +158,41 @@ class DraftVerificationMixin:
         stay past closing time or a rest day spent at a required stop is not eligible.
         """
         bundle = self._planning_baseline_bundle or {}
-        return {
+        fields = {
             **daily_limit_fields(day_config),
             "official_visit_access": deepcopy(bundle.get("official_visit_access") or {}),
             "rest_day_fixed_stop_ids": tuple(str(stop) for stop in bundle.get("required_stop_ids") or ()),
         }
+        start_date = (bundle.get("effective_parameters") or bundle.get("parameters") or {}).get("start_date")
+        if fields["official_visit_access"] and start_date:
+            # The bundle's rows hold the dates of the plan it was made for. An edit can move a
+            # stop to another day, so each checked plan is projected onto its own dates.
+            from .official_visit_hours import california_visit_access
+
+            reviewed = fields["official_visit_access"]
+            points = {
+                row["entity_id"]: (row["latitude"], row["longitude"])
+                for row in bundle.get("place_sources") or ()
+                if row["entity_id"] in reviewed
+            }
+            fields["official_visit_access_for"] = partial(
+                california_visit_access, start_date, place_points=points, require_all=False
+            )
+        raw = bundle.get("effective_parameters") or bundle.get("parameters") or {}
+        if raw.get("day_drive_limit") is not None or raw.get("day_time_limit") is not None:
+            # A day budget the traveler set when the plan was made stays in force. It binds the
+            # day it was set for and the day its stop is on now, so moving that stop does not
+            # lift it; only a new request that states another budget changes it.
+            focus = raw.get("timed_id") or raw.get("indoor_id")
+            fields["traveler_day_budget"] = {
+                "drive_limit": raw.get("day_drive_limit"),
+                "time_limit": raw.get("day_time_limit"),
+                "every_day": bool(raw.get("every_day")),
+                "days": tuple(day for day in [(raw.get("visit_days") or {}).get(focus)] if day is not None),
+                "stop_id": focus,
+                "pace": raw.get("pace"),
+            }
+        return fields
 
     def accepted_lodging_by_day(self) -> dict[int, str]:
         """The accepted plan's hotel for each night (day number -> lodging id)."""

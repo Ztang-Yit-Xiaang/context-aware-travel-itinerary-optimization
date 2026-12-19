@@ -1,0 +1,352 @@
+"""Edits made after a whole-trip plan was accepted are checked against that plan's own rules.
+
+Each case runs the real service: preview, formal acceptance and the reloaded plan. The roads
+are an offline straight-line network and the official sources are fixtures, so a passing case
+says the product applies its rules consistently, not that a road or a venue is open.
+"""
+
+from __future__ import annotations
+
+import tempfile
+from copy import deepcopy
+from dataclasses import replace
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from itinerary_system.daily_limits import break_minutes
+from itinerary_system.evaluation import PlanEvaluator
+from itinerary_system.product_app import trip_replanner as replanner
+from itinerary_system.product_app.copilot import DeterministicCopilotAdapter
+from itinerary_system.product_app.official_visit_hours import VISIT_SOURCES, california_visit_access
+from itinerary_system.product_app.registry import ProductRunRegistry
+from itinerary_system.product_app.routing_runtime import RuntimeRoutingService
+from itinerary_system.product_app.service import ProductService
+from itinerary_system.product_app.trip_planning import (
+    DatedBigSurParameters,
+    DayFitParameters,
+)
+from itinerary_system.product_app.workspace import WorkspaceError
+from tests.product_app.test_accepted_plan_rules import _official, _swap
+from tests.product_app.test_hosted_storage_bounds import _open_official_sources, _StraightRoads
+from tests.repair import test_rest_days as rest
+
+ROOT = Path(__file__).resolve().parents[2]
+GRIFFITH = "griffith_observatory"
+GOLDEN_GATE = "golden_gate_bridge"
+KINGS_CANYON = "kings_canyon_national_park"
+
+
+class Trip:
+    """One visitor's session on a real service with offline roads."""
+
+    def __init__(self, transport=None):
+        self.service = ProductService(
+            ProductRunRegistry(ROOT, ROOT / "configs/product_app_registry.json"),
+            Path(tempfile.mkdtemp(prefix="plan-rules-")),
+            copilot=DeterministicCopilotAdapter(),
+            planning_router=RuntimeRoutingService(
+                base_url="http://127.0.0.1:5000", transport=transport or _StraightRoads()
+            ),
+            runtime_config=SimpleNamespace(
+                isolate_session_trips=True, routing_base_url=None, copilot_adapter="deterministic"
+            ),
+        )
+        self.session, self.token, _view = self.service.create_session(self.service.registry.default.run_id)
+        self._accepted = 0
+
+    def _refresh(self):
+        self.session = self.service.workspace.authenticate(self.session.session_id, self.token)
+        return self.session
+
+    @property
+    def compiler(self):
+        return self.service.compiler_for_session(self._refresh())
+
+    @property
+    def plan(self):
+        return self.compiler.parent_plan
+
+    def preview(self, *edits):
+        for edit in edits:
+            session = self._refresh()
+            domain = self.service.draft_domain(session)
+            self.service.workspace.add_operation(
+                session,
+                {**edit, "source": "test", "expected_revision": session.revision},
+                valid_stop_ids=self.service.valid_stops(session.run_id, trip_id=session.trip_id),
+                parent_stop_ids=domain.pop("parent_targets"),
+                **domain,
+            )
+        session = self._refresh()
+        return self.service.preview(session.session_id, expected_revision=session.revision, mutation_token=self.token)
+
+    def accept(self):
+        session = self._refresh()
+        self._accepted += 1
+        self.service.accept_evaluated(
+            session,
+            expected_revision=session.revision,
+            confirmation="accept_evaluated_repair",
+            idempotency_key=f"plan_rules_accept_{self._accepted:04d}",
+            mutation_token=self.token,
+        )
+        return self._refresh()
+
+    def replan(self, parameters):
+        preview = self.preview({"type": "replan_trip", "target": "trip", "parameters": parameters.model_dump()})
+        assert preview["state"] == "eligible", preview.get("message")
+        self.accept()
+        return self
+
+
+def failure_codes(preview):
+    # Every preview shape, single edit or combined, shows its independent check under "repair".
+    return {row["code"] for row in ((preview.get("repair") or {}).get("certificate") or {}).get("failures") or ()}
+
+
+def move(stop, day):
+    return {"type": "set_stop_day", "target": stop, "parameters": {"day": day}}
+
+
+def stay(stop, minutes):
+    exact = {"mode": "exact", "preferred_minutes": minutes, "minimum_minutes": minutes, "maximum_minutes": minutes}
+    return {"type": "set_stop_duration", "target": stop, "parameters": {"duration": exact}}
+
+
+def dated_trip(start_date, transport=None):
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(replanner, "read_official_sources", _official)
+        trip = Trip(transport)
+        return trip.replan(DatedBigSurParameters(**_swap(trip.compiler), start_date=start_date))
+
+
+# 2026-12-16 is a Wednesday: day 6 is Monday 21 December and day 7 is Tuesday 22 December.
+@pytest.fixture(scope="module")
+def monday_on_day_six():
+    trip = dated_trip("2026-12-16")
+    assert trip.plan["day_assignments"][GRIFFITH] == 7
+    return trip
+
+
+@pytest.mark.parametrize("extra", [(), (stay(GRIFFITH, 45),)], ids=["move", "move and stay"])
+def test_a_stop_moved_onto_its_weekly_closing_day_is_refused_and_cannot_be_saved(monday_on_day_six, extra):
+    trip = monday_on_day_six
+    before = trip.plan["content_hash"]
+    refused = trip.preview(move(GRIFFITH, 6), *extra)
+    # The observatory is closed on Mondays. The edit used to be checked against Tuesday's hours.
+    assert refused["state"] == "ineligible"
+    assert "griffith_observatory_closed_monday" in failure_codes(refused)
+    assert "closed on Mondays" in refused["message"]
+    with pytest.raises(WorkspaceError):
+        trip.accept()
+    assert trip.plan["content_hash"] == before
+    assert trip.plan["day_assignments"][GRIFFITH] == 7
+    session = trip._refresh()
+    trip.service.workspace.clear_draft(session)
+
+
+def test_a_stop_moved_onto_an_open_day_is_saved_and_later_edits_use_its_new_date():
+    # 2026-12-17 is a Thursday: day 6 is Tuesday 22 December, when the observatory is open.
+    trip = dated_trip("2026-12-17")
+    moved = trip.preview(move(GRIFFITH, 6))
+    assert moved["state"] == "eligible"
+    trip.accept()
+    assert trip.plan["day_assignments"][GRIFFITH] == 6
+    # The reloaded plan is checked on the day the stop is now on, not the day it was planned for.
+    compiler = trip.compiler
+    fields = compiler._evaluator_rule_fields(compiler._runtime_inputs()[1])
+    rows = fields["official_visit_access_for"](compiler.parent_plan["day_assignments"])
+    assert rows[GRIFFITH]["date"] == "2026-12-22" and rows[GRIFFITH]["blocking_code"] is None
+    # Tuesday opens at 12:00, so a short stay there still passes after the reload.
+    assert trip.preview(stay(GRIFFITH, 60))["state"] == "eligible"
+
+
+@pytest.mark.parametrize(
+    "edit",
+    [
+        {"type": "lock_stop", "target": GOLDEN_GATE, "parameters": {}},
+        {"type": "keep_stop", "target": GOLDEN_GATE, "parameters": {}},
+        stay(GOLDEN_GATE, 50),
+    ],
+    ids=["lock", "keep", "stay"],
+)
+def test_a_lock_or_keep_alone_is_checked_under_the_same_rules_as_a_direct_edit(monday_on_day_six, edit):
+    # A plan the old check saved with the observatory on a Monday. It is not rewritten; every
+    # kind of edit that leaves the stop there reports the same closing-day conflict.
+    compiler = monday_on_day_six.compiler
+    plan = deepcopy(compiler.parent_plan)
+    bundle = deepcopy(compiler._planning_baseline_bundle)
+    bundle["effective_parameters"]["start_date"] = "2026-12-15"
+    saved_on_monday = compiler.for_parent(plan, planning_bundle=bundle)
+    compiled = saved_on_monday.compile([edit], accepted_plan_id=saved_on_monday.parent_plan_id)
+    assert compiled.state == "ineligible"
+    assert "griffith_observatory_closed_monday" in {row["code"] for row in compiled.certificate["failures"]}
+
+
+def test_reviewed_hours_follow_each_stop_and_skip_places_without_reviewed_hours():
+    days = dict.fromkeys(VISIT_SOURCES, 1)
+    days[GRIFFITH] = 6
+    with pytest.raises(ValueError, match="official_visit_hours_stop_set_mismatch"):
+        california_visit_access("2026-12-16", {**days, "new_place": 2})
+    days.pop("stearns_wharf")
+    rows = california_visit_access("2026-12-16", {**days, "new_place": 2}, require_all=False)
+    # A dropped stop and a place with no reviewed hours get no row; nothing is assumed open.
+    assert set(rows) == set(VISIT_SOURCES) - {"stearns_wharf"}
+    assert rows[GRIFFITH]["date"] == "2026-12-21"
+    assert rows[GRIFFITH]["blocking_code"] == "griffith_observatory_closed_monday"
+
+
+def _budget_codes(budget, *, visit_a=30, day_of_a=1):
+    """Evaluate the four-day fixture (each stop 45 minutes from its hotels) under a day budget."""
+    parent = rest._parent()
+    stops = tuple(
+        {**stop, "day": day_of_a, "visit_duration_minutes": visit_a} if stop["stop_id"] == "a" else stop
+        for stop in parent.selected_stops
+    )
+    assignments = {**parent.day_assignments, "a": day_of_a}
+    plan = replace(
+        parent,
+        selected_stops=stops,
+        day_assignments=assignments,
+        sequence=tuple(s for day in range(1, 5) for s, d in assignments.items() if d == day),
+        ordered_days=tuple(
+            {"day": day, "stop_ids": tuple(s for s, d in assignments.items() if d == day)} for day in range(1, 5)
+        ),
+    )
+    config = replace(rest._evaluator(None).config, traveler_day_budget=budget)
+    report = PlanEvaluator(route_matrix=rest._matrix(), config=config, reference_plan=parent)
+    return {
+        (row.code, row.evidence_refs) for row in report.evaluate_final_plan(plan).failures if "traveler" in row.code
+    }
+
+
+def _budget(**changes):
+    return {
+        "drive_limit": None, "time_limit": None, "every_day": False, "days": (1,), "stop_id": "a", "pace": None,
+        **changes,
+    }  # fmt: skip
+
+
+@pytest.mark.parametrize(("visit", "over"), [(149, False), (150, False), (151, True)], ids=["239", "240", "241"])
+def test_a_day_time_budget_counts_driving_and_every_visit_to_the_minute(visit, over):
+    # Day 1 drives 45 + 45 minutes, so the stay decides whether the day totals 239, 240 or 241.
+    codes = _budget_codes(_budget(time_limit=240), visit_a=visit)
+    assert codes == ({("traveler_day_time_limit_exceeded", ("1",))} if over else set())
+
+
+def test_a_day_time_budget_counts_the_breaks_its_pace_requires():
+    # Day 3 drives 135 minutes and visits two stops for 30 minutes each.
+    breaks = break_minutes(135, "relaxed")
+    assert breaks > 0
+    needed = 135 + breaks + 60
+    day_three = {"days": (3,), "stop_id": None, "pace": "relaxed"}
+    assert _budget_codes(_budget(time_limit=needed, **day_three)) == set()
+    assert _budget_codes(_budget(time_limit=needed - 1, **day_three)) == {("traveler_day_time_limit_exceeded", ("3",))}
+    # Without a pace no break is required, so the same day fits a budget without them.
+    assert _budget_codes(_budget(time_limit=needed - breaks, **{**day_three, "pace": None})) == set()
+
+
+def test_a_day_driving_budget_is_checked_on_its_own():
+    assert _budget_codes(_budget(drive_limit=90)) == set()
+    assert _budget_codes(_budget(drive_limit=89)) == {("traveler_day_drive_limit_exceeded", ("1",))}
+    # Day 3 holds two stops and drives 135 minutes; only a budget for every day reaches it.
+    every_day = {code for code, _days in _budget_codes(_budget(drive_limit=134, every_day=True))}
+    assert every_day == {"traveler_day_drive_limit_exceeded"}
+    assert {days for _code, days in _budget_codes(_budget(drive_limit=134, every_day=True))} == {("3",)}
+
+
+def test_a_day_budget_follows_its_stop_and_still_binds_the_day_it_was_set_for():
+    # With the stop moved to day 2, that day drives 135 minutes and day 1 drives 45.
+    moved = _budget_codes(_budget(drive_limit=100), day_of_a=2)
+    assert moved == {("traveler_day_drive_limit_exceeded", ("2",))}
+    assert _budget_codes(_budget(drive_limit=40), day_of_a=2) == {
+        ("traveler_day_drive_limit_exceeded", ("1",)),
+        ("traveler_day_drive_limit_exceeded", ("2",)),
+    }
+
+
+@pytest.fixture(scope="module")
+def four_hour_day():
+    parameters = DayFitParameters(
+        start_city="San Francisco",
+        end_city="Los Angeles",
+        total_days=2,
+        required_place_ids=[GOLDEN_GATE, GRIFFITH],
+        visit_days={GOLDEN_GATE: 1, GRIFFITH: 2},
+        visit_minutes={GOLDEN_GATE: 45, GRIFFITH: 45},
+        pace="active",
+        max_daily_drive_minutes=420,
+        verify_official=True,
+        day_drive_limit=None,
+        day_time_limit=240,
+        every_day=False,
+        overnight_ids=[],
+        timed_id=GOLDEN_GATE,
+    )
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(replanner, "read_official_sources", _open_official_sources)
+        yield Trip().replan(parameters)
+
+
+def _visit_minutes(trip, stop):
+    return next(row["visit_duration_minutes"] for row in trip.plan["selected_stops"] if row["poi_id"] == stop)
+
+
+def test_a_longer_stay_cannot_break_the_four_hour_day_the_traveler_set(four_hour_day):
+    trip = four_hour_day
+    before = trip.plan["content_hash"]
+    # About 20 minutes of driving plus a 240-minute stay is 261 minutes on a 240-minute day.
+    refused = trip.preview(stay(GOLDEN_GATE, 240))
+    assert refused["state"] == "ineligible"
+    assert failure_codes(refused) == {"traveler_day_time_limit_exceeded"}
+    assert "limit set for this day is 240 minutes" in refused["message"]
+    with pytest.raises(WorkspaceError):
+        trip.accept()
+    assert trip.plan["content_hash"] == before and _visit_minutes(trip, GOLDEN_GATE) == 45
+    trip.service.workspace.clear_draft(trip._refresh())
+
+
+def test_a_stay_that_fits_the_four_hour_day_is_saved_and_the_limit_stays(four_hour_day):
+    trip = four_hour_day
+    fits = trip.preview(stay(GOLDEN_GATE, 200))
+    assert fits["state"] == "eligible"
+    trip.accept()
+    assert _visit_minutes(trip, GOLDEN_GATE) == 200
+    # The saved plan still carries the limit: the next longer stay is checked against it.
+    again = trip.preview(stay(GOLDEN_GATE, 230))
+    assert again["state"] == "ineligible"
+    assert failure_codes(again) == {"traveler_day_time_limit_exceeded"}
+    trip.service.workspace.clear_draft(trip._refresh())
+
+
+def _dated_swap():
+    return DatedBigSurParameters(
+        required_place_ids=[replanner.POINT_LOBOS],
+        excluded_place_ids=[replanner.BIXBY],
+        avoid_regions=["big_sur"],
+        verify_official=True,
+        start_date="2027-03-03",
+    )
+
+
+def test_a_dated_swap_is_not_run_under_weaker_rules_than_a_trip_planned_with_rest_days():
+    from itinerary_system.product_app.trip_planning import (
+        IndividualizedTripParameters,
+        pace_limits,
+        resolve_trip_profile,
+    )
+
+    # Seven balanced days with a 300-minute cap were planned with one rest day. The dated swap
+    # kept the cap and silently resolved to no rest days.
+    rested = IndividualizedTripParameters(total_days=7, pace="balanced", max_daily_drive_minutes=300)
+    assert pace_limits(rested) == (300.0, 1, 60.0)
+    with pytest.raises(WorkspaceError) as refused:
+        resolve_trip_profile(_dated_swap(), {"effective_parameters": rested.model_dump()})
+    assert refused.value.code == "trip_planning_dated_profile_requires_clarification"
+    # Five balanced days need no rest day, so the swap runs and keeps the cap.
+    plain = IndividualizedTripParameters(total_days=5, pace="balanced", max_daily_drive_minutes=300)
+    assert pace_limits(plain)[1] == 0
+    swapped = resolve_trip_profile(_dated_swap(), {"effective_parameters": plain.model_dump()})
+    assert pace_limits(swapped) == (300.0, 0, 60.0)

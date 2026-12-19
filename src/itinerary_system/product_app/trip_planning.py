@@ -436,6 +436,13 @@ def resolve_trip_profile(requested, baseline, *, parent=None):
     previous = baseline.get("effective_parameters", baseline.get("parameters", {}))
     accepted = _accepted_limits(previous)
     if isinstance(requested, DatedBigSurParameters):
+        # The dated swap has no pace and no trip length, so it cannot plan or check rest days.
+        # A trip that was planned with rest days is not swapped under weaker rules: the
+        # traveler is asked to re-plan the whole trip with the date instead.
+        if accepted and accepted[1] > 0:
+            from .workspace import WorkspaceError
+
+            raise WorkspaceError("trip_planning_dated_profile_requires_clarification", 409)
         # The swap keeps the accepted days, so it keeps the driving cap they were planned under.
         if accepted and requested.max_daily_drive_minutes == 720 and accepted[0] < 720:
             return requested.model_copy(update={"max_daily_drive_minutes": int(accepted[0])})
