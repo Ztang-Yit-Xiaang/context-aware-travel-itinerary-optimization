@@ -1094,11 +1094,11 @@ def _sanitized_reply(text: str, *, limit: int, empty: str) -> str:
     The interpretation validator rejects a message that claims a booking, payment or change, so
     every provider-written reply (an answer or an off-topic redirect) is replaced here first.
     """
-    from .copilot import _FALSE_EXECUTION_CLAIMS
+    from .copilot import claims_external_execution
 
     body = text.replace("\\n", "\n").strip()[:limit] or empty
     body = re.sub(r"\*\*([^*\n]+)\*\*", r"\1", body)
-    if any(pattern.search(body) for pattern in _FALSE_EXECUTION_CLAIMS):
+    if claims_external_execution(body):
         body = "I can describe the current plan, but I cannot book, pay for or confirm anything."
     return body
 

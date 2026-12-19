@@ -707,10 +707,12 @@ def _local_signals(message):
         if not re.search(_LIKES, part, re.I):
             continue
         # A Chinese 不 negates the opinion only on its verb: 不喜歡海邊 dislikes the coast,
-        # while 喜歡不擁擠的海邊 likes an uncrowded coast.
+        # while 喜歡不擁擠的海邊 likes an uncrowded coast. An adverb may stand between the two:
+        # 不再喜欢 (no longer like), 不那么喜欢, 没那么喜欢.
         negative = re.search(
             r"don['’]t|do not|not into|no longer|dislike|hate|avoid"
-            r"|不(?:太|大|是很|怎麼|怎么)?(?:喜[歡欢]|[愛爱]|想|要|偏[愛爱好])|[討讨][厭厌]",
+            r"|不(?:再|太|大|是很|怎麼|怎么|那麼|那么)?(?:喜[歡欢]|[愛爱]|想|要|偏[愛爱好])"
+            r"|[沒没]有?(?:那麼|那么|很|多)?(?:喜[歡欢]|偏[愛爱好])|[討讨][厭厌]",
             part,
             re.I,
         )
