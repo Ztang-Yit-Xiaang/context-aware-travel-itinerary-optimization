@@ -413,10 +413,33 @@ def trip_day_count(parameters, parent):
     return max(s["day"] for s in parent["selected_stops"]) + getattr(parameters, "additional_yosemite_days", 0)
 
 
+def _accepted_limits(previous):
+    """The driving cap and rest days the accepted plan was planned under (None without a profile).
+
+    A stored profile may hold only some fields (a pace without a day count), so the limits
+    follow the same rules as pace_limits without validating it as a whole request.
+    """
+    if not previous:
+        return None
+    cap = float(previous.get("max_daily_drive_minutes", 720))
+    rests = 0
+    if "pace" in previous:
+        cap = min(cap, daily_limits_for_pace(previous["pace"]).max_daily_travel_minutes)
+        if "total_days" in previous:
+            rests = required_rest_days(previous["pace"], previous["total_days"])
+    return cap, rests
+
+
 def resolve_trip_profile(requested, baseline, *, parent=None):
-    if isinstance(requested, (DatedBigSurParameters, PersonalTripParameters)):
+    if isinstance(requested, PersonalTripParameters):
         return requested
     previous = baseline.get("effective_parameters", baseline.get("parameters", {}))
+    accepted = _accepted_limits(previous)
+    if isinstance(requested, DatedBigSurParameters):
+        # The swap keeps the accepted days, so it keeps the driving cap they were planned under.
+        if accepted and requested.max_daily_drive_minutes == 720 and accepted[0] < 720:
+            return requested.model_copy(update={"max_daily_drive_minutes": int(accepted[0])})
+        return requested
     if not isinstance(requested, IndividualizedTripParameters):
         updates = (["coastal"] if requested.coastal else []) + (
             ["max_daily_drive_minutes"] if requested.max_daily_drive_minutes != 720 else []
@@ -431,10 +454,20 @@ def resolve_trip_profile(requested, baseline, *, parent=None):
             - set(requested.required_place_ids)
         )
         if isinstance(requested, YosemiteExtensionParameters):
-            if previous.get("pace", "balanced") != "balanced" or previous.get("interests"):
+            # The extension plans its added days without rest days or a pace, so a profile
+            # that needs them has to be clarified instead of being dropped silently.
+            if (
+                previous.get("pace", "balanced") != "balanced"
+                or previous.get("interests")
+                or (accepted and accepted[1] > 0)
+            ):
                 from .workspace import WorkspaceError
 
                 raise WorkspaceError("trip_planning_extension_profile_requires_clarification", 409)
+            if accepted and "max_daily_drive_minutes" not in updates:
+                inherited["max_daily_drive_minutes"] = int(
+                    min(accepted[0], inherited.get("max_daily_drive_minutes", requested.max_daily_drive_minutes))
+                )
             return requested.model_copy(update=inherited)
         if "total_days" not in previous:
             return requested.model_copy(update=inherited)

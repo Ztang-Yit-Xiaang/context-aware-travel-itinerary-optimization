@@ -52,6 +52,7 @@ def edit_route_evidence(base: dict[str, Any], cells: list[dict[str, Any]]) -> di
 def apply_edit_route_evidence(base: dict[str, Any], evidence: dict[str, Any]) -> dict[str, Any]:
     from ..routing.matrix import RouteMatrixCell
     from .routing_runtime import valid_runtime_route_provenance
+    from .trip_replanner import _crosses_big_sur
 
     if (
         not isinstance(evidence, dict)
@@ -79,6 +80,7 @@ def apply_edit_route_evidence(base: dict[str, Any], evidence: dict[str, Any]) ->
                 raise ValueError("incomplete road evidence")
             cell = RouteMatrixCell(**row)
             pair = cell.origin_id, cell.destination_id
+            avoids_big_sur = not _crosses_big_sur(cell.geometry)
             cell.require_publication_eligible()
             if (
                 pair in pairs
@@ -91,7 +93,7 @@ def apply_edit_route_evidence(base: dict[str, Any], evidence: dict[str, Any]) ->
                 or row.get("road_validated") is not True
                 or row.get("fallback_used") is not False
                 or cell.context_snapshot_id != base["context_snapshot_id"]
-                or not valid_runtime_route_provenance(cell)
+                or not valid_runtime_route_provenance(cell, allow_detours=True)
                 or len(cell.geometry) < 2
                 or any(
                     len(point) != 2
@@ -103,9 +105,13 @@ def apply_edit_route_evidence(base: dict[str, Any], evidence: dict[str, Any]) ->
                 )
             ):
                 raise ValueError("invalid additive road")
-            if pair in original and len(original[pair].get("geometry") or ()) < 2:
+            if pair in original and (
+                len(original[pair].get("geometry") or ()) < 2
+                or (avoids_big_sur and _crosses_big_sur(original[pair]["geometry"]))
+            ):
                 # A whole-trip plan keeps road-table times without a road for pairs it
-                # did not drive. A checked road for that pair replaces the table value.
+                # did not drive, and a plan that avoids Big Sur replaces a registered
+                # road through the corridor with a checked road outside it.
                 rerouted.add(pair)
             elif pair in original:
                 # A registered leg may only change in a derived matrix for

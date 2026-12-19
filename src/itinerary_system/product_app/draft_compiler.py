@@ -12,7 +12,6 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
-from ..daily_limits import daily_limit_fields
 from ..evaluation import PlanEvaluator, PlanEvaluatorConfig
 from ..pipeline_runner import _daily_limits_for_request
 from ..plans.attribute_ownership import attribute_ownership_rows
@@ -660,11 +659,21 @@ class FrozenDraftCompiler(DraftVerificationMixin, OperationCompilersMixin):
         from .persistence import LocalStateLayout
         from .route_delta import DRIVING_ACCESS, at_parking
         from .routing_runtime import RUNTIME_ROUTING_PROVIDERS, RuntimeRoutingError, RuntimeRoutingService
+        from .trip_replanner import _crosses_big_sur, _road_leg
 
         matrix, _, _ = self._runtime_inputs()
+        # An accepted whole-trip plan that avoids Big Sur (a closure or the traveler's
+        # request) binds every later edit too: a leg through the corridor is routed again.
+        avoid_big_sur = bool((self._planning_baseline_bundle or {}).get("enforced_avoid_big_sur"))
         # A whole-trip plan stores road-table times for pairs it did not drive. Those
         # cells have no checked road, so a leg that now uses one must be routed too.
-        missing = {pair for pair in required if pair not in matrix.cells or len(matrix.cells[pair].geometry) < 2}
+        missing = {
+            pair
+            for pair in required
+            if pair not in matrix.cells
+            or len(matrix.cells[pair].geometry) < 2
+            or (avoid_big_sur and _crosses_big_sur(matrix.cells[pair].geometry))
+        }
         # When a new leg uses parking, connect the original return leg at
         # the same lot. Do not change unrelated days or the registered plan.
         parking = {}
@@ -689,7 +698,12 @@ class FrozenDraftCompiler(DraftVerificationMixin, OperationCompilersMixin):
         if not missing or self.planning_state_root is None:
             return self
         identity = stable_content_hash(
-            {"parent": self.parent_plan["content_hash"], "base": matrix.source_content_sha256, "pairs": missing}
+            {
+                "parent": self.parent_plan["content_hash"],
+                "base": matrix.source_content_sha256,
+                "pairs": missing,
+                **({"avoid_big_sur": True} if avoid_big_sur else {}),
+            }
         )
         cache = self.planning_state_root / "route_edits" / (identity + ".json")
         with self._runtime_cache_lock:
@@ -725,10 +739,16 @@ class FrozenDraftCompiler(DraftVerificationMixin, OperationCompilersMixin):
                 for origin, destination in missing:
                     if origin not in points or destination not in points:
                         raise WorkspaceError("draft_candidate_route_evidence_missing", 409)
-                    try:
-                        leg = router.route(RouteLegRequest(origin, destination, points[origin], points[destination]))
-                    except RuntimeRoutingError as exc:
-                        raise WorkspaceError(exc.code, 409) from exc
+                    if avoid_big_sur:
+                        # The planner's own detour through Highway 101; it fails closed.
+                        leg = _road_leg(router, origin, destination, points, True)
+                    else:
+                        try:
+                            leg = router.route(
+                                RouteLegRequest(origin, destination, points[origin], points[destination])
+                            )
+                        except RuntimeRoutingError as exc:
+                            raise WorkspaceError(exc.code, 409) from exc
                     if leg.origin_id != origin or leg.destination_id != destination:
                         raise WorkspaceError("route_edit_evidence_invalid", 409)
                     raw = asdict(leg)
@@ -971,7 +991,7 @@ class FrozenDraftCompiler(DraftVerificationMixin, OperationCompilersMixin):
             end_anchor_by_day=dict(day_config.end_anchor_by_day),
             require_lodging_assignments=bool(child.lodging_assignments),
             include_schedule_metrics=True,
-            **daily_limit_fields(day_config),
+            **self._evaluator_rule_fields(day_config),
         )
         if requirements is not None:
             config = replace(

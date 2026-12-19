@@ -75,6 +75,9 @@ class PlanEvaluatorConfig:
     require_lodging_assignments: bool = True
     include_schedule_metrics: bool = False
     official_visit_access: dict[str, dict[str, Any]] = field(default_factory=dict)
+    # Stops a rest day may not hold beyond the required ones (an accepted whole-trip plan's
+    # required stops when a later edit is checked without that request).
+    rest_day_fixed_stop_ids: tuple[str, ...] = ()
     # Generated research instances use computed travel times, never road-validated legs.
     # Only those runs set this: the missing road evidence becomes a recorded warning, and
     # every schedule, closure and requirement check still decides eligibility.
@@ -1007,7 +1010,10 @@ class PlanEvaluator:
         trip_days = len(set(driving_by_day) | set(lodging))
         needed = required_rest_days(self.config.pace, trip_days)
         found = rest_days(
-            driving_by_day, lodging, rest_day_fixed_stop_ids(plan, self.config.required_stop_ids), self.config.pace
+            driving_by_day,
+            lodging,
+            rest_day_fixed_stop_ids(plan, (*self.config.required_stop_ids, *self.config.rest_day_fixed_stop_ids)),
+            self.config.pace,
         )
         if len(found) < needed:
             failures.append(

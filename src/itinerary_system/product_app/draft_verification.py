@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+from copy import deepcopy
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 from ..config import load_trip_config
-from ..daily_limits import daily_limits_for_pace
+from ..daily_limits import daily_limit_fields, daily_limits_for_pace
 from ..pipeline_runner import (
     PipelineRunContext,
     RefreshPolicy,
@@ -139,6 +140,20 @@ class DraftVerificationMixin:
             "max_daily_travel_minutes": min(stated, limits.max_daily_travel_minutes),
             "min_daily_rest_minutes": limits.min_daily_rest_minutes,
             "pace": parameters.pace,
+        }
+
+    def _evaluator_rule_fields(self, day_config: Any) -> dict[str, Any]:
+        """Daily limits plus the accepted whole-trip plan's rules, for every later edit's check.
+
+        The planner checked its stops against reviewed official visiting hours and kept its
+        required stops off rest days. A direct edit of that plan is checked the same way, so a
+        stay past closing time or a rest day spent at a required stop is not eligible.
+        """
+        bundle = self._planning_baseline_bundle or {}
+        return {
+            **daily_limit_fields(day_config),
+            "official_visit_access": deepcopy(bundle.get("official_visit_access") or {}),
+            "rest_day_fixed_stop_ids": tuple(str(stop) for stop in bundle.get("required_stop_ids") or ()),
         }
 
     def accepted_lodging_by_day(self) -> dict[int, str]:

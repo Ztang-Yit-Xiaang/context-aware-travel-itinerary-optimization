@@ -74,14 +74,22 @@ GRANT_GROVE_NAME = "Kings Canyon National Park (Grant Grove)"
 
 
 def _fixed_replacement(parameters, parent):
-    """Keep the parent's daily visit order for a single explicit Big Sur substitution."""
+    """Keep the parent's daily visit order for a single explicit Big Sur substitution.
+
+    Chat promises this swap keeps the other stops, days and lodging. After a personalized
+    plan the request carries that profile and the plan's earlier exclusions; neither changes
+    the swap, so the days stay fixed instead of becoming a full re-optimization.
+    """
     sequence = set(parent["sequence"])
+    excluded = set(parameters.excluded_place_ids)
     if (
-        type(parameters) in {TripPlanParameters, DatedBigSurParameters}
+        type(parameters) in {TripPlanParameters, DatedBigSurParameters, IndividualizedTripParameters}
         and parameters.avoid_regions == ["big_sur"]
         and not parameters.coastal
         and parameters.start_city is None
-        and parameters.excluded_place_ids == [BIXBY]
+        and BIXBY in excluded
+        and not (excluded - {BIXBY}) & sequence
+        and getattr(parameters, "total_days", len(parent["ordered_days"])) == len(parent["ordered_days"])
         and BIXBY in sequence
         and POINT_LOBOS not in sequence
         and set(parameters.required_place_ids) == (sequence - {BIXBY}) | {POINT_LOBOS}
@@ -655,7 +663,8 @@ def _road_leg(routing, origin, destination, points, avoid_big_sur):
         geometry=geometry,
         duration_s=sum(p.duration_s for p in legs),
         distance_m=sum(p.distance_m for p in legs),
-        query_hash=stable_content_hash([p.query_hash for p in legs]),
+        # A full SHA-256 like every routed leg, so later edits can reuse the detour as road evidence.
+        query_hash=_hash([p.query_hash for p in legs]),
         routing_status="ors_waypoint_detour_validated"
         if leg.provider == "openrouteservice"
         else "osrm_waypoint_detour_validated",

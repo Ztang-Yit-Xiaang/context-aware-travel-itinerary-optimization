@@ -5,7 +5,6 @@ from __future__ import annotations
 from dataclasses import replace
 from typing import Any
 
-from ..daily_limits import daily_limit_fields
 from ..evaluation import PlanEvaluator, PlanEvaluatorConfig
 from ..plans.diff import PlanDiffBuilder
 from ..research_artifacts import PlanArtifactV2, PlannerRun, stable_content_hash
@@ -61,7 +60,7 @@ class OperationCompilersMixin:
             end_anchor_by_day=day_config.end_anchor_by_day,
             max_day_minutes=day_config.max_day_minutes,
             default_visit_minutes=day_config.default_visit_minutes,
-            daily_limits=daily_limit_fields(day_config),
+            daily_limits=self._evaluator_rule_fields(day_config),
         )
         artifacts = (
             compiler.compile_day(operations)
@@ -133,7 +132,7 @@ class OperationCompilersMixin:
                 end_anchor_by_day=day_config.end_anchor_by_day,
                 max_day_minutes=day_config.max_day_minutes,
                 default_visit_minutes=day_config.default_visit_minutes,
-                daily_limits=daily_limit_fields(day_config),
+                daily_limits=self._evaluator_rule_fields(day_config),
             )
 
         engine = evaluator(prepared)
@@ -187,7 +186,7 @@ class OperationCompilersMixin:
             end_anchor_by_day=day_config.end_anchor_by_day,
             max_day_minutes=day_config.max_day_minutes,
             default_visit_minutes=day_config.default_visit_minutes,
-            daily_limits=daily_limit_fields(day_config),
+            daily_limits=self._evaluator_rule_fields(day_config),
         ).compile(operations)
         child = artifacts.child_plan.to_record()
         diff = artifacts.diff.to_record()
@@ -318,7 +317,7 @@ class OperationCompilersMixin:
                 end_anchor_by_day=config.end_anchor_by_day,
                 require_lodging_assignments=bool(child.lodging_assignments),
                 include_schedule_metrics=True,
-                **daily_limit_fields(config),
+                **self._evaluator_rule_fields(config),
             ),
         )
         certificate = evaluator.evaluate_final_plan(child, planner_run=planner).to_record()
@@ -358,7 +357,7 @@ class OperationCompilersMixin:
             max_day_minutes=day_config.max_day_minutes,
             default_visit_minutes=day_config.default_visit_minutes,
             day_start_time=day_config.day_start_time,
-            daily_limits=daily_limit_fields(day_config),
+            daily_limits=self._evaluator_rule_fields(day_config),
         ).compile(operations)
         child = artifacts.child_plan.to_record()
         diff = artifacts.diff.to_record()
@@ -397,7 +396,7 @@ class OperationCompilersMixin:
             max_day_minutes=day_config.max_day_minutes,
             default_visit_minutes=day_config.default_visit_minutes,
             day_start_time=day_config.day_start_time,
-            daily_limits=daily_limit_fields(day_config),
+            daily_limits=self._evaluator_rule_fields(day_config),
         ).compile(operations)
         child = artifacts.child_plan.to_record()
         diff = artifacts.diff.to_record()
