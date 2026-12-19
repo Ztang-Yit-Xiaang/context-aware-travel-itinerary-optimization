@@ -426,13 +426,28 @@ class ConversationRepository:
         if expired:
             self._files.fsync_directory()
         if not self.account_preferences and self._preferences.root.exists():
+            unreadable = []
             for path in self._preferences.paths():
                 if _SESSION_ID.fullmatch(path.stem) and path.suffix == ".json":
                     # The saved time, not the file time: the hosted store rewrites every file
                     # when it restores, which would keep old preferences forever.
-                    saved = SavedPreferences.model_validate(self._preferences.read(path))
-                    if now - self._parse_timestamp(saved.updated_at) >= RETENTION:
+                    try:
+                        saved = SavedPreferences.model_validate(self._preferences.read(path))
+                        age = now - self._parse_timestamp(saved.updated_at)
+                    except (OSError, UnicodeError, TypeError, ValueError, ConversationError) as error:
+                        # One visitor's damaged record must not stop every other visitor's
+                        # chat. It is left in place, because its age cannot be read, and only
+                        # that visitor's own preference load reports preference_store_invalid.
+                        unreadable.append((hashlib.sha256(path.stem.encode()).hexdigest()[:12], type(error).__name__))
+                        continue
+                    if age >= RETENTION:
                         self._preferences.delete(path)
+            if unreadable:
+                logging.getLogger(__name__).warning(
+                    "Skipped %d unreadable saved-preference record(s) during cleanup: %s",
+                    len(unreadable),
+                    ", ".join(f"{record} ({kind})" for record, kind in unreadable[:8]),
+                )
         return len(expired)
 
     def _require_capacity_locked(self, now: datetime | None = None) -> None:

@@ -360,3 +360,176 @@ def test_a_full_store_refuses_writes_without_restarting(hosted_factory, tmp_path
         store.size = 1024
         retried = bundle.client.post("/api/sessions", json={}, headers=hosted_tests.owner_headers(bundle))
         assert retried.status_code == 200, retried.text
+
+
+@pytest.mark.parametrize("fraction", [0.75, 0.85])
+@pytest.mark.parametrize("limit", ["files", "bytes"])
+def test_a_storage_mark_is_passed_only_above_it(fraction, limit):
+    from types import SimpleNamespace
+
+    from itinerary_system.product_app import hosted
+
+    files_mark = int(postgres_state.MAX_FILES * fraction)
+    bytes_mark = int(postgres_state.MAX_TOTAL_BYTES * fraction)
+    at_mark = SimpleNamespace(usage=(files_mark, bytes_mark))
+    over = SimpleNamespace(usage=(files_mark + (limit == "files"), bytes_mark + (limit == "bytes")))
+    assert not hosted._storage_above(at_mark, fraction)
+    assert hosted._storage_above(over, fraction)
+
+
+def test_the_cleanup_runs_at_most_once_a_minute_for_a_store(hosted_factory, tmp_path, monkeypatch):
+    from itinerary_system.product_app import hosted
+
+    store = _NearlyFullStore(tmp_path / "cache", int(postgres_state.MAX_TOTAL_BYTES * 0.8))
+    calls = _with_reclaim(monkeypatch, store, freed_to=None)
+    clock = [1000.0]
+    monkeypatch.setattr(hosted.time, "monotonic", lambda: clock[0])
+    with hosted_factory(store=store) as bundle:
+        for seconds, expected in ((0.0, 1), (59.0, 1), (60.0, 2), (61.0, 2)):
+            clock[0] = 1000.0 + seconds
+            response = bundle.client.post("/api/sessions", json={}, headers=hosted_tests.owner_headers(bundle))
+            # Between the two marks the write itself still goes through.
+            assert response.status_code == 200, response.text
+            assert len(calls) == expected, seconds
+
+
+def _chat_session(bundle):
+    """A session with one stored conversation, made while the store has room."""
+    headers = hosted_tests.owner_headers(bundle)
+    created = bundle.client.post("/api/sessions", json={}, headers=headers).json()
+    session = created["session"]
+    headers = {**headers, "X-Session-Token": created["mutation_token"], "X-Session-Id": session["session_id"]}
+    opened = bundle.client.get(f"/api/sessions/{session['session_id']}/conversation", headers=headers)
+    assert opened.status_code == 200, opened.text
+    return opened.json()["session"], headers
+
+
+def _conversation_files(bundle):
+    return sorted(path.name for path in (bundle.cache / "conversations").glob("conversation_*.json"))
+
+
+def test_a_full_store_still_lets_a_traveler_delete_their_own_conversations(hosted_factory, tmp_path, monkeypatch):
+    store = _NearlyFullStore(tmp_path / "cache", 1024)
+    _with_reclaim(monkeypatch, store, freed_to=None)
+    with hosted_factory(store=store) as bundle:
+        session, headers = _chat_session(bundle)
+        url = f"/api/sessions/{session['session_id']}/conversation"
+        assert len(_conversation_files(bundle)) == 1
+        store.size = int(postgres_state.MAX_TOTAL_BYTES * 0.9)
+        # Past the refuse mark a write that adds state is still refused.
+        refused = bundle.client.post("/api/sessions", json={}, headers=hosted_tests.owner_headers(bundle))
+        assert (refused.status_code, refused.json()) == (503, {"detail": "hosted_state_capacity"})
+        # A delete without the session's token changes nothing and frees nothing.
+        stranger = bundle.client.request(
+            "DELETE",
+            url,
+            json={"expected_revision": session["revision"]},
+            headers={**headers, "X-Session-Token": "wrong"},
+        )
+        assert stranger.status_code in {401, 403}
+        assert len(_conversation_files(bundle)) == 1
+        # The traveler's own delete used to get the same 503 and could never free space.
+        before = sum(path.stat().st_size for path in bundle.cache.rglob("*") if path.is_file())
+        deleted = bundle.client.request("DELETE", url, json={"expected_revision": session["revision"]}, headers=headers)
+        assert deleted.status_code == 200, deleted.text
+        assert deleted.json()["deleted"] is True
+        assert _conversation_files(bundle) == []
+        assert sum(path.stat().st_size for path in bundle.cache.rglob("*") if path.is_file()) < before
+        transactions = [event for event in store.events if event in {"begin", "commit", "rollback"}]
+        assert transactions[-2:] == ["begin", "commit"]
+        assert not any(name.startswith("conversations/conversation_") for name in store.durable)
+        assert not store.poisoned and not bundle.owner_poison_reports
+        session = deleted.json()["session"]
+        everything = bundle.client.request(
+            "DELETE",
+            "/api/conversations",
+            json={"expected_revision": session["revision"], "confirmation": "delete_all_conversations"},
+            headers=headers,
+        )
+        assert everything.status_code == 200, everything.text
+        assert not store.poisoned and not bundle.owner_poison_reports
+
+
+def test_a_request_let_through_to_free_space_cannot_add_state(hosted_factory, tmp_path, monkeypatch):
+    import re
+
+    from itinerary_system.product_app import hosted
+
+    store = _NearlyFullStore(tmp_path / "cache", int(postgres_state.MAX_TOTAL_BYTES * 0.9))
+    _with_reclaim(monkeypatch, store, freed_to=None)
+    # A route wrongly listed as freeing space: creating a session adds a file.
+    monkeypatch.setattr(hosted, "SPACE_FREEING_ROUTES", (("POST", re.compile(r"/api/sessions")),))
+    with hosted_factory(store=store) as bundle:
+        durable = dict(store.durable)
+        response = bundle.client.post("/api/sessions", json={}, headers=hosted_tests.owner_headers(bundle))
+        assert (response.status_code, response.json()) == (503, {"detail": "hosted_state_unavailable"})
+        # Nothing was committed, and the runtime is discarded like after any failed transaction.
+        assert store.durable == durable
+        transactions = [event for event in store.events if event in {"begin", "commit", "rollback"}]
+        assert transactions[-2:] == ["begin", "rollback"]
+        assert bundle.owner_poison_reports
+
+
+@pytest.mark.parametrize(
+    ("limit", "content"),
+    [
+        ("MAX_FILE_BYTES", {"sessions/big.json": b"x" * 65}),
+        ("MAX_TOTAL_BYTES", {"a.json": b"x" * 40, "b.json": b"y" * 40}),
+    ],
+    ids=["one file over its limit", "one write crossing the total"],
+)
+def test_a_write_over_a_limit_keeps_the_stored_content_and_a_new_instance_goes_on(
+    tmp_path, monkeypatch, limit, content
+):
+    database = Database()
+    database.seed({"sessions/a.json": b"keep" * 5})
+    monkeypatch.setattr(postgres_state, "MAX_FILE_BYTES", 64)
+    monkeypatch.setattr(postgres_state, "MAX_TOTAL_BYTES", 96)
+    store = store_at(tmp_path, database)
+    store.restore()
+    assert store.usage == (1, 20)
+    with pytest.raises(postgres_state.PostgresStateError, match="postgres_state_limit_exceeded"):
+        with store.transaction():
+            for path, data in content.items():
+                write(store.state_root, path, data)
+    # The database holds exactly what it held: no part of the oversized write was stored.
+    assert database.contents() == {"sessions/a.json": b"keep" * 5}
+    # The old instance is unusable and its counters are its last commit, not a new truth.
+    assert store.usage == (1, 20)
+    with pytest.raises(postgres_state.PostgresStateError):
+        with store.transaction():
+            pytest.fail("a poisoned store must not run a handler")
+    # A restarted instance reads the database's truth and keeps working.
+    fresh = store_at(tmp_path, database, name="restarted")
+    fresh.restore()
+    assert fresh.usage == (1, 20)
+    with fresh.transaction():
+        write(fresh.state_root, "sessions/b.json", b"ok")
+    assert fresh.usage == (2, 22)
+    assert database.contents() == {"sessions/a.json": b"keep" * 5, "sessions/b.json": b"ok"}
+
+
+@pytest.mark.parametrize("failure", ["write", "before", "after"])
+def test_store_usage_after_a_failed_commit_is_only_trusted_from_a_new_instance(tmp_path, failure):
+    database = Database()
+    database.seed({"a.json": b"1234"})
+    store = store_at(tmp_path, database)
+    store.restore()
+    database.write_failure = failure == "write"
+    if failure != "write":
+        database.commit_failure = failure
+    with pytest.raises(postgres_state.PostgresStateError):
+        with store.transaction():
+            (store.state_root / "a.json").unlink()
+            write(store.state_root, "b.json", b"12345678")
+    # The failed instance keeps the numbers of its last confirmed commit and is disabled.
+    assert store.usage == (1, 4)
+    with pytest.raises(postgres_state.PostgresStateError):
+        store.probe()
+    database.write_failure = False
+    database.commit_failure = None
+    fresh = store_at(tmp_path, database, name="restarted")
+    fresh.restore()
+    # A commit whose confirmation was lost did reach the database; the others did not.
+    assert fresh.usage == ((1, 8) if failure == "after" else (1, 4))
+    assert database.contents() == ({"b.json": b"12345678"} if failure == "after" else {"a.json": b"1234"})

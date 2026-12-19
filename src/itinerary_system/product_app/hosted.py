@@ -61,21 +61,42 @@ def _storage_above(store: Any, fraction: float) -> bool:
     return files > MAX_FILES * fraction or size > MAX_TOTAL_BYTES * fraction
 
 
-def _cache_above(store: Any, fraction: float) -> bool:
-    """Like _storage_above, for the files a cleanup has left on disk and not yet committed."""
-    from .postgres_state import MAX_FILES, MAX_TOTAL_BYTES
-
+def _cache_usage(store: Any) -> tuple[int, int] | None:
+    """Files and bytes now in the store's local cache, or None when they cannot be read."""
     root = getattr(store, "state_root", None)
     if root is None or not Path(root).is_dir():
-        return True  # Unknown: go on freeing what is safe to free.
+        return None
     files = size = 0
     for path in Path(root).rglob("*"):
         try:
             if path.is_file():
                 files, size = files + 1, size + path.stat().st_size
         except OSError:
-            return True
-    return files > MAX_FILES * fraction or size > MAX_TOTAL_BYTES * fraction
+            return None
+    return files, size
+
+
+def _cache_above(store: Any, fraction: float) -> bool:
+    """Like _storage_above, for the files a cleanup has left on disk and not yet committed."""
+    from .postgres_state import MAX_FILES, MAX_TOTAL_BYTES
+
+    usage = _cache_usage(store)
+    if usage is None:
+        return True  # Unknown: go on freeing what is safe to free.
+    return usage[0] > MAX_FILES * fraction or usage[1] > MAX_TOTAL_BYTES * fraction
+
+
+# Past the refuse mark a traveler must still be able to give space back. These requests are
+# authenticated by the core like any other and can only remove the caller's own conversations.
+# They are named one by one: a DELETE is not known to free space because of its method.
+SPACE_FREEING_ROUTES = (
+    ("DELETE", re.compile(r"/api/sessions/[^/]+/conversation")),
+    ("DELETE", re.compile(r"/api/conversations")),
+)
+
+
+def _frees_space(method: Any, path: str) -> bool:
+    return any(method == verb and route.fullmatch(path) for verb, route in SPACE_FREEING_ROUTES)
 
 
 async def reclaim_store(service: Any, store: Any) -> None:
@@ -556,9 +577,12 @@ class HostedBoundary:
                     service = getattr(runtime, "service", None)
                     if service is not None:
                         await reclaim_store(service, store)
+                held = None
                 if scope.get("method") not in {"GET", "HEAD"} and _storage_above(store, STORAGE_REFUSE_FRACTION):
-                    await reject("hosted_state_capacity", 503)
-                    return
+                    held = _cache_usage(store) if _frees_space(scope.get("method"), path) else None
+                    if held is None:
+                        await reject("hosted_state_capacity", 503)
+                        return
 
                 async def body():
                     if diagnostic:
@@ -567,6 +591,12 @@ class HostedBoundary:
                     if (scope.get("state") or {}).get(UNEXPECTED_FAILURE_STATE):
                         # Raised inside the transaction, so the uncertain state rolls back.
                         raise RuntimeError("hosted_handler_failed_restart_required")
+                    if held is not None:
+                        # A request let through to free space must not add any. Growth here
+                        # means the route is misclassified: roll back instead of committing it.
+                        now = _cache_usage(store)
+                        if now is None or now[0] > held[0] or now[1] > held[1]:
+                            raise RuntimeError("hosted_capacity_request_grew_state_restart_required")
 
                 await run_in_store_transaction(store, body)
                 if store is self.store and self.owner_committed is not None:
