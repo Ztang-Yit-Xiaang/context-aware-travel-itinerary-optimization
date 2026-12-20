@@ -1,4 +1,4 @@
-import { showTripOptionComparison } from "./trip-option-comparison.js?v=e7536f00f17a0edf";
+import { showTripOptionComparison } from "./trip-option-comparison.js?v=53f7b53c2d8b736f";
 
 const TYPED_EDIT_INTENT_TYPES = new Set(["set_stop_duration", "set_stop_order", "set_stop_time_window", "set_stop_role"]);
 
@@ -885,6 +885,16 @@ export function createCopilotController({
         hiking: "hikes", museum: "museums", coast: "coastal stops" };
       const hints = choices.themes.map(key => themes[key]).filter(Boolean);
       if (hints.length) parts.push("You might enjoy " + hints.join(" or ") + ".");
+      for (const [key, label] of [["rain", "Rainy days"], ["sun", "Sunny days"]]) {
+        const scope = choices.weather?.[key];
+        if (!scope) continue;
+        const types = scope.themes.map(t => themes[t]).filter(Boolean);
+        if (scope.indoors) types.unshift("indoor stops");
+        if (scope.less_driving) types.push("shorter drives");
+        const n = Object.values(scope.counts).reduce((a, b) => a + b, 0);
+        parts.push(label + " · " + (types.length ? types.join(", ") : "no clear pattern yet")
+          + " (" + n + (n === 1 ? " choice)." : " choices)."));
+      }
       parts.push("Each comparison counts once. Saving carries the most weight. Undo removes that choice.");
     }
     const hasMemory = parts.length > 0 || count > 0;

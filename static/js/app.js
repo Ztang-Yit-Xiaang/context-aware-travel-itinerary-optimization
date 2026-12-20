@@ -3,25 +3,25 @@ import {
   normalizePoiCandidateResponse,
   reduceConfirmedMapDraftOperations,
   renderGeographicMap,
-} from "./map.js?v=e7536f00f17a0edf";
+} from "./map.js?v=53f7b53c2d8b736f";
 import {
   copilotOperationForIntent,
   createCopilotController,
   sameCopilotDraftOperation,
-} from "./copilot.js?v=e7536f00f17a0edf";
+} from "./copilot.js?v=53f7b53c2d8b736f";
 import {
   disposeCompareWorkspace,
   renderCompareWorkspace,
   resolveCompareSelection,
-} from "./compare.js?v=e7536f00f17a0edf";
+} from "./compare.js?v=53f7b53c2d8b736f";
 
-import { dayDirectionsUrls, hasSeaCrossing, dayDriving, durationLabel, tripDifference, weatherReplacement } from "./trip-summary.js?v=e7536f00f17a0edf";
-import { createForecast } from "./trip-forecast.js?v=e7536f00f17a0edf";
-import { createMutationRecovery } from "./mutation-recovery.js?v=e7536f00f17a0edf";
-import { interestPlacesInRegion, normalizeInterestResponse } from "./interest-regions.js?v=e7536f00f17a0edf";
+import { dayDirectionsUrls, hasSeaCrossing, dayDriving, durationLabel, tripDifference, weatherReplacement } from "./trip-summary.js?v=53f7b53c2d8b736f";
+import { createForecast } from "./trip-forecast.js?v=53f7b53c2d8b736f";
+import { createMutationRecovery } from "./mutation-recovery.js?v=53f7b53c2d8b736f";
+import { interestPlacesInRegion, normalizeInterestResponse } from "./interest-regions.js?v=53f7b53c2d8b736f";
 
-import { createWorkspaceStorage, restoreInterestPreferences } from "./workspace-storage.js?v=e7536f00f17a0edf";
-import { productFetch as fetch, currentAppPath, appRouteUrl, ensureHostedLogin, loadTripHealth, signOutHosted, workspaceAccountScope, accountName } from "./deployment-client.js?v=e7536f00f17a0edf";
+import { createWorkspaceStorage, restoreInterestPreferences } from "./workspace-storage.js?v=53f7b53c2d8b736f";
+import { productFetch as fetch, currentAppPath, appRouteUrl, ensureHostedLogin, loadTripHealth, signOutHosted, workspaceAccountScope, accountName } from "./deployment-client.js?v=53f7b53c2d8b736f";
 
 const SKIP_HISTORY = "Skip past preferences for this trip.\n";
 const state = {
@@ -6343,7 +6343,8 @@ function personalDays(bundle) {
       const stop = stops.get(id);
       return stop.attraction_name + " · " + durationLabel(stop.visit_duration_minutes)
         + (bundle.parameters.required_place_ids.includes(id) ? ""
-          : bundle.parameters.preference_minutes?.[id] > 0 ? " (matches your preferences)" : " (suggested)");
+          : (bundle.parameters.day_preference_minutes?.[i + 1] ?? bundle.parameters.preference_minutes)?.[id] > 0
+            ? " (matches your preferences)" : " (suggested)");
     }).join(" · "),
     end: (i === bundle.days.length - 1 ? "Finish · " : "Stay · ") + (names.get(day.end_anchor_id) || readableRouteAnchor(day.end_anchor_id)),
   }));
