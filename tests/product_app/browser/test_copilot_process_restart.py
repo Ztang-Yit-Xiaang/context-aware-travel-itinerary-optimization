@@ -222,7 +222,9 @@ def test_a_killed_process_never_resends_a_finished_step_after_its_restart(chromi
         deadline = time.monotonic() + 60
         while not (halted.is_file() if unsent else provider.received.is_set()):
             assert time.monotonic() < deadline, "the first process never reached the step"
-            time.sleep(0.05)
+            # Not time.sleep: the page's requests are answered by handlers of this thread,
+            # which run only while a browser call is waiting.
+            page.wait_for_timeout(50)
         before = (1, 0) if unsent else (1, 1)
         assert provider.counts() == before
 
