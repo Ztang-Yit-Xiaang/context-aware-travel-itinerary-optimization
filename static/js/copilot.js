@@ -1,4 +1,4 @@
-import { showTripOptionComparison } from "./trip-option-comparison.js?v=53f7b53c2d8b736f";
+import { showTripOptionComparison } from "./trip-option-comparison.js?v=1d3c3dabedffe5cf";
 
 const TYPED_EDIT_INTENT_TYPES = new Set(["set_stop_duration", "set_stop_order", "set_stop_time_window", "set_stop_role"]);
 
@@ -10,7 +10,7 @@ export function copilotDisclosure(provider, browser) {
     ? "Before you send, visible trip context, your message, and a bounded recent conversation window are sent to OpenAI."
     : local ? "Demo chat requests stay on this computer." : "Demo chat goes to the trip server. No external language model is used.";
   return destination + " " + storage + " expire after 30 days without a new turn."
-    + (provider === "openai" ? " For compared routes, previews and picks help rank suggestions. Saving counts most. Undo removes that choice. Review or clear Travel preferences. Relevant saved preferences may also be sent. Public place searches can use web search and the US Census address service." : "");
+    + (provider === "openai" ? " Previews and picks help rank routes. We check how well past choices and driving times predict picks. Saving counts most. Undo removes that choice. Review or clear Travel preferences. Relevant saved preferences may also be sent. Public place searches can use web search and the US Census address service." : "");
 }
 
 export function copilotCapacityBlock(error) {
@@ -895,13 +895,17 @@ export function createCopilotController({
         parts.push(label + " · " + (types.length ? types.join(", ") : "no clear pattern yet")
           + " (" + n + (n === 1 ? " choice)." : " choices)."));
       }
+      const check = profile.choice_matches;
+      if (check) {
+        parts.push(`When earlier choices pointed to one route, you picked it ${check.matches} out of ${check.trials} times. Ties are left out.`);
+      }
       parts.push("Each comparison counts once. Saving carries the most weight. Undo removes that choice.");
     }
     const hasMemory = parts.length > 0 || count > 0;
     $("#forget-tastes").hidden = !hasMemory;
     $("#tastes-title").textContent = "Travel preferences" + (count
       ? ` · ${count} rating${count > 1 ? "s" : ""}` : hasMemory ? " · Saved" : "");
-    $("#tastes-summary").textContent = parts.join(" ") || "Compare routes or tell me what you enjoy. Ratings are optional.";
+    $("#tastes-summary").textContent = !profile ? "" : parts.join(" ") || "Compare routes or tell me what you enjoy. Ratings are optional.";
     $("#tastes-scope").textContent = !profile ? "Loading preferences…" : profile.scope === "account"
       ? "Saved to your account across chats and sign-ins. New chats start without previous messages."
       : "Kept across new chats in this session only. New chats start without previous messages.";
