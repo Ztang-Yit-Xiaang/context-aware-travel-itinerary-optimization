@@ -387,7 +387,7 @@ test("acceptance requires a rendered matching eligible child, including handler 
   assert.equal(h.previewCanBeAccepted(), false);
 });
 
-function acceptanceHarness() {
+function acceptanceHarness(extra = {}) {
   const state = {
     session: { session_id: "session", revision: 4, accepted_plan_id: "parent", proposal: {
       state: "eligible", acceptance_eligible: true, child_plan_id: "child", child_plan_content_hash: "child-hash",
@@ -421,6 +421,7 @@ function acceptanceHarness() {
     },
     normalizeAcceptanceAction: payload => payload,
     syncPreviewRuntimeFromSession() {}, renderAll() {},
+    ...extra,
   });
   const start = (type = "accept_repair") => {
     const action = submit(type);
@@ -520,6 +521,38 @@ for (const [name, change] of [
   assert.match(h.toasts.at(-1)[0], /changed.*confirm again/i);
   assert.equal(h.dialog.dataset.submitting, undefined);
 });
+
+for (const outcome of ["ready", "different route", "revision", "newer preview", "missing acknowledgement", "failed", "timeout"]) {
+  test(`a redraw during confirmation waits for the same checked route · ${outcome}`, async () => {
+    let expire;
+    const h = acceptanceHarness({ setTimeout: fn => { expire = fn; return 1; }, clearTimeout() {} });
+    const action = h.start();
+    h.state.previewRuntime.status = "PREVIEW_DATA_READY";
+    h.state.acknowledgedPreviewPlanId = null;
+    h.dialog.close("confirm");
+    await Promise.resolve();
+    assert.equal(h.requests.length, 0);
+    assert.equal(typeof h.state.confirmRender, "function");
+    h.state.confirmRender();
+    await Promise.resolve();
+    assert.equal(h.requests.length, 0);
+    if (outcome === "timeout") expire();
+    else {
+      h.state.previewRuntime.status = outcome === "failed" ? "MAP_RENDER_FAILED" : "PREVIEW_RENDERED";
+      if (outcome === "different route") h.state.session.proposal.child_plan_content_hash = "changed";
+      if (outcome === "revision") h.state.session.revision += 1;
+      if (outcome === "newer preview") h.state.previewRuntime.epoch = 2;
+      if (outcome !== "missing acknowledgement") h.state.acknowledgedPreviewPlanId = "child";
+      h.state.confirmRender();
+    }
+    await Promise.resolve();
+    assert.equal(h.requests.length, outcome === "ready" ? 1 : 0);
+    assert.equal(h.state.confirmRender, null);
+    if (outcome === "ready") h.succeed();
+    await action;
+    assert.equal(h.state.session.accepted_plan_id, outcome === "ready" ? "child" : "parent");
+  });
+}
 
 test("Keep original uses the same explicit confirmation boundary", async () => {
   const h = acceptanceHarness();

@@ -50,6 +50,14 @@ The initial weights for preview, map tap, chat choice and save are 0.10, 0.28, 0
 
 Stored comparisons contain broad categories, place fingerprints, the type of comparison, interaction state and opaque identifiers for matching previews and undo. OpenAI reads conversation context and can see a summary of likely themes and counts. The app fits its own ranking weights without fine-tuning the OpenAI model.
 
+### Personalizing a new trip
+
+**Plan my own trip** also uses this account's previous choices when you leave days open. You can turn off **Use my past choices** for one plan or ask Copilot to ignore past preferences. That leaves your account history intact. A fully specified itinerary, a required visit, an exclusion, or a theme requested for this trip takes precedence.
+
+OpenAI extracts the new request. The app scores the usual suggestions and up to three additional matching indoor stops using the same preference estimates as the map, without a bonus for exploration. It snapshots those soft weights with the proposal. A repeat preview uses the same weights. A suggested stop becomes fixed when a later weather change checks the saved itinerary.
+
+The route objective charges each optional stop the difference between its weight and the best available weight (including neutral). Each weight is bounded to ±55 minute equivalents. Shorter-drive preferences reduce the benefit of a detour. These are tuning choices for ranking. The reported drive and all time limits use actual routed minutes. Known closed days exclude indoor suggestions, but the traveler still needs to confirm admission and opening hours.
+
 ### What survives a new chat
 
 Open **Copilot → Travel preferences** to see the current scope and ratings. **+ New chat** starts an empty conversation and keeps the trip and profile. A rating must refer to the previous suggestion in that chat. No pending offer crosses over. Deleting or expiring a chat does not erase the account profile.

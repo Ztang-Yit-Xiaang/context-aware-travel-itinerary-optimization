@@ -193,6 +193,8 @@ button::before,
 #brief-form p, #brief-form summary, .brief-examples { font-size: 14px; line-height: 1.45; }
 #brief-form p { margin: 6px 0 12px; }
 #brief-form textarea { line-height: 1.5; font-size: 16px; }
+#brief-form .brief-history { display: flex; align-items: center; gap: 9px; min-height: 44px; font-size: 14px; font-weight: 500; cursor: pointer; }
+#brief-history { width: 18px; height: 18px; flex: none; margin: 0; accent-color: var(--teal); }
 #brief-form summary { font-weight: 700; cursor: pointer; }
 #brief-form .brief-notice { font-size: 12px; color: var(--muted); margin: 12px 0; }
 #brief-form footer button { padding: 8px 14px; min-width: 0; }
