@@ -616,6 +616,130 @@ def test_clearing_another_preview_keeps_a_distinct_chat_selection(tmp_path):
     assert not repo.travel_profile(owner.session_id).choices
 
 
+def test_same_options_opposite_weather_choices_transfer_only_on_the_right_day():
+    profile = TravelProfile()
+    trip = "3 days, San Francisco to Los Angeles\nDay 1 Golden Gate Bridge\nDay 3 Griffith Observatory"
+    rain = trip + "\nAssume rain on Day 2."
+    sun = trip + "\nAssume sunshine on Day 2."
+    baseline = first_trip(profile, trip)
+    assert first_trip(profile, rain) == first_trip(profile, sun) == baseline
+    for case, pick in [("rain", 0), ("sun", 1), ("rain", 0)]:
+        options = offer()
+        options.weather = case
+        profile.observe(message(PreferenceEvent(indoor=options)))
+        assert profile.record_pick(pick)
+        if len(profile.choices) == 1:
+            rainy = first_trip(profile, rain)
+            assert first_trip(profile, sun) == baseline
+        if case == "sun":
+            sunny = first_trip(profile, sun)
+            assert first_trip(profile, rain) == rainy
+    assert first_trip(profile, sun) == sunny
+    assert SBMA not in sunny["day_preference_minutes"]["2"]
+    weights = first_trip(profile, rain)
+    assert set(weights["day_preference_minutes"]) == {"2"}
+    assert weights["day_preference_minutes"]["2"][SBMA] > rainy["day_preference_minutes"]["2"][SBMA] > 0
+    assert PersonalTripParameters.model_validate(weights).closed_suggestion_days()[SBMA] == {1, 3}
+    assert first_trip(profile, trip) == first_trip(profile, SKIP_HISTORY + rain) == baseline
+    assert first_trip(profile, trip + "\nAssume no rain on Day 2.") == baseline
+    assert not (profile.interests or profile.ratings or profile.signals or profile.chat_scores)
+    for invalid in ({"4": {ART: 5}}, {"2": {ART: -4}}, {"2": {ART: 56}}, {"2": {"golden_gate_bridge": 5}}):
+        with pytest.raises(ValidationError):
+            PersonalTripParameters.model_validate({**weights, "day_preference_minutes": invalid})
+
+
+def test_weather_assumptions_are_bound_to_the_whole_user_clause():
+    from itinerary_system.product_app.trip_brief import _assumptions
+
+    brief = SimpleNamespace(days=3, scenarios=[SimpleNamespace(day=None, quote="rain")])
+    assert _assumptions(brief, "Assume rain on Day 2.") == {2: "rain"}
+    assert _assumptions(brief, "Assume it isn't going to rain on Day 2.") == {}
+    assert _assumptions(brief, "It was sunny yesterday.") == {}
+    assert _assumptions(brief, "第二天下雨。第三天晴天。") == {2: "rain", 3: "sun"}
+    brief.scenarios = [SimpleNamespace(day=1, quote="Day 1 rain"), SimpleNamespace(day=2, quote="Day 2 sunshine")]
+    assert _assumptions(brief, "Day 1 rain, Day 2 sunshine.") == {1: "rain", 2: "sun"}
+    assert _assumptions(brief, "Day 1 rain or sunshine.") == {}
+
+
+def test_scoped_choices_do_not_age_general_history_or_learn_from_a_forced_setting():
+    profile = TravelProfile()
+    profile.observe(message(PreferenceEvent(indoor=offer())))
+    profile.record_pick(2)
+    general = first_trip(profile)
+    options = offer()
+    options.weather = "rain"
+    options.alternatives.pop(1)
+    profile.observe(message(PreferenceEvent(indoor=options)))
+    profile.record_pick(0)
+    assert first_trip(profile) == general
+    assert ChoiceModel(profile.choices, "rain").theta[-2] == 0
+    assert not ChoiceModel(profile.choices, "sun").samples
+
+
+@pytest.mark.parametrize(
+    "scope", ["Just for today", "For this trip", "My parents are coming", "这次", "假如不下雨", "rain or sunshine"]
+)
+def test_one_off_comparison_is_still_usable_but_earns_no_credit(scope):
+    request = _indoor_context()[2].grounded(scope, ())
+    assert request.temporary
+    options = offer()
+    options.temporary = request.temporary
+    profile = TravelProfile()
+    profile.observe(message(PreferenceEvent(indoor=options)))
+    assert profile.comparison
+    assert not profile.record_pick(1)
+    assert not profile.record_preview(options.parent_id, action(1, options))
+    assert not profile.choices
+
+
+def test_temporary_comparison_can_be_declared_before_a_pick_and_replayed():
+    profile = TravelProfile()
+    options = offer()
+    origin = message(PreferenceEvent(indoor=options))
+    profile.observe(origin)
+    assert profile.record_preview(options.parent_id, action(0, options))
+    text = "Just for this trip. How much time is left?"
+    reading = SimpleNamespace(option_reply=OptionReply(intent="discuss", quote=text, number=None), answer="Two hours.")
+    _, event = indoor.comparison_reply(profile, reading, text)
+    assert event.choice_index is None and event.temporary_choice
+    followup = message(event, 2)
+    profile.observe(followup)
+    assert not profile.choices
+    replay = TravelProfile.replay([origin, followup])
+    assert not replay.record_preview(options.parent_id, action(0, options))
+    with pytest.raises(ValidationError):
+        PreferenceEvent(temporary_choice=True)
+
+
+def test_picking_by_number_cannot_replan_day_one_or_learn_a_late_exception(monkeypatch):
+    from itinerary_system.product_app import service_copilot
+
+    owner = session()
+    options = offer()
+    options.weather = "sun"
+    profile = TravelProfile.replay([message(PreferenceEvent(indoor=options))])
+    context = SimpleNamespace(accepted_plan_id=owner.accepted_plan_id, allowed_days=[1], allowed_stop_ids=[])
+    service = SimpleNamespace(copilot=None, _copilot_trip_facts=lambda *args: {})
+    monkeypatch.setattr(service_copilot, "read_travel_turn", lambda *a: pytest.fail("unnecessary reinterpretation"))
+
+    def respond(text, second):
+        reply, event = asyncio.run(
+            service_copilot.CopilotServiceMixin._travel_dialogue(service, owner, {}, context, (), profile, text)
+        )
+        profile.observe(message(event, second))
+        return reply.assistant_message
+
+    assert "Art Museum" in respond("I’ll take option 1.", 2)
+    assert profile.choices[0].weather == "sun" and profile.choices[0].pick == 0
+    assert profile.record_preview(options.parent_id, action(2, options))
+    assert "Science" in respond("这次我选第三个。", 3)
+    assert indoor.current_options(owner, profile)[2]["selected_in_comparison"]
+    assert not profile.choices
+    assert not profile.record_preview(options.parent_id, action(2, options))
+    for text in ("Not option 1", "Option 2?", "Option 1 but only 4 hours", "第1天", "选1还是2"):
+        assert not indoor.numbered_pick(text)
+
+
 def test_choice_dose_response_on_unseen_places_and_control():
     options = offer()
     scores = []

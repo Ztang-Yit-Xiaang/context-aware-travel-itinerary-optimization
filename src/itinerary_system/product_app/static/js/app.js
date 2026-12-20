@@ -6343,7 +6343,8 @@ function personalDays(bundle) {
       const stop = stops.get(id);
       return stop.attraction_name + " · " + durationLabel(stop.visit_duration_minutes)
         + (bundle.parameters.required_place_ids.includes(id) ? ""
-          : bundle.parameters.preference_minutes?.[id] > 0 ? " (matches your preferences)" : " (suggested)");
+          : (bundle.parameters.day_preference_minutes?.[i + 1] ?? bundle.parameters.preference_minutes)?.[id] > 0
+            ? " (matches your preferences)" : " (suggested)");
     }).join(" · "),
     end: (i === bundle.days.length - 1 ? "Finish · " : "Stay · ") + (names.get(day.end_anchor_id) || readableRouteAnchor(day.end_anchor_id)),
   }));
