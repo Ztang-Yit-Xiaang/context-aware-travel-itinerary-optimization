@@ -104,6 +104,45 @@ def test_route_path_preserves_repeated_airport_and_hotel_anchors() -> None:
     assert sum(node["selected_stop"] is True for node in nodes) == 9
 
 
+def test_one_visit_needs_a_continuous_approach_and_departure_and_both_road_cells() -> None:
+    package = load_product_demo_package(ROOT, DEMO)
+    parent = deepcopy(package.primary_bundle.parent_plan)
+    plan_id = parent["plan_id"]
+    inbound, outbound = package.route_legs_by_plan[plan_id][:2]
+    stop = inbound["destination_id"]
+    assert stop == outbound["origin_id"] == parent["sequence"][0]
+    parent["sequence"] = [stop]
+    parent["selected_stops"] = [parent["selected_stops"][0]]
+    bundle = replace(package.primary_bundle, parent_plan=parent)
+
+    def render(*legs, matrix=bundle.route_matrix):
+        return build_geographic_workspace_v2(
+            replace(bundle, route_matrix=matrix),
+            route_legs_by_plan={**package.route_legs_by_plan, plan_id: legs},
+        )
+
+    for legs in ((), (inbound,), (outbound,), (inbound, {**outbound, "origin_id": "elsewhere"})):
+        assert render(*legs)["code"] == "plan_geography_invalid"
+
+    geography = render(inbound, outbound)
+    assert geography["status"] == "ready"
+    plan = geography["plans"][0]
+    assert plan["coverage"]["complete"] and plan["coverage"]["road_validated_leg_count"] == 2
+    assert [p["properties"]["node_id"] for p in plan["route_path"]["features"]] == [
+        inbound["origin_id"],
+        stop,
+        outbound["destination_id"],
+    ]
+    matrix = dict(bundle.route_matrix)
+    matrix["cells"] = [
+        c for c in matrix["cells"] if (c["origin_id"], c["destination_id"]) != (stop, outbound["destination_id"])
+    ]
+    incomplete = render(inbound, outbound, matrix=matrix)["plans"][0]
+    assert not incomplete["coverage"]["complete"]
+    assert incomplete["coverage"]["road_validated_leg_count"] == 1
+    assert incomplete["gaps"]["features"][0]["properties"]["failure_code"] == "route_leg_missing"
+
+
 def test_missing_matrix_cell_keeps_valid_legs_and_adds_null_geometry_gaps() -> None:
     package = load_product_demo_package(ROOT, DEMO)
     route_matrix = deepcopy(package.primary_bundle.route_matrix)

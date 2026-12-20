@@ -78,6 +78,7 @@ private locations and outdoor activities. Set flexible_visit true only for a sel
 whose length visitors can choose. Set activity_minutes null for these even when a typical visit
 length is suggested. Use a retrieved address page URL as address_source. Keep advice under 25 words.
 Set indoor_theme only if indoor exhibits or activities are supported by a retrieved source.
+Base the subject on the site's exhibits, independent of the traveler's past picks or weather.
 Reserve animation for animation-specific exhibits. Use other for new types. Include the main
 subject as short tags in both English and Chinese, e.g. ["cinema","电影","museum","culture"].
 Use the actual venue name and address, not a nearby parking lot.

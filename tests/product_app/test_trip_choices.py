@@ -898,7 +898,7 @@ def test_swaps_cannot_authorize_an_extra_visit():
     assert req.grounded("you can swap stops", ()).other_requirement
 
 
-@pytest.mark.parametrize("action", ["replace_visit", "edit_request", "add_visit"])
+@pytest.mark.parametrize("action", ["replace_visit", "edit_request", "add_visit", "nearby"])
 def test_unnamed_budget_edit_compares_checked_options_and_retains_all_limits(monkeypatch, action):
     from itinerary_system.product_app import copilot_answers as answers
 

@@ -11,7 +11,7 @@ from zoneinfo import ZoneInfo
 import numpy as np
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from .choice_learning import THEMES, weather_scenario
+from .choice_learning import THEMES, TOPIC_LABELS, weather_scenario
 from .copilot_answers import TasteEvidence
 from .models import CopilotIntentV1, CopilotIntentV2, CopilotInterpretationV1, CopilotInterpretationV2
 from .persistence import run_blocking_to_completion
@@ -31,6 +31,13 @@ PLACES = {
     "osm_relation_12236339": ("Cantor Arts Center",),
     "ucb_berkeley_art_museum_and_pacific_film_archive": ("Berkeley Art Museum and Pacific Film Archive",),
     "ucb_lawrence_hall_of_science": ("Lawrence Hall of Science",),
+    "sf_museum_of_modern_art": (
+        "San Francisco Museum of Modern Art",
+        "SFMOMA",
+        "旧金山现代艺术博物馆",
+        "舊金山現代藝術博物館",
+    ),
+    "sf_california_academy_of_sciences": ("California Academy of Sciences", "Cal Academy", "加州科学院", "加州科學院"),
     "golden_gate_bridge": ("Golden Gate Bridge", "Golden Gate", "金门大桥", "金門大橋"),
     "stanford_university_main_quad": ("Stanford", "斯坦福", "史丹佛"),
     "stearns_wharf": ("Stearns Wharf", "斯特恩码头", "斯特恩碼頭"),
@@ -38,7 +45,7 @@ PLACES = {
     "hollywood_walk_of_fame": ("Hollywood Walk of Fame", "星光大道"),
     "tcl_chinese_theatre": ("TCL Chinese Theatre", "Chinese Theatre"),
     "santa_barbara_county_courthouse": ("Santa Barbara County Courthouse",),
-    "uc_berkeley": ("UC Berkeley", "伯克利", "柏克萊"),
+    "uc_berkeley": ("UC Berkeley", "University of California, Berkeley", "伯克利", "柏克萊"),
     "elephant_seal": ("Elephant Seal Vista Point", "Piedras Blancas Elephant Seal Rookery", "elephant seal", "象海豹"),
     "santa_barbara": ("Santa Barbara", "圣巴巴拉", "聖塔芭芭拉"),
 }
@@ -105,6 +112,8 @@ has days 3, start San Francisco, end Los Angeles, visits [], interests [], unres
 Never put your own suggestions into visits or unresolved, even when considering the weather.
 Use only IDs in places. Each entry lists equivalent names for one visit, separated by " / ".
 Copy each requested visit's exact place phrase into quote. Use skip for exclusions.
+Do not repeat a matched place in unresolved. "UC Berkeley" is the campus (uc_berkeley),
+distinct from the Berkeley Art Museum and the Lawrence Hall of Science.
 Only attach a day if specified, and minutes for an explicit stay, never driving. Days is total days or
 highest day in a pasted schedule. Missing values are null or empty. City endpoints are airport anchors
 (SF/SFO and LA/LAX), not visits. A named city visit is a city center, not an attraction in that city.
@@ -139,7 +148,12 @@ def _local_brief(text):
     headings = [m for line in text.splitlines() if (m := DAY.match(line.strip()))]
     length = re.search(r"(?<!第)(\d+)\s*(?:[- ]?days?\b|天)", text, re.I)
     days = int(length[1]) if length else max((int(m[1] or m[2]) for m in headings), default=None)
-    cities = re.findall(r"\b(?:san francisco|sfo?|los angeles|lax?)\b|旧金山|舊金山|洛杉[矶磯]", text, re.I)
+    # A museum name can contain a city without changing the trip endpoints.
+    endpoints = text
+    for key in INDOOR_VISITS:
+        for alias in PLACES[key]:
+            endpoints = re.sub(re.escape(alias), " ", endpoints, flags=re.I)
+    cities = re.findall(r"\b(?:san francisco|sfo?|los angeles|lax?)\b|旧金山|舊金山|洛杉[矶磯]", endpoints, re.I)
     cities = ["San Francisco" if c.lower().startswith("s") or "金山" in c else "Los Angeles" for c in cities]
     visits = []
     unknown = []
@@ -258,7 +272,7 @@ def _assumptions(brief, text):
 
 async def _personalize_trip(profile, params, scenarios, root):
     base = _open_day_weights(profile, params)
-    learned = {row.weather for row in profile.choices if row.weather and row.indices()}
+    learned = {row.weather for row in profile.choices if row.weather and row.contributes()}
     scoped = {w: _open_day_weights(profile, params, w) for w in sorted(learned)}
     keys = set(base).union(*scoped.values())
     days = set(range(1, params.total_days + 1)) - set(params.visit_days.values())
@@ -338,7 +352,7 @@ async def plan_from_text(adapter, profile, text, *, root=None):
     exclude = []
     pinned = {}
     lengths = {}
-    unresolved = list(brief.unresolved)
+    unresolved = []
     for visit in brief.visits:
         key = visit.place_id
         if (
@@ -360,9 +374,11 @@ async def plan_from_text(adapter, profile, text, *, root=None):
     # Check recognizable pasted rows independently of the model. A model that
     # forgets a named stop, shifts its day or drops a stated duration must not
     # turn partial instructions into a previewable itinerary.
+    verified = set()
     if online:
         for line in text.splitlines():
-            if not DAY.match(line.strip()):
+            heading = DAY.match(line.strip())
+            if not heading:
                 continue
             for item in _local_brief(line).visits:
                 if item.skip:
@@ -371,6 +387,20 @@ async def plan_from_text(adapter, profile, text, *, root=None):
                     item.minutes is not None and lengths.get(item.place_id) != item.minutes
                 ):
                     unresolved.append(line[:80])
+                elif (
+                    item.minutes is not None
+                    and re.fullmatch(
+                        rf"[\s:：-]*{re.escape(item.quote)}\s+{item.minutes}\s*(?:min(?:ute)?s?|分钟|分鐘)",
+                        line.strip()[heading.end() :],
+                        re.I,
+                    )
+                    and text.casefold().count(item.quote.casefold()) == 1
+                ):
+                    # A provider sometimes repeats an already matched alias in
+                    # unresolved. Require an exact single-stop row with matching
+                    # day and duration. Never repair an omitted or conflicting stop.
+                    verified.add(item.quote.casefold())
+    unresolved.extend(s for s in brief.unresolved if s.casefold() not in verified)
     if unresolved or (not online and not include):
         detail = ", ".join(dict.fromkeys(unresolved))[:180] or text[:100]
         return _clarify(
@@ -454,16 +484,7 @@ async def plan_from_text(adapter, profile, text, *, root=None):
     elif favored:
         best = max(favored, key=params.preference_minutes.get)
         theme = INDOOR_VISITS[best][0] if best in INDOOR_VISITS else OPEN_DAY_STOPS[best]
-        en, cn = {
-            "art": ("art galleries", "艺术展览"),
-            "science": ("science exhibits", "科学展览"),
-            "maritime": ("maritime exhibits", "海事展览"),
-            "history": ("historic sites and museums", "历史景点和博物馆"),
-            "animation": ("animation exhibits", "动画展览"),
-            "nature": ("nature stops", "自然景点"),
-            "coast": ("coastal stops", "海岸景点"),
-            "culture": ("cultural stops", "人文景点"),
-        }[theme]
+        en, cn = TOPIC_LABELS[theme]
         message += (
             f" 我会根据你的偏好，在留白的日子优先考虑{cn}，路线和时间合适才会加入。"
             if zh
