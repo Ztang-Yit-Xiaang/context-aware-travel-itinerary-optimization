@@ -50,6 +50,16 @@ The initial weights for preview, map tap, chat choice and save are 0.10, 0.28, 0
 
 Stored comparisons contain broad categories, place fingerprints, the type of comparison, interaction state and opaque identifiers for matching previews and undo. OpenAI reads conversation context and can see a summary of likely themes and counts. The app fits its own ranking weights without fine-tuning the OpenAI model.
 
+### What can a choice tell us?
+
+Each pair of checked routes can support a different conclusion. If either card trims or moves a visit, comes within 15 minutes of the stated total or driving limit, or the pick saves at least 15 minutes of driving or total time, the pair contributes no theme or venue weight. The same applies when forecast coverage or alert status differs. The 15-minute margin is an inference rule. It never changes a trip limit. A discarded pair's weight stays unused.
+
+In a rain or sun scenario, picking the only indoor stop can teach a preference for shelter in that weather. It says nothing about the exhibits. A comparison with another indoor stop can also support an interest in art or science. Only the shared topic transfers to a new venue as a subject preference. Missing shelter information leaves a weather comparison inconclusive. The map uses general evidence, and scenario preferences apply only in the matching weather.
+
+New records add relative day totals, a time-pressure flag and a coarse forecast status for each card. Older records retain only their original evidence. The model cannot recover missing historical constraints. A saved choice supersedes earlier interactions with that comparison. Undo removes its influence.
+
+When no specific search or stated interest takes precedence, the comparison checks nearby places first. Once two options within 10 km of the old stop pass, it need not cross a city to fill a third slot. If local checks fail, farther places remain candidates. This distance only orders the search. Road checks still use the router.
+
 ### How well did previous choices predict the next one?
 
 Open **Travel preferences** after choosing between routes several times. Once at least four earlier comparisons have a unique favorite and a confirmed pick, the drawer shows how often the weather-aware preference score matched the pick. It leaves out tied favorites, first picks, preview-only activity, explicit shortest-drive replies and undone saves. This measures behavior on the cards shown. A match does not establish that the traveler enjoyed the stop.
@@ -58,7 +68,9 @@ For comparisons driven by choices alone, the server estimates each card's chance
 
 For a reproducible comparison, run `python -m scripts.compare_choice_models` with one anonymous JSON array of chronological `TripChoice` records per account on standard input. The default scores frozen estimates only. `--holdout 3` refits on each earlier prefix and keeps it fixed through the last three choices. `--replay` reconstructs predictions from retained history and must be reported separately. Full histories are bounded to 64 comparisons. Do not share account files, transcripts or a database dump.
 
-The report compares uniform guessing, the first displayed card, pooled and weather-specific ridge models, pairwise logistic regression, its approximate Bayesian predictive distribution, a Thompson sampling policy, a choice model with card position and a mixture weighted by earlier outcomes. An additional variant uses driving minutes and previous selections when all scored menus have timing data. Ties split credit equally. The Thompson policy's probability of drawing the chosen card is reported separately from the accuracy of its most likely action. Only the existing weather-aware ranking affects the trip.
+The report compares uniform guessing, the first displayed card, pooled and weather-specific ridge models, pairwise logistic regression, its approximate Bayesian predictive distribution, a Thompson sampling policy, a choice model with card position and a mixture weighted by earlier outcomes. An additional variant uses driving minutes and previous selections when all scored menus have timing data. Ties split credit equally. The Thompson policy's probability of drawing the chosen card is reported separately from the accuracy of its most likely action.
+
+The `context` column preserves the earlier weather-specific baseline. The `transfer` column measures the current preference model with the controls above when every scored comparison has that prediction. The displayed order also accounts for trip costs, explicit requests and availability. Compare the models on identical menus and report how often each abstains through a tie. A handful of scripted choices can check behavior without establishing accuracy for travelers in general.
 
 ### When the same traveler makes different choices
 
