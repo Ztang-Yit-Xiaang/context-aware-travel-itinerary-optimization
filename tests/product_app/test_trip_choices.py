@@ -19,7 +19,8 @@ from itinerary_system.product_app.conversations import ConversationRepository
 from itinerary_system.product_app.copilot_answers import OptionReply
 from itinerary_system.product_app.models import CopilotInterpretationV1
 from itinerary_system.product_app.travel_preferences import IndoorOption, IndoorOptions, PreferenceEvent, TravelProfile
-from itinerary_system.product_app.trip_planning import DayFitParameters, IndoorTripParameters
+from itinerary_system.product_app.trip_brief import SKIP_HISTORY, plan_from_text
+from itinerary_system.product_app.trip_planning import DayFitParameters, IndoorTripParameters, PersonalTripParameters
 
 CAMPUS = "uc_berkeley"
 ART = "ucb_berkeley_art_museum_and_pacific_film_archive"
@@ -110,6 +111,116 @@ def setup_offer(root, account=True):
     answer = message(PreferenceEvent(indoor=options))
     repo.append_turn(chat.conversation_id, owner.session_id, answer)
     return repo, owner, options, answer
+
+
+def first_trip(
+    profile, text="3 days, San Francisco to Los Angeles\nDay 1 Golden Gate Bridge\nDay 3 Griffith Observatory"
+):
+    result, event = asyncio.run(plan_from_text(SimpleNamespace(provider_name="deterministic"), profile, text))
+    assert result.state == "proposal_ready" and event is None
+    return result.intents[0].parameters
+
+
+def test_first_plan_uses_the_strength_of_a_choice_and_undo_without_learning_from_its_own_picks(tmp_path):
+    repo, owner, options, _ = setup_offer(tmp_path)
+    op = action(2, options)
+
+    def load():
+        return ConversationRepository(tmp_path, account_preferences=True).travel_profile(session().session_id)
+
+    baseline = first_trip(load())
+    assert "preference_minutes" not in baseline
+    weights = []
+    decision = "decision_" + "d" * 32
+    for via in ("preview", "map", "save"):
+        repo.record_choice(owner, via, op, **({"decision": decision} if via == "save" else {}))
+        result = first_trip(load())
+        learned = result.pop("preference_minutes")
+        assert result == baseline
+        assert ART not in learned and SBMA not in learned
+        assert SCIENCE in learned and "griffith_observatory" not in learned
+        weights.append(learned[MOXI])
+    assert 0 < weights[0] < weights[1] < weights[2] < 55
+    assert not (load().ratings or load().signals or load().interests)
+    assert (
+        first_trip(
+            load(),
+            SKIP_HISTORY + "3 days, San Francisco to Los Angeles\nDay 1 Golden Gate Bridge\nDay 3 Griffith Observatory",
+        )
+        == baseline
+    )
+    assert first_trip(load())["preference_minutes"] == learned
+    assert "preference_minutes" not in first_trip(
+        load(), "2 days\nDay 1 Golden Gate Bridge\nDay 2 Griffith Observatory"
+    )
+    corrected = first_trip(replace(load(), interests={"science museums": -1})).get("preference_minutes", {})
+    assert MOXI not in corrected and SCIENCE not in corrected
+    assert all(value < 0 for value in corrected.values())
+    before = "decision_" + "a" * 32
+    repo.record_choice(
+        owner,
+        "rollback",
+        history=[
+            dict(decision_id=before, decision_type="accept_repair"),
+            dict(decision_id=decision, decision_type="accept_repair"),
+            dict(decision_id="decision_" + "e" * 32, decision_type="rollback_to_eligible_plan", proposal_id=before),
+        ],
+    )
+    assert first_trip(load()) == baseline
+
+
+def test_open_day_weights_are_bounded_and_stay_out_of_pinned_repairs():
+    from itinerary_system.product_app.trip_forecast import _change
+
+    p = first_trip(TravelProfile(interests={"art museums": 1}))
+    assert p["preference_minutes"][SBMA] > 0 and MOXI not in p["preference_minutes"]
+    for key, value in [(SBMA, 56), (ART, -20), (SCIENCE, True), ("invented", 5), ("golden_gate_bridge", 2)]:
+        with pytest.raises(ValidationError):
+            PersonalTripParameters.model_validate({**p, "preference_minutes": {key: value}})
+    days = {**p["visit_days"], SBMA: 2}
+    plan = dict(
+        sequence=list(days),
+        day_assignments=days,
+        selected_stops=[dict(poi_id=k, visit_duration_minutes=60) for k in days],
+    )
+    repair = _change(dict(plan=plan, parameters=p), "2026-12-22")
+    assert repair["visit_days"] == days and "preference_minutes" not in repair
+
+
+def test_suggested_venues_obey_closed_days_and_driving_caps():
+    from itinerary_system.product_app.trip_solver import solve_trip
+
+    p = PersonalTripParameters.model_validate(
+        {
+            **first_trip(TravelProfile(interests={"art museums": 1}), "2 days\nDay 1 Golden Gate Bridge"),
+            "departure_date": "2026-12-20",
+        }
+    )
+    assert p.closed_suggestion_days()[SBMA] == {2}
+
+    def solve(closed, cap):
+        def cell(a, b):
+            seconds = 1200 if SBMA in {a, b} else 600
+            return SimpleNamespace(require_publication_eligible=lambda: None, require_duration_s=lambda: seconds)
+
+        result = solve_trip(
+            stops={"pin": {}, "neutral": {"preference_penalty_minutes": 45}, SBMA: {}},
+            hotels={"hotel"},
+            matrix=SimpleNamespace(cell=cell),
+            required={"pin"},
+            start="sf",
+            end="la",
+            days=2,
+            visit_days={"pin": 1},
+            closed_days=closed,
+            max_drive=cap,
+            map_replan=True,
+        )
+        return [day["stop_ids"] for day in result["days"]]
+
+    assert solve({}, 60) == [["pin"], [SBMA]]
+    assert solve(p.closed_suggestion_days(), 60) == [["pin"], ["neutral"]]
+    assert solve({}, 30) == [["pin"], ["neutral"]]
 
 
 def test_same_menu_preview_tap_save_restart_undo_and_redo(tmp_path):

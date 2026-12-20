@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import re
 from calendar import month_name
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal
 from typing import Any, ClassVar, Literal
 
@@ -77,6 +77,30 @@ INDOOR_VISITS = {
     "ucb_lawrence_hall_of_science": ("science", {0, 1}),
     "osm_relation_12236339": ("art", {0, 1}),
 }
+
+# The original open-day pool. Extra indoor candidates need a positive match.
+OPEN_DAY_STOPS = {
+    "golden_gate_bridge": "coast",
+    "stanford_university_main_quad": "culture",
+    POINT_LOBOS: "coast",
+    "stearns_wharf": "coast",
+    "griffith_observatory": "science",
+    "santa_barbara_county_courthouse": "history",
+    "hollywood_walk_of_fame": "culture",
+    "tcl_chinese_theatre": "culture",
+    "yosemite_national_park": "nature",
+}
+
+
+def indoor_closed(stamp, theme, weekdays):
+    """Coarse exclusion only. Never use it to claim a venue is open."""
+    return stamp is not None and (
+        stamp.weekday() in weekdays
+        or (stamp.month, stamp.day) in {(12, 25), (1, 1)}
+        or (theme == "nature" and (stamp.month, stamp.day) == (12, 24))
+    )
+
+
 PERSONAL_VISITS = (
     TRIP_PLACE_IDS | CITY_VISITS | frozenset(INDOOR_VISITS) | {"uc_berkeley", "elephant_seal", "santa_barbara"}
 )
@@ -272,6 +296,26 @@ class PersonalTripParameters(IndividualizedTripParameters):
     visit_minutes: dict[str, int]
     departure_date: str | None = None
     web_visits: list[SourcedVisit] = Field(default_factory=list, max_length=8)
+    # Freeze soft tradeoffs in the signed request. Replay needs no account data.
+    preference_minutes: dict[str, int] = Field(default_factory=dict)
+
+    def needs_suggestions(self):
+        gaps = self.total_days - len(set(self.visit_days.values()))
+        flexible = len(self.required_place_ids) - len(self.visit_days)
+        return gaps > flexible or bool(pace_limits(self)[1])
+
+    def closed_suggestion_days(self):
+        if not self.departure_date:
+            return {}
+        start = date.fromisoformat(self.departure_date)
+        return {
+            key: {
+                d
+                for d in range(1, self.total_days + 1)
+                if indoor_closed(start + timedelta(days=d - 1), *INDOOR_VISITS[key])
+            }
+            for key in self.preference_minutes.keys() & INDOOR_VISITS.keys()
+        }
 
     @model_serializer(mode="wrap")
     def serialize_visits(self, handler):
@@ -279,10 +323,22 @@ class PersonalTripParameters(IndividualizedTripParameters):
         data = handler(self)
         if not self.web_visits:
             data.pop("web_visits", None)
+        if not self.preference_minutes:
+            data.pop("preference_minutes", None)
         return data
 
     @model_validator(mode="after")
     def visit_constraints(self):
+        weights = self.preference_minutes
+        if weights and (
+            type(self) is not PersonalTripParameters
+            or not self.needs_suggestions()
+            or not weights.keys() <= OPEN_DAY_STOPS.keys() | INDOOR_VISITS.keys()
+            or weights.keys() & (set(self.required_place_ids) | set(self.excluded_place_ids))
+            or len(weights.keys() & INDOOR_VISITS.keys()) > 3
+            or any(not 0 < abs(v) <= 55 or (k in INDOOR_VISITS and v < 0) for k, v in weights.items())
+        ):
+            raise ValueError("Invalid open-day preferences")
         ids = {v.place_id for v in self.web_visits}
         if len(ids) != len(self.web_visits) or not ids <= set(self.required_place_ids):
             raise ValueError("Invalid sourced visits")

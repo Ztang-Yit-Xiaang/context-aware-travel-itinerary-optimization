@@ -3,16 +3,19 @@
 from __future__ import annotations
 
 import re
+from dataclasses import replace
 from datetime import datetime
 from typing import Literal
 from zoneinfo import ZoneInfo
 
+import numpy as np
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
+from .choice_learning import THEMES
 from .copilot_answers import TasteEvidence
 from .models import CopilotIntentV1, CopilotIntentV2, CopilotInterpretationV1, CopilotInterpretationV2
-from .travel_preferences import PreferenceEvent, _local_signals, dialogue_evidence
-from .trip_planning import CITY_VISITS, PLACE_ALIASES, PersonalTripParameters
+from .travel_preferences import PreferenceEvent, TravelProfile, _local_signals, dialogue_evidence
+from .trip_planning import CITY_VISITS, INDOOR_VISITS, OPEN_DAY_STOPS, PLACE_ALIASES, PersonalTripParameters
 
 PLACES = {
     **PLACE_ALIASES,
@@ -42,6 +45,7 @@ PLACES = {
 # rows when verifying pinned stops and when excluding copied prose from memory.
 DAY = re.compile(r"(?:[-*•]\s*|\d{1,2}[.)]\s+)?(?:\bday\s*(\d+)\b|第\s*(\d+)\s*天)", re.I)
 INTRO = "Plan my California trip\n"
+SKIP_HISTORY = "Skip past preferences for this trip.\n"
 
 
 def personal_brief(message):
@@ -78,6 +82,7 @@ class _Brief(_Input):
     pace: Literal["relaxed", "balanced", "active"] | None
     drive_minutes: int | None
     interests: list[Literal["nature", "culture", "coast"]]
+    ignore_history: bool = False
     tastes: list[TasteEvidence] = Field(default_factory=list, max_length=5)
     avoid_big_sur: bool
     unresolved: list[str]
@@ -94,6 +99,7 @@ highest day in a pasted schedule. Missing values are null or empty. City endpoin
 (SF/SFO and LA/LAX), not visits. A named city visit is a city center, not an attraction in that city.
 Do not double-count Santa Barbara when the request only specifies its wharf or courthouse.
 Use interests only for broad positive themes requested for THIS itinerary. Use avoid_big_sur for avoiding that corridor.
+Set ignore_history only when asked to ignore personal preferences or past choices. Starting a new trip alone does not imply this.
 Extract the traveler's own lasting preferences separately in tastes. Quote the exact clause including
 the subject and reaction, preserving negations. A personal taste is optional guidance, never a required
 stop or an unresolved request. Use topic other for a specific interest like "science museums" or "独立书店".
@@ -163,9 +169,46 @@ def _clarify(question):
     ), None
 
 
+def _open_day_weights(profile, params):
+    """Convert posterior means into soft route costs, never into must-see stops."""
+    pool = []
+    for key in sorted(
+        (OPEN_DAY_STOPS.keys() | INDOOR_VISITS.keys()) - set(params.required_place_ids) - set(params.excluded_place_ids)
+    ):
+        if key in INDOOR_VISITS:
+            theme = INDOOR_VISITS[key][0]
+            tags = [theme, "indoor", "museum", "博物馆", "博物館", *THEMES.get(theme, ())]
+        else:
+            theme = OPEN_DAY_STOPS[key]
+            tags = [theme]
+        pool.append(dict(place_id=key, name=PLACES[key][0], theme=theme, place_categories=tags))
+    # Use fit without the exploration bonus. Repeated previews of one proposal
+    # must agree. A preference for less driving reduces acceptable detours.
+    scores = np.full((len(pool), 1), 0.5)
+    profile.personalize(pool, scores)
+    scale = 200 / (540 * profile.drive_penalty())
+    weights = {}
+    indoor = []
+    for point, (score,) in zip(pool, scores, strict=True):
+        key = point["place_id"]
+        minutes = min(55, max(-55, round(float(score - 0.5) * scale)))
+        if point["feedback"] == -1 or -1 in profile.matching_interests(point).values():
+            minutes = -55
+        if key in INDOOR_VISITS:
+            if minutes > 0:
+                indoor.append((key, minutes))
+        elif minutes:
+            weights[key] = minutes
+    # Bound the extra road matrix work on long itineraries.
+    weights.update(sorted(indoor, key=lambda pair: -pair[1])[:3])
+    return weights
+
+
 async def plan_from_text(adapter, profile, text):
     from .copilot_answers import _ask_trip
 
+    skip_history = text.startswith(SKIP_HISTORY)
+    text = text.removeprefix(SKIP_HISTORY)
     online = adapter.provider_name == "openai"
     brief = (
         await _ask_trip(
@@ -256,8 +299,20 @@ async def plan_from_text(adapter, profile, text):
         offline = _local_signals(prose)
         event = PreferenceEvent(signals=offline) if offline else None
     signals = event.signals if event else {}
+    if skip_history or brief.ignore_history:
+        profile = TravelProfile()
+    # A current correction outranks earlier behavior, without writing to
+    # the account until the conversation service commits this turn.
+    if event:
+        profile = replace(
+            profile,
+            signals=dict(profile.signals),
+            interests=dict(profile.interests),
+            chat_scores=dict(profile.chat_scores),
+        )
+        profile.learn_topics(event)
     saved = profile.summary()
-    tastes = {**saved["inferred_topics"], **saved["chat_topics"], **saved["topics"], **signals}
+    tastes = {**saved["inferred_topics"], **saved["chat_topics"], **saved["topics"]}
     interests = brief.interests or [k for k in ("nature", "culture", "coast") if tastes.get(k) == 1]
     if not interests and not brief.interests and tastes.get("hiking") == 1 and tastes.get("nature") != -1:
         interests = ["nature"]
@@ -281,6 +336,10 @@ async def plan_from_text(adapter, profile, text):
             verify_official=True,
             avoid_regions=["big_sur"] if brief.avoid_big_sur else [],
         )
+        if not brief.interests and params.needs_suggestions():
+            weights = _open_day_weights(profile, params)
+            if weights:
+                params = PersonalTripParameters.model_validate({**params.model_dump(), "preference_minutes": weights})
     except ValidationError:
         return _clarify(
             "请核对日期、站点和时间。最多 8 站，赫氏古堡至少 180 分钟，海峡群岛需 480 分钟。"
@@ -292,7 +351,26 @@ async def plan_from_text(adapter, profile, text):
         if zh
         else "Review your route below. I'll look for overnight stops and check the roads when you preview. Your saved trip stays in place until you confirm."
     )
-    if interests and not brief.interests and not signals:
+    favored = [k for k, v in params.preference_minutes.items() if v > 0]
+    if favored:
+        best = max(favored, key=params.preference_minutes.get)
+        theme = INDOOR_VISITS[best][0] if best in INDOOR_VISITS else OPEN_DAY_STOPS[best]
+        en, cn = {
+            "art": ("art galleries", "艺术展览"),
+            "science": ("science exhibits", "科学展览"),
+            "maritime": ("maritime exhibits", "海事展览"),
+            "history": ("historic sites and museums", "历史景点和博物馆"),
+            "animation": ("animation exhibits", "动画展览"),
+            "nature": ("nature stops", "自然景点"),
+            "coast": ("coastal stops", "海岸景点"),
+            "culture": ("cultural stops", "人文景点"),
+        }[theme]
+        message += (
+            f" 我会根据你的偏好，在留白的日子优先考虑{cn}，路线和时间合适才会加入。"
+            if zh
+            else f" Based on your preferences, I’ll look for {en} on open days if the drive and timing work."
+        )
+    elif interests and not brief.interests and not signals and params.needs_suggestions():
         message += " 已参考你的旅行偏好。" if zh else " I used your saved interests for open days."
     if event and event.interests:
         for sign, en, cn in ((1, "favor", "优先推荐"), (-1, "avoid suggesting", "少推荐")):

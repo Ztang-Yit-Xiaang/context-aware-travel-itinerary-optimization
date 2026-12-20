@@ -21,7 +21,7 @@ from .choice_learning import THEMES
 from .persistence import run_blocking_to_completion
 from .travel_preferences import IndoorOption, IndoorOptions, PreferenceEvent
 from .travel_research import search_indoor
-from .trip_planning import INDOOR_VISITS, DayFitParameters, IndoorTripParameters, PersonalTripParameters
+from .trip_planning import INDOOR_VISITS, DayFitParameters, IndoorTripParameters, PersonalTripParameters, indoor_closed
 from .trip_replanner import IndoorTimeConflict, check_indoor_time, discovery_places
 from .workspace import WorkspaceError
 
@@ -301,9 +301,7 @@ def _ranked(root, bundle, old, stamp, profile, request, discoveries=(), web_only
         else:
             theme, closed = source.categories[1], set()
 
-        if stamp and (stamp.weekday() in closed or (stamp.month, stamp.day) in {(12, 25), (1, 1)}):
-            continue
-        if theme == "nature" and stamp and (stamp.month, stamp.day) == (12, 24):
+        if indoor_closed(stamp, theme, closed):
             continue
         coord = row["display_coordinate"]
         point = coord["latitude"], coord["longitude"]
