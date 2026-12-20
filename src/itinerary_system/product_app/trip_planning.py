@@ -298,6 +298,12 @@ class PersonalTripParameters(IndividualizedTripParameters):
     web_visits: list[SourcedVisit] = Field(default_factory=list, max_length=8)
     # Freeze soft tradeoffs in the signed request. Replay needs no account data.
     preference_minutes: dict[str, int] = Field(default_factory=dict)
+    # Signed day-specific alternatives replace, rather than add to, the base
+    # costs. JSON object keys are strings on both sides of the API.
+    day_preference_minutes: dict[str, dict[str, int]] = Field(default_factory=dict)
+
+    def suggestion_ids(self):
+        return set(self.preference_minutes).union(*self.day_preference_minutes.values())
 
     def needs_suggestions(self):
         gaps = self.total_days - len(set(self.visit_days.values()))
@@ -305,16 +311,16 @@ class PersonalTripParameters(IndividualizedTripParameters):
         return gaps > flexible or bool(pace_limits(self)[1])
 
     def closed_suggestion_days(self):
-        if not self.departure_date:
-            return {}
-        start = date.fromisoformat(self.departure_date)
+        start = date.fromisoformat(self.departure_date) if self.departure_date else None
         return {
             key: {
                 d
                 for d in range(1, self.total_days + 1)
-                if indoor_closed(start + timedelta(days=d - 1), *INDOOR_VISITS[key])
+                if key not in self.day_preference_minutes.get(str(d), self.preference_minutes)
+                or (start and indoor_closed(start + timedelta(days=d - 1), *INDOOR_VISITS[key]))
             }
-            for key in self.preference_minutes.keys() & INDOOR_VISITS.keys()
+            for key in self.suggestion_ids() & INDOOR_VISITS.keys()
+            if start or self.day_preference_minutes
         }
 
     @model_serializer(mode="wrap")
@@ -325,18 +331,25 @@ class PersonalTripParameters(IndividualizedTripParameters):
             data.pop("web_visits", None)
         if not self.preference_minutes:
             data.pop("preference_minutes", None)
+        if not self.day_preference_minutes:
+            data.pop("day_preference_minutes", None)
         return data
 
     @model_validator(mode="after")
     def visit_constraints(self):
-        weights = self.preference_minutes
-        if weights and (
+        ids = self.suggestion_ids()
+        if (ids or self.day_preference_minutes) and (
             type(self) is not PersonalTripParameters
             or not self.needs_suggestions()
-            or not weights.keys() <= OPEN_DAY_STOPS.keys() | INDOOR_VISITS.keys()
-            or weights.keys() & (set(self.required_place_ids) | set(self.excluded_place_ids))
-            or len(weights.keys() & INDOOR_VISITS.keys()) > 3
-            or any(not 0 < abs(v) <= 55 or (k in INDOOR_VISITS and v < 0) for k, v in weights.items())
+            or not self.day_preference_minutes.keys() <= {str(d) for d in range(1, self.total_days + 1)}
+            or not ids <= OPEN_DAY_STOPS.keys() | INDOOR_VISITS.keys()
+            or ids & (set(self.required_place_ids) | set(self.excluded_place_ids))
+            or len(ids & INDOOR_VISITS.keys()) > 3
+            or any(
+                not 0 < abs(v) <= 55 or (k in INDOOR_VISITS and v < 0)
+                for weights in (self.preference_minutes, *self.day_preference_minutes.values())
+                for k, v in weights.items()
+            )
         ):
             raise ValueError("Invalid open-day preferences")
         ids = {v.place_id for v in self.web_visits}

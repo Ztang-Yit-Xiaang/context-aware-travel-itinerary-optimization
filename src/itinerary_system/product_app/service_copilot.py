@@ -383,7 +383,9 @@ class CopilotServiceMixin:
                 direct = explicit_visit_change(context, message) or replacement_question(context, message)
                 brief = personal_brief(message)
                 if brief is not None:
-                    interpretation, preference_event = await plan_from_text(self.copilot, profile, brief)
+                    interpretation, preference_event = await plan_from_text(
+                        self.copilot, profile, brief, root=self.registry.repository_root
+                    )
                 elif refined is not None:
                     interpretation, preference_event = refined
                 elif direct is not None and (
@@ -490,10 +492,13 @@ class CopilotServiceMixin:
                 return keep, None
 
         facts = await run_blocking_to_completion(self._copilot_trip_facts, session, view, context, profile)
-        from .indoor_options import comparison_reply, current_options
+        from .indoor_options import comparison_reply, current_options, numbered_pick
 
         options = current_options(session, profile)
         if options:
+            if numbered_pick(message):
+                note, event = comparison_reply(profile, None, message)
+                return answered(context, note), event
             facts["current_options"] = options
         reading = await read_travel_turn(self.copilot, context, history, message, facts, profile)
         if (

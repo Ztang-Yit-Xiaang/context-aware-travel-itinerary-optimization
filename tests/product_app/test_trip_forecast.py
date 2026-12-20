@@ -2,7 +2,7 @@
 
 import asyncio
 from copy import deepcopy
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -102,6 +102,36 @@ def test_open_meteo_grid_never_substitutes_a_different_place_date_or_unit(monkey
     assert rows[0]["2027-01-03"] is None and rows[1:] == [{}, {}]
     assert wx._fetch(points, -101) == (stamp, rows)
     assert len(calls) == 1
+
+
+def test_personal_planning_weather_matches_only_known_locations_and_local_dates(monkeypatch):
+    today = wx.datetime.now(wx.ZoneInfo(wx.ZONE)).date()
+    sunny = dict(issues=[], code=0, chance=10, mm=0)
+    wet = dict(issues=["Precipitation"], code=61, chance=80, mm=8)
+    for item in (
+        None,
+        {**sunny, "code": 3},
+        {**sunny, "chance": 40},
+        {**wet, "issues": ["Strong gusts", "Precipitation"]},
+    ):
+        assert wx.weather_context(item) is None
+    calls = []
+
+    def forecast(points, window):
+        calls.append(points)
+        return "now", [{today.isoformat(): wet, (today + timedelta(days=1)).isoformat(): sunny} for _ in points]
+
+    monkeypatch.setattr(wx, "_fetch", forecast)
+    keys = {"golden_gate_bridge", "stearns_wharf", "interest_poi_628faa9a926ed7e1"}
+    root = Path(__file__).resolve().parents[2]
+    assert wx.suggestion_contexts(root, today.isoformat(), [1, 2, 3, 50], keys) == {
+        1: dict.fromkeys(keys, "rain"),
+        2: dict.fromkeys(keys, "sun"),
+        3: dict.fromkeys(keys),
+    }
+    assert len(calls) == 1 and len(calls[0]) == 3
+    monkeypatch.setattr(wx, "_fetch", lambda *args: (_ for _ in ()).throw(requests.Timeout()))
+    assert wx.suggestion_contexts(root, today.isoformat(), [1], keys) == {}
 
 
 def test_forecast_reranks_same_weather_without_dropping_the_other_visits(monkeypatch):

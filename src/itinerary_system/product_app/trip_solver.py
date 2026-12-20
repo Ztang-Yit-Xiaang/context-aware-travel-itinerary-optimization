@@ -87,6 +87,12 @@ def _compact_map_route(stops, nights, minutes, max_drive, max_day, max_stops_per
     }
 
 
+def optional_visit_cost(stop, day):
+    """Use the same day-specific cost in the solver and when pricing a rerouted path."""
+    penalty = stop.get("day_preference_penalty_minutes", {}).get(str(day), stop.get("preference_penalty_minutes", 0))
+    return 15.0 + float(penalty)
+
+
 def solve_trip(
     *,
     stops,
@@ -178,9 +184,7 @@ def solve_trip(
         constraint({ends[day, h]: 1 for h in end_options}, 1, 1)
         end_times[day] = variable(binary=False)
         for point in names:
-            visits[day, point] = variable(
-                cost=15.0 + float(stops[point].get("preference_penalty_minutes", 0)) if point not in required else 0.0
-            )
+            visits[day, point] = variable(cost=optional_visit_cost(stops[point], day) if point not in required else 0.0)
             if closed_days and day in closed_days.get(point, ()):
                 constraint({visits[day, point]: 1}, 0, 0)
             if point in visit_days:

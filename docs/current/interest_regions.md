@@ -50,7 +50,17 @@ The initial weights for preview, map tap, chat choice and save are 0.10, 0.28, 0
 
 Stored comparisons contain broad categories, place fingerprints, the type of comparison, interaction state and opaque identifiers for matching previews and undo. OpenAI reads conversation context and can see a summary of likely themes and counts. The app fits its own ranking weights without fine-tuning the OpenAI model.
 
+### When the same traveler makes different choices
+
+Try asking for three alternatives to the same stop under “Assume rain on Day 3” and then “Assume sunshine on Day 3”. A choice can guide later comparisons in the same conditions. **Travel preferences** shows the counts separately. An indoor-only comparison can reveal a preference for art over science. It gives no evidence that the traveler preferred being indoors.
+
+“Just for this trip” on the request or selection keeps the comparison out of future rankings, including later previews and saves. The conversation and the trip can still be saved. New chat clears the conversation context. Account preferences survive sign-out.
+
+The decision is which checked options to show first. The immediate feedback is which alternative the traveler explored or chose. A separate pairwise fit for each weather context adds to the general fit only when the conditions match. Each fit ages on its own comparisons within the shared 64-record history. This is a contextual bandit approach to ranking. It estimates relative preference, with no learned long-term value function, randomized experiment or claim about satisfaction after travel.
+
 ### Personalizing a new trip
+
+For a dated plan the planner looks up the forecast for each candidate and day within the forecast window. Only ordinary precipitation or confidently clear conditions activate weather-specific weights. Missing data and hazardous mixed conditions leave general preferences in place. A traveler can supply an explicit weather scenario for planning. It stays separate from measured forecasts and cannot override a safety check.
 
 **Plan my own trip** also uses this account's previous choices when you leave days open. You can turn off **Use my past choices** for one plan or ask Copilot to ignore past preferences. That leaves your account history intact. A fully specified itinerary, a required visit, an exclusion, or a theme requested for this trip takes precedence.
 

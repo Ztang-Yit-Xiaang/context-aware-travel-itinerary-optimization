@@ -19,7 +19,7 @@ from . import trip_forecast as weather
 from .candidate_discovery import _haversine_m
 from .choice_learning import THEMES
 from .persistence import run_blocking_to_completion
-from .travel_preferences import IndoorOption, IndoorOptions, PreferenceEvent
+from .travel_preferences import _SITUATIONAL, IndoorOption, IndoorOptions, PreferenceEvent
 from .travel_research import search_indoor
 from .trip_planning import INDOOR_VISITS, DayFitParameters, IndoorTripParameters, PersonalTripParameters, indoor_closed
 from .trip_replanner import IndoorTimeConflict, check_indoor_time, discovery_places
@@ -73,7 +73,10 @@ def current_options(session, profile):
             return []
     elif offer.plan_id != session.accepted_plan_id:
         return []
-    pick = next((r.pick for r in profile.choices if r.source == source and not r.undone and not r.decision), None)
+    pick = next(
+        (r.pick for r in profile.choices if r.source == source and not r.undone and not r.decision),
+        profile.temporary_pick,
+    )
     return [
         dict(
             number=i + 1,
@@ -158,20 +161,35 @@ def _referenced_card(cards, quote):
     return next(iter(refs)) if len(refs) == 1 else None
 
 
+def numbered_pick(message):
+    """A complete, unambiguous selection needs no new venue search."""
+    return re.fullmatch(
+        r"(?:(?:(?:just |only )?for this trip|just for today|this time)[, ]+)?"
+        r"(?:(?:i(?:['’]ll| will)? )?(?:take|choose|pick|go with) (?:the )?)?"
+        r"(?:option|choice|plan) *#?[123](?:,? please)?[.!]?"
+        r"|(?:[这這]次|只限今天)?[，, ]*(?:我)?(?:就)?[选選](?:方案|[选選][项項])?第?[123一二三][个個]?[吧了]?[。！!]?",
+        message.strip(),
+        re.I,
+    )
+
+
 def comparison_reply(profile, reading, message):
     """The model can resolve a reference but cannot invent a destination or a reward."""
-    reply = reading.option_reply
+    reply = reading.option_reply if reading else None
     source, offer = profile.comparison
     event = PreferenceEvent(comparison_ref=source)
-    quote = reply.quote.strip()
+    quote = reply.quote.strip() if reply else message.strip()
     chinese = re.search(r"[\u3400-\u9fff]", message)
     clarify = (
         "想先看看哪个方案？可以说方案编号，或直接点预览。行程还没有更改。"
         if chinese
         else "Which option should we look at? Say its number or open a preview. Your trip is unchanged."
     )
-    if reply.intent != "choose":
-        return reading.answer.strip() or clarify, event
+    if reply and reply.intent != "choose":
+        # A traveler may opt out after previewing, before picking a number.
+        return reading.answer.strip() or clarify, event.model_copy(
+            update={"temporary_choice": bool(_SITUATIONAL.search(message))}
+        )
     if (
         not quote
         or quote not in message
@@ -185,7 +203,7 @@ def comparison_reply(profile, reading, message):
         return clarify, event
     by_drive = bool(_SHORTEST_DRIVE.search(message))
     index = _referenced_card(offer.alternatives, message if by_drive else quote)
-    if index is None or index >= len(offer.alternatives) or (reply.number and index != reply.number - 1):
+    if index is None or index >= len(offer.alternatives) or (reply and reply.number and index != reply.number - 1):
         return clarify, event
     name = offer.alternatives[index].name
     note = (
@@ -193,6 +211,13 @@ def comparison_reply(profile, reading, message):
         if chinese
         else f"Your pick is option {index + 1}, {name}. Preview the full route before saving it to your trip."
     )
+    if offer.temporary or _SITUATIONAL.search(message):
+        note += (
+            " 仅限这次，不计入旅行偏好。"
+            if chinese
+            else " Just for this trip. This comparison won’t affect future suggestions."
+        )
+        return note, event.model_copy(update={"temporary_choice": True, "choice_index": index})
     return note, event.model_copy(update={"choice_index": index, "by_drive": by_drive})
 
 
@@ -353,7 +378,7 @@ def _ranked(root, bundle, old, stamp, profile, request, discoveries=(), web_only
         profile = _specific_interests(profile, pool)
     for item in pool:
         item["choice_context"] = request.mode == "flexible"
-    profile.personalize(pool, np.full((len(pool), 1), 0.5))
+    profile.personalize(pool, np.full((len(pool), 1), 0.5), weather=request.weather)
     interests = set(bundle["parameters"]["interests"])
     ranked = []
     for item in pool:
@@ -383,7 +408,24 @@ def _ranked(root, bundle, old, stamp, profile, request, discoveries=(), web_only
             - (w["chance"] / 400 if w else 0.4)
         )
         ranked.append(item)
-    return sorted(ranked, key=lambda p: (-p["score"], p["place_id"])), checked
+    ranked.sort(key=lambda p: (-p["score"], p["place_id"]))
+    if request.weather and request.mode == "flexible" and not request.theme and ranked:
+        # Make contrasts possible before the three-card search stops. Preserve
+        # the best candidate, evaluate the best different setting and a coast
+        # option when available. All still need the same full route checks.
+        first = ranked[0]
+        for index, test in enumerate(
+            (
+                lambda p: ("indoor" in p["place_categories"]) != ("indoor" in first["place_categories"]),
+                lambda p: p["theme"] == "coast",
+            ),
+            start=1,
+        ):
+            match = next((p for p in ranked if test(p)), None)
+            if match and ranked.index(match) > index:
+                ranked.remove(match)
+                ranked.insert(index, match)
+    return ranked, checked
 
 
 def _drive(bundle, day):
@@ -709,12 +751,15 @@ def indoor_choices(compiler, session, profile, request, forecast, event, zh, dis
     if event:
         profile.learn_topics(event)
         profile.apply_reward(profile.previous_pick(session.accepted_plan_id), event)
+    readings = {v["id"]: v["weather"] for v in (forecast or {}).get("visits", ())}
+    assumed = request.weather
+    if not assumed and not request.temporary:
+        request = request.model_copy(update={"weather": weather.weather_context(readings.get(old))})
     preserve = request.keep_visits_quote and not request.add_quote
     if preserve:
         pool, checked = [], (forecast or {}).get("checked_at")
     else:
         pool, checked = _ranked(compiler.repository_root, bundle, old, stamp, profile, request, discoveries, web_only)
-    readings = {v["id"]: v["weather"] for v in (forecast or {}).get("visits", ())}
     original_active = None
     if request.mode == "flexible" and bundle.get("route_matrix"):
         from ..daily_limits import break_minutes
@@ -779,7 +824,7 @@ def indoor_choices(compiler, session, profile, request, forecast, event, zh, dis
             "No checked route fit all those limits. Try a 30-minute visit or allow more time for driving. I kept your trip unchanged.",
             "还没有通过全部检查的路线。可以试试只参观 30 分钟，或放宽车程限制。行程未更改。",
         )
-    drive_penalty = profile.drive_penalty()
+    drive_penalty = profile.drive_penalty(request.weather)
     choices.sort(key=lambda p: p[0] - p[1].drive * drive_penalty, reverse=True)
     original = next(row["name"] for row in bundle["place_sources"] if row["entity_id"] == old)
     offer = IndoorOptions(
@@ -788,6 +833,8 @@ def indoor_choices(compiler, session, profile, request, forecast, event, zh, dis
         original=original,
         checked_at=checked,
         flexible=request.mode == "flexible" and not request.add_quote,
+        weather=request.weather,
+        temporary=request.temporary,
         alternatives=[option for _, option in choices],
     )
     update = event.model_copy(update={"indoor": offer}) if event else PreferenceEvent(indoor=offer)
@@ -819,4 +866,17 @@ def indoor_choices(compiler, session, profile, request, forecast, event, zh, dis
         )
     if request.keep_hotels and _nights(bundle):
         headline += say(" All overnight stops stay the same.", " 每晚的住宿地点都不变。")
+    if request.temporary:
+        headline += say(
+            " Just for this trip. I won’t learn a preference from this comparison.",
+            " 只用于本次行程，这组选择不会进入偏好记录。",
+        )
+    elif request.weather:
+        label = say("rain", "雨天") if request.weather == "rain" else say("sunshine", "晴天")
+        if assumed:
+            headline += say(
+                f" Planning for {label} as a scenario, independent of the forecast.",
+                f" 按{label}情境规划，实际预报另列。",
+            )
+        headline += say(f" Choices here will guide suggestions only in {label}.", f" 这次选择只用于{label}推荐。")
     return headline, update
