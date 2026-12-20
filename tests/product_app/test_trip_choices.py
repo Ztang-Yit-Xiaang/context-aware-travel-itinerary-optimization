@@ -935,6 +935,67 @@ def test_unnamed_budget_edit_compares_checked_options_and_retains_all_limits(mon
         assert read(turn) is turn
 
 
+@pytest.mark.parametrize("quote", [None, "Santa Barbara on the third day", "Day 3"])
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Assume sunshine on Day 3. Compare three alternatives to Santa Barbara County Courthouse on Day 3.",
+        "假设第三天晴天，第3天的法院有什么替代方案？",
+        "Compare options for day three.",
+    ],
+)
+def test_requested_day_beats_an_ungrounded_map_default(quote, text):
+    compiler, session, req, _ = _indoor_context()
+    bundle = compiler._planning_baseline_bundle
+    bundle["plan"]["day_assignments"]["santa_barbara_county_courthouse"] = 3
+    bundle["days"].append(dict(day=3, stop_ids=["santa_barbara_county_courthouse"]))
+    req = req.model_copy(update=dict(mode="flexible", day=1, replace_id=None, target_quote=quote))
+    grounded = req.grounded(text + " Keep my hotels and allow 7 hours total.", ())
+    assert grounded.day == 3 and session.selected_day == 1
+    result = indoor._target(compiler, session, grounded, None, False)
+    assert result[1] == "santa_barbara_county_courthouse"
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "Not Day 2. Which other day has indoor options?",
+        "不是第二天，换一天有室内选项吗？",
+        "Compare Day 2.5 with a seven hour budget",
+        "Compare options on Day 2 or 3",
+        "Any options for Day 1 and Day 2?",
+    ],
+)
+def test_unclear_day_asks_which_day_instead_of_guessing(message):
+    compiler, session, req, _ = _indoor_context()
+    req = req.model_copy(update=dict(day=1, target_quote="Day 1", replace_id=None))
+    grounded = req.grounded(message, ())
+    assert "Which day should I compare" in indoor._target(compiler, session, grounded, None, False)
+
+
+def test_resolving_the_day_cannot_override_a_move_a_duration_or_conflicting_stop():
+    compiler, session, req, _ = _indoor_context()
+    req = req.model_copy(update=dict(mode="flexible", day=1, target_quote="day 2", replace_id="golden_gate_bridge"))
+    wrong = req.grounded("Compare alternatives to Golden Gate Bridge on Day 2.", ())
+    assert "Which day and stop" in indoor._target(compiler, session, wrong, None, False)
+    hours = req.grounded("Keep each day 4 hours or less.", ())
+    assert hours.day is None and hours.replace_id is None
+    assert req.grounded("Compare Day 3, not Day 2.", ()).day == 3
+    assert req.grounded("不是第二天，看看第三天", ()).day == 3
+    assert req.grounded("What about a 4 day trip, 7 hours per day?", ()).day is None
+    move = req.model_copy(
+        update={"target_quote": "this stop", "move_quote": "move this stop to Day 2", "move_to_day": 2}
+    )
+    assert move.grounded("Please move this stop to Day 2", ()).day == 1
+    missing = req.model_copy(update={"target_quote": None})
+    conflict = missing.grounded("Compare Day 1 and Day 2 within a 4 hour budget", ())
+    assert conflict.other_requirement == "multiple_days"
+    followup = missing.model_copy(update={"target_quote": "Day 1"})
+    old = SimpleNamespace(user_message="Try that on Day 1")
+    fresh = followup.grounded("Instead compare Day 2 options", (old,))
+    assert fresh.day == 2 and fresh.replace_id is None
+
+
 def test_revised_budget_uses_prior_user_day_without_earning_a_choice(monkeypatch):
     from itinerary_system.product_app import copilot_answers as answers
 
