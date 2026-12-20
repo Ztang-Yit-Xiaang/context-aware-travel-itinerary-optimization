@@ -153,6 +153,8 @@ def _unknown_step_survives_a_lost_commit_and_a_restart(deployment):
         # The workspace has no trace of the request, but the new process knows what was sent.
         status = _status(bundle, chat, message_id)
         assert status["state"] == "unknown" and status["can_retry"]
+        # Only the step record knows the message: the page sends the same identity again.
+        assert status["received"] is False
         assert [(step["name"], step["state"], step["attempts"]) for step in status["steps"]] == [
             (A, "completed", 1),
             (B, "unknown", 1),
@@ -162,6 +164,8 @@ def _unknown_step_survives_a_lost_commit_and_a_restart(deployment):
         replay = _post(bundle, chat, message_id)
         assert replay.status_code == 409 and replay.json() == {"detail": "copilot_outcome_unknown"}
         assert _counts(provider) == (1, 1)
+        status = _status(bundle, chat, message_id)
+        assert status["received"] is True and status["state"] == "unknown" and status["can_retry"]
         # The traveler confirms once; a second confirmation of the same view sends nothing.
         confirmed = _post(bundle, chat, _id(), retry_of=message_id, retry_generation=status["generation"])
         assert confirmed.status_code == 200, confirmed.text

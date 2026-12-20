@@ -165,6 +165,28 @@ def test_two_confirmations_of_the_same_view_create_one_new_attempt(chat) -> None
     assert finished["completed_by"] == done["turn"]["client_message_id"]
 
 
+def test_a_retry_after_the_trip_context_changed_reads_the_trip_again(chat) -> None:
+    # A stored step is the reply to one exact request. The traveler picks another day before
+    # confirming, so the first request is no longer the one to make: it is sent with the
+    # current context, and the old reading is not written onto the changed trip.
+    service, session, token, provider = chat
+    first = _id()
+    with pytest.raises(CopilotServiceError, match="openai_timeout"):
+        _send(service, session, token, first)
+    assert (provider.count(A), provider.count(B)) == (1, 1)
+    status = service.copilot_message_status(session, first)
+
+    other_day = 2 if session.selected_day != 2 else 3
+    service.select(session, {"expected_revision": session.revision, "selected_day": other_day}, token)
+    session = service.workspace.get(session.session_id)
+    assert session.selected_day == other_day
+    done = _send(service, session, token, _id(), retry_of=first, retry_generation=status["generation"])
+    assert done["turn"]["interpretation"]["state"] == "proposal_ready"
+    assert (provider.count(A), provider.count(B)) == (2, 2)
+    assert provider.bodies[0] != provider.bodies[2], "the reading was asked again with the current day"
+    assert done["turn"]["context_revision"] == session.revision
+
+
 def test_a_new_message_with_the_same_words_is_a_new_request(chat) -> None:
     # Reuse belongs to one operation. Typing the words again asks the model again.
     service, session, token, provider = chat
@@ -262,6 +284,71 @@ def test_a_process_that_dies_before_the_second_step_sends_it_once_on_resume(tmp_
     second_run = _service(state, provider)
     assert _states(second_run.copilot_message_status(session, message_id)) == {A: ("completed", 1)}
     done = _send(second_run, session, token, message_id)
+    assert done["turn"]["interpretation"]["state"] == "proposal_ready"
+    assert (provider.count(A), provider.count(B)) == (1, 1)
+
+
+def _killed_before(state, provider, step):
+    """A first process that dies when it is about to register ``step``. Nothing is rolled back."""
+    first_run = _service(state, provider)
+    session, token, _ = first_run.create_session(first_run.registry.default.run_id)
+    first_run.read_conversation(session)
+    message_id = _id()
+    claim = first_run.copilot_steps.claim
+
+    def die(*args, **kwargs):
+        if args[5] == step:
+            raise KeyboardInterrupt
+        return claim(*args, **kwargs)
+
+    first_run.copilot_steps.claim = die
+    # The process is gone: no handler of the request runs, so its record stays pending.
+    first_run._abandon_copilot_dispatch = lambda *_args, **_kwargs: None
+    with pytest.raises(KeyboardInterrupt):
+        _send(first_run, session, token, message_id)
+    return session, token, message_id
+
+
+def test_a_local_crash_leaves_the_message_pending_and_one_confirmation_continues_it(tmp_path) -> None:
+    # A local store has no rollback: the killed process leaves the message's own record
+    # pending for ever. The new process reports what is known and waits for the traveler.
+    state = tmp_path / "state"
+    provider = Provider()
+    session, token, message_id = _killed_before(state, provider, B)
+    assert (provider.count(A), provider.count(B)) == (1, 0)
+
+    second_run = _service(state, provider)
+    status = second_run.copilot_message_status(session, message_id)
+    assert (status["state"], status["can_retry"], status["received"]) == ("unknown", True, True)
+    assert _states(status) == {A: ("completed", 1)}
+    assert (provider.count(A), provider.count(B)) == (1, 0)
+    done = _send(second_run, session, token, _id(), retry_of=message_id, retry_generation=status["generation"])
+    assert done["turn"]["interpretation"]["state"] == "proposal_ready"
+    assert (provider.count(A), provider.count(B)) == (1, 1)
+    status = second_run.copilot_message_status(session, message_id)
+    assert (status["state"], status["can_retry"]) == ("completed", False)
+
+
+def test_a_message_whose_process_died_before_any_step_is_not_reported_as_running(tmp_path) -> None:
+    # The dead process had registered no step. "Still running" would hold the message for ever,
+    # because no request of the new process will ever finish it.
+    state = tmp_path / "state"
+    provider = Provider()
+    session, token, message_id = _killed_before(state, provider, A)
+    assert provider.sent == []
+
+    second_run = _service(state, provider)
+    status = second_run.copilot_message_status(session, message_id)
+    assert (status["state"], status["can_retry"], status["steps"]) == ("unknown", True, [])
+
+    async def while_a_request_of_this_process_works():
+        async with second_run._copilot_locks.setdefault(session.session_id, asyncio.Lock()):
+            return second_run.copilot_message_status(session, message_id)
+
+    live = asyncio.run(while_a_request_of_this_process_works())
+    assert (live["state"], live["can_retry"]) == ("executing", False)
+
+    done = _send(second_run, session, token, _id(), retry_of=message_id, retry_generation=status["generation"])
     assert done["turn"]["interpretation"]["state"] == "proposal_ready"
     assert (provider.count(A), provider.count(B)) == (1, 1)
 

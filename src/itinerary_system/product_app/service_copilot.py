@@ -1271,12 +1271,16 @@ class CopilotServiceMixin:
         )
         recorded, finished = self._copilot_operation_result(session, conversation, client_message_id)
         steps = (recorded or {}).get("steps", [])
+        # A request of this process holds the session's chat lock from start to end. A pending
+        # message with no such request belongs to a process that is gone.
+        lock = self._copilot_locks.get(session.session_id)
+        working = lock is not None and lock.locked()
         if turn is None and record is None and recorded is None:
             state = "not_received"
         elif finished is not None:
             state = "completed"
         elif any(step["state"] == "executing" for step in steps) or (
-            turn is None and record is not None and record["outcome"] == "pending" and not steps
+            turn is None and record is not None and record["outcome"] == "pending" and not steps and working
         ):
             state = "executing"
         elif any(step["state"] == "unknown" for step in steps) or (
@@ -1292,6 +1296,10 @@ class CopilotServiceMixin:
             "state": state,
             "error_code": turn.error_code if turn is not None else None,
             "completed_by": finished.client_message_id if finished is not None else None,
+            # False when only the step record knows the message: the conversation's own record
+            # was rolled back. The page then sends the same message again, which reuses every
+            # finished step and never sends an unknown one.
+            "received": turn is not None or record is not None,
             "generation": (recorded or {}).get("generation", 0),
             "steps": steps,
             # A new attempt is the traveler's decision, and only for a request that did not finish.

@@ -90,13 +90,14 @@ let workspaceNoticeEpoch = 0;
 const SESSION_STORAGE_KEY = "itinerary-repair-copilot.session.v1";
 const PENDING_MUTATION_KEY = "itinerary-repair-copilot.pending-mutation.v1";
 const PENDING_INPUT_KEY = "itinerary-repair-copilot.pending-input.v1";
+const PENDING_MESSAGE_KEY = "itinerary-repair-copilot.pending-message.v1";
 
 // Reading window.localStorage throws when a browser blocks site data; without this guard the
 // module stops before startup can show anything. The storage wrapper treats null as unavailable.
 const browserStorage = name => { try { return window[name]; } catch { return null; } };
 const workspaceStorage = createWorkspaceStorage({
   persistent: browserStorage("localStorage"), tab: browserStorage("sessionStorage"), sessionKey: SESSION_STORAGE_KEY,
-  scopedKeys: [PENDING_MUTATION_KEY, PENDING_INPUT_KEY],
+  scopedKeys: [PENDING_MUTATION_KEY, PENDING_INPUT_KEY, PENDING_MESSAGE_KEY],
   accountScope: workspaceAccountScope,
 });
 let interestRefreshRunning = false;
@@ -147,6 +148,11 @@ const copilot = createCopilotController({
   renderAll,
   syncPreviewRuntime: syncPreviewRuntimeFromSession,
   onIdle: flushQueuedWorkspaceRefresh,
+  messageMemory: {
+    read: () => JSON.parse(workspaceStorage.getItem(PENDING_MESSAGE_KEY) || "null"),
+    write: record => record ? workspaceStorage.setItem(PENDING_MESSAGE_KEY, JSON.stringify(record))
+      : workspaceStorage.removeItem(PENDING_MESSAGE_KEY),
+  },
   onPreferenceChange() {
     if (state.session && state.workspace) void forecast.update(true);
     if (!state.interestRegions.enabled) return;

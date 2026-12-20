@@ -394,6 +394,7 @@ export function createCopilotController({
   syncPreviewRuntime,
   onIdle = () => {},
   onPreferenceChange = () => {},
+  messageMemory = null,
   showNearbyPick,
   exploreAnswer,
   reviewVisit,
@@ -1053,6 +1054,35 @@ export function createCopilotController({
     return control;
   }
 
+  // The message in flight is kept outside the page. After a reload or a server restart the
+  // conversation may hold no trace of it; it is then shown again with Retry, which reads the
+  // server's status before anything is sent.
+  function rememberInFlight(record) {
+    try { messageMemory?.write(record); } catch { /* Recovery after a reload is unavailable. */ }
+  }
+
+  function recallInFlight(conversation) {
+    if (ephemeralTurn || requestActive) return;
+    let saved = null;
+    try { saved = messageMemory?.read() ?? null; } catch { return; }
+    if (!saved) return;
+    if (typeof saved.client_message_id !== "string" || typeof saved.user_message !== "string"
+        || !saved.user_message || saved.user_message.length > 20_000
+        || saved.session_id !== conversation.session_id
+        || (saved.conversation_id && saved.conversation_id !== conversation.conversation_id)
+        || (conversation.turns || []).some(turn => turn.client_message_id === saved.client_message_id)) {
+      return rememberInFlight(null);
+    }
+    ephemeralTurn = {
+      client_message_id: saved.client_message_id,
+      user_message: saved.user_message,
+      assistant_message: /[\u3400-\u9fff]/.test(saved.user_message)
+        ? "这条消息在确认结果之前中断了。点“重试”会先查询已发送的内容，未经你确认不会重新发送。"
+        : "This message was interrupted before its result was confirmed. Retry first checks what was sent. Nothing is sent again without your confirmation.",
+      state: "cancelled",
+    };
+  }
+
   function buildRecoveryActions(turn) {
     const origin = conversationOrigin();
     const zh = /[\u3400-\u9fff]/.test(turn.user_message || "");
@@ -1097,8 +1127,10 @@ export function createCopilotController({
       return show(zh ? "暂时查不到这条请求的状态，没有重新发送。请稍后再试。" : "The status of this request could not be read. Nothing was sent again; try again in a moment.");
     }
     if (!originIsCurrent(origin)) return;
-    if (status?.state === "not_received") {
-      // The request never reached the server, so sending it is its first attempt.
+    if (status?.state === "not_received" || status?.received === false) {
+      // The conversation holds no record of this message: it never arrived, or its request
+      // was rolled back. The same identity is sent. The server reads every finished step from
+      // its record and refuses to send a step whose result is unknown.
       retry.disabled = false;
       return startMessage(turn.user_message, { clientMessageId: turn.client_message_id });
     }
@@ -1106,6 +1138,10 @@ export function createCopilotController({
     show(plan.summary);
     choices.replaceChildren();
     if (plan.action === "show_result") {
+      if (ephemeralTurn?.client_message_id === turn.client_message_id) {
+        ephemeralTurn = null;
+        rememberInFlight(null);
+      }
       await restoreConversation({ announce: false });
       const reply = plan.completedBy && [...document.querySelectorAll("#conversation article")]
         .findLast(article => article.dataset.clientMessageId === plan.completedBy);
@@ -1873,6 +1909,7 @@ export function createCopilotController({
       }
       if (!adoptSession(payload.session, projection)) return { status: "superseded" };
       conversationOrigin();
+      recallInFlight(payload.conversation);
       renderConversation({ ...payload.conversation, preferences: payload.preferences });
       if (announce) setLifecycle("idle", "Conversation restored");
       return { status: "restored" };
@@ -1991,6 +2028,13 @@ export function createCopilotController({
     requestEpoch = epoch;
     const controller = new AbortController();
     activeRequest = { controller, envelope, epoch, origin };
+    // A retry is remembered as the message it retries: that message's status covers both.
+    rememberInFlight({
+      session_id: state.session.session_id,
+      conversation_id: state.session.conversation_id ?? null,
+      client_message_id: retryOf || envelope.client_message_id,
+      user_message: message,
+    });
     ephemeralTurn = {
       client_message_id: envelope.client_message_id,
       user_message: message,
@@ -2034,6 +2078,7 @@ export function createCopilotController({
       adoptSession(payload.session);
       if (!requestIsCurrent(epoch)) return;
       ephemeralTurn = null;
+      rememberInFlight(null);
       const refreshed = await restoreConversation({ announce: false });
       if (!requestIsCurrent(epoch) || refreshed.status === "superseded") return;
       if (refreshed.status === "invalid") {
@@ -2057,11 +2102,13 @@ export function createCopilotController({
       if (capacityBlock) {
         ephemeralTurn.state = "blocked";
         ephemeralTurn.assistant_message = capacityBlock;
+        rememberInFlight(null);
         setLifecycle("blocked", capacityBlock);
         renderConversation(lastConversation);
       } else if (error.code === "copilot_operation_completed") {
         // Another retry of this request already finished: show its reply instead.
         ephemeralTurn = null;
+        rememberInFlight(null);
         await restoreConversation({ announce: false });
         if (!requestIsCurrent(epoch)) return;
         renderConversation(lastConversation);
@@ -2085,6 +2132,7 @@ export function createCopilotController({
           setLifecycle("cancelled", error.message);
         } else {
           ephemeralTurn = null;
+          rememberInFlight(null);
           renderConversation(lastConversation);
           const lifecycle = recoveredTurn.interpretation?.state || recoveredTurn.state;
           setLifecycle(lifecycle, recoveredTurn.assistant_message);
