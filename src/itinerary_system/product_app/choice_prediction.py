@@ -7,6 +7,7 @@ a choice conditional on that presentation. They never generate or reorder stops.
 from __future__ import annotations
 
 import logging
+from collections import Counter
 from functools import lru_cache
 from itertools import product
 
@@ -14,7 +15,16 @@ import numpy as np
 from scipy.optimize import minimize
 from scipy.special import expit, logit, logsumexp, ndtri, softmax
 
-from .choice_learning import HALF_LIFE, PLACE_SCALE, WEIGHTS, ChoiceModel, PickPrediction, offered_arms
+from .choice_learning import (
+    HALF_LIFE,
+    PLACE_SCALE,
+    TIMED_MODEL,
+    WEIGHTS,
+    ChoiceModel,
+    PickPrediction,
+    drive_gaps,
+    offered_arms,
+)
 
 # Don't mix a weather-blind fit or an exploration policy into a weather-specific
 # prediction. Every weight starts equal and can see only earlier resolved picks.
@@ -58,12 +68,27 @@ def _positions(x):
     return np.column_stack((x, np.eye(3)[: len(x)]))
 
 
-def _slate(model, x):
+def _slate(model, x, *, arms=None, gaps=None):
+    counts = Counter()
+
+    def features(points, menu, minutes):
+        ordered = _positions(points)
+        if not gaps:
+            return ordered
+        repeats = np.array([counts[a.key] for a in menu])
+        # Missing travel measurements give a zero contrast for both time
+        # columns. Never backfill a historical menu with today's route.
+        elapsed = np.asarray(minutes) if minutes else np.zeros(len(menu))
+        return np.column_stack(
+            (ordered, elapsed == 0, -np.minimum(2, elapsed / 30), repeats == repeats.min(), np.log1p(repeats))
+        )
+
     # One softmax over the whole ordered slate. For a partial preview compare
     # each opened card only against unopened ones, never against each other.
     groups, weights, valid = [], [], []
-    for age, row in enumerate(reversed(model.samples)):
-        points = _positions(model.features(row.arms, row.flexible))
+    for index, row in enumerate(model.samples):
+        age = len(model.samples) - 1 - index
+        points = features(model.features(row.arms, row.flexible), row.arms, row.drive_gaps)
         seen = row.indices()
         other = [j for j in range(len(points)) if j not in seen]
         for i in seen:
@@ -72,7 +97,9 @@ def _slate(model, x):
             groups.append(block)
             valid.append(np.arange(3) <= len(other))
             weights.append(WEIGHTS[row.via] * np.exp2(-age / HALF_LIFE) / len(seen))
-    return _positions(x) @ _fit(np.array(groups), np.array(weights), np.array(valid))
+        if gaps and row.pick is not None:
+            counts[row.arms[row.pick].key] += 1
+    return features(x, arms, gaps) @ _fit(np.array(groups), np.array(weights), np.array(valid))
 
 
 @lru_cache(maxsize=2)
@@ -118,10 +145,12 @@ def _blend(picks, probabilities):
     return softmax(log_weight) @ np.array([probabilities[key] for key in EXPERTS])
 
 
-def predict_next(history, arms, flexible, weather):
+def predict_next(history, arms, flexible, weather, *, gaps=None):
     """Input is previous observations plus an unlabeled, ordered set of arms."""
     if len(arms) not in (2, 3) or len({a.key for a in arms}) != len(arms):
         raise ValueError("invalid_prediction_menu")
+    if gaps and (len(gaps) != len(arms) or min(gaps) != 0):
+        raise ValueError("invalid_relative_driving_minutes")
     # A drive-only pick teaches no venue preference. Previews may inform a
     # later forecast but are never labels or expert-weight updates.
     samples = [row for row in history if row.indices() and not row.by_drive]
@@ -135,12 +164,15 @@ def predict_next(history, arms, flexible, weather):
     logits = np.zeros(len(arms))
     covariance = np.zeros((len(arms), len(arms)))
     slate = np.zeros(len(arms))
+    timed = np.zeros(len(arms))
     for model in models:
         x = model.features(arms, flexible)
         mean, uncertainty = _pairwise(model, x, arms)
         logits += mean
         covariance += uncertainty
         slate += _slate(model, x)
+        if gaps:
+            timed += _slate(model, x, arms=arms, gaps=gaps)
     bayesian, thompson = _integrate(logits, covariance)
     probabilities = {
         "pooled": _ridge([pooled] if pooled.samples else [], arms, flexible),
@@ -151,6 +183,8 @@ def predict_next(history, arms, flexible, weather):
         "slate": softmax(slate),
     }
     probabilities["blend"] = _blend(matching, probabilities)
+    if gaps:
+        probabilities[TIMED_MODEL] = softmax(timed)
     return PickPrediction(
         prior_picks=len(picks),
         matching_picks=len(matching),
@@ -179,7 +213,7 @@ def predict_offer(profile, offer):
     if not arms or len({a.key for a in arms}) != len(arms):
         return None
     try:
-        return predict_next(profile.choices, arms, offer.flexible, offer.weather)
+        return predict_next(profile.choices, arms, offer.flexible, offer.weather, gaps=drive_gaps(offer))
     except (ArithmeticError, np.linalg.LinAlgError, ValueError) as exc:
         logging.getLogger(__name__).warning("Skipped next-pick prediction (%s)", type(exc).__name__)
         return None

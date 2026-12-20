@@ -130,6 +130,7 @@ class Arm(BaseModel):
 
 
 PREDICTORS = ("pooled", "context", "pairwise", "bayesian", "thompson", "slate", "blend")
+TIMED_MODEL = "drive_repeat"
 
 
 class PickPrediction(BaseModel):
@@ -139,13 +140,13 @@ class PickPrediction(BaseModel):
     version: Literal[1] = 1
     prior_picks: int = Field(ge=0, le=HISTORY_LIMIT)
     matching_picks: int = Field(ge=0, le=HISTORY_LIMIT)
-    probabilities: dict[str, list[float]] = Field(max_length=len(PREDICTORS))
+    probabilities: dict[str, list[float]] = Field(max_length=len(PREDICTORS) + 1)
 
     @model_validator(mode="after")
     def valid(self):
         if (
             self.matching_picks > self.prior_picks
-            or set(self.probabilities) != set(PREDICTORS)
+            or set(self.probabilities) not in (set(PREDICTORS), {*PREDICTORS, TIMED_MODEL})
             or self.size not in (2, 3)
             or any(
                 len(p) != self.size or not all(0 <= v <= 1 for v in p) or abs(sum(p) - 1) > 0.000002
@@ -171,12 +172,20 @@ def offered_arms(offer):
     return arms if len(set(arms)) >= 2 and not all(arm.topic == "keep" for arm in arms) else []
 
 
+def drive_gaps(offer):
+    """Rounded day minutes relative to the fastest card. No route or absolute time."""
+    times = [card.drive for card in offer.alternatives]
+    fastest = min(times)
+    return [t - fastest for t in times]
+
+
 class TripChoice(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     source: str = Field(pattern=r"^copilot_turn_[a-f0-9]{32}$")
     flexible: bool
     weather: Weather | None = None
     arms: list[Arm] = Field(min_length=2, max_length=3)
+    drive_gaps: list[int] = Field(default_factory=list, max_length=3)
     prediction: PickPrediction | None = None
     opened: list[int] = Field(default_factory=list, max_length=3)
     operation: str | None = Field(default=None, pattern=r"^operation_[a-f0-9]{32}$")
@@ -196,6 +205,8 @@ class TripChoice(BaseModel):
             or (self.by_drive and self.via not in {"chat", "save"})
             or (self.decision is not None) != (self.via == "save")
             or (self.undone and not self.decision)
+            or (self.drive_gaps and (len(self.drive_gaps) != len(self.arms) or min(self.drive_gaps) != 0))
+            or (self.prediction and TIMED_MODEL in self.prediction.probabilities and not self.drive_gaps)
             or (self.prediction is not None and self.prediction.size != len(self.arms))
         ):
             raise ValueError("invalid_trip_choice")
@@ -207,7 +218,12 @@ class TripChoice(BaseModel):
         if not arms:
             return None
         return cls(
-            source=source, flexible=offer.flexible, arms=arms, weather=offer.weather, prediction=offer.prediction
+            source=source,
+            flexible=offer.flexible,
+            arms=arms,
+            weather=offer.weather,
+            prediction=offer.prediction,
+            drive_gaps=drive_gaps(offer) if offer.prediction else [],
         )
 
     def indices(self):

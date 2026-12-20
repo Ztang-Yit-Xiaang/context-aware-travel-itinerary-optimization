@@ -14,7 +14,7 @@ import sys
 from collections import Counter
 from statistics import mean
 
-from itinerary_system.product_app.choice_learning import HISTORY_LIMIT, PREDICTORS, TripChoice
+from itinerary_system.product_app.choice_learning import HISTORY_LIMIT, PREDICTORS, TIMED_MODEL, TripChoice
 from itinerary_system.product_app.choice_prediction import predict_next
 
 
@@ -41,7 +41,7 @@ def comparisons(rows, *, replay=False, holdout=0):
     for row in rows:
         if not _usable(row) or not row.indices():
             continue
-        forecast = predict_next(history, row.arms, row.flexible, row.weather)
+        forecast = predict_next(history, row.arms, row.flexible, row.weather, gaps=row.drive_gaps)
         if remaining > holdout:
             history.append(row.model_copy(update={"prediction": forecast}))
         if row.pick is not None:
@@ -70,7 +70,9 @@ def summarize(events):
     if not events:
         return {"picks": 0}
     result = {"picks": len(events), "models": {}}
-    for name in ("chance", *PREDICTORS):
+    for name in ("chance", *PREDICTORS, TIMED_MODEL):
+        if name == TIMED_MODEL and not all(name in f.probabilities for _, f in events):
+            continue
         probs = [[1 / f.size] * f.size if name == "chance" else f.probabilities[name] for _, f in events]
         scores = [score(p, r.pick) for p, (r, _) in zip(probs, events, strict=True)]
         summary = {key: mean(s[key] for s in scores) for key in scores[0]}

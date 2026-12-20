@@ -43,7 +43,7 @@ def test_cold_ties_are_fractional_and_order_is_not_a_cold_start_predictor(k):
     row = record(k - 1, k=k)
     frozen = row.prediction
     assert frozen.prior_picks == frozen.matching_picks == 0
-    assert set(frozen.probabilities) == set(PREDICTORS)
+    assert set(frozen.probabilities) == {*PREDICTORS, "drive_repeat"}
     for p in frozen.probabilities.values():
         assert p == pytest.approx([1 / k] * k)
         stats = score(p, k - 1)
@@ -163,6 +163,41 @@ def test_freeze_before_preview_never_relearn_from_reload_or_a_different_final_an
     assert [(r.pick, f) for r, f in comparisons(restored.choices)] == [(0, snapshot)]
     assert "prediction" not in str(restored.summary())
     assert len(restored.choices) == 1
+
+
+def test_drive_and_repeat_estimates_use_only_available_minutes_and_same_weather():
+    rows = []
+    for selected in [0, 1, 2] * 3:
+        cards = menu()
+        for i, option in enumerate(cards.alternatives):
+            option.drive = 40 if i == selected else 80
+        cards.prediction = cp.predict_offer(TravelProfile(choices=rows), cards)
+        row = TripChoice.from_offer("copilot_turn_" + uuid4().hex, cards)
+        assert row.drive_gaps[selected] == 0 and sum(row.drive_gaps) == 80
+        row.pick, row.via = selected, "chat"
+        rows.append(row)
+
+    def predict(h, minutes):
+        return cp.predict_next(h, rows[0].arms, True, "rain", gaps=minutes).probabilities
+
+    a = predict(rows, [0, 40, 40])
+    b = predict(rows, [40, 0, 40])
+    key = "drive_repeat"
+    assert a[key][0] > b[key][0] and b[key][1] > a[key][1]
+    assert {k: a[k] for k in PREDICTORS} == {k: b[k] for k in PREDICTORS}
+    sunshine = predict(rows + [record(1, "sun")], [0, 40, 40])
+    assert {k for k in a if a[k] != sunshine[k]} == {"pooled"}
+    no_times = [r.model_copy(update={"drive_gaps": [], "prediction": None}) for r in rows]
+    assert predict(no_times, [0, 40, 40]) == predict(no_times, [40, 0, 40])
+    assert key in benchmark([rows])["next"]["models"]
+    old = record(0)
+    old.drive_gaps = []
+    old.prediction = cp.predict_next(rows, old.arms, True, "rain")
+    assert key not in benchmark([[*rows, old]])["next"]["models"]
+    with pytest.raises(ValidationError):
+        TripChoice.model_validate({**row.model_dump(), "drive_gaps": [-45, 0, 45]})
+    with pytest.raises(ValueError):
+        predict(rows, [10, 20, 30])
 
 
 def test_unknown_legacy_evidence_is_not_backfilled_in_a_live_report():
