@@ -598,6 +598,37 @@ def test_channel_islands_does_not_silently_drop_a_conflicting_clause(context, me
     assert not any(i.type == "replan_trip" for i in result.intents)
 
 
+def test_daily_preference_costs_survive_browser_and_storage_round_trip(tmp_path):
+    from itinerary_system.product_app.trip_planning import PersonalTripParameters
+    from itinerary_system.product_app.trip_replanner import _catalog, _hash
+    from itinerary_system.product_app.trip_solver import optional_visit_cost
+
+    service = ProductService(
+        ProductRunRegistry(ROOT, ROOT / "configs/product_app_registry.json"),
+        tmp_path / "catalog",
+        copilot=DeterministicCopilotAdapter(),
+    )
+    service.load(service.registry.default.run_id)
+    compiler = service._draft_compilers[service.registry.default.run_id]
+    params = PersonalTripParameters(
+        start_city="San Francisco",
+        end_city="Los Angeles",
+        total_days=3,
+        required_place_ids=[],
+        visit_days={},
+        visit_minutes={},
+        verify_official=True,
+        day_preference_minutes={"2": {"stearns_wharf": 20, "golden_gate_bridge": -6}},
+    )
+    stops = _catalog(compiler, params)[0]
+    sent = json.loads(json.dumps(stops))
+    assert _hash(sent) == _hash(stops)
+    for rows in (stops, sent):
+        assert optional_visit_cost(rows["golden_gate_bridge"], 2) == 41
+        assert optional_visit_cost(rows["stearns_wharf"], 2) == 15
+        assert optional_visit_cost(rows["golden_gate_bridge"], 3) == 15
+
+
 def test_port_excursion_reserves_complete_round_trip_time_without_routing_the_island(tmp_path):
     from itinerary_system.product_app.island_excursion import EXCURSION, PORT, SCORPION
     from itinerary_system.product_app.trip_replanner import _catalog

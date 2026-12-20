@@ -21,9 +21,10 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from ..daily_limits import pace_limits_summary, rest_days
+from .choice_learning import Weather, weather_scenario
 from .models import CopilotContextV1, CopilotHighlightsV1, CopilotIntentV1, CopilotInterpretationV1, CopilotTurnV1
 from .provider_spend import parse_within
-from .travel_preferences import Signal, Topic, TravelProfile, is_trip_pick
+from .travel_preferences import _SITUATIONAL, Signal, Topic, TravelProfile, is_trip_pick
 from .trip_planning import _number as _trip_number
 
 ANSWER_STATE = "answered"
@@ -164,6 +165,8 @@ _DURATION = re.compile(
 
 
 class IndoorRequest(_StrictModel):
+    weather: Weather | None = None
+    temporary: bool = False
     mode: Literal["indoor", "flexible"] = Field(
         default="indoor",
         description="indoor for rain or indoor visits, flexible for a time budget with no venue requirement.",
@@ -277,6 +280,9 @@ class IndoorRequest(_StrictModel):
             and not changes.get("add_quote", self.add_quote)
         ):
             changes["replace_id"] = None
+        scenario = weather_scenario(message)
+        changes["weather"] = None if scenario == "ambiguous" else scenario
+        changes["temporary"] = scenario == "ambiguous" or bool(_SITUATIONAL.search(message))
         return self.model_copy(update=changes)
 
 
@@ -421,6 +427,10 @@ never a rating or a requirement. Never claim the user explicitly told you those 
   A budget with permission to shorten or move visits also uses discuss + indoor flexible,
   even if all visits must be kept. Set day to the constrained day, move_to_day to the
   destination day only if specified. Quote only current permission, never a past permission.
+- A sunny or rainy scenario is not a lasting preference. If the user allows BOTH indoor
+  and outdoor stops under a time limit, choose mode flexible even in the rain. No theme or
+  public_search just for mixed options. Never turn an assumed scenario into a forecast.
+  Weather-specific trip_choices.weather hints apply only under that condition.
 - For indoor alternatives OR a new indoor visit on a personal itinerary, use action discuss
   and fill indoor, including named museums, aquariums, rain plans and time-budget follow-ups.
   This takes priority over add_visit, replace_visit and nearby for these requests.

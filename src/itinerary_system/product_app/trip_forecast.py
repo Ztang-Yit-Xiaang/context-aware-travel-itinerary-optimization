@@ -76,7 +76,19 @@ def _reading(daily, index):
         issues.append("Strong gusts")
     if high >= 38:
         issues.append("Heat")
-    return dict(chance=chance, mm=amount, gust=gust, high=high, low=low, issues=issues)
+    return dict(chance=chance, mm=amount, gust=gust, high=high, low=low, issues=issues, code=code)
+
+
+def weather_context(reading):
+    """Only clear skies and ordinary rain qualify. Never infer sun from missing rain."""
+    if not reading:
+        return None
+    issues = set(reading["issues"])
+    if issues == {"Precipitation"}:
+        return "rain"
+    if not issues and reading.get("code") in (0, 1) and reading["chance"] <= 20 and reading["mm"] == 0:
+        return "sun"
+    return None
 
 
 @lru_cache(maxsize=40)
@@ -155,6 +167,38 @@ def _forecast(points, *, wait_after_failure=False):
         return result
 
 
+def suggestion_contexts(root, departure, days, candidates):
+    """Batch public candidate locations only. Never send an account or its choices."""
+    from .trip_planning import INDOOR_VISITS
+    from .trip_replanner import discovery_places
+
+    today = datetime.now(ZoneInfo(ZONE)).date()
+    start = date.fromisoformat(departure)
+    dates = {
+        d: (start + timedelta(days=d - 1)).isoformat() for d in days if 0 <= (start - today).days + d - 1 < HORIZON
+    }
+    if not dates:
+        return {}
+    places = {row["name"].lower().replace(" ", "_"): row for row in SOCIAL_MUST_GO_PLACES}
+    places.update(COAST_VISITS)
+    if candidates & INDOOR_VISITS.keys():
+        places.update(
+            {r["place_id"]: r["display_coordinate"] for r in discovery_places(root) if r["place_id"] in INDOOR_VISITS}
+        )
+    keys = sorted(candidates & places.keys())
+    if not keys:
+        return {}
+    points = tuple((round(places[k]["latitude"], 3), round(places[k]["longitude"], 3)) for k in keys)
+    try:
+        _, grids = _fetch(points, int(time() // 900))
+    except (requests.RequestException, ValueError, TypeError):
+        return {}
+    return {
+        d: {k: weather_context(grid.get(stamp)) for k, grid in zip(keys, grids, strict=True)}
+        for d, stamp in dates.items()
+    }
+
+
 def _change(bundle, departure, old=None, new=None, *, add_day=None, source=None):
     """Pin the actual itinerary, including visits filled in by the solver."""
     plan = bundle["plan"]
@@ -170,7 +214,10 @@ def _change(bundle, departure, old=None, new=None, *, add_day=None, source=None)
         days[new] = add_day
     # A reschedule keeps the verified budget and nights. An explicit new
     # substitution gets a new check for the requested stop.
-    params = bundle["parameters"]
+    # Suggestions have become pinned visits. Never re-rank other days during a repair.
+    params = {
+        k: v for k, v in bundle["parameters"].items() if k not in ("preference_minutes", "day_preference_minutes")
+    }
     model = PersonalTripParameters
     if "indoor_id" in params or "timed_id" in params:
         if new is None:
@@ -264,12 +311,12 @@ def _alternatives(bundle, places, profile, grids, start, today, visits):
         for k, tags in TAGS.items()
         if k not in excluded and k in grids
     ]
-    profile.personalize(pool, np.full((len(pool), 1), 0.5))
     summary = profile.summary()
     signals = {**summary["chat_topics"], **summary["topics"]}
     choices = []
     for visit in affected:
         old = visit["id"]
+        profile.personalize(pool, np.full((len(pool), 1), 0.5), weather=weather_context(visit["weather"]))
         lat, lon = places[old]["latitude"], places[old]["longitude"]
         for p in pool:
             key = p["place_id"]

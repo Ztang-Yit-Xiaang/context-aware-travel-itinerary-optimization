@@ -36,6 +36,7 @@ from .trip_planning import (
     CITY_ANCHORS,
     CITY_VISITS,
     INDOOR_VISITS,
+    OPEN_DAY_STOPS,
     POINT_LOBOS,
     CheckedTripParameters,
     DatedBigSurParameters,
@@ -48,7 +49,7 @@ from .trip_planning import (
     trip_day_count,
     validate_trip_parameters,
 )
-from .trip_solver import solve_trip
+from .trip_solver import optional_visit_cost, solve_trip
 from .workspace import WorkspaceError
 from .yosemite_extension import NOTICE as YOSEMITE_NOTICE
 from .yosemite_extension import YOSEMITE_POIS, YOSEMITE_URLS, extend_yosemite_solution, validate_yosemite_extension
@@ -206,6 +207,10 @@ def _personal_places(compiler, parameters, stops, points, names, access_sources)
     )
     web = [visit.catalog_row() for visit in parameters.web_visits]
     indoor = (wanted & INDOOR_VISITS.keys()) | {row["place_id"] for row in web}
+    closed = parameters.closed_suggestion_days()
+    indoor.update(
+        k for k in parameters.suggestion_ids() & INDOOR_VISITS.keys() if len(closed.get(k, ())) < parameters.total_days
+    )
     needs_base |= "san_luis_obispo_overnight_area" in getattr(parameters, "overnight_ids", ())
     if needs_base or wanted & CITY_VISITS or indoor:
         catalog = json.loads(
@@ -241,7 +246,7 @@ def _personal_places(compiler, parameters, stops, points, names, access_sources)
             except RuntimeRoutingError as error:
                 raise _routing_preview_failure(error) from None
             if not _usable_discovery_snap(snap):
-                if overnight:
+                if overnight or key not in wanted:
                     del points[key]
                     continue
                 raise WorkspaceError("trip_map_visit_access_unverified", 409)
@@ -475,23 +480,7 @@ def _catalog(compiler, parameters):
         stops = {p: row for p, row in stops.items() if p in required}
     if fresh:
         # Only offer optional stops for unfilled days, keeping transfer candidates finite.
-        gaps = parameters.total_days - len(set(parameters.visit_days.values()))
-        flexible = len(required) - len(parameters.visit_days)
-        options = (
-            {
-                "golden_gate_bridge",
-                "stanford_university_main_quad",
-                "point_lobos_state_natural_reserve",
-                "stearns_wharf",
-                "griffith_observatory",
-                "santa_barbara_county_courthouse",
-                "hollywood_walk_of_fame",
-                "tcl_chinese_theatre",
-                "yosemite_national_park",
-            }
-            if gaps > flexible or pace_limits(parameters)[1]
-            else set()
-        )
+        options = OPEN_DAY_STOPS.keys() | parameters.suggestion_ids() if parameters.needs_suggestions() else set()
         stops = {k: v for k, v in stops.items() if k in required | options}
     personalized = isinstance(parameters, IndividualizedTripParameters) or getattr(parameters, "map_days", 0) > len(
         stops
@@ -563,6 +552,14 @@ def _catalog(compiler, parameters):
                 },
             }
     if personalized:
+        weights = parameters.preference_minutes if fresh else {}
+        # Relative opportunity cost keeps optional visits nonnegative. The
+        # optimizer can never earn a reward by adding unnecessary stops.
+        best = max([0, *(weights.get(k, 0) for k in stops if k not in required)])
+        daily = parameters.day_preference_minutes if fresh else {}
+        day_best = {
+            day: max([0, *(values.get(k, 0) for k in stops if k not in required)]) for day, values in daily.items()
+        }
         for key, row in stops.items():
             categories = set(row.get("place_categories", []))
             label = names.get(key, key).lower()
@@ -575,6 +572,13 @@ def _catalog(compiler, parameters):
             ):
                 categories.add("coast")
             row["preference_penalty_minutes"] = 120 if interest_set and not interest_set & categories else 0
+            if key not in required:
+                if daily:
+                    row["day_preference_penalty_minutes"] = {
+                        day: row["preference_penalty_minutes"] + day_best[day] - values.get(key, 0)
+                        for day, values in daily.items()
+                    }
+                row["preference_penalty_minutes"] += best - weights.get(key, 0)
     first = scenario["days"][0]["start_anchor_id"]
     start = CITY_ANCHORS.get(parameters.start_city, first)
     end = CITY_ANCHORS[parameters.end_city] if fresh else scenario["days"][-1]["end_anchor_id"]
@@ -1021,6 +1025,7 @@ def validate_planning_bundle(parent, bundle, *, check_age=True):
             or set(bundle["required_stop_ids"]) != set(parameters.required_place_ids)
             or not set(parameters.required_place_ids) <= visits.keys()
             or set(parameters.excluded_place_ids) & visits.keys()
+            or any(plan.day_assignments.get(k) in closed for k, closed in parameters.closed_suggestion_days().items())
             or any(
                 plan.day_assignments.get(k) != d or k not in bundle["days"][d - 1]["stop_ids"] or visits[k]["day"] != d
                 for k, d in parameters.visit_days.items()
@@ -1234,6 +1239,7 @@ def compile_trip_replan(compiler, operations, *, read_only=False, refresh_expire
                     fixed_days=fixed_days,
                     map_replan=fresh or isinstance(parameters, MapTripParameters),
                     visit_days=parameters.visit_days if fresh else None,
+                    closed_days=parameters.closed_suggestion_days() if fresh else None,
                     locked_nights=locked,
                     rest_days_required=pace_limits(parameters)[1],
                     rest_day_max_drive=pace_limits(parameters)[2],
@@ -1264,7 +1270,7 @@ def compile_trip_replan(compiler, operations, *, read_only=False, refresh_expire
                     for ids in [[day["start_anchor_id"], *day["stop_ids"], day["end_anchor_id"]]]
                     for u, v in zip(ids, ids[1:], strict=False)
                 ) + sum(
-                    15 + stops[p].get("preference_penalty_minutes", 0)
+                    optional_visit_cost(stops[p], day["day"])
                     for day in solution["days"]
                     for p in day["stop_ids"]
                     if p not in required

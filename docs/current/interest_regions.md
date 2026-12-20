@@ -30,9 +30,17 @@ The active profile’s ridge fit uses `A = I + Σxxᵀ` and `b = Σrx`. Stated t
 
 A correction replaces the stated value for that topic. The category selector overrides the nature/culture part of the stated prior. When enough evidence is available, the panel distinguishes stated preferences from patterns estimated from at least two distinct rated places. Asking which existing stop fits your tastes limits the choices to stops that passed the saved weather check. A day's driving time can break a tie when you prefer short drives. It conveys no preference for a short visit.
 
+### Starting a trip with personal interests
+
+In **Plan my own trip**, combine an itinerary with a sentence like “I love science museums.” Copilot reads both in one request. Put your own preferences outside the day-by-day entries. Copied schedule rows are excluded from preference evidence, including numbered and bulleted days. An unrecognized requirement still needs clarification before the proposal or its preferences can be saved.
+
+For a signed-in traveler, a verified taste can inform later suggestions, even in another chat. “I love science museums” can move a science museum higher in a list of checked options. It does not require a museum visit or imply that the traveler enjoys every cultural stop. Specifying a required visit still constrains the trip. The offline parser recognizes only a limited set of themes.
+
 ### Learning from route choices
 
-When Copilot offers two or three checked routes for a time budget or indoor visit, ask “How much longer is the third one?” to compare them. Say “Let’s go with the third one” to highlight it. Only **Preview trip** starts another route check. **Review & save** still requires a separate confirmation.
+When Copilot offers two or three checked routes, use **Compare options** to see driving, visit time, the day total, precipitation and overnight stops side by side. A total time limit also shows how much time is left. Open **All days & overnight stops** to see the rest of the trip. Reading or closing this view sends no chat message and carries no preference weight.
+
+You can still ask “How much longer is the third one?” or say “Let’s go with the third one” to highlight it. The comparison keeps the same numbering as the chat. **Preview** checks the route again and opens it on the map. You can switch between these options while reviewing the same trip. **Review & save** requires a separate confirmation.
 
 Each comparison contributes at most one observation. A successful preview is weak evidence. Opening every option is neutral. A deliberate tap on the proposed stop, a choice in chat or saving the trip can replace that evidence. Automatically centering the map, switching days, repeated requests, unrelated edits and single-option suggestions earn no credit. Discarding a preview withdraws its signal. Undo follows the saved decision history, so other choices survive.
 
@@ -41,6 +49,24 @@ The app fits a small contextual bandit in **choice_learning.py** inside each pri
 The initial weights for preview, map tap, chat choice and save are 0.10, 0.28, 0.50 and 1.00. Each is shared across the pairs in that comparison. Older evidence loses half its weight after 20 newer active comparisons. These are design choices for an uncalibrated ranking model. The traveler may have picked a venue for a reason the model cannot see.
 
 Stored comparisons contain broad categories, place fingerprints, the type of comparison, interaction state and opaque identifiers for matching previews and undo. OpenAI reads conversation context and can see a summary of likely themes and counts. The app fits its own ranking weights without fine-tuning the OpenAI model.
+
+### When the same traveler makes different choices
+
+Try asking for three alternatives to the same stop under “Assume rain on Day 3” and then “Assume sunshine on Day 3”. A choice can guide later comparisons in the same conditions. **Travel preferences** shows the counts separately. An indoor-only comparison can reveal a preference for art over science. It gives no evidence that the traveler preferred being indoors.
+
+“Just for this trip” on the request or selection keeps the comparison out of future rankings, including later previews and saves. The conversation and the trip can still be saved. New chat clears the conversation context. Account preferences survive sign-out.
+
+The decision is which checked options to show first. The immediate feedback is which alternative the traveler explored or chose. A separate pairwise fit for each weather context adds to the general fit only when the conditions match. Each fit ages on its own comparisons within the shared 64-record history. This is a contextual bandit approach to ranking. It estimates relative preference, with no learned long-term value function, randomized experiment or claim about satisfaction after travel.
+
+### Personalizing a new trip
+
+For a dated plan the planner looks up the forecast for each candidate and day within the forecast window. Only ordinary precipitation or confidently clear conditions activate weather-specific weights. Missing data and hazardous mixed conditions leave general preferences in place. A traveler can supply an explicit weather scenario for planning. It stays separate from measured forecasts and cannot override a safety check.
+
+**Plan my own trip** also uses this account's previous choices when you leave days open. You can turn off **Use my past choices** for one plan or ask Copilot to ignore past preferences. That leaves your account history intact. A fully specified itinerary, a required visit, an exclusion, or a theme requested for this trip takes precedence.
+
+OpenAI extracts the new request. The app scores the usual suggestions and up to three additional matching indoor stops using the same preference estimates as the map, without a bonus for exploration. It snapshots those soft weights with the proposal. A repeat preview uses the same weights. A suggested stop becomes fixed when a later weather change checks the saved itinerary.
+
+The route objective charges each optional stop the difference between its weight and the best available weight (including neutral). Each weight is bounded to ±55 minute equivalents. Shorter-drive preferences reduce the benefit of a detour. These are tuning choices for ranking. The reported drive and all time limits use actual routed minutes. Known closed days exclude indoor suggestions, but the traveler still needs to confirm admission and opening hours.
 
 ### What survives a new chat
 
