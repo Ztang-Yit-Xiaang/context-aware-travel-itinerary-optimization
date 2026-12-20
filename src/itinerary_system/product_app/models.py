@@ -124,6 +124,14 @@ class CopilotInterpretationV2(CopilotInterpretationV1):
     schema_version: str = "copilot-interpretation-v2"
 
 
+def _hide_pick_prediction(turn):
+    # Keep estimates in the private dispatch ledger for replay, never disclose
+    # an answer key in chat responses, planner context or the client cache.
+    indoor = (turn.get("preference_event") or {}).get("indoor")
+    if indoor:
+        indoor.pop("prediction", None)
+
+
 @dataclass(frozen=True)
 class CopilotTurnV1:
     turn_id: str
@@ -149,6 +157,11 @@ class CopilotTurnV1:
             del data["preference_event"]
         return data
 
+    def public_dict(self):
+        data = self.as_dict()
+        _hide_pick_prediction(data)
+        return data
+
 
 @dataclass(frozen=True)
 class ConversationV1:
@@ -168,6 +181,12 @@ class ConversationV1:
         for turn in data["turns"]:
             if turn["preference_event"] is None:
                 del turn["preference_event"]
+        return data
+
+    def public_dict(self):
+        data = self.as_dict()
+        for turn in data["turns"]:
+            _hide_pick_prediction(turn)
         return data
 
 

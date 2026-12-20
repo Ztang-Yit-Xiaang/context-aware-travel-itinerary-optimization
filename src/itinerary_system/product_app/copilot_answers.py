@@ -163,6 +163,13 @@ _DURATION = re.compile(
 )
 
 
+_TIME_COMPONENTS = re.compile(
+    r"\b(?:includ(?:e[sd]?|ing)|counting)\s+(?:driv(?:ing|e)|travel)(?:\s+time)?,?\s+"
+    r"(?:visits?|stops?|sightseeing)(?:\s+time)?,?\s+(?:and|&)\s+breaks?\b"
+    r"|(?:包括|包含|含|算上)(?:[开開][车車]|[驾駕][驶駛]|[车車]程)[、，,](?:[游遊][览覽]|[参參][观觀]|景[点點])(?:和|及|[、，,])休息"
+)
+
+
 class IndoorRequest(_StrictModel):
     weather: Weather | None = None
     temporary: bool = False
@@ -214,6 +221,8 @@ class IndoorRequest(_StrictModel):
 
     def grounded(self, message, history):
         # A selected pin is context, not an instruction to replace it.
+        from .copilot_fidelity import _days, _numbers_as_digits
+
         sources = [message.casefold(), *(turn.user_message.casefold() for turn in history[-6:])]
         target = (self.target_quote or "").strip().casefold()
         addition = (self.add_quote or "").strip().casefold()
@@ -255,6 +264,31 @@ class IndoorRequest(_StrictModel):
             changes["add_quote"] = None
         if not target or not any(target in text for text in sources):
             changes.update(day=None, replace_id=None)
+        # A provider can omit the quote or copy the map day into its reply.
+        # The traveler's explicit comparison day takes priority. A destination
+        # for moving a stop, a trip length and a duration are not source days.
+        if not changes.get("move_quote", self.move_quote) and self.move_to_day is None:
+            text = _DURATION.sub(" ", _numbers_as_digits(message))
+            text = re.sub(r"\b\d+\s+day\b", " ", text)
+            text, excluded = re.subn(
+                r"\b(?:not|except|instead of)\s+(?:on\s+)?(?:day\s*\d+|(?:the\s+)?(?:first|second|third|\w+th)\s+day\b)"
+                r"|(?:不是|不要|别选|別選)\s*第\s*\d+\s*[天日]",
+                " ",
+                text,
+            )
+            days = _days(text, last_day=0)
+            day = next(iter(days)) if len(days) == 1 else None
+            either = re.search(r"\bday\s*\d+\s+(?:or|and)\s+\d+\b", text)
+            if day and day.is_integer() and not either:
+                changes["day"] = int(day)
+                if target not in sources[0]:
+                    changes["replace_id"] = None
+            elif (
+                (excluded or days)
+                and not self.other_requirement
+                and not (day == 0 and changes.get("day", self.day) and re.search(r"\b(?:last|final) day\b", target))
+            ):
+                changes["other_requirement"] = "multiple_days"
         if not daily or (self.drive_minutes is None and self.total_minutes is None):
             changes["daily_scope_quote"] = None
         elif not any(daily in text for text in sources):
@@ -262,6 +296,15 @@ class IndoorRequest(_StrictModel):
         # A quoted accommodation lock is evidence for the overnight anchors
         # only. Never convert it into a prohibition on replacing a visit.
         keep = (self.keep_visits_quote or "").casefold()
+        # "Visits" in the components of an elapsed-time budget is not
+        # permission to infer that every stop must stay. A separate lock wins.
+        if (
+            keep
+            and keep not in _TIME_COMPONENTS.sub("", sources[0])
+            and any(keep in match[0] for match in _TIME_COMPONENTS.finditer(sources[0]))
+        ):
+            changes["keep_visits_quote"] = None
+        keep = _TIME_COMPONENTS.sub("", keep)
         if (
             "keep_visits_quote" not in changes
             and re.search(

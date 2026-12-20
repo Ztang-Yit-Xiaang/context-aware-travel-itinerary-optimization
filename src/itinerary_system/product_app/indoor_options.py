@@ -18,6 +18,7 @@ import requests
 from . import trip_forecast as weather
 from .candidate_discovery import _haversine_m
 from .choice_learning import THEMES
+from .choice_prediction import predict_offer
 from .persistence import run_blocking_to_completion
 from .travel_preferences import _SITUATIONAL, IndoorOption, IndoorOptions, PreferenceEvent
 from .travel_research import search_indoor
@@ -638,6 +639,11 @@ def _target(compiler, session, request, forecast, zh):
             "请先用 Plan my own trip 预览一份加州行程。我就能按你的实际景点和住宿比较室内路线。",
         )
     if request.other_requirement == "multiple_days":
+        if not request.daily_scope_quote:
+            return stop(
+                "Which day should I compare? Choose one day so I can check the routes and overnight stops.",
+                "想比较第几天的方案？选一天，我会一起核对路线和住宿。",
+            )
         return stop(
             "Should the time limits apply just to the rainy day or to every day? I kept your trip unchanged.",
             "时间上限只算下雨要换行程的那天，还是每天都要满足？行程未更改。",
@@ -837,6 +843,7 @@ def indoor_choices(compiler, session, profile, request, forecast, event, zh, dis
         temporary=request.temporary,
         alternatives=[option for _, option in choices],
     )
+    offer.prediction = predict_offer(profile, offer)
     update = event.model_copy(update={"indoor": offer}) if event else PreferenceEvent(indoor=offer)
     headline = say(
         f"Day {day} · Indoor alternatives to {original}.", f"第 {day} 天 · 可以把 {original} 换成以下室内活动。"
