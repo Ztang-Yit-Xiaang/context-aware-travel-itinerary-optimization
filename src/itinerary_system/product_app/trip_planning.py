@@ -76,6 +76,8 @@ INDOOR_VISITS = {
     "ucb_berkeley_art_museum_and_pacific_film_archive": ("art", {0, 1}),
     "ucb_lawrence_hall_of_science": ("science", {0, 1}),
     "osm_relation_12236339": ("art", {0, 1}),
+    "sf_museum_of_modern_art": ("art", {2}),
+    "sf_california_academy_of_sciences": ("science", set()),
 }
 
 # The original open-day pool. Extra indoor candidates need a positive match.

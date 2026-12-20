@@ -1,0 +1,39 @@
+{
+  "schema_version": "interest-local-places-v1",
+  "attribution": "San Francisco Museum of Modern Art, California Academy of Sciences and U.S. Census Bureau",
+  "retrieved_at": "2026-12-20T21:36:23+00:00",
+  "places": [
+    {
+      "place_id": "sf_museum_of_modern_art",
+      "name": "San Francisco Museum of Modern Art",
+      "display_coordinate": {
+        "latitude": 37.786075751263,
+        "longitude": -122.401702071331
+      },
+      "place_categories": ["culture", "museum", "art", "indoor"],
+      "source_refs": [
+        "https://www.sfmoma.org/visit/",
+        "https://geocoding.geo.census.gov/geocoder/locations/onelineaddress?address=151+Third+Street%2C+San+Francisco%2C+CA+94103&benchmark=Public_AR_Current&format=json"
+      ],
+      "source_attribution": "SFMOMA and U.S. Census Bureau",
+      "coordinate_role": "geocoded_visitor_address",
+      "description": "Modern and contemporary art at 151 Third Street. The map pin is a street address. Check admission and parking before visiting."
+    },
+    {
+      "place_id": "sf_california_academy_of_sciences",
+      "name": "California Academy of Sciences",
+      "display_coordinate": {
+        "latitude": 37.770275915537,
+        "longitude": -122.466649539562
+      },
+      "place_categories": ["culture", "museum", "science", "indoor"],
+      "source_refs": [
+        "https://www.calacademy.org/hours-admission",
+        "https://geocoding.geo.census.gov/geocoder/locations/onelineaddress?address=55+Music+Concourse+Drive%2C+San+Francisco%2C+CA+94118&benchmark=Public_AR_Current&format=json"
+      ],
+      "source_attribution": "California Academy of Sciences and U.S. Census Bureau",
+      "coordinate_role": "geocoded_visitor_address",
+      "description": "Science museum at 55 Music Concourse Drive in Golden Gate Park. The map pin is a street address. Check admission and parking before visiting."
+    }
+  ]
+}

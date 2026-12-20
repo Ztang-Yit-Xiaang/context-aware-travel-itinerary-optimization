@@ -31,6 +31,8 @@ PLACES = {
     "osm_relation_12236339": ("Cantor Arts Center",),
     "ucb_berkeley_art_museum_and_pacific_film_archive": ("Berkeley Art Museum and Pacific Film Archive",),
     "ucb_lawrence_hall_of_science": ("Lawrence Hall of Science",),
+    "sf_museum_of_modern_art": ("San Francisco Museum of Modern Art", "SFMOMA", "旧金山现代艺术博物馆", "舊金山現代藝術博物館"),
+    "sf_california_academy_of_sciences": ("California Academy of Sciences", "Cal Academy", "加州科学院", "加州科學院"),
     "golden_gate_bridge": ("Golden Gate Bridge", "Golden Gate", "金门大桥", "金門大橋"),
     "stanford_university_main_quad": ("Stanford", "斯坦福", "史丹佛"),
     "stearns_wharf": ("Stearns Wharf", "斯特恩码头", "斯特恩碼頭"),
@@ -139,7 +141,12 @@ def _local_brief(text):
     headings = [m for line in text.splitlines() if (m := DAY.match(line.strip()))]
     length = re.search(r"(?<!第)(\d+)\s*(?:[- ]?days?\b|天)", text, re.I)
     days = int(length[1]) if length else max((int(m[1] or m[2]) for m in headings), default=None)
-    cities = re.findall(r"\b(?:san francisco|sfo?|los angeles|lax?)\b|旧金山|舊金山|洛杉[矶磯]", text, re.I)
+    # A museum name can contain a city without changing the trip endpoints.
+    endpoints = text
+    for key in INDOOR_VISITS:
+        for alias in PLACES[key]:
+            endpoints = re.sub(re.escape(alias), " ", endpoints, flags=re.I)
+    cities = re.findall(r"\b(?:san francisco|sfo?|los angeles|lax?)\b|旧金山|舊金山|洛杉[矶磯]", endpoints, re.I)
     cities = ["San Francisco" if c.lower().startswith("s") or "金山" in c else "Los Angeles" for c in cities]
     visits = []
     unknown = []
