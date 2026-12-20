@@ -212,6 +212,19 @@ test("an older choice read cannot mask a save or overwrite the session and chat"
   assert.deepEqual(h.state.session, session());
 });
 
+test("past matches show only in preferences and disappear when the account history clears", async () => {
+  let preferences = {scope: "account", trip_choices: {counts: {chat: 7}, themes: []},
+    choice_matches: {matches: 3, trials: 5}};
+  const h = harness(() => ({session: session(), conversation: conversation("current"), preferences}));
+  assert.equal(await h.controller.restore({ announce: false }), true);
+  const summary = () => h.element("#tastes-summary").textContent;
+  assert.match(summary(), /3 out of 5 times\. Ties are left out/);
+  assert.doesNotMatch(h.text(), /3 out of 5/);
+  preferences = {scope: "account", trip_choices: {}};
+  await h.controller.refreshChoices();
+  assert.doesNotMatch(summary(), /3 out of 5/);
+});
+
 test("conditional choices do not display as general tastes", async () => {
   const h = harness(() => ({session: session(), conversation: conversation("current"), preferences: {
     scope: "account", trip_choices: {counts: {save: 3}, themes: [], weather: {

@@ -50,6 +50,16 @@ The initial weights for preview, map tap, chat choice and save are 0.10, 0.28, 0
 
 Stored comparisons contain broad categories, place fingerprints, the type of comparison, interaction state and opaque identifiers for matching previews and undo. OpenAI reads conversation context and can see a summary of likely themes and counts. The app fits its own ranking weights without fine-tuning the OpenAI model.
 
+### How well did previous choices predict the next one?
+
+Open **Travel preferences** after choosing between routes several times. Once at least four earlier comparisons have a unique favorite and a confirmed pick, the drawer shows how often the weather-aware preference score matched the pick. It leaves out tied favorites, first picks, preview-only activity, explicit shortest-drive replies and undone saves. This measures behavior on the cards shown. A match does not establish that the traveler enjoyed the stop.
+
+For comparisons driven by choices alone, the server estimates each card's chances **before** showing the checked routes. It stores the estimates privately, with the differences in driving minutes from the fastest card. It skips one-off requests, single destinations and profiles with ratings or stated tastes. The estimates stay out of the browser and OpenAI prompt. The models run locally on the server and never add a model API call, change the menu or override a route check.
+
+For a reproducible comparison, run `python -m scripts.compare_choice_models` with one anonymous JSON array of chronological `TripChoice` records per account on standard input. The default scores frozen estimates only. `--holdout 3` refits on each earlier prefix and keeps it fixed through the last three choices. `--replay` reconstructs predictions from retained history and must be reported separately. Full histories are bounded to 64 comparisons. Do not share account files, transcripts or a database dump.
+
+The report compares uniform guessing, the first displayed card, pooled and weather-specific ridge models, pairwise logistic regression, its approximate Bayesian predictive distribution, a Thompson sampling policy, a choice model with card position and a mixture weighted by earlier outcomes. An additional variant uses driving minutes and previous selections when all scored menus have timing data. Ties split credit equally. The Thompson policy's probability of drawing the chosen card is reported separately from the accuracy of its most likely action. Only the existing weather-aware ranking affects the trip.
+
 ### When the same traveler makes different choices
 
 Try asking for three alternatives to the same stop under “Assume rain on Day 3” and then “Assume sunshine on Day 3”. A choice can guide later comparisons in the same conditions. **Travel preferences** shows the counts separately. An indoor-only comparison can reveal a preference for art over science. It gives no evidence that the traveler preferred being indoors.
