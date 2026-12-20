@@ -1,3 +1,5 @@
+import { showTripOptionComparison } from "./trip-option-comparison.js?v=e7536f00f17a0edf";
+
 const TYPED_EDIT_INTENT_TYPES = new Set(["set_stop_duration", "set_stop_order", "set_stop_time_window", "set_stop_role"]);
 
 export function copilotDisclosure(provider, browser) {
@@ -523,6 +525,18 @@ export function createCopilotController({
       copy.append(group);
       return;
     }
+    const checked = offer.checked_at ? "Open-Meteo · " + new Date(offer.checked_at).toLocaleString(zh ? "zh-CN" : "en-US",
+      {month:"short",day:"numeric",hour:"numeric",minute:"2-digit",timeZone:"America/Los_Angeles"}) + " PT. " : "";
+    const rows = [];
+    if (offer.alternatives.length > 1) {
+      const count = offer.alternatives.length;
+      const compare = line(group, "button", say("Compare " + count + " options", "对比 " + count + " 个方案"));
+      compare.type = "button";
+      compare.className = "primary";
+      compare.setAttribute("data-icon", "compare");
+      compare.setAttribute("aria-haspopup", "dialog");
+      compare.addEventListener("click", () => showTripOptionComparison(group, rows, zh, checked));
+    }
     for (const item of offer.alternatives) {
       const p = item.parameters;
       const key = p.timed_id || p.indoor_id;
@@ -538,12 +552,12 @@ export function createCopilotController({
       const tag = item.moved_to ? say("Move a stop", "调整日期")
         : item.theme === "keep" ? say("Keep every stop", "保留所有景点")
         : source ? say("Found online", "联网找到") : say(item.theme, themes[item.theme] || "附近景点");
-      const match = item.matched_interests?.length ? say(" · You like ", " · 你喜欢的") + item.matched_interests.join(zh ? "、" : ", ")
-        : item.choice_fit ? say(" · Based on your choices", " · 根据之前的选择推荐")
-        : item.fit ? say(" · Taste match", " · 符合偏好") : "";
+      const match = item.matched_interests?.length ? say("Your interests · ", "兴趣 · ") + item.matched_interests.join(zh ? "、" : ", ")
+        : item.choice_fit ? say("Based on your choices", "根据之前的选择推荐")
+        : item.fit ? say("Taste match", "符合偏好") : "";
       line(card, "small", say("Option " + number, "方案 " + number)
         + (picked ? say(" · Your pick", " · 已选") : "")
-        + " · " + say("Day " + day, "第 " + day + " 天") + " · " + tag + match);
+        + " · " + say("Day " + day, "第 " + day + " 天") + " · " + tag + (match ? " · " + match : ""));
       line(card, "strong", item.name);
       if (item.moved_to) {
         line(card, "p", say("Move to day " + item.moved_to + " · new day total ",
@@ -589,7 +603,8 @@ export function createCopilotController({
         : say("Preview trip", "预览行程"), async () => {
         const now = indoorPreviewTarget(offer, getState().session);
         if (!now || now.revise !== target.revise || now.selected === item || requestActive || previewActionActive
-            || getState().mutationRecovery?.blocked || getState().workspaceConflict) return;
+            || getState().mutationRecovery?.blocked || getState().workspaceConflict || getState().workspaceSyncPending
+            || getState().undoPending || pendingConversationReset || !group.isConnected) return;
         previewActionActive = true;
         action.disabled = true;
         setSubmitting(false);
@@ -607,11 +622,10 @@ export function createCopilotController({
         + (item.moved_to ? say(" · Day ", " · 第 ") + item.moved_to + say("", " 天") : ""));
       card.append(action);
       group.append(card);
+      rows.push({ item, day, visiting, match, picked, selected, action });
     }
-    const checked = offer.checked_at ? "Open-Meteo · " + new Date(offer.checked_at).toLocaleString(zh ? "zh-CN" : "en-US",
-      {month:"short",day:"numeric",hour:"numeric",minute:"2-digit",timeZone:"America/Los_Angeles"}) + " PT. " : "";
-    line(group, "small", checked + say("Time includes driving, visits and rest breaks. Check opening hours, tickets and parking before leaving. Preview rechecks the route and replaces only the current preview.",
-      "用时含车程、参观和休息。请另核实开放时间、门票及停车。预览会重新验路，只替换当前预览。"));
+    line(group, "small", checked + say("We round up the total time for driving, visits and breaks to whole minutes. Check opening hours, tickets and parking. Preview rechecks the route and replaces only the current preview.",
+      "全天用时含车程、参观和休息，不足一分钟按一分钟计。请另核实开放时间、门票及停车。预览会重新验路，只替换当前预览。"));
     copy.append(group);
   }
 
@@ -1536,7 +1550,12 @@ export function createCopilotController({
 
   function previewStateChanged() {
     conversationOrigin();
-    renderConversation(lastConversation);
+    // Resizing the map changes its render status. Let the reader finish
+    // comparing this same offer, but retire it on a new session revision.
+    if (getState().session?.revision !== lastRenderedRevision
+        || !$("#conversation").querySelector?.(".trip-options[open]")) {
+      renderConversation(lastConversation);
+    }
     syncPreviewLifecycle();
   }
 

@@ -3,26 +3,27 @@ import {
   normalizePoiCandidateResponse,
   reduceConfirmedMapDraftOperations,
   renderGeographicMap,
-} from "./map.js?v=4bcb72b57ca5baaf";
+} from "./map.js?v=e7536f00f17a0edf";
 import {
   copilotOperationForIntent,
   createCopilotController,
   sameCopilotDraftOperation,
-} from "./copilot.js?v=4bcb72b57ca5baaf";
+} from "./copilot.js?v=e7536f00f17a0edf";
 import {
   disposeCompareWorkspace,
   renderCompareWorkspace,
   resolveCompareSelection,
-} from "./compare.js?v=4bcb72b57ca5baaf";
+} from "./compare.js?v=e7536f00f17a0edf";
 
-import { dayDirectionsUrls, hasSeaCrossing, dayDriving, durationLabel, tripDifference, weatherReplacement } from "./trip-summary.js?v=4bcb72b57ca5baaf";
-import { createForecast } from "./trip-forecast.js?v=4bcb72b57ca5baaf";
-import { createMutationRecovery } from "./mutation-recovery.js?v=4bcb72b57ca5baaf";
-import { interestPlacesInRegion, normalizeInterestResponse } from "./interest-regions.js?v=4bcb72b57ca5baaf";
+import { dayDirectionsUrls, hasSeaCrossing, dayDriving, durationLabel, tripDifference, weatherReplacement } from "./trip-summary.js?v=e7536f00f17a0edf";
+import { createForecast } from "./trip-forecast.js?v=e7536f00f17a0edf";
+import { createMutationRecovery } from "./mutation-recovery.js?v=e7536f00f17a0edf";
+import { interestPlacesInRegion, normalizeInterestResponse } from "./interest-regions.js?v=e7536f00f17a0edf";
 
-import { createWorkspaceStorage, restoreInterestPreferences } from "./workspace-storage.js?v=4bcb72b57ca5baaf";
-import { productFetch as fetch, currentAppPath, appRouteUrl, ensureHostedLogin, loadTripHealth, signOutHosted, workspaceAccountScope, accountName } from "./deployment-client.js?v=4bcb72b57ca5baaf";
+import { createWorkspaceStorage, restoreInterestPreferences } from "./workspace-storage.js?v=e7536f00f17a0edf";
+import { productFetch as fetch, currentAppPath, appRouteUrl, ensureHostedLogin, loadTripHealth, signOutHosted, workspaceAccountScope, accountName } from "./deployment-client.js?v=e7536f00f17a0edf";
 
+const SKIP_HISTORY = "Skip past preferences for this trip.\n";
 const state = {
   clientBuildId: document.querySelector('meta[name="product-build-id"]')?.content || "",
   buildRecovery: null,
@@ -129,6 +130,8 @@ const copilot = createCopilotController({
   addDraft: addCopilotDraft,
   previewWithMapVisits: previewMapPlan,
   reviseBrief: text => {
+    $("#brief-history").checked = !text.startsWith(SKIP_HISTORY);
+    if (!$("#brief-history").checked) text = text.slice(SKIP_HISTORY.length);
     const selected = /^Departure: (\d{4}-\d{2}-\d{2})\n/.exec(text);
     $("#brief-date").value = selected?.[1] || "";
     $("#brief-text").value = text.slice(selected?.[0].length || 0);
@@ -4619,7 +4622,7 @@ function openTripBrief() {
   if (state.session.draft.length) return toast("Save or undo the pending changes first. Your trip text will stay here.", true);
   if (copilot.isBusy() || state.mutationRecovery?.blocked) return toast("Finish the pending action before planning another trip.", true);
   $("#brief-notice").textContent = state.workspace.interaction.provider === "openai"
-    ? "Your text goes to OpenAI and appears in your chat. Stated tastes can guide future trips. Review the stops before previewing."
+    ? "Your text goes to OpenAI and appears in chat. Personal interests can guide future trips. For a one-time request, say “just for this trip.”"
     : "Offline demo · Only recognized places and details will appear. Check the list before previewing.";
   $("#trip-brief").showModal();
 }
@@ -4671,15 +4674,21 @@ function bindEvents() {
     brief.value = text;
     brief.focus();
   };
-  $("#brief-story").addEventListener("click", () => example("Plan a 3-day drive from San Francisco to Los Angeles. I love coastal views. Spend an hour at Golden Gate Bridge, visit Hearst Castle on day 2 and end with Stearns Wharf."));
+  $("#brief-story").addEventListener("click", () => example("Plan a 3-day drive from San Francisco to Los Angeles. Just for this trip, favor coastal views.\nDay 1 at Golden Gate Bridge (60 min)\nDay 2 at Hearst Castle\nDay 3 at Stearns Wharf."));
   $("#brief-days").addEventListener("click", () => example("San Francisco to Los Angeles\nDay 1: Golden Gate Bridge (60 min)\nDay 2: Hearst Castle\nDay 3: Stearns Wharf"));
   $("#brief-form").addEventListener("submit", event => {
     event.preventDefault();
     if (!brief.value.trim()) return brief.focus();
+    const start = $("#brief-date").value;
+    const history = $("#brief-history").checked ? "" : SKIP_HISTORY;
+    const message = "Plan my California trip\n" + history + (start ? "Departure: " + start + "\n" : "") + brief.value.trim();
+    if (message.length > 2000) {
+      $("#brief-notice").textContent = `Shorten your request by ${message.length - 2000} characters to include these settings.`;
+      return brief.focus();
+    }
     $("#trip-brief").close();
     copilot.open($("#plan-own-trip"));
-    const start = $("#brief-date").value;
-    void copilot.startMessage("Plan my California trip\n" + (start ? "Departure: " + start + "\n" : "") + brief.value.trim());
+    void copilot.startMessage(message);
   });
   bindWorkspaceSynchronization();
   $("#copilot-input").addEventListener("input", savePendingMutationInput);
@@ -6333,7 +6342,8 @@ function personalDays(bundle) {
     visits: day.stop_ids.map(id => {
       const stop = stops.get(id);
       return stop.attraction_name + " · " + durationLabel(stop.visit_duration_minutes)
-        + (bundle.parameters.required_place_ids.includes(id) ? "" : " (suggested)");
+        + (bundle.parameters.required_place_ids.includes(id) ? ""
+          : bundle.parameters.preference_minutes?.[id] > 0 ? " (matches your preferences)" : " (suggested)");
     }).join(" · "),
     end: (i === bundle.days.length - 1 ? "Finish · " : "Stay · ") + (names.get(day.end_anchor_id) || readableRouteAnchor(day.end_anchor_id)),
   }));
@@ -7543,6 +7553,7 @@ function syncInlineAccept() {
 }
 
 function updateAcceptanceControl() {
+  state.confirmRender?.();
   const control = $("#accept-repair");
   if (control) control.disabled = !previewCanBeAccepted();
   const claim = $("[data-preview-claim]");
@@ -7572,6 +7583,12 @@ async function submitAcceptance(decisionType, { targetDecisionId = null, undo = 
   const conversationId = state.session.conversation_id;
   const childPlanId = state.session.proposal?.child_plan_id;
   const childContentHash = state.session.proposal?.child_plan_content_hash;
+  const previewEpoch = state.previewRuntime.epoch;
+  const sameDecision = () => state.session?.session_id === sessionId && state.session.revision === revision
+    && state.session.accepted_plan_id === parentPlanId && state.session.conversation_id === conversationId
+    && (!acceptRepair || (state.previewRuntime.epoch === previewEpoch
+      && state.session.proposal?.child_plan_id === childPlanId
+      && state.session.proposal?.child_plan_content_hash === childContentHash));
   const bundle = acceptRepair && state.session.proposal?.runtime_execution?.planning_bundle;
   const mapTrip = bundle?.parameters?.map_visits?.length || bundle?.parameters?.end_city;
   const description = $("#acceptance-summary");
@@ -7617,11 +7634,27 @@ async function submitAcceptance(decisionType, { targetDecisionId = null, undo = 
       dialog.showModal();
     });
     if (!confirmed) return;
-    if (state.session.session_id !== sessionId || state.session.revision !== revision
-        || state.session.accepted_plan_id !== parentPlanId
-        || (acceptRepair && (!previewCanBeAccepted()
-          || state.session.proposal.child_plan_id !== childPlanId
-          || state.session.proposal.child_plan_content_hash !== childContentHash))) {
+    // Dismissing the dialog can resize the canvas. Acknowledge this exact
+    // preview again before sending anything. Never retry a submitted save.
+    const check = state.workspaceConflict?.automatic && quietWorkspaceCheck();
+    if (check) await check;
+    if (acceptRepair && sameDecision() && state.previewRuntime.status === "PREVIEW_DATA_READY") {
+      toast("Checking the map again before saving…");
+      const ready = await new Promise(resolve => {
+        const timer = setTimeout(() => resolve(false), 6000);
+        state.confirmRender = () => {
+          if (sameDecision() && state.previewRuntime.status === "PREVIEW_DATA_READY") return;
+          clearTimeout(timer);
+          resolve(previewCanBeAccepted());
+        };
+      });
+      state.confirmRender = null;
+      if (!ready) {
+        toast("The map could not confirm this route. Your trip is unchanged. Check the preview and try again.", true);
+        return;
+      }
+    }
+    if (!sameDecision() || state.workspaceConflict || state.workspaceSyncPending || (acceptRepair && !previewCanBeAccepted())) {
       toast("The trip or preview changed while confirmation was open. Review it and confirm again.", true);
       return;
     }
