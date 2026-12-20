@@ -366,4 +366,39 @@ for (const [name, row, mutate, rehash] of coherentForgeries) {
   assert.equal(normalizers.normalizeTimeWindowTrace(passThrough, 60), null, "0-minute visit without a planned stop");
 }
 
+// One new map stop leaves a mixture of saved and freshly routed legs.
+// Validate the identifier format separately from the whole-proposal checks above.
+{
+  const p = actual.eligible.preview.proposal;
+  const trace = structuredClone(targetTrace(p));
+  const rows = structuredClone(p.schedule_impact.route_leg_evidence);
+  const leg = rows.find(row => row.day === trace.day && row.destination_id === trace.stop_id);
+  const plan = structuredClone(state.workspace.geography.plans.find(row => row.plan_id === p.parent_plan_id));
+  const props = plan.validated_legs.features.find(f => f.properties.leg_index === rows.indexOf(leg) + 1).properties;
+  const validate = new Function("state", `${contractCode}\nreturn normalizeTimeWindowRouteEvidence;`)({
+    workspace: {geography: {plans: [plan]}}, session: {accepted_plan_id: p.parent_plan_id},
+  });
+  const matches = () => Boolean(validate(rows, p.route_validation));
+  const checkTrace = () => Boolean(normalizers.normalizeTimeWindowTrace(trace, 45, {incoming: leg}));
+  const saved = leg.query_hash;
+  assert.equal(saved.length, 16);
+  assert.ok(matches() && checkTrace());
+  leg.query_hash = saved.repeat(4);
+  assert.ok(!matches(), "a cached road cannot claim a runtime identifier");
+  for (const provider of ["runtime_osrm_geojson", "runtime_ors_geojson"]) {
+    props.geometry_source = provider;
+    for (const bad of [saved, saved.repeat(2), "G".repeat(64), "a".repeat(65), [saved.repeat(4)]]) {
+      leg.query_hash = bad;
+      assert.ok(!matches(), "invalid runtime identifier");
+    }
+    leg.query_hash = "a".repeat(64);
+    trace.incoming_route_query_hash = leg.query_hash;
+    assert.ok(matches() && checkTrace(), provider);
+    trace.incoming_route_query_hash = "b".repeat(64);
+    assert.ok(!checkTrace(), "a different incoming leg cannot validate the schedule");
+  }
+  props.geometry_source = "not_requested_for_table";
+  assert.ok(!matches());
+}
+
 console.log("evaluated time-window frontend contract and forgeries passed");
