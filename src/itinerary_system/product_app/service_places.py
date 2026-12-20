@@ -84,7 +84,7 @@ COAST_VISITS = {
     # Visitor Center directions: https://visit.berkeley.edu/map-directions/directions-parking
     "uc_berkeley": dict(
         place_categories=["culture", "campus", "architecture", "campus_architecture"],
-        name="UC Berkeley · Stadium Parking Garage",
+        name="UC Berkeley campus via Stadium Parking Garage",
         latitude=37.8718797,
         longitude=-122.2528939,
         minutes=60,

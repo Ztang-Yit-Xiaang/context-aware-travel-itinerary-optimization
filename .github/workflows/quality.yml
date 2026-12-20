@@ -67,6 +67,9 @@ jobs:
             tests/product_app/test_map_trip_planning.py \
             tests/product_app/test_trip_forecast.py \
             tests/product_app/test_trip_choices.py \
+            tests/product_app/test_choice_prediction.py \
+            tests/product_app/test_evaluated_time_window_frontend_contract.py \
+            tests/product_app/test_evaluated_role_frontend_contract.py \
             tests/product_app/test_provider_spend.py \
             tests/product_app/test_copilot_step_recovery.py \
             tests/product_app/test_copilot_api.py \

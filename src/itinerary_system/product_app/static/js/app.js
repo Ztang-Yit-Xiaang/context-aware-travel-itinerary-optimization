@@ -1668,6 +1668,14 @@ function timeWindowDiffMatchesCostPolicy(planDiff, policy) {
   return Math.abs(total - planDiff.weighted_edit_cost) <= 1e-9;
 }
 
+// Both time windows and role edits reuse the accepted route. A map insertion
+// can add full runtime identifiers among the original cached road segments.
+function scheduleQueryMatchesSource(hash, source) {
+  if (typeof hash !== "string") return false;
+  if (source === "cached_osrm_route_geometry") return /^[0-9a-f]{16}$/.test(hash);
+  return ["runtime_osrm_geojson", "runtime_ors_geojson"].includes(source) && /^[0-9a-f]{64}$/.test(hash);
+}
+
 function normalizeTimeWindowRouteEvidence(value, routeValidation) {
   const parentPlan = state.workspace?.geography?.plans?.find(
     (plan) => plan.plan_id === state.session?.accepted_plan_id,
@@ -1690,7 +1698,7 @@ function normalizeTimeWindowRouteEvidence(value, routeValidation) {
         || typeof row.origin_id !== "string" || !row.origin_id
         || typeof row.destination_id !== "string" || !row.destination_id
         || !Number.isFinite(row.duration_minutes) || row.duration_minutes <= 0
-        || !/^[0-9a-f]{16}$/.test(row.query_hash)
+        || !scheduleQueryMatchesSource(row.query_hash, properties?.geometry_source)
         || row.road_validated !== true || row.fallback_used !== false
         || seen.has(key)
         || properties?.day !== row.day
@@ -1774,7 +1782,9 @@ function normalizeTimeWindowTrace(
           || value.incoming_travel_minutes !== 0 || value.incoming_route_query_hash !== null
         : typeof value.incoming_origin_id !== "string" || !value.incoming_origin_id
           || !Number.isFinite(value.incoming_travel_minutes) || value.incoming_travel_minutes <= 0
-          || !/^[0-9a-f]{16}$/.test(value.incoming_route_query_hash))
+          || typeof value.incoming_route_query_hash !== "string"
+          || !(/^[0-9a-f]{16}$/.test(value.incoming_route_query_hash)
+            || (incoming && /^[0-9a-f]{64}$/.test(value.incoming_route_query_hash))))
       || !Number.isFinite(value.road_arrival_minute) || value.road_arrival_minute < 0
       || !validFiniteOrNull(value.opening_start_minute)
       || !validFiniteOrNull(value.opening_end_minute)

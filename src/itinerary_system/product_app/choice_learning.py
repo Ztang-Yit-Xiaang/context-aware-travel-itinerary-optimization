@@ -129,12 +129,64 @@ class Arm(BaseModel):
         )
 
 
+PREDICTORS = ("pooled", "context", "pairwise", "bayesian", "thompson", "slate", "blend")
+TIMED_MODEL = "drive_repeat"
+
+
+class PickPrediction(BaseModel):
+    """Private, pre-display estimates. No user, chat, location or outcome fields."""
+
+    model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
+    version: Literal[1] = 1
+    prior_picks: int = Field(ge=0, le=HISTORY_LIMIT)
+    matching_picks: int = Field(ge=0, le=HISTORY_LIMIT)
+    probabilities: dict[str, list[float]] = Field(max_length=len(PREDICTORS) + 1)
+
+    @model_validator(mode="after")
+    def valid(self):
+        if (
+            self.matching_picks > self.prior_picks
+            or set(self.probabilities) not in (set(PREDICTORS), {*PREDICTORS, TIMED_MODEL})
+            or self.size not in (2, 3)
+            or any(
+                len(p) != self.size or not all(0 <= v <= 1 for v in p) or abs(sum(p) - 1) > 0.000002
+                for p in self.probabilities.values()
+            )
+        ):
+            raise ValueError("invalid_pick_prediction")
+        return self
+
+    @property
+    def size(self):
+        return len(self.probabilities["context"])
+
+
+def offered_arms(offer):
+    # A forced choice and rescheduling the same stop reveal no place preference.
+    if offer.temporary:
+        return []
+    arms = [
+        Arm(key=_key(row.parameters.focus_id), topic=_topic(row.theme), indoor=hasattr(row.parameters, "indoor_id"))
+        for row in offer.alternatives
+    ]
+    return arms if len(set(arms)) >= 2 and not all(arm.topic == "keep" for arm in arms) else []
+
+
+def drive_gaps(offer):
+    """Rounded day minutes relative to the fastest card. No route or absolute time."""
+    times = [card.drive for card in offer.alternatives]
+    fastest = min(times)
+    return [t - fastest for t in times]
+
+
 class TripChoice(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     source: str = Field(pattern=r"^copilot_turn_[a-f0-9]{32}$")
     flexible: bool
     weather: Weather | None = None
     arms: list[Arm] = Field(min_length=2, max_length=3)
+    drive_gaps: list[int] = Field(default_factory=list, max_length=3)
+    prediction: PickPrediction | None = None
     opened: list[int] = Field(default_factory=list, max_length=3)
     operation: str | None = Field(default=None, pattern=r"^operation_[a-f0-9]{32}$")
     pick: int | None = None
@@ -153,23 +205,26 @@ class TripChoice(BaseModel):
             or (self.by_drive and self.via not in {"chat", "save"})
             or (self.decision is not None) != (self.via == "save")
             or (self.undone and not self.decision)
+            or (self.drive_gaps and (len(self.drive_gaps) != len(self.arms) or min(self.drive_gaps) != 0))
+            or (self.prediction and TIMED_MODEL in self.prediction.probabilities and not self.drive_gaps)
+            or (self.prediction is not None and self.prediction.size != len(self.arms))
         ):
             raise ValueError("invalid_trip_choice")
         return self
 
     @classmethod
     def from_offer(cls, source, offer):
-        # There is no choice from which to infer a preference with just one
-        # available route. Treat keep/move as scheduling, never as place taste.
-        if offer.temporary:
+        arms = offered_arms(offer)
+        if not arms:
             return None
-        arms = [
-            Arm(key=_key(row.parameters.focus_id), topic=_topic(row.theme), indoor=hasattr(row.parameters, "indoor_id"))
-            for row in offer.alternatives
-        ]
-        if len(set(arms)) < 2 or all(arm.topic == "keep" for arm in arms):
-            return None
-        return cls(source=source, flexible=offer.flexible, arms=arms, weather=offer.weather)
+        return cls(
+            source=source,
+            flexible=offer.flexible,
+            arms=arms,
+            weather=offer.weather,
+            prediction=offer.prediction,
+            drive_gaps=drive_gaps(offer) if offer.prediction else [],
+        )
 
     def indices(self):
         if self.undone:
@@ -182,18 +237,19 @@ class TripChoice(BaseModel):
 class ChoiceModel:
     """Pairwise ridge posterior with a small uncertainty bonus for ranking."""
 
-    def __init__(self, history, weather: Weather | None = None):
+    def __init__(self, history, weather: Weather | None = None, *, pooled=False):
         # Independent posteriors. A rainy decision cannot change the sunny
         # model's place coefficients, drive preference, uncertainty or age.
         self.weather = weather
-        self.samples = [row for row in history if row.weather == weather and row.indices()]
+        self.include_indoor = pooled or bool(weather)
+        self.samples = [row for row in history if (pooled or row.weather == weather) and row.indices()]
         self.drive_weight = 0.0
         if not self.samples:
             return
         self.slot = {key: i for i, key in enumerate(dict.fromkeys(a.key for row in self.samples for a in row.arms))}
         design, weights = [], []
         for age, row in enumerate(reversed(self.samples)):
-            x = np.array([self._features(a, row.flexible) for a in row.arms])
+            x = self.features(row.arms, row.flexible)
             seen = row.indices()
             if row.by_drive:
                 # A unique shortest drive reveals a tradeoff, not a venue
@@ -209,9 +265,13 @@ class ChoiceModel:
                     design.append(x[i] - x[j])
                     weights.append(weight)
         z, w = np.array(design), np.array(weights)
+        self.contrasts, self.weights = z, w
         self.precision = np.eye(z.shape[1]) + (z.T * w) @ z
         self.theta = np.linalg.solve(self.precision, z.T @ w)
         self.drive_weight = float(self.theta[-1])
+
+    def features(self, arms, flexible):
+        return np.array([self._features(a, flexible) for a in arms])
 
     def _features(self, arm, flexible):
         # A shared theme transfers to unseen places. Separate context and
@@ -219,7 +279,7 @@ class ChoiceModel:
         n = len(TOPICS)
         x = np.zeros(3 * n + len(self.slot) + 2)
         # Within an indoor-only menu this column cancels in every contrast.
-        if self.weather and arm.indoor:
+        if self.include_indoor and arm.indoor:
             x[-2] = 1
         if arm.topic in TOPICS:
             i = TOPICS.index(arm.topic)
@@ -232,6 +292,9 @@ class ChoiceModel:
 
     def predict(self, points):
         x = np.array([self._features(Arm.from_point(p), p.get("choice_context")) for p in points])
+        return self.estimates(x)
+
+    def estimates(self, x):
         # A smooth cap preserves ordering even for well-established choices.
         # The log-odds contribution stays below an explicit preference (1.15).
         mean = np.tanh(1.65 * (x @ self.theta))
