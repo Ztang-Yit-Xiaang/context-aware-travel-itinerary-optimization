@@ -546,6 +546,36 @@ def test_sparse_history_is_bounded_and_contrary_choices_can_reverse_order():
     assert TripChoice.from_offer(profile.version, only) is None
 
 
+@pytest.mark.parametrize(
+    ("text", "quoted"),
+    [
+        (
+            "Keep my hotels and allow 7 hours total including driving, visits and breaks.",
+            "Keep my hotels and allow 7 hours total including driving, visits and breaks.",
+        ),
+        ("Keep my hotels. The 7 hours include driving, visits and breaks.", "visits and breaks"),
+        ("酒店不变，七小时包括开车、游览和休息。", "酒店不变，七小时包括开车、游览和休息。"),
+    ],
+)
+def test_time_components_do_not_lock_the_very_visit_being_compared(text, quoted):
+    req = _indoor_context()[2].model_copy(
+        update=dict(
+            mode="flexible",
+            target_quote="Day 3",
+            replace_id="museum",
+            keep_hotels=True,
+            total_minutes=420,
+            keep_visits_quote=quoted,
+        )
+    )
+    grounded = req.grounded("Compare alternatives to the museum on Day 3. " + text, ())
+    assert grounded.keep_visits_quote is None
+    assert grounded.keep_hotels and grounded.replace_id == "museum" and grounded.total_minutes == 420
+    both = "Keep every visit and the hotel. Allow 7 hours including driving, visits and breaks."
+    locked = req.model_copy(update={"keep_visits_quote": both}).grounded(both, ())
+    assert locked.keep_visits_quote == both and not locked.replace_id
+
+
 def test_a_hotel_lock_is_not_a_lock_on_every_visit():
     req = _indoor_context()[2]
     for clause in ["住宿都不要改", "Keep the same hotel", "旅館不能換"]:

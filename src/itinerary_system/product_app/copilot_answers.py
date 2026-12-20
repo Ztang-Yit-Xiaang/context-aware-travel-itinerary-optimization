@@ -163,6 +163,13 @@ _DURATION = re.compile(
 )
 
 
+_TIME_COMPONENTS = re.compile(
+    r"\b(?:includ(?:e[sd]?|ing)|counting)\s+(?:driv(?:ing|e)|travel)(?:\s+time)?,?\s+"
+    r"(?:visits?|stops?|sightseeing)(?:\s+time)?,?\s+(?:and|&)\s+breaks?\b"
+    r"|(?:包括|包含|含|算上)(?:[开開][车車]|[驾駕][驶駛]|[车車]程)[、，,](?:[游遊][览覽]|[参參][观觀]|景[点點])(?:和|及|[、，,])休息"
+)
+
+
 class IndoorRequest(_StrictModel):
     weather: Weather | None = None
     temporary: bool = False
@@ -262,6 +269,15 @@ class IndoorRequest(_StrictModel):
         # A quoted accommodation lock is evidence for the overnight anchors
         # only. Never convert it into a prohibition on replacing a visit.
         keep = (self.keep_visits_quote or "").casefold()
+        # "Visits" in the components of an elapsed-time budget is not
+        # permission to infer that every stop must stay. A separate lock wins.
+        if (
+            keep
+            and keep not in _TIME_COMPONENTS.sub("", sources[0])
+            and any(keep in match[0] for match in _TIME_COMPONENTS.finditer(sources[0]))
+        ):
+            changes["keep_visits_quote"] = None
+        keep = _TIME_COMPONENTS.sub("", keep)
         if (
             "keep_visits_quote" not in changes
             and re.search(
