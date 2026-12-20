@@ -17,7 +17,7 @@ import requests
 
 from . import trip_forecast as weather
 from .candidate_discovery import _haversine_m
-from .choice_learning import THEMES, TripChoice, sourced_topic
+from .choice_learning import THEMES, TOPIC_LABELS, TripChoice, sourced_topic
 from .choice_prediction import predict_offer
 from .persistence import run_blocking_to_completion
 from .travel_preferences import _SITUATIONAL, IndoorOption, IndoorOptions, PreferenceEvent
@@ -180,6 +180,76 @@ def numbered_pick(message):
     )
 
 
+def _explain_options(offer, chinese):
+    """Use the checked cards as shown, before any subsequent pick or preview."""
+
+    def say(en, zh):
+        return zh if chinese else en
+
+    cards = offer.alternatives
+    lines = []
+    for i, card in enumerate(cards, 1):
+        line = say(
+            f"{i}. {card.name} · {card.drive} min driving, {card.active} min total",
+            f"{i}. {card.name} · 车程 {card.drive} 分钟，当天共 {card.active} 分钟",
+        )
+        limit = card.parameters.day_time_limit
+        if limit is not None:
+            spare = limit - card.active
+            line += (
+                say(f" ({spare} min to spare)", f"（还剩 {spare} 分钟）")
+                if spare
+                else say(" (no spare time)", "（没有余量）")
+            )
+        if card.changed_minutes is not None:
+            line += say(
+                f" · Visit shortened to {card.changed_minutes} min", f" · 参观缩短到 {card.changed_minutes} 分钟"
+            )
+        if card.moved_to:
+            line += say(f" · Visit moved to Day {card.moved_to}", f" · 改到第 {card.moved_to} 天参观")
+        if card.choice_basis == "topic":
+            topic = say(*TOPIC_LABELS.get(card.theme, ("this theme", "这个主题")))
+            line += say(f" · Earlier picks suggest you might enjoy {topic}", f" · 之前的选择显示你可能喜欢{topic}")
+        elif card.matched_interests or card.fit:
+            line += say(" · Matches your interests", " · 符合你的兴趣")
+        lines.append(line)
+    # Only compare at the same precision as the displayed driving times.
+    drives = [c.drive for c in cards]
+    if len(cards) > 1:
+        if drives.count(min(drives)) == 1:
+            first = drives.index(min(drives)) + 1
+            # Compare the shortest drive to the top recommendation when they differ.
+            other = 2 if first == 1 else 1
+            gap = drives[other - 1] - min(drives)
+            lines.append(
+                say(
+                    f"Option {first} has the shortest drive, {gap} min less than option {other}.",
+                    f"方案 {first} 车程最短，比方案 {other} 少开 {gap} 分钟。",
+                )
+            )
+        else:
+            lines.append(say("There’s a tie for the shortest drive.", "车程最短的方案有并列。"))
+    bases = {c.choice_basis for c in cards}
+    if offer.weather and bases & {"indoor", "outdoor"}:
+        setting = say("indoor stops", "室内活动") if "indoor" in bases else say("outdoor stops", "户外活动")
+        weather = say("rain", "雨天") if offer.weather == "rain" else say("sunshine", "晴天")
+        lines.append(
+            say(
+                f"For {weather}, your earlier picks pointed toward {setting}. That alone doesn’t tell me your favorite subject.",
+                f"按{weather}考虑，你之前的选择倾向于{setting}。仅凭这一点，无法判断你更喜欢哪类主题。",
+            )
+        )
+    elif "topic" not in bases:
+        lines.append(
+            say(
+                "Your earlier choices didn’t clearly point to a particular theme here.",
+                "从之前的选择还看不出你对这些主题有明确偏好。",
+            )
+        )
+    lines.append(say("Your trip is unchanged.", "行程未更改。"))
+    return "\n".join(lines)
+
+
 def comparison_reply(profile, reading, message):
     """The model can resolve a reference but cannot invent a destination or a reward."""
     reply = reading.option_reply if reading else None
@@ -192,6 +262,8 @@ def comparison_reply(profile, reading, message):
         if chinese
         else "Which option should we look at? Say its number or open a preview. Your trip is unchanged."
     )
+    if reply and reply.intent == "explain":
+        return _explain_options(offer, chinese), event
     if reply and reply.intent != "choose":
         # A traveler may opt out after previewing, before picking a number.
         return reading.answer.strip() or clarify, event.model_copy(

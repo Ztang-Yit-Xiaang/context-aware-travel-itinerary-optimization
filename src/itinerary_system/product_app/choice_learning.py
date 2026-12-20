@@ -72,6 +72,19 @@ TOPICS = (
 )
 
 
+TOPIC_LABELS = {
+    "art": ("art galleries", "艺术展览"),
+    "science": ("science exhibits", "科学展览"),
+    "maritime": ("maritime exhibits", "海事展览"),
+    "history": ("historic sites and museums", "历史景点和博物馆"),
+    "animation": ("animation exhibits", "动画展览"),
+    "nature": ("nature stops", "自然景点"),
+    "coast": ("coastal stops", "海岸景点"),
+    "culture": ("cultural stops", "人文景点"),
+    "hiking": ("hikes", "徒步"),
+    "museum": ("museums", "博物馆"),
+}
+
 # Match the specific taste in its original language. Never count a preference
 # for a particular kind of museum as a preference for every museum.
 THEMES = {

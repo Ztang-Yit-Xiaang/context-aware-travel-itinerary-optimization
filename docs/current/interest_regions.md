@@ -60,6 +60,8 @@ New records add relative day totals, a time-pressure flag and a coarse forecast 
 
 When no specific search or stated interest takes precedence, the comparison checks nearby places first. Once two options within 10 km of the old stop pass, it need not cross a city to fill a third slot. If local checks fail, farther places remain candidates. This distance only orders the search. Road checks still use the router.
 
+Ask “Why these options?” or “你为什么推荐这几个地方？” while the cards are still current. Copilot recognizes the question and the app reads the original comparison, including any shorter visits, remaining time and differences in driving. A later pick cannot retroactively explain the order. The question itself gives no preference credit.
+
 ### How well did previous choices predict the next one?
 
 Open **Travel preferences** after choosing between routes several times. Once at least four earlier comparisons have a unique favorite and a confirmed pick, the drawer shows how often the weather-aware preference score matched the pick. It leaves out tied favorites, first picks, preview-only activity, explicit shortest-drive replies and undone saves. This measures behavior on the cards shown. A match does not establish that the traveler enjoyed the stop.

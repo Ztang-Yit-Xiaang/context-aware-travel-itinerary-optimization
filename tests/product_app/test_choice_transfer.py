@@ -180,6 +180,82 @@ def test_numeric_reply_can_explain_a_limit_before_saving():
     assert "时间" in text and result.choice_index == 0
 
 
+@pytest.mark.parametrize(
+    ("question", "result", "reason"),
+    [
+        (
+            "What made you suggest these two activities?",
+            "Option 1 has the shortest drive, 10 min less than option 2",
+            "rain",
+        ),
+        ("你为什么推荐这两个地方？只解释，不改行程。", "方案 1 车程最短，比方案 2 少开 10 分钟", "雨天"),
+    ],
+)
+def test_explain_uses_original_checked_options_even_after_selecting_the_longer_drive(
+    monkeypatch, question, result, reason
+):
+    from itinerary_system.product_app import service_copilot
+    from itinerary_system.product_app.copilot_answers import OptionReply, TravelTurn
+
+    owner = session()
+    cards = offer()
+    cards.weather = "rain"
+    cards.alternatives.pop(1)
+    for card, drive in zip(cards.alternatives, [170, 180], strict=True):
+        card.drive, card.active = drive, drive + 60
+        card.choice_fit, card.choice_basis = True, "indoor"
+    first = message(PreferenceEvent(indoor=cards))
+    selected = message(PreferenceEvent(comparison_ref=first.turn_id, choice_index=1), 2)
+    profile = TravelProfile.replay([first, selected])
+    context = SimpleNamespace(accepted_plan_id=owner.accepted_plan_id, allowed_days=[1], allowed_stop_ids=[])
+    service = SimpleNamespace(copilot=None, _copilot_trip_facts=lambda *args: {})
+
+    async def read(adapter, context, history, text, facts, profile):
+        assert facts["current_options"][1]["selected_in_comparison"]
+        return TravelTurn.model_construct(
+            action="discuss",
+            answer="Science is closer.",
+            day_ids=[],
+            stop_ids=[],
+            tastes=[],
+            option_reply=OptionReply(intent="explain", number=None, quote=text),
+        )
+
+    monkeypatch.setattr(service_copilot, "read_travel_turn", read)
+    original = indoor.current_options(owner, profile)
+    previous = [row.model_dump() for row in profile.choices]
+    reply, event = asyncio.run(
+        service_copilot.CopilotServiceMixin._travel_dialogue(service, owner, {}, context, (), profile, question)
+    )
+    text = reply.assistant_message
+    assert result in text and reason in text and "closer" not in text
+    assert all(str(t) in text for t in (170, 180, 230, 240))
+    assert text.index("Berkeley Art") < text.index("Lawrence")
+    assert event == PreferenceEvent(comparison_ref=first.turn_id)
+    assert not profile.observe(message(event, 3))
+    assert indoor.current_options(owner, profile) == original
+    assert [row.model_dump() for row in profile.choices] == previous
+
+
+def test_explanation_does_not_invent_a_reason_or_break_ties():
+    from itinerary_system.product_app.copilot_answers import OptionReply
+
+    cards = offer()
+    profile = TravelProfile()
+    profile.observe(message(PreferenceEvent(indoor=cards)))
+    reading = SimpleNamespace(option_reply=OptionReply(intent="explain", number=None, quote="Why?"))
+    text, _ = comparison_reply(profile, reading, "Why?")
+    assert "tie" in text and "didn’t clearly point" in text
+    assert "less than" not in text and "might enjoy" not in text
+    science = profile.comparison[1].alternatives[2]
+    science.choice_basis = "topic"
+    science.changed_minutes, science.previous_minutes = 55, 60
+    science.active = science.parameters.day_time_limit
+    text, _ = comparison_reply(profile, reading, "Why?")
+    assert "might enjoy science exhibits" in text.splitlines()[2] and "didn’t clearly point" not in text
+    assert "no spare time" in text and "Visit shortened to 55 min" in text
+
+
 def test_partial_or_legacy_evidence_cannot_fabricate_a_comparison():
     profile = TravelProfile()
     row = learn(profile, offer())

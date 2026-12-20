@@ -151,7 +151,7 @@ class PickResponse(_StrictModel):
 
 
 class OptionReply(_StrictModel):
-    intent: Literal["choose", "discuss"]
+    intent: Literal["choose", "discuss", "explain"]
     number: int | None = Field(ge=1, le=3)
     quote: str = Field(min_length=1, max_length=240)
 
@@ -329,6 +329,7 @@ class IndoorRequest(_StrictModel):
 
 
 _COMPARISON_REQUEST = (
+    "Null for questions about why existing options were suggested or how their times compare. "
     "Fill this for a time budget or indoor comparison, including a reply to an offer to try a different limit. "
     "When no options fit and the user gives a new limit (e.g. 'make that five hours' or '那就五小时'), "
     "rerun the comparison. Inherit the day and type of limit from the previous request. "
@@ -421,8 +422,14 @@ option, e.g. "let's go with the third one", "就选第二个吧". Return its 1-b
 the displayed order. Resolve "the last one" or "最后一个" against the actual number of
 cards, "the middle one" as 2 of 3. Use the whole phrase, never just the word "one".
 A unique shortest drive can identify a card. Never resolve ties by guessing.
-This shortlists it for preview. Nothing is saved or changed. Use discuss for
-a question, browsing, conditional, negation, another person's opinion or ambiguous comparison.
+This shortlists it for preview. Nothing is saved or changed.
+Use option_reply intent explain when asked why you suggested these places, whether
+past choices affected their order or how their driving and total times compare.
+This includes follow-ups after a selection, in any language. This is read-only:
+action discuss, indoor and public_search null. Do not repeat a previous search or
+copy an earlier budget. The app will explain the original reasons and times from
+the cards. Use discuss for other questions, visits, parking, browsing, conditional,
+negation, another person's opinion or ambiguous comparison.
 Never infer a stated taste from a choice or browsing. Answer comparisons from the supplied times
 and overnight stops. Visit minutes are provided separately. Never derive them from the rounded driving and total times, which can include breaks. For a new search or a new time or route constraint set option_reply to null.
 Without current_options always return null. trip_choices is weak evidence from past comparisons,

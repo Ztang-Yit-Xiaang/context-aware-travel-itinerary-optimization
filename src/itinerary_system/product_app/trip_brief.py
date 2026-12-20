@@ -11,7 +11,7 @@ from zoneinfo import ZoneInfo
 import numpy as np
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from .choice_learning import THEMES, weather_scenario
+from .choice_learning import THEMES, TOPIC_LABELS, weather_scenario
 from .copilot_answers import TasteEvidence
 from .models import CopilotIntentV1, CopilotIntentV2, CopilotInterpretationV1, CopilotInterpretationV2
 from .persistence import run_blocking_to_completion
@@ -484,16 +484,7 @@ async def plan_from_text(adapter, profile, text, *, root=None):
     elif favored:
         best = max(favored, key=params.preference_minutes.get)
         theme = INDOOR_VISITS[best][0] if best in INDOOR_VISITS else OPEN_DAY_STOPS[best]
-        en, cn = {
-            "art": ("art galleries", "艺术展览"),
-            "science": ("science exhibits", "科学展览"),
-            "maritime": ("maritime exhibits", "海事展览"),
-            "history": ("historic sites and museums", "历史景点和博物馆"),
-            "animation": ("animation exhibits", "动画展览"),
-            "nature": ("nature stops", "自然景点"),
-            "coast": ("coastal stops", "海岸景点"),
-            "culture": ("cultural stops", "人文景点"),
-        }[theme]
+        en, cn = TOPIC_LABELS[theme]
         message += (
             f" 我会根据你的偏好，在留白的日子优先考虑{cn}，路线和时间合适才会加入。"
             if zh
