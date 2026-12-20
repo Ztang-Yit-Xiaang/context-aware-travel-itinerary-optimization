@@ -16,7 +16,7 @@ import numpy as np
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from ..interest_model import CULTURE_CATEGORIES, NATURE_CATEGORIES
-from .choice_learning import HISTORY_LIMIT, THEMES, ChoiceModel, TripChoice, Weather, weather_scenario
+from .choice_learning import HISTORY_LIMIT, THEMES, ChoiceModel, PickPrediction, TripChoice, Weather, weather_scenario
 from .trip_planning import DayFitParameters, IndoorTripParameters
 
 Topic = Literal["nature", "culture", "coast", "hiking", "short_drives"]
@@ -138,6 +138,13 @@ class IndoorOptions(_Strict):
     weather: Weather | None = None
     temporary: bool = False
     alternatives: list[IndoorOption] = Field(min_length=1, max_length=3)
+    prediction: PickPrediction | None = None
+
+    @model_validator(mode="after")
+    def aligned_prediction(self):
+        if self.prediction and (self.temporary or self.prediction.size != len(self.alternatives)):
+            raise ValueError("misaligned_pick_prediction")
+        return self
 
 
 class PreferenceEvent(_Strict):
@@ -323,7 +330,7 @@ class TravelProfile:
         elif prior and event.comparison_ref == prior[0]:
             self.comparison = prior
             if event.temporary_choice or prior[1].temporary:
-                self.comparison = (prior[0], prior[1].model_copy(update={"temporary": True}))
+                self.comparison = (prior[0], prior[1].model_copy(update={"temporary": True, "prediction": None}))
                 self.temporary_pick = temporary_pick if event.choice_index is None else event.choice_index
                 # An exception stated at pick time also retracts earlier previews.
                 if learn:

@@ -18,6 +18,7 @@ import requests
 from . import trip_forecast as weather
 from .candidate_discovery import _haversine_m
 from .choice_learning import THEMES
+from .choice_prediction import predict_offer
 from .persistence import run_blocking_to_completion
 from .travel_preferences import _SITUATIONAL, IndoorOption, IndoorOptions, PreferenceEvent
 from .travel_research import search_indoor
@@ -837,6 +838,7 @@ def indoor_choices(compiler, session, profile, request, forecast, event, zh, dis
         temporary=request.temporary,
         alternatives=[option for _, option in choices],
     )
+    offer.prediction = predict_offer(profile, offer)
     update = event.model_copy(update={"indoor": offer}) if event else PreferenceEvent(indoor=offer)
     headline = say(
         f"Day {day} · Indoor alternatives to {original}.", f"第 {day} 天 · 可以把 {original} 换成以下室内活动。"

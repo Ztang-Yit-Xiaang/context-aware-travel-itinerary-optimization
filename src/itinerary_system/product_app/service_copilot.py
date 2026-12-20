@@ -293,12 +293,17 @@ class CopilotServiceMixin:
         return self._conversation_for(session)
 
     def conversation_payload(self, session, conversation):
+        from .choice_prediction import match_summary
+
         profile = self.conversations.travel_profile(session.session_id, conversation)
+        summary = profile.summary()
+        if matches := match_summary(profile.choices):
+            summary["choice_matches"] = matches
         return {
-            "conversation": conversation.as_dict(),
+            "conversation": conversation.public_dict(),
             "session": session.public_dict(),
             "preferences": {
-                **profile.summary(),
+                **summary,
                 "scope": "account" if self.conversations.account_preferences else "session",
             },
         }
@@ -1069,7 +1074,7 @@ class CopilotServiceMixin:
         model = getattr(self.copilot, "model", None)
         context_sha256 = hashlib.sha256(
             json.dumps(
-                {"context": context.as_dict(), "history": [turn.as_dict() for turn in history]},
+                {"context": context.as_dict(), "history": [turn.public_dict() for turn in history]},
                 sort_keys=True,
                 separators=(",", ":"),
                 ensure_ascii=False,
@@ -1488,7 +1493,7 @@ class CopilotServiceMixin:
         if turn.context_revision != session.revision:
             raise CopilotServiceError("copilot_result_context_stale", 409)
         response: dict[str, Any] = {
-            "turn": turn.as_dict(),
+            "turn": turn.public_dict(),
             "conversation_revision": conversation_revision,
             "session": session.public_dict(),
         }

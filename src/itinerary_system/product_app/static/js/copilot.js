@@ -895,6 +895,10 @@ export function createCopilotController({
         parts.push(label + " · " + (types.length ? types.join(", ") : "no clear pattern yet")
           + " (" + n + (n === 1 ? " choice)." : " choices)."));
       }
+      const check = profile.choice_matches;
+      if (check) {
+        parts.push(`When earlier choices pointed to one route, you picked it ${check.matches} out of ${check.trials} times. Ties are left out.`);
+      }
       parts.push("Each comparison counts once. Saving carries the most weight. Undo removes that choice.");
     }
     const hasMemory = parts.length > 0 || count > 0;
