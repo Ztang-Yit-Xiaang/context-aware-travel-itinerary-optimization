@@ -163,6 +163,69 @@ def test_a_stop_moved_onto_an_open_day_is_saved_and_later_edits_use_its_new_date
     assert trip.preview(stay(GRIFFITH, 60))["state"] == "eligible"
 
 
+def _checked_dates(trip):
+    compiler = trip.compiler
+    fields = compiler._evaluator_rule_fields(compiler._runtime_inputs()[1])
+    return fields["official_visit_access_for"](compiler.parent_plan["day_assignments"])
+
+
+def test_undoing_a_saved_move_restores_the_stop_and_the_date_it_is_checked_on():
+    # 2026-12-17 is a Thursday: day 6 is Tuesday 22 December and day 7 is Wednesday 23 December.
+    trip = dated_trip("2026-12-17")
+    planned = trip.plan["plan_id"]
+    assert trip.plan["day_assignments"][GRIFFITH] == 7
+    assert trip.preview(move(GRIFFITH, 6))["state"] == "eligible"
+    trip.accept()
+    assert _checked_dates(trip)[GRIFFITH]["date"] == "2026-12-22"
+
+    session = trip._refresh()
+    target = next(row for row in trip.service.acceptance.history(session.trip_id) if row["selected_plan_id"] == planned)
+    trip.service.rollback_acceptance(
+        session,
+        target_decision_id=target["decision_id"],
+        expected_revision=session.revision,
+        confirmation="rollback_to_prior_decision",
+        idempotency_key="plan_rules_undo_0001",
+    )
+    # The restored plan is the planned one, and its stop is checked on its own day again.
+    assert trip.plan["plan_id"] == planned and trip.plan["day_assignments"][GRIFFITH] == 7
+    assert _checked_dates(trip)[GRIFFITH]["date"] == "2026-12-23"
+    # The same edit is judged by the restored plan's dates, so it is offered again.
+    assert trip.preview(move(GRIFFITH, 6))["state"] == "eligible"
+
+
+def test_a_departure_date_that_puts_a_stop_on_its_closing_day_is_refused_and_the_trip_stays():
+    def dated(trip, start_date):
+        parameters = DatedBigSurParameters(**_swap(trip.compiler), start_date=start_date)
+        return {"type": "replan_trip", "target": "trip", "parameters": parameters.model_dump()}
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(replanner, "read_official_sources", _official)
+        trip = Trip()
+        before = trip.plan["content_hash"]
+        # Leaving on Tuesday 15 December puts the observatory's day 7 on Monday 21 December.
+        refused = trip.preview(dated(trip, "2026-12-15"))
+        assert refused["state"] == "ineligible" and "closed on Mondays" in refused["message"]
+        with pytest.raises(WorkspaceError):
+            trip.accept()
+        assert trip.plan["content_hash"] == before
+        trip.service.workspace.clear_draft(trip._refresh())
+
+        # One day later the same trip is planned and saved, checked on its own dates.
+        planned = trip.preview(dated(trip, "2026-12-16"))
+        assert planned["state"] == "eligible", planned.get("message")
+        trip.accept()
+        saved = trip.plan["content_hash"]
+        assert _checked_dates(trip)[GRIFFITH]["date"] == "2026-12-22"
+
+        # A saved dated trip cannot be moved to other dates by a second dated plan. The request
+        # is refused as a whole, so no stop can land on a day it was not checked for.
+        with pytest.raises(WorkspaceError, match="trip_planning_dated_route_unsupported"):
+            trip.preview(dated(trip, "2026-12-15"))
+    assert trip.plan["content_hash"] == saved
+    assert _checked_dates(trip)[GRIFFITH]["date"] == "2026-12-22"
+
+
 @pytest.mark.parametrize(
     "edit",
     [
@@ -183,6 +246,11 @@ def test_a_lock_or_keep_alone_is_checked_under_the_same_rules_as_a_direct_edit(m
     compiled = saved_on_monday.compile([edit], accepted_plan_id=saved_on_monday.parent_plan_id)
     assert compiled.state == "ineligible"
     assert "griffith_observatory_closed_monday" in {row["code"] for row in compiled.certificate["failures"]}
+    assert saved_on_monday.parent_plan["content_hash"] == plan["content_hash"]
+    # The way out is offered: moving the stop to a day it is open passes, alone or with the edit.
+    for edits in ([move(GRIFFITH, 6)], [move(GRIFFITH, 6), edit]):
+        repaired = saved_on_monday.compile(edits, accepted_plan_id=saved_on_monday.parent_plan_id)
+        assert repaired.state == "eligible", repaired.message
 
 
 def test_reviewed_hours_follow_each_stop_and_skip_places_without_reviewed_hours():
