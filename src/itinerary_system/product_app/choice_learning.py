@@ -1,4 +1,4 @@
-"""A reversible, per-traveler contextual bandit for checked alternative trips.
+"""A reversible per-traveler pairwise ranker for checked alternative trips.
 
 Fit preferences for differences within the offered set. A card impression is
 not a reward. A deliberate choice supersedes exploration, a save supersedes
@@ -9,6 +9,7 @@ and refit exactly even after a restart.
 from __future__ import annotations
 
 import hashlib
+import re
 from typing import Literal
 
 import numpy as np
@@ -20,6 +21,36 @@ HISTORY_LIMIT = 64
 HALF_LIFE = 20  # new comparisons, never page views or time away
 CONTEXT_SCALE = 0.45
 PLACE_SCALE = 0.55
+Weather = Literal["rain", "sun"]
+
+# Only use the traveler's own scenario. This never supplies a forecast or
+# authorizes an outdoor stop. Ambiguous cases should teach neither model.
+_RAIN = re.compile(
+    r"\b(?:rain(?:y|s|ing|fall)?|showers?|drizzl(?:e|ing)|wet weather)\b|下雨|雨[天季日中]|[大中小阵陣]雨", re.I
+)
+_SUN = re.compile(
+    r"\b(?:sunny|sunshine|sunny spells|clear skies|sun is (?:out|shining))\b|晴[天朗日]|[阳陽]光|出太[阳陽]", re.I
+)
+_NEGATED = re.compile(
+    r"\b(?:no|not|without|isn['’]t|won['’]t|doesn['’]t|avoid|instead of)\s+(?:(?:be|any|the|going to|more|expect|chance of)\s+)*$"
+    r"|[不沒没無无非](?:是|會|会|有|再|想要|想)?$",
+    re.I,
+)
+
+
+def weather_scenario(text):
+    """Return a single planning scenario, or abstain from ambiguous evidence."""
+    found = set()
+    for label, pattern in (("rain", _RAIN), ("sun", _SUN)):
+        for match in pattern.finditer(text):
+            if _NEGATED.search(text[: match.start()]) or re.search(
+                r"\b(?:yesterday|last (?:week|trip|time|year))\b|昨天|上次|去年", text, re.I
+            ):
+                return "ambiguous"
+            found.add(label)
+    return "ambiguous" if len(found) > 1 else next(iter(found), None)
+
+
 # Inverse noise weights for one observed comparison. These are conservative
 # priors, not probabilities of satisfaction or claims about user intent.
 WEIGHTS = {"preview": 0.10, "map": 0.28, "chat": 0.50, "save": 1.0}
@@ -77,6 +108,7 @@ class Arm(BaseModel):
 
     model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
     key: str = Field(pattern=r"^[a-f0-9]{24}$")
+    indoor: bool = False
     topic: str = Field(pattern="^(" + "|".join(TOPICS) + "|other)$")
 
     @classmethod
@@ -90,13 +122,18 @@ class Arm(BaseModel):
             if "historical" in tags:
                 tags.add("history")
             theme = next((t for t in TOPICS if t in tags), None)
-        return cls(key=_key(key), topic=_topic(theme))
+        return cls(
+            key=_key(key),
+            topic=_topic(theme),
+            indoor=key in INDOOR_VISITS or "indoor" in point.get("place_categories", ()),
+        )
 
 
 class TripChoice(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     source: str = Field(pattern=r"^copilot_turn_[a-f0-9]{32}$")
     flexible: bool
+    weather: Weather | None = None
     arms: list[Arm] = Field(min_length=2, max_length=3)
     opened: list[int] = Field(default_factory=list, max_length=3)
     operation: str | None = Field(default=None, pattern=r"^operation_[a-f0-9]{32}$")
@@ -124,10 +161,15 @@ class TripChoice(BaseModel):
     def from_offer(cls, source, offer):
         # There is no choice from which to infer a preference with just one
         # available route. Treat keep/move as scheduling, never as place taste.
-        arms = [Arm(key=_key(row.parameters.focus_id), topic=_topic(row.theme)) for row in offer.alternatives]
+        if offer.temporary:
+            return None
+        arms = [
+            Arm(key=_key(row.parameters.focus_id), topic=_topic(row.theme), indoor=hasattr(row.parameters, "indoor_id"))
+            for row in offer.alternatives
+        ]
         if len(set(arms)) < 2 or all(arm.topic == "keep" for arm in arms):
             return None
-        return cls(source=source, flexible=offer.flexible, arms=arms)
+        return cls(source=source, flexible=offer.flexible, arms=arms, weather=offer.weather)
 
     def indices(self):
         if self.undone:
@@ -140,8 +182,11 @@ class TripChoice(BaseModel):
 class ChoiceModel:
     """Pairwise ridge posterior with a small uncertainty bonus for ranking."""
 
-    def __init__(self, history):
-        self.samples = [row for row in history if row.indices()]
+    def __init__(self, history, weather: Weather | None = None):
+        # Independent posteriors. A rainy decision cannot change the sunny
+        # model's place coefficients, drive preference, uncertainty or age.
+        self.weather = weather
+        self.samples = [row for row in history if row.weather == weather and row.indices()]
         self.drive_weight = 0.0
         if not self.samples:
             return
@@ -172,7 +217,10 @@ class ChoiceModel:
         # A shared theme transfers to unseen places. Separate context and
         # identity terms keep a single venue or a time crunch from dominating.
         n = len(TOPICS)
-        x = np.zeros(3 * n + len(self.slot) + 1)
+        x = np.zeros(3 * n + len(self.slot) + 2)
+        # Within an indoor-only menu this column cancels in every contrast.
+        if self.weather and arm.indoor:
+            x[-2] = 1
         if arm.topic in TOPICS:
             i = TOPICS.index(arm.topic)
             x[i] = 1
@@ -201,7 +249,10 @@ class ChoiceModel:
         counts = {k: sum(row.via == k for row in self.samples) for k in WEIGHTS}
         topics = [t for i, t in enumerate(TOPICS) if self.theta[i] > 0.16 and t != "keep"]
         topics.sort(key=lambda t: -self.theta[TOPICS.index(t)])
-        return {"counts": counts, "themes": topics[:3]}
+        result = {"counts": counts, "themes": topics[:3]}
+        if self.theta[-2] > 0.16:
+            result["indoors"] = True
+        return result
 
 
 def reconcile_decisions(choices, history):

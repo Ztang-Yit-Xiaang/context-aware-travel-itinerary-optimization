@@ -16,7 +16,7 @@ import numpy as np
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from ..interest_model import CULTURE_CATEGORIES, NATURE_CATEGORIES
-from .choice_learning import HISTORY_LIMIT, THEMES, ChoiceModel, TripChoice
+from .choice_learning import HISTORY_LIMIT, THEMES, ChoiceModel, TripChoice, Weather, weather_scenario
 from .trip_planning import DayFitParameters, IndoorTripParameters
 
 Topic = Literal["nature", "culture", "coast", "hiking", "short_drives"]
@@ -135,10 +135,13 @@ class IndoorOptions(_Strict):
     original: str
     checked_at: str | None
     flexible: bool = False
+    weather: Weather | None = None
+    temporary: bool = False
     alternatives: list[IndoorOption] = Field(min_length=1, max_length=3)
 
 
 class PreferenceEvent(_Strict):
+    temporary_choice: bool = False
     comparison_ref: str | None = Field(default=None, pattern=r"^copilot_turn_[a-f0-9]{32}$")
     choice_index: int | None = Field(default=None, ge=0, le=2)
     by_drive: bool = False
@@ -157,7 +160,7 @@ class PreferenceEvent(_Strict):
     @model_validator(mode="after")
     def valid_event(self):
         if (
-            (self.choice_index is not None and not self.comparison_ref)
+            ((self.temporary_choice or self.choice_index is not None) and not self.comparison_ref)
             or (self.comparison_ref and self.indoor)
             or (self.by_drive and self.choice_index is None)
         ):
@@ -225,11 +228,16 @@ class TravelProfile:
 
     choices: list[TripChoice] = field(default_factory=list)
     comparison: tuple[str, IndoorOptions] | None = None
+    # Conversation only. A one-off pick can answer "where do I park there?"
+    # without becoming training data in the account snapshot.
+    temporary_pick: int | None = None
 
     def record_pick(self, index, operation=None, *, by_drive=False):
         if not self.comparison:
             return False
         source, offer = self.comparison
+        if offer.temporary:
+            return False
         row = next((r for r in self.choices if r.source == source), None)
         if row and row.undone:
             self.choices.remove(row)
@@ -304,6 +312,7 @@ class TravelProfile:
         previous = self.latest or self.web_pick
         self.latest = None
         prior, self.comparison = self.comparison, None
+        temporary_pick, self.temporary_pick = self.temporary_pick, None
         self.web_pick = None
         if turn.state != "completed" or not turn.preference_event:
             return False
@@ -313,7 +322,15 @@ class TravelProfile:
             self.comparison = (turn.turn_id, event.indoor)
         elif prior and event.comparison_ref == prior[0]:
             self.comparison = prior
-            if learn and event.choice_index is not None and event.choice_index < len(prior[1].alternatives):
+            if event.temporary_choice or prior[1].temporary:
+                self.comparison = (prior[0], prior[1].model_copy(update={"temporary": True}))
+                self.temporary_pick = temporary_pick if event.choice_index is None else event.choice_index
+                # An exception stated at pick time also retracts earlier previews.
+                if learn:
+                    keep = [r for r in self.choices if r.source != prior[0] or r.decision]
+                    selected = len(keep) != len(self.choices)
+                    self.choices = keep
+            elif learn and event.choice_index is not None and event.choice_index < len(prior[1].alternatives):
                 selected = self.record_pick(event.choice_index, by_drive=event.by_drive)
         if event.offer:
             self.latest = (turn.turn_id, event.offer)
@@ -395,17 +412,34 @@ class TravelProfile:
                 learned[key] = direction
         return learned
 
-    def drive_penalty(self):
+    def drive_penalty(self, weather=None):
         """Interpolate between the existing default and explicit shorter-drive rankings."""
         stated = self.signals.get("short_drives")
         if stated is not None:
             return 1 / 90 if stated == 1 else 1 / 540
         if not any(c.by_drive and not c.undone for c in self.choices):
             return 1 / 540
-        return (1 + 5 * ChoiceModel(self.choices).drive_weight) / 540
+        weight = ChoiceModel(self.choices).drive_weight
+        if weather:
+            weight = max(weight, ChoiceModel(self.choices, weather).drive_weight)
+        return (1 + 5 * weight) / 540
 
     def choice_summary(self):
-        model = ChoiceModel(self.choices)
+        result = self._choice_summary(None)
+        contexts = {}
+        for weather in ("rain", "sun"):
+            if local := self._choice_summary(weather):
+                contexts[weather] = local
+                if not result:
+                    result = {"counts": dict.fromkeys(local["counts"], 0), "themes": []}
+                for key, count in local["counts"].items():
+                    result["counts"][key] += count
+        if contexts:
+            result["weather"] = contexts
+        return result
+
+    def _choice_summary(self, weather):
+        model = ChoiceModel(self.choices, weather)
         result = model.summary()
         if result:
             if model.drive_weight > 0.16 and "short_drives" not in self.signals:
@@ -452,7 +486,7 @@ class TravelProfile:
 
         return {tag: sign for tag, sign in self.interests.items() if matches(tag)}
 
-    def personalize(self, points, draws, *, manual_category=False):
+    def personalize(self, points, draws, *, manual_category=False, weather=None):
         """LinUCB with a ridge prior. Category features transfer across places.
         The extra identity feature keeps feedback specific to the rated place.
         Use the posterior mean for shading and reserve exploration for ranking.
@@ -500,8 +534,14 @@ class TravelProfile:
             bonus = 0.12 * np.sqrt(np.clip(variance / prior_variance, 0, 1))
         for point in points:
             point.pop("choice_fit", None)
-        model = ChoiceModel(self.choices)
-        if model.samples:
+        models = [ChoiceModel(self.choices)]
+        if weather:
+            models.append(ChoiceModel(self.choices, weather))
+        applied = False
+        for model in models:
+            if not model.samples:
+                continue
+            applied = True
             evidence, exploration = model.predict(points)
             for i, point in enumerate(points):
                 # A manual map filter, rating or directly stated taste wins.
@@ -519,7 +559,7 @@ class TravelProfile:
                 bonus[i] += exploration[i]
                 if evidence[i] > 0.16:
                     point["choice_fit"] = True
-        if self.signals or self.chat_scores or self.ratings or self.interests or model.samples:
+        if self.signals or self.chat_scores or self.ratings or self.interests or applied:
             odds_factor = np.exp(-np.clip(offset, -6, 6))[:, None]
             draws[:] = draws / (draws + (1 - draws) * odds_factor)
         for i, point in enumerate(points):
@@ -647,8 +687,9 @@ _TOPICS = {
 # own surrounding words before admitting either a taste or a bandit reward.
 _SITUATIONAL = re.compile(
     r"\b(?:(?:just|only) (?:for )?(?:today|this (?:time|trip|visit))|(?:today|this trip) only|"
-    r"this time|(?:my|our) (?:friends?|partner|wife|husband|kids|parents|companion))\b"
-    r"|只限|仅限|僅限|[这這]次|今天(?:才|只)|朋友|爸[爸妈媽]|家人",
+    r"for (?:today|this (?:trip|visit|weekend))|this time|one[- ]off|(?:my|our) (?:friends?|partner|wife|husband|kids|parents|companion)|"
+    r"(?:do not|don['’]t) (?:learn|remember|save my preferences))\b"
+    r"|只限|仅限|僅限|[这這](?:次|趟)|今天(?:才|只)|朋友|父母|爸[爸妈媽]|家人|[别別]记住|不要[記记]住",
     re.I,
 )
 
@@ -804,14 +845,35 @@ def _summary_text(profile, zh):
                 + (
                     "你可能會想看看" + sep.join(names[t] for t in themes) + "類的景點。"
                     if themes
+                    else "還沒有跨情境的明顯傾向。"
+                    if choices.get("weather")
                     else "還沒有明顯的類型傾向。"
                 )
             )
         else:
             lines.append(
                 f"I used {count} route comparison{'s' if count != 1 else ''}. "
-                + ("You might enjoy " + sep.join(themes) + " stops. " if themes else "No clear pattern yet. ")
+                + (
+                    "You might enjoy " + sep.join(themes) + " stops. "
+                    if themes
+                    else "No general pattern yet. "
+                    if choices.get("weather")
+                    else "No clear pattern yet. "
+                )
             )
+        for key, scope in choices.get("weather", {}).items():
+            hints = [names[t] if zh else t for t in scope["themes"]]
+            if scope.get("indoors"):
+                hints.insert(0, "室內活動" if zh else "indoor stops")
+            if scope.get("less_driving"):
+                hints.append("少開車" if zh else "shorter drives")
+            if hints:
+                if zh:
+                    lines.append(("雨天" if key == "rain" else "晴天") + "可能偏好" + sep.join(hints) + "。")
+                else:
+                    lines.append(
+                        ("In rain" if key == "rain" else "In sunshine") + " you might prefer " + sep.join(hints) + ". "
+                    )
     if profile.ratings:
         lines.append(_feedback_text(profile, zh))
         learned = profile.learned_topics()
@@ -904,7 +966,7 @@ def dialogue_evidence(reading, message):
         return bool(parts)
 
     text = "".join(
-        "。" if _SITUATIONAL.search(clause) else clause
+        "。" if _SITUATIONAL.search(clause) or weather_scenario(clause) else clause
         for clause in re.split(r"(?<=[.!?;。！？；])|(?=\bbut (?:i|we)\b|但(?:是)?我)", normalized(message))
     )
     # A reaction to one recommendation must not also become an inferred
@@ -1027,6 +1089,7 @@ def reaction_event(profile, plan_id, reading, message, event):
         or quote not in message
         or re.search(r"[?？]", quote)
         or _SITUATIONAL.search(message)
+        or weather_scenario(message)
         or re.search(
             r"\b(?:maybe|if|no time|not enough time|too (?:late|far)|can't make)\b|"
             r"假如|如果|沒時間|没时间|[來来]不及",
@@ -1118,7 +1181,12 @@ async def preference_reply(adapter, context, profile, message, nearby):
     if control[0] is not None:
         return control
     zh = bool(re.search(r"[\u3400-\u9fff]", message))
-    if re.search(_EDIT, message, re.I) or is_trip_pick(message):
+    if (
+        re.search(_EDIT, message, re.I)
+        or is_trip_pick(message)
+        or _SITUATIONAL.search(message)
+        or weather_scenario(message)
+    ):
         return None, None
     suggest = bool(re.search(_NEARBY, message, re.I) and re.search(_SUGGEST, message, re.I))
     another = bool(

@@ -212,6 +212,20 @@ test("an older choice read cannot mask a save or overwrite the session and chat"
   assert.deepEqual(h.state.session, session());
 });
 
+test("conditional choices do not display as general tastes", async () => {
+  const h = harness(() => ({session: session(), conversation: conversation("current"), preferences: {
+    scope: "account", trip_choices: {counts: {save: 3}, themes: [], weather: {
+      rain: {counts: {save: 2}, indoors: true, themes: ["art"]},
+      sun: {counts: {save: 1}, themes: ["coast"]}
+    }}
+  }}));
+  assert.equal(await h.controller.restore({ announce: false }), true);
+  const text = h.element("#tastes-summary").textContent;
+  assert.match(text, /Rainy days · indoor stops, art galleries \(2 choices\)/);
+  assert.match(text, /Sunny days · coastal stops \(1 choice\)/);
+  assert.doesNotMatch(text, /You might enjoy/);
+});
+
 test("a shortest-drive choice need not imply a taste for its venue", async () => {
   const h = harness(() => ({session: session(), conversation: conversation("current"), preferences: {
     scope: "account", trip_choices: {counts: {chat: 1}, less_driving: true, themes: []}
