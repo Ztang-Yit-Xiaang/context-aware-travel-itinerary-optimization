@@ -121,6 +121,7 @@ class IndoorOption(_Strict):
     theme: str
     fit: bool
     choice_fit: bool = False
+    choice_basis: Literal["topic", "indoor", "outdoor"] | None = None
     drive: int
     active: int
     chance: float | None
@@ -426,9 +427,7 @@ class TravelProfile:
             return 1 / 90 if stated == 1 else 1 / 540
         if not any(c.by_drive and not c.undone for c in self.choices):
             return 1 / 540
-        weight = ChoiceModel(self.choices).drive_weight
-        if weather:
-            weight = max(weight, ChoiceModel(self.choices, weather).drive_weight)
+        weight = max((m.drive_weight for m in ChoiceModel.for_trip(self.choices, weather)), default=0.0)
         return (1 + 5 * weight) / 540
 
     def choice_summary(self):
@@ -446,7 +445,7 @@ class TravelProfile:
         return result
 
     def _choice_summary(self, weather):
-        model = ChoiceModel(self.choices, weather)
+        model = ChoiceModel(self.choices, weather, controlled=True)
         result = model.summary()
         if result:
             if model.drive_weight > 0.16 and "short_drives" not in self.signals:
@@ -541,14 +540,9 @@ class TravelProfile:
             bonus = 0.12 * np.sqrt(np.clip(variance / prior_variance, 0, 1))
         for point in points:
             point.pop("choice_fit", None)
-        models = [ChoiceModel(self.choices)]
-        if weather:
-            models.append(ChoiceModel(self.choices, weather))
-        applied = False
+            point.pop("choice_basis", None)
+        models = ChoiceModel.for_trip(self.choices, weather)
         for model in models:
-            if not model.samples:
-                continue
-            applied = True
             evidence, exploration = model.predict(points)
             for i, point in enumerate(points):
                 # A manual map filter, rating or directly stated taste wins.
@@ -566,7 +560,9 @@ class TravelProfile:
                 bonus[i] += exploration[i]
                 if evidence[i] > 0.16:
                     point["choice_fit"] = True
-        if self.signals or self.chat_scores or self.ratings or self.interests or applied:
+                    if "choice_context" in point and (basis := model.support(point)):
+                        point["choice_basis"] = basis
+        if self.signals or self.chat_scores or self.ratings or self.interests or models:
             odds_factor = np.exp(-np.clip(offset, -6, 6))[:, None]
             draws[:] = draws / (draws + (1 - draws) * odds_factor)
         for i, point in enumerate(points):
@@ -868,10 +864,25 @@ def _summary_text(profile, zh):
                     else "No clear pattern yet. "
                 )
             )
+        limits = [c.get("limited", {}) for c in [choices, *choices.get("weather", {}).values()]]
+        if any(c.get("time") for c in limits):
+            lines.append(
+                "時間限制可能影響的選擇不算入景點興趣。"
+                if zh
+                else "I left time-sensitive picks out of your interests. "
+            )
+        if any(c.get("forecast") for c in limits):
+            lines.append(
+                "天氣難以比較的選擇也不算入景點興趣。"
+                if zh
+                else "I left unclear weather tradeoffs out of your interests. "
+            )
         for key, scope in choices.get("weather", {}).items():
             hints = [names[t] if zh else t for t in scope["themes"]]
             if scope.get("indoors"):
                 hints.insert(0, "室內活動" if zh else "indoor stops")
+            if scope.get("outdoors"):
+                hints.insert(0, "戶外活動" if zh else "outdoor stops")
             if scope.get("less_driving"):
                 hints.append("少開車" if zh else "shorter drives")
             if hints:
