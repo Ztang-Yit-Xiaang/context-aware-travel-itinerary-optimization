@@ -132,6 +132,103 @@ def test_structured_brief_preserves_requirements_without_guessing_tastes(monkeyp
     assert personal_brief("Please add Hearst Castle on Day 2") is None
 
 
+@pytest.mark.parametrize(
+    ("prose", "subject", "reaction", "polarity", "expected"),
+    [
+        ("I love science museums.", "science museums", "love", "like", {"science museums": 1}),
+        ("我不喜欢拥挤的夜市。", "拥挤的夜市", "不喜欢", "dislike", {"拥挤的夜市": -1}),
+        ("My friend loves science museums.", "science museums", "loves", "like", {}),
+        ("Just for this trip I like science museums.", "science museums", "like", "like", {}),
+        ("I love old buildings.", "science museums", "love", "like", {}),
+        ("I love coastal views.", "coastal views", "love", "like", {"coast": 1}),
+        ("I love science museums. I must visit an unknown venue.", "science museums", "love", "like", None),
+    ],
+)
+def test_trip_brief_keeps_only_grounded_personal_tastes(monkeypatch, prose, subject, reaction, polarity, expected):
+    calls = []
+    broad = subject == "coastal views"
+    missing = "unknown venue" in prose
+
+    async def extract(adapter, facts, history, message, instructions, schema):
+        calls.append(message)
+        return schema(
+            days=2,
+            start="San Francisco",
+            finish="Los Angeles",
+            visits=[
+                dict(place_id="golden_gate_bridge", quote="Golden Gate Bridge", day=1, minutes=60, skip=False),
+                dict(place_id="stearns_wharf", quote="Stearns Wharf", day=2, minutes=45, skip=False),
+            ],
+            pace=None,
+            drive_minutes=None,
+            interests=[],
+            avoid_big_sur=False,
+            unresolved=["unknown venue"] if missing else [],
+            tastes=[
+                dict(
+                    source="stated",
+                    topic="coast" if broad else "other",
+                    subject=subject,
+                    quote=prose.split(".")[0],
+                    reaction=reaction,
+                    sentiment=polarity,
+                    specific_interest=None if broad else subject,
+                ),
+                # A copied schedule is not evidence of the current traveler's preferences.
+                dict(
+                    source="stated",
+                    topic="other",
+                    subject="the bay",
+                    quote="I love the bay",
+                    reaction="love",
+                    sentiment="like",
+                    specific_interest="the bay",
+                ),
+            ],
+        )
+
+    monkeypatch.setattr("itinerary_system.product_app.copilot_answers._ask_trip", extract)
+    text = (
+        f"San Francisco to Los Angeles in two days. {prose}\n"
+        "Day 1 Golden Gate Bridge (60 min)\n"
+        "• Day 2 Stearns Wharf, 45 minutes. I love the bay"
+    )
+    result, event = asyncio.run(plan_from_text(SimpleNamespace(provider_name="openai"), TravelProfile(), text))
+    assert calls == [text]
+    if expected is None:
+        assert result.state == "clarification_required"
+        assert "unknown venue" in result.assistant_message
+        assert all(intent.type != "replan_trip" for intent in result.intents)
+        assert event is None
+        return
+    assert result.state == "proposal_ready"
+    params = validate_trip_parameters(result.intents[0].parameters)
+    assert params.visit_days == {"golden_gate_bridge": 1, "stearns_wharf": 2}
+    assert params.visit_minutes == {"golden_gate_bridge": 60, "stearns_wharf": 45}
+    if broad:
+        assert event.signals == expected and not event.interests
+        assert params.interests == ["coast"]
+        return
+    assert not params.interests
+    if expected:
+        assert event.interests == expected and not event.signals
+        assert subject in result.assistant_message
+        assert ("少推荐" if polarity == "dislike" else "favor") in result.assistant_message
+    else:
+        assert event is None
+
+
+@pytest.mark.parametrize("heading", ["• Day 2", "1. Day 2", "- 第 2 天", "* Day 2"])
+def test_copied_day_headings_keep_visit_constraints(heading):
+    text = f"Day 1 Golden Gate Bridge\n{heading} Stearns Wharf, 45 minutes"
+    assert personal_brief(text) == text
+    result, event = asyncio.run(plan_from_text(DeterministicCopilotAdapter(), TravelProfile(), text))
+    assert event is None
+    params = validate_trip_parameters(result.intents[0].parameters)
+    assert params.visit_days == {"golden_gate_bridge": 1, "stearns_wharf": 2}
+    assert params.visit_minutes == {"stearns_wharf": 45}
+
+
 def _visit(minutes=45):
     return MapVisit(name="Museum", latitude_e6=37761700, longitude_e6=-122426900, minutes=minutes, role="attraction")
 

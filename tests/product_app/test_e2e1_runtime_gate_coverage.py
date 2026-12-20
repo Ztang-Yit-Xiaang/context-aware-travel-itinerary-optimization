@@ -313,7 +313,7 @@ def test_all_current_literal_dynamic_and_responsive_bindings_have_exact_explicit
     registry = json.loads((gates.ROOT / "configs/e2e1_interaction_coverage.json").read_text())
     rows = gates.source_controls()
     mapped, unmatched, stale = gates.binding_inventory(registry, rows)
-    assert len(rows) == len(mapped) == 163 and unmatched == stale == []
+    assert len(rows) == len(mapped) == 166 and unmatched == stale == []
     added = {
         row["binding_id"]: row["required_execution_selectors"]
         for row in mapped
@@ -360,8 +360,17 @@ def test_all_current_literal_dynamic_and_responsive_bindings_have_exact_explicit
     }
     assert all(row["required_execution_selectors"] == [row["source_selector"]] for row in recovery.values())
     dynamic = [row for row in mapped if row["source_selector"] is None]
-    assert len(dynamic) == 24
+    assert len(dynamic) == 27
     by_id = {row["binding_id"]: row for row in mapped}
+    assert {
+        row["binding_id"]: (row["event"], row["required_execution_selectors"])
+        for row in dynamic
+        if row["binding_id"].startswith("trip_options_")
+    } == {
+        "trip_options_open": ("click", ['.indoor-choices > button[data-icon="compare"]']),
+        "trip_options_close": ("click", [".trip-options .icon-button"]),
+        "trip_options_preview": ("click", [".trip-options tfoot button"]),
+    }
     assert by_id["evidence_back_exact"]["anchor_occurrence"] == 4
     assert by_id["map_day_select"]["required_execution_selectors"] == ["#map-day-select"]
     assert by_id["exploratory_meaning"]["required_execution_selectors"] == ["#exploratory-meaning", "#pin-placement"]

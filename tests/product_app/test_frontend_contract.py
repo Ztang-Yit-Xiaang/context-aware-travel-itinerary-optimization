@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+import asyncio
+import json
 from pathlib import Path
+from types import SimpleNamespace
 
 ROOT = Path(__file__).resolve().parents[2]
 STATIC = ROOT / "src" / "itinerary_system" / "product_app" / "static"
@@ -8,6 +11,37 @@ APP_JS = STATIC / "js" / "app.js"
 COPILOT_JS = STATIC / "js" / "copilot.js"
 INDEX = STATIC / "index.html"
 REGISTRY = ROOT / "configs" / "product_app_registry.json"
+
+
+def test_trip_examples_preserve_stops_without_supplying_personal_preferences() -> None:
+    from itinerary_system.product_app.copilot import DeterministicCopilotAdapter
+    from itinerary_system.product_app.copilot_answers import TasteEvidence
+    from itinerary_system.product_app.travel_preferences import TravelProfile, dialogue_evidence
+    from itinerary_system.product_app.trip_brief import plan_from_text
+
+    source = APP_JS.read_text(encoding="utf-8")
+    # Read the exact strings submitted by the example buttons, including newlines.
+    examples = [json.JSONDecoder().raw_decode(part)[0] for part in source.split("=> example(")[1:]]
+    assert len(examples) == 2
+    for example in examples:
+        proposal, event = asyncio.run(plan_from_text(DeterministicCopilotAdapter(), TravelProfile(), example))
+        assert proposal.state == "proposal_ready" and event is None
+        params = proposal.intents[0].parameters
+        assert params["end_city"] == "Los Angeles"
+        assert params["visit_days"] == {"golden_gate_bridge": 1, "hearst_castle": 2, "stearns_wharf": 3}
+        assert params["visit_minutes"]["golden_gate_bridge"] == 60
+
+    # A model can shorten the quote, omitting the one-trip qualifier.
+    taste = TasteEvidence(
+        topic="coast",
+        source="stated",
+        subject="coastal views",
+        reaction="favor",
+        quote="favor coastal views",
+        sentiment="like",
+    )
+    story = next(text for text in examples if taste.quote in text)
+    assert dialogue_evidence(SimpleNamespace(tastes=[taste]), story) is None
 
 
 def test_frontend_checks_health_before_map_configuration_and_session_creation() -> None:

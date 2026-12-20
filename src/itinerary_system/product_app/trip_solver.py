@@ -104,6 +104,7 @@ def solve_trip(
     map_replan=False,
     locked_nights=None,
     visit_days=None,
+    closed_days=None,
     rest_days_required=0,
     rest_day_max_drive=None,
 ):
@@ -154,6 +155,7 @@ def solve_trip(
         nights[day] = (hotel,)
     if (
         map_replan
+        and not closed_days
         and fixed_days is None
         and not rest_days_required
         and len(required) == len(names)
@@ -179,6 +181,8 @@ def solve_trip(
             visits[day, point] = variable(
                 cost=15.0 + float(stops[point].get("preference_penalty_minutes", 0)) if point not in required else 0.0
             )
+            if closed_days and day in closed_days.get(point, ()):
+                constraint({visits[day, point]: 1}, 0, 0)
             if point in visit_days:
                 value = int(visit_days[point] == day)
                 constraint({visits[day, point]: 1}, value, value)

@@ -241,3 +241,128 @@ test("a neutral follow-up keeps the last in-menu pick and all preview controls",
   assert.doesNotMatch(h.text(), /Option 2 · Your pick/);
   assert.equal((h.text().match(/Preview trip/g) || []).length, 2);
 });
+
+function route(name, drive, values = {}, limits = {}) {
+  return { name, drive, active: drive + 60, theme: "museum", chance: 0, issues: [],
+    days: [name + " → Bay Hotel", "Wharf → Airport"], ...values,
+    parameters: { indoor_id: name, visit_days: {[name]: 1}, visit_minutes: {[name]: 60},
+      departure_date: "2026-12-22", day_time_limit: 240, overnight_ids: ["bay"], ...limits } };
+}
+
+async function compareRoutes(alternatives, { text = "Compare", preview, picked } = {}) {
+  const current = session(25);
+  if (preview != null) {
+    current.draft = [{ type: "replan_trip", operation_id: "replace-this", parameters: alternatives[preview].parameters }];
+    current.proposal = {state: "eligible", child_plan_id: "child"};
+  }
+  const offer = { parent_id: "parent", plan_id: "parent", original: "Bridge", alternatives };
+  const thread = conversation(text);
+  const turn = { ...thread.turns[0], turn_id: "offer", preference_event: {indoor: offer},
+    interpretation: {state: "answered", intents: []} };
+  thread.turns = [turn];
+  if (picked != null) thread.turns.push({...turn, turn_id: "pick",
+    preference_event: {comparison_ref: "offer", choice_index: picked}});
+  const calls = [];
+  const h = harness((_state, url) => {
+    calls.push(url);
+    return {session: current, conversation: thread};
+  }, () => assert.fail("A comparison cannot send chat"), {
+    previewWithMapVisits: async (...args) => calls.push(args), getPreviewState: () => null
+  });
+  const container = h.element("#conversation");
+  const find = label => descendants(container).find(n => n.attributes["aria-label"] === label || n.textContent === label);
+  const modal = () => descendants(container).find(n => n.open);
+  container.querySelector = selector => selector === ".trip-options[open]" ? modal() : null;
+  document.createElement = () => {
+    const el = new Element();
+    Object.defineProperty(el, "isConnected", {get: () => descendants(container).includes(el)});
+    el.click = () => { if (!el.disabled) return el.listeners.click(); };
+    el.showModal = () => { el.open = true; };
+    el.close = () => { el.open = false; el.listeners.close?.(); };
+    el.remove = () => {
+      const parent = descendants(container).find(n => n.children.includes(el));
+      if (parent) parent.children = parent.children.filter(n => n !== el);
+    };
+    return el;
+  };
+  assert.equal(await h.controller.restore({announce:false}), true);
+  assert.equal(calls.length, 1);
+  calls.length = 0;
+  return {...h, find, calls, modal, comparison: () => descendants(modal()).map(n => n.textContent).join(" ")};
+}
+
+test("comparing both routes and closing never requests a turn, changes a trip or counts a pick", async () => {
+  const h = await compareRoutes([route("Randall", 36), route("Academy", 45, {chance:null})], {text:"看一下"});
+  const sessionBefore = structuredClone(h.state.session);
+  for (let i = 0; i < 2; i++) {
+    h.find("对比 2 个方案").click();
+    assert.match(h.comparison(), /方案 1.*Randall.*方案 2.*Academy/);
+    assert.match(h.comparison(), /剩余时间 2小时24分 2小时15分/);
+    assert.match(h.comparison(), /0% 暂无预报/);
+    assert.match(h.comparison(), /少开约 9分钟/);
+    assert.match(h.comparison(), /每晚住宿地点不变/);
+    assert.equal(h.comparison().split("Wharf → Airport").length, 2);
+    h.find("关闭对比").click();
+    assert.equal(h.modal(), undefined);
+  }
+  assert.deepEqual(h.calls, []);
+  assert.deepEqual(h.state.session, sessionBefore);
+});
+
+test("time left uses the checked daily total even when displayed driving minutes round down", async () => {
+  const h = await compareRoutes([route("Art", 25, {active:86}), route("Science", 45)]);
+  h.find("Compare 2 options").click();
+  assert.match(h.comparison(), /Driving 25 min 45 min/);
+  assert.match(h.comparison(), /Day total 1h 26m 1h 45m/);
+  assert.match(h.comparison(), /Time left 2h 34m 2h 15m/);
+  assert.match(h.comparison(), /round up to whole minutes/);
+});
+
+test("the three-way comparison preserves ranking, picked and preview states, and uses one guarded switch", async () => {
+  const rows = [route("Art", 40), route("Zoo", 25, {choice_fit:true}), route("Sea", 45, {matched_interests:["otters"]})];
+  const h = await compareRoutes(rows, {preview:0, picked:2});
+  h.find("Compare 3 options").click();
+  const modal = h.modal();
+  assert.match(h.comparison(), /Option 1 Art.*Option 2 Zoo Based on your choices.*Option 3 · Your pick Sea Your interests · otters/);
+  assert.match(h.comparison(), /Option 2 means about 20 min less driving than Option 3/);
+  assert.equal(h.find("In preview · Option 1 · Art").disabled, true);
+  h.controller.previewStateChanged();
+  assert.equal(h.modal(), modal, "map redraw must not dismiss a comparison");
+  h.find("Preview · Option 2 · Zoo").click();
+  assert.deepEqual(h.calls, [[rows[1].parameters, "replace-this", {place_id:"Zoo", day:1}]]);
+  assert.equal(h.modal(), undefined);
+});
+
+test("drive-only limits, unbound hotels and moved visits do not imply free time or unchanged nights", async () => {
+  const limits = {day_time_limit:null, day_drive_limit:120, overnight_ids:[]};
+  const h = await compareRoutes([route("Gallery", 35, {moved_to:2, moved_active:245, chance:40}, limits),
+    route("Science", 35, {days:["Science → Hill Hotel", "Wharf → Airport"]}, limits)]);
+  h.find("Compare 2 options").click();
+  assert.match(h.comparison(), /2h driving limit/);
+  assert.match(h.comparison(), /Move to Day 2 · 4h 5m that day/);
+  assert.match(h.comparison(), /Day 2 · 40%/);
+  assert.match(h.comparison(), /Bay Hotel.*Hill Hotel/);
+  assert.doesNotMatch(h.comparison(), /Time left|Overnight stops unchanged|less driving/);
+});
+
+test("a stale comparison cannot overwrite other work or bypass undo, recovery or sync", async () => {
+  for (const field of ["undoPending", "workspaceConflict", "workspaceSyncPending", "mutationRecovery"]) {
+    const h = await compareRoutes([route("One", 20), route("Two", 23)]);
+    h.find("Compare 2 options").click();
+    h.state[field] = field === "mutationRecovery" ? {blocked:true} : true;
+    h.find("Preview · Option 1 · One").click();
+    assert.deepEqual(h.calls, []);
+  }
+  const h = await compareRoutes([route("One", 20), route("Two", 23)]);
+  h.find("Compare 2 options").click();
+  const stale = h.find("Preview · Option 2 · Two");
+  h.state.session = {...session(26), accepted_plan_id:"other"};
+  h.controller.previewStateChanged();
+  assert.equal(h.modal(), undefined);
+  assert.match(h.text(), /trip changed/i);
+  stale.click();
+  assert.deepEqual(h.calls, []);
+  const solo = await compareRoutes([route("One", 20)]);
+  assert.equal(solo.find("Compare 1 options"), undefined);
+  assert.ok(solo.find("Preview trip · One"));
+});
