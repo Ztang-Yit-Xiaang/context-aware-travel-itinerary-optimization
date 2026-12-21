@@ -780,6 +780,11 @@ def _probes(pool, old):
     return pool[:3] + tail, elsewhere
 
 
+def routing_paused(error: WorkspaceError) -> bool:
+    # Provider-wide limits cannot be resolved by trying a different stop.
+    return error.status_code == 429 or error.code in {"routing_cache_busy", "routing_forbidden_or_quota_exceeded"}
+
+
 def _compare(compiler, bundle, old, request, pool, stamp, readings, explore=False):
     # A probe cannot write a draft. Each shorter version runs the same compiler
     # again, including the independent whole-trip check, before it earns a card.
@@ -837,7 +842,7 @@ def _compare(compiler, bundle, old, request, pool, stamp, readings, explore=Fals
                 conflicts.append(gap)
             except WorkspaceError as exc:
                 reason = exc.code
-                if reason in {"routing_rate_limited", "routing_budget_exceeded", "routing_cache_busy"}:
+                if routing_paused(exc):
                     break
     return options, reason, conflicts
 
@@ -986,6 +991,18 @@ def unavailable_checks(code, zh):
             "暂时无法核实官方道路或公园公告。请稍后按原条件重试，行程未更改。"
             if zh
             else "I couldn’t verify an official road or park bulletin. Try the same request later. Your trip is unchanged."
+        )
+    if code == "routing_minute_budget_exceeded":
+        return (
+            "道路核验已达到每分钟上限。请等一分钟再按原条件重试，行程未更改。"
+            if zh
+            else "Road checks reached the per-minute limit. Wait a minute and try again. Your trip is unchanged."
+        )
+    if code == "routing_daily_budget_exceeded":
+        return (
+            "道路核验已达到每日上限。请等额度恢复后再按原条件重试，行程未更改。"
+            if zh
+            else "Road checks reached the daily limit. Try again when the quota resets. Your trip is unchanged."
         )
     if code.startswith("routing_"):
         return (

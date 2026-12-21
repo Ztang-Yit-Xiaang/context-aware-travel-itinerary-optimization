@@ -14,7 +14,16 @@ from pydantic import BaseModel, ConfigDict
 
 from .candidate_discovery import _haversine_m
 from .copilot_answers import _ask_trip, _sanitized_reply, answered
-from .indoor_options import _area, _evaluate, _nights, _readings, _summary, displayed_trip, unavailable_checks
+from .indoor_options import (
+    _area,
+    _evaluate,
+    _nights,
+    _readings,
+    _summary,
+    displayed_trip,
+    routing_paused,
+    unavailable_checks,
+)
 from .persistence import run_blocking_to_completion
 from .travel_preferences import IndoorOptions, PreferenceEvent, PublicListing
 from .travel_research import _pin, _public_brief, _search
@@ -326,11 +335,7 @@ def _routes(compiler, bundle, request, pools):
                 reason = exc
             except WorkspaceError as exc:
                 reason = exc.code
-                if reason.startswith("official_source_") or reason in {
-                    "routing_rate_limited",
-                    "routing_cache_busy",
-                    "routing_budget_exceeded",
-                }:
+                if reason.startswith("official_source_") or routing_paused(exc):
                     break
     return choices, checked, reason
 

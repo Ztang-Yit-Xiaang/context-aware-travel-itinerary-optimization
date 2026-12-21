@@ -124,6 +124,8 @@ def test_academy_drives_to_public_garage_and_verifies_the_same_endpoint():
     [
         ("trip_planning_road_connection_unavailable", "public entrance"),
         ("routing_timeout", "temporarily unavailable"),
+        ("routing_minute_budget_exceeded", "Wait a minute"),
+        ("routing_daily_budget_exceeded", "daily limit"),
         ("official_source_unavailable", "official"),
         ("official_source_content_unrecognized", "official"),
     ],
@@ -134,6 +136,36 @@ def test_unverified_road_and_temporary_outage_have_different_recovery(monkeypatc
     monkeypatch.setattr(indoor, "_compare", lambda *args: ([], reason, []))
     answer, event = indoor.indoor_choices(compiler, user, TravelProfile(), request, forecast, None, False)
     assert event is None and expected in answer
+
+
+@pytest.mark.parametrize(
+    "scope,reason", [("minute", "routing_minute_budget_exceeded"), ("day", "routing_daily_budget_exceeded")]
+)
+def test_route_quota_stops_further_comparisons_but_keeps_a_checked_card(monkeypatch, tmp_path, scope, reason):
+    from test_ors_runtime import FakeTransport
+
+    from itinerary_system.product_app.ors_runtime import ORSRuntimeRoutingService
+    from itinerary_system.product_app.trip_replanner import _road_leg
+
+    compiler, _, req, _ = _indoor_context()
+    bundle = compiler._planning_baseline_bundle
+    transport = FakeTransport()
+    router = ORSRuntimeRoutingService("test", tmp_path, transport=transport, **{f"requests_per_{scope}": 0})
+    pool = [dict(place_id=k, source=None, theme="science", score=1) for k in (SCIENCE, MOXI, ART)]
+    attempts = []
+
+    def evaluate(_, params):
+        attempts.append(params.focus_id)
+        if params.focus_id == SCIENCE:
+            return SimpleNamespace(state="eligible", runtime_execution={"planning_bundle": bundle})
+        _road_leg(router, "a", "b", {"a": (37.8, -122.4), "b": (37.81, -122.41)}, False)
+        pytest.fail("Quota must block the route")
+
+    monkeypatch.setattr(indoor, "_evaluate", evaluate)
+    monkeypatch.setattr(indoor, "_summary", lambda child, item, p, changed: p.focus_id)
+    options, error, _ = indoor._compare(compiler, bundle, "griffith_observatory", req, pool, None, {})
+    assert options == [(1, SCIENCE)] and error == reason
+    assert attempts == [SCIENCE, MOXI] and not transport.calls
 
 
 def learn(profile, menu, index=0):
