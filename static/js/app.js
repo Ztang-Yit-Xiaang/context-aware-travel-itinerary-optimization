@@ -3,25 +3,25 @@ import {
   normalizePoiCandidateResponse,
   reduceConfirmedMapDraftOperations,
   renderGeographicMap,
-} from "./map.js?v=1d3c3dabedffe5cf";
+} from "./map.js?v=acb4e838a9ab89bc";
 import {
   copilotOperationForIntent,
   createCopilotController,
   sameCopilotDraftOperation,
-} from "./copilot.js?v=1d3c3dabedffe5cf";
+} from "./copilot.js?v=acb4e838a9ab89bc";
 import {
   disposeCompareWorkspace,
   renderCompareWorkspace,
   resolveCompareSelection,
-} from "./compare.js?v=1d3c3dabedffe5cf";
+} from "./compare.js?v=acb4e838a9ab89bc";
 
-import { dayDirectionsUrls, hasSeaCrossing, dayDriving, durationLabel, tripDifference, weatherReplacement } from "./trip-summary.js?v=1d3c3dabedffe5cf";
-import { createForecast } from "./trip-forecast.js?v=1d3c3dabedffe5cf";
-import { createMutationRecovery } from "./mutation-recovery.js?v=1d3c3dabedffe5cf";
-import { interestPlacesInRegion, normalizeInterestResponse } from "./interest-regions.js?v=1d3c3dabedffe5cf";
+import { dayDirectionsUrls, hasSeaCrossing, dayDriving, durationLabel, tripDifference, weatherReplacement } from "./trip-summary.js?v=acb4e838a9ab89bc";
+import { createForecast } from "./trip-forecast.js?v=acb4e838a9ab89bc";
+import { createMutationRecovery } from "./mutation-recovery.js?v=acb4e838a9ab89bc";
+import { interestPlacesInRegion, normalizeInterestResponse } from "./interest-regions.js?v=acb4e838a9ab89bc";
 
-import { createWorkspaceStorage, restoreInterestPreferences } from "./workspace-storage.js?v=1d3c3dabedffe5cf";
-import { productFetch as fetch, currentAppPath, appRouteUrl, ensureHostedLogin, loadTripHealth, signOutHosted, workspaceAccountScope, accountName } from "./deployment-client.js?v=1d3c3dabedffe5cf";
+import { createWorkspaceStorage, restoreInterestPreferences } from "./workspace-storage.js?v=acb4e838a9ab89bc";
+import { productFetch as fetch, currentAppPath, appRouteUrl, ensureHostedLogin, loadTripHealth, signOutHosted, workspaceAccountScope, accountName } from "./deployment-client.js?v=acb4e838a9ab89bc";
 
 const SKIP_HISTORY = "Skip past preferences for this trip.\n";
 const state = {
