@@ -21,6 +21,9 @@ HISTORY_LIMIT = 64
 HALF_LIFE = 20  # new comparisons, never page views or time away
 CONTEXT_SCALE = 0.45
 PLACE_SCALE = 0.55
+# Do not attribute a close call to taste. This margin is for inference only,
+# never the feasibility check or the traveler's clock.
+TIME_MARGIN = 15
 Weather = Literal["rain", "sun"]
 
 # Only use the traveler's own scenario. This never supplies a forecast or
@@ -69,6 +72,19 @@ TOPICS = (
 )
 
 
+TOPIC_LABELS = {
+    "art": ("art galleries", "艺术展览"),
+    "science": ("science exhibits", "科学展览"),
+    "maritime": ("maritime exhibits", "海事展览"),
+    "history": ("historic sites and museums", "历史景点和博物馆"),
+    "animation": ("animation exhibits", "动画展览"),
+    "nature": ("nature stops", "自然景点"),
+    "coast": ("coastal stops", "海岸景点"),
+    "culture": ("cultural stops", "人文景点"),
+    "hiking": ("hikes", "徒步"),
+    "museum": ("museums", "博物馆"),
+}
+
 # Match the specific taste in its original language. Never count a preference
 # for a particular kind of museum as a preference for every museum.
 THEMES = {
@@ -103,12 +119,39 @@ def _topic(theme):
     return theme if theme in TOPICS else "other"
 
 
+def sourced_topic(tags):
+    """Use an unambiguous, known exhibit tag when the public source says 'other'."""
+    labels = {tag.strip().casefold() for tag in tags}
+    topics = [name for name, aliases in THEMES.items() if labels.intersection([name, *aliases])]
+    return topics[0] if len(topics) == 1 else "other"
+
+
+def _shelter(key, tags=()):
+    if key in INDOOR_VISITS or "indoor" in tags:
+        return True
+    if "outdoor" in tags or key in {
+        "golden_gate_bridge",
+        "stearns_wharf",
+        "santa_barbara",
+        "uc_berkeley",
+        "stanford_university_main_quad",
+        "elephant_seal",
+        "point_lobos_state_natural_reserve",
+        "pfeiffer_big_sur_state_park",
+        "hollywood_walk_of_fame",
+        "yosemite_national_park",
+    }:
+        return False
+    # A missing indoor tag is not proof of an outdoor experience.
+    return None
+
+
 class Arm(BaseModel):
     """Only a public place fingerprint and a fixed label leave the chat."""
 
     model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
     key: str = Field(pattern=r"^[a-f0-9]{24}$")
-    indoor: bool = False
+    indoor: bool | None = None
     topic: str = Field(pattern="^(" + "|".join(TOPICS) + "|other)$")
 
     @classmethod
@@ -117,6 +160,8 @@ class Arm(BaseModel):
         theme = point.get("theme")
         if key in INDOOR_VISITS:
             theme = INDOOR_VISITS[key][0]
+        elif key.startswith("web_") and theme in {None, "other"}:
+            theme = sourced_topic(point["place_categories"])
         if not theme:
             tags = {t.casefold() for t in point["place_categories"]}
             if "historical" in tags:
@@ -125,7 +170,7 @@ class Arm(BaseModel):
         return cls(
             key=_key(key),
             topic=_topic(theme),
-            indoor=key in INDOOR_VISITS or "indoor" in point.get("place_categories", ()),
+            indoor=_shelter(key, point.get("place_categories", ())),
         )
 
 
@@ -141,16 +186,20 @@ class PickPrediction(BaseModel):
     prior_picks: int = Field(ge=0, le=HISTORY_LIMIT)
     matching_picks: int = Field(ge=0, le=HISTORY_LIMIT)
     probabilities: dict[str, list[float]] = Field(max_length=len(PREDICTORS) + 1)
+    transfer: list[float] | None = None
 
     @model_validator(mode="after")
     def valid(self):
+        distributions = list(self.probabilities.values())
+        if self.transfer is not None:
+            distributions.append(self.transfer)
         if (
             self.matching_picks > self.prior_picks
             or set(self.probabilities) not in (set(PREDICTORS), {*PREDICTORS, TIMED_MODEL})
             or self.size not in (2, 3)
             or any(
                 len(p) != self.size or not all(0 <= v <= 1 for v in p) or abs(sum(p) - 1) > 0.000002
-                for p in self.probabilities.values()
+                for p in distributions
             )
         ):
             raise ValueError("invalid_pick_prediction")
@@ -166,7 +215,11 @@ def offered_arms(offer):
     if offer.temporary:
         return []
     arms = [
-        Arm(key=_key(row.parameters.focus_id), topic=_topic(row.theme), indoor=hasattr(row.parameters, "indoor_id"))
+        Arm(
+            key=_key(row.parameters.focus_id),
+            topic=_topic(row.theme),
+            indoor=True if hasattr(row.parameters, "indoor_id") else _shelter(row.parameters.focus_id),
+        )
         for row in offer.alternatives
     ]
     return arms if len(set(arms)) >= 2 and not all(arm.topic == "keep" for arm in arms) else []
@@ -179,6 +232,30 @@ def drive_gaps(offer):
     return [t - fastest for t in times]
 
 
+class Conditions(BaseModel):
+    """Only the relative tradeoffs of the checked cards survive the chat."""
+
+    model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
+    near_limit: bool
+    active_gap: int = Field(ge=0)
+    outlook: Literal["unknown", "alert", "clear"]
+
+    @classmethod
+    def from_card(cls, card, fastest):
+        p = card.parameters
+        drive_limit = min(p.max_daily_drive_minutes, p.day_drive_limit or 1440)
+        return cls(
+            near_limit=(
+                card.changed_minutes is not None
+                or card.moved_to is not None
+                or (p.day_time_limit is not None and p.day_time_limit - card.active <= TIME_MARGIN)
+                or drive_limit - card.drive <= TIME_MARGIN
+            ),
+            active_gap=card.active - fastest,
+            outlook="alert" if card.issues else "unknown" if card.chance is None else "clear",
+        )
+
+
 class TripChoice(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     source: str = Field(pattern=r"^copilot_turn_[a-f0-9]{32}$")
@@ -186,6 +263,7 @@ class TripChoice(BaseModel):
     weather: Weather | None = None
     arms: list[Arm] = Field(min_length=2, max_length=3)
     drive_gaps: list[int] = Field(default_factory=list, max_length=3)
+    conditions: list[Conditions] = Field(default_factory=list, max_length=3)
     prediction: PickPrediction | None = None
     opened: list[int] = Field(default_factory=list, max_length=3)
     operation: str | None = Field(default=None, pattern=r"^operation_[a-f0-9]{32}$")
@@ -206,6 +284,14 @@ class TripChoice(BaseModel):
             or (self.decision is not None) != (self.via == "save")
             or (self.undone and not self.decision)
             or (self.drive_gaps and (len(self.drive_gaps) != len(self.arms) or min(self.drive_gaps) != 0))
+            or (
+                self.conditions
+                and (
+                    not self.drive_gaps
+                    or len(self.conditions) != len(self.arms)
+                    or min(c.active_gap for c in self.conditions) != 0
+                )
+            )
             or (self.prediction and TIMED_MODEL in self.prediction.probabilities and not self.drive_gaps)
             or (self.prediction is not None and self.prediction.size != len(self.arms))
         ):
@@ -217,13 +303,15 @@ class TripChoice(BaseModel):
         arms = offered_arms(offer)
         if not arms:
             return None
+        fastest = min(card.active for card in offer.alternatives)
         return cls(
             source=source,
             flexible=offer.flexible,
             arms=arms,
             weather=offer.weather,
             prediction=offer.prediction,
-            drive_gaps=drive_gaps(offer) if offer.prediction else [],
+            drive_gaps=drive_gaps(offer),
+            conditions=[Conditions.from_card(card, fastest) for card in offer.alternatives],
         )
 
     def indices(self):
@@ -233,16 +321,59 @@ class TripChoice(BaseModel):
             return [self.pick]
         return self.opened if len(self.opened) < len(self.arms) else []
 
+    def contrast(self, chosen, other):
+        """What can this particular pair distinguish? Never infer a motive."""
+        if self.by_drive:
+            return "drive"
+        if self.conditions:
+            a, b = self.conditions[chosen], self.conditions[other]
+            if a.near_limit or b.near_limit or b.active_gap - a.active_gap >= TIME_MARGIN:
+                return "time"
+            if a.outlook != b.outlook:
+                return "forecast"
+        if self.drive_gaps and self.drive_gaps[other] - self.drive_gaps[chosen] >= TIME_MARGIN:
+            return "time"
+        if self.weather:
+            settings = {self.arms[chosen].indoor, self.arms[other].indoor}
+            if None in settings:
+                return "forecast"
+            if len(settings) > 1:
+                return "setting"
+        return "place"
+
+    def pairs(self):
+        seen = self.indices()
+        return [(i, j, self.contrast(i, j)) for i in seen for j in range(len(self.arms)) if j not in seen]
+
+    def limited_by(self):
+        reasons = {reason for _, _, reason in self.pairs()}
+        if "place" in reasons or "drive" in reasons:
+            return None
+        return next((s for s in ("setting", "time", "forecast") if s in reasons), None)
+
+    def contributes(self):
+        return bool(self.indices()) and self.limited_by() not in {"time", "forecast"}
+
 
 class ChoiceModel:
     """Pairwise ridge posterior with a small uncertainty bonus for ranking."""
 
-    def __init__(self, history, weather: Weather | None = None, *, pooled=False):
+    def __init__(self, history, weather: Weather | None = None, *, pooled=False, controlled=False):
         # Independent posteriors. A rainy decision cannot change the sunny
         # model's place coefficients, drive preference, uncertainty or age.
         self.weather = weather
+        self.controlled = controlled
         self.include_indoor = pooled or bool(weather)
-        self.samples = [row for row in history if (pooled or row.weather == weather) and row.indices()]
+        self.observed = [row for row in history if (pooled or row.weather == weather) and row.indices()]
+        self.held = {}
+        self.samples = []
+        for row in self.observed:
+            if controlled and (key := row.limited_by()):
+                self.held[key] = self.held.get(key, 0) + 1
+                if key != "setting":
+                    # An inconclusive decision must not age other evidence.
+                    continue
+            self.samples.append(row)
         self.drive_weight = 0.0
         if not self.samples:
             return
@@ -256,14 +387,20 @@ class ChoiceModel:
                 # preference. Fit an independent binary feature for it.
                 x.fill(0)
                 x[seen[0], -1] = 1
-            other = [i for i in range(len(x)) if i not in seen]
             # Split one reward between pairs. Pooling the other arms into
             # a single mean hides reversals when a third arm is never chosen.
-            weight = WEIGHTS[row.via] * np.exp2(-age / HALF_LIFE) / (len(seen) * len(other))
-            for i in seen:
-                for j in other:
-                    design.append(x[i] - x[j])
-                    weights.append(weight)
+            pairs = row.pairs()
+            weight = WEIGHTS[row.via] * np.exp2(-age / HALF_LIFE) / len(pairs)
+            for i, j, reason in pairs:
+                if controlled and reason in {"time", "forecast"}:
+                    continue
+                delta = x[i] - x[j]
+                if controlled and reason == "setting":
+                    # Shelter can explain this pair. Neither the topic nor
+                    # the identity of either stop gets positive/negative credit.
+                    delta[:-2] = 0
+                design.append(delta)
+                weights.append(weight)
         z, w = np.array(design), np.array(weights)
         self.contrasts, self.weights = z, w
         self.precision = np.eye(z.shape[1]) + (z.T * w) @ z
@@ -273,14 +410,20 @@ class ChoiceModel:
     def features(self, arms, flexible):
         return np.array([self._features(a, flexible) for a in arms])
 
+    @classmethod
+    def for_trip(cls, history, weather):
+        """Production models and their frozen pre-display prediction share the same evidence rules."""
+        scopes = (None, weather) if weather else (None,)
+        return [model for scope in scopes if (model := cls(history, scope, controlled=True)).samples]
+
     def _features(self, arm, flexible):
         # A shared theme transfers to unseen places. Separate context and
         # identity terms keep a single venue or a time crunch from dominating.
         n = len(TOPICS)
         x = np.zeros(3 * n + len(self.slot) + 2)
         # Within an indoor-only menu this column cancels in every contrast.
-        if self.include_indoor and arm.indoor:
-            x[-2] = 1
+        if self.include_indoor and arm.indoor is not None:
+            x[-2] = int(arm.indoor) - (0.5 if self.controlled else 0)
         if arm.topic in TOPICS:
             i = TOPICS.index(arm.topic)
             x[i] = 1
@@ -293,6 +436,15 @@ class ChoiceModel:
     def predict(self, points):
         x = np.array([self._features(Arm.from_point(p), p.get("choice_context")) for p in points])
         return self.estimates(x)
+
+    def support(self, point):
+        """Explain only positive transferable terms, never a person's motive."""
+        arm = Arm.from_point(point)
+        if arm.topic in TOPICS and self.theta[TOPICS.index(arm.topic)] > 0:
+            return "topic"
+        if self.weather and arm.indoor is not None and self.theta[-2] * (int(arm.indoor) - 0.5) > 0:
+            return "indoor" if arm.indoor else "outdoor"
+        return None
 
     def estimates(self, x):
         # A smooth cap preserves ordering even for well-established choices.
@@ -307,14 +459,21 @@ class ChoiceModel:
         return mean, bonus
 
     def summary(self):
-        if not self.samples:
+        if not self.observed:
             return {}
-        counts = {k: sum(row.via == k for row in self.samples) for k in WEIGHTS}
+        counts = {k: sum(row.via == k for row in self.observed) for k in WEIGHTS}
+        result = {"counts": counts, "themes": []}
+        if self.held:
+            result["limited"] = self.held
+        if not self.samples:
+            return result
         topics = [t for i, t in enumerate(TOPICS) if self.theta[i] > 0.16 and t != "keep"]
         topics.sort(key=lambda t: -self.theta[TOPICS.index(t)])
-        result = {"counts": counts, "themes": topics[:3]}
+        result["themes"] = topics[:3]
         if self.theta[-2] > 0.16:
             result["indoors"] = True
+        elif self.theta[-2] < -0.16:
+            result["outdoors"] = True
         return result
 
 

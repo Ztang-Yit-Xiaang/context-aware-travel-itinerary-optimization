@@ -83,6 +83,7 @@ def main() -> None:
         "itinerary_places.json",
         "coastal_access_places.json",
         "berkeley_places.json",
+        "san_francisco_places.json",
     ):
         local_source = output / filename
         local_payload = local_source.read_bytes()

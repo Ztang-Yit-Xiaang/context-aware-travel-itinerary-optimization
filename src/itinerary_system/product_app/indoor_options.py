@@ -17,7 +17,7 @@ import requests
 
 from . import trip_forecast as weather
 from .candidate_discovery import _haversine_m
-from .choice_learning import THEMES
+from .choice_learning import THEMES, TOPIC_LABELS, TripChoice, sourced_topic
 from .choice_prediction import predict_offer
 from .persistence import run_blocking_to_completion
 from .travel_preferences import _SITUATIONAL, IndoorOption, IndoorOptions, PreferenceEvent
@@ -25,6 +25,10 @@ from .travel_research import search_indoor
 from .trip_planning import INDOOR_VISITS, DayFitParameters, IndoorTripParameters, PersonalTripParameters, indoor_closed
 from .trip_replanner import IndoorTimeConflict, check_indoor_time, discovery_places
 from .workspace import WorkspaceError
+
+# Prefer a genuinely local comparison over crossing a city to fill a third
+# slot. This is a search order only. The compiler still checks each road.
+LOCAL_KM = 10
 
 
 def _nights(bundle):
@@ -84,6 +88,8 @@ def current_options(session, profile):
             selected_in_comparison=pick == i,
             name=c.name,
             theme=c.theme,
+            choice_basis=c.choice_basis,
+            choice_weather=offer.weather,
             driving_minutes=c.drive,
             day=c.parameters.visit_days[c.parameters.focus_id],
             visit_minutes=c.parameters.visit_minutes[c.parameters.focus_id],
@@ -165,13 +171,83 @@ def _referenced_card(cards, quote):
 def numbered_pick(message):
     """A complete, unambiguous selection needs no new venue search."""
     return re.fullmatch(
-        r"(?:(?:(?:just |only )?for this trip|just for today|this time)[, ]+)?"
+        r"[123一二三][.。!！]?|(?:(?:(?:just |only )?for this trip|just for today|this time)[, ]+)?"
         r"(?:(?:i(?:['’]ll| will)? )?(?:take|choose|pick|go with) (?:the )?)?"
         r"(?:option|choice|plan) *#?[123](?:,? please)?[.!]?"
         r"|(?:[这這]次|只限今天)?[，, ]*(?:我)?(?:就)?[选選](?:方案|[选選][项項])?第?[123一二三][个個]?[吧了]?[。！!]?",
         message.strip(),
         re.I,
     )
+
+
+def _explain_options(offer, chinese):
+    """Use the checked cards as shown, before any subsequent pick or preview."""
+
+    def say(en, zh):
+        return zh if chinese else en
+
+    cards = offer.alternatives
+    lines = []
+    for i, card in enumerate(cards, 1):
+        line = say(
+            f"{i}. {card.name} · {card.drive} min driving, {card.active} min total",
+            f"{i}. {card.name} · 车程 {card.drive} 分钟，当天共 {card.active} 分钟",
+        )
+        limit = card.parameters.day_time_limit
+        if limit is not None:
+            spare = limit - card.active
+            line += (
+                say(f" ({spare} min to spare)", f"（还剩 {spare} 分钟）")
+                if spare
+                else say(" (no spare time)", "（没有余量）")
+            )
+        if card.changed_minutes is not None:
+            line += say(
+                f" · Visit shortened to {card.changed_minutes} min", f" · 参观缩短到 {card.changed_minutes} 分钟"
+            )
+        if card.moved_to:
+            line += say(f" · Visit moved to Day {card.moved_to}", f" · 改到第 {card.moved_to} 天参观")
+        if card.choice_basis == "topic":
+            topic = say(*TOPIC_LABELS.get(card.theme, ("this theme", "这个主题")))
+            line += say(f" · Earlier picks suggest you might enjoy {topic}", f" · 之前的选择显示你可能喜欢{topic}")
+        elif card.matched_interests or card.fit:
+            line += say(" · Matches your interests", " · 符合你的兴趣")
+        lines.append(line)
+    # Only compare at the same precision as the displayed driving times.
+    drives = [c.drive for c in cards]
+    if len(cards) > 1:
+        if drives.count(min(drives)) == 1:
+            first = drives.index(min(drives)) + 1
+            # Compare the shortest drive to the top recommendation when they differ.
+            other = 2 if first == 1 else 1
+            gap = drives[other - 1] - min(drives)
+            lines.append(
+                say(
+                    f"Option {first} has the shortest drive, {gap} min less than option {other}.",
+                    f"方案 {first} 车程最短，比方案 {other} 少开 {gap} 分钟。",
+                )
+            )
+        else:
+            lines.append(say("There’s a tie for the shortest drive.", "车程最短的方案有并列。"))
+    bases = {c.choice_basis for c in cards}
+    if offer.weather and bases & {"indoor", "outdoor"}:
+        setting = say("indoor stops", "室内活动") if "indoor" in bases else say("outdoor stops", "户外活动")
+        weather = say("rain", "雨天") if offer.weather == "rain" else say("sunshine", "晴天")
+        lines.append(
+            say(
+                f"For {weather}, your earlier picks pointed toward {setting}. That alone doesn’t tell me your favorite subject.",
+                f"按{weather}考虑，你之前的选择倾向于{setting}。仅凭这一点，无法判断你更喜欢哪类主题。",
+            )
+        )
+    elif "topic" not in bases:
+        lines.append(
+            say(
+                "Your earlier choices didn’t clearly point to a particular theme here.",
+                "从之前的选择还看不出你对这些主题有明确偏好。",
+            )
+        )
+    lines.append(say("Your trip is unchanged.", "行程未更改。"))
+    return "\n".join(lines)
 
 
 def comparison_reply(profile, reading, message):
@@ -186,6 +262,8 @@ def comparison_reply(profile, reading, message):
         if chinese
         else "Which option should we look at? Say its number or open a preview. Your trip is unchanged."
     )
+    if reply and reply.intent == "explain":
+        return _explain_options(offer, chinese), event
     if reply and reply.intent != "choose":
         # A traveler may opt out after previewing, before picking a number.
         return reading.answer.strip() or clarify, event.model_copy(
@@ -219,6 +297,26 @@ def comparison_reply(profile, reading, message):
             else " Just for this trip. This comparison won’t affect future suggestions."
         )
         return note, event.model_copy(update={"temporary_choice": True, "choice_index": index})
+    if not by_drive and (row := TripChoice.from_offer(source, offer)):
+        limit = row.model_copy(update={"pick": index, "via": "chat"}).limited_by()
+        if limit == "time":
+            note += (
+                " 时间安排可能影响了这次选择，我不会据此判断你喜欢哪类景点。"
+                if chinese
+                else " Timing may have influenced this pick, so I won’t infer a favorite type of stop."
+            )
+        elif limit == "forecast":
+            note += (
+                " 天气条件难以比较，这次选择不会改变你的景点偏好。"
+                if chinese
+                else " The weather tradeoff is unclear, so this won’t change your interests."
+            )
+        elif limit == "setting":
+            note += (
+                " 这次只参考类似天气下的室内外选择，不推断你喜欢哪类景点。"
+                if chinese
+                else " I’ll use the indoor or outdoor choice in similar weather without assuming a favorite topic."
+            )
     return note, event.model_copy(update={"choice_index": index, "by_drive": by_drive})
 
 
@@ -326,6 +424,8 @@ def _ranked(root, bundle, old, stamp, profile, request, discoveries=(), web_only
             theme, closed = INDOOR_VISITS[catalog[name] if source else key]
         else:
             theme, closed = source.categories[1], set()
+            if theme == "other":
+                theme = sourced_topic(source.categories)
 
         if indoor_closed(stamp, theme, closed):
             continue
@@ -426,6 +526,12 @@ def _ranked(root, bundle, old, stamp, profile, request, discoveries=(), web_only
             if match and ranked.index(match) > index:
                 ranked.remove(match)
                 ranked.insert(index, match)
+    # General indoor requests also include web results. Only a specific
+    # search or an explicit interest should outrank the local comparison.
+    if not (request.theme or web_only or any(p["matched_interests"] or p["fit_topics"] for p in ranked)):
+        ranked.sort(key=lambda p: p["km"] > LOCAL_KM)
+        for item in ranked:
+            item["fallback"] = item["km"] > LOCAL_KM
     return ranked, checked
 
 
@@ -456,6 +562,7 @@ def _summary(bundle, item, params, changed=None):
         theme=item["theme"],
         fit=item["fit"],
         choice_fit=item.get("choice_fit", False),
+        choice_basis=item.get("choice_basis"),
         **indoor_timing(bundle, params),
         chance=w["chance"] if w else None,
         issues=w["issues"] if w else [],
@@ -578,11 +685,14 @@ def _compare(compiler, bundle, old, request, pool, stamp, readings):
         # The versions compared here read the same official pages; they share one read.
         probe.official_source_batch = {}
         options = []
+        nearby = 0
         reason = None
         conflicts = []
         start = time.monotonic()
         for item, params, trim, changed in _candidates(bundle, old, request, pool, stamp, readings):
             if len(options) == 3 or time.monotonic() - start > 42:
+                break
+            if item.get("fallback") and nearby >= 2:
                 break
             try:
                 try:
@@ -604,6 +714,8 @@ def _compare(compiler, bundle, old, request, pool, stamp, readings):
                 if changed and changed.get("moved_to"):
                     changed["moved_active"] = indoor_timing(child, params, changed["moved_to"])["active"]
                 options.append((item["score"], _summary(child, item, params, changed)))
+                if item.get("fallback") is False:
+                    nearby += 1
             except IndoorTimeConflict as gap:
                 conflicts.append(gap)
             except WorkspaceError as exc:

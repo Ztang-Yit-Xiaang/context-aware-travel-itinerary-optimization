@@ -239,6 +239,22 @@ test("conditional choices do not display as general tastes", async () => {
   assert.doesNotMatch(text, /You might enjoy/);
 });
 
+test("time, shelter and the topic of a venue have distinct explanations", async () => {
+  const h = harness(() => ({session: session(), conversation: conversation("current"), preferences: {
+    scope: "account", trip_choices: {counts: {chat: 2}, themes: [], limited: {time: 1}, weather: {
+      rain: {counts: {chat: 1}, indoors: true, themes: [], limited: {setting: 1}}
+    }}
+  }}));
+  assert.equal(await h.controller.restore({announce: false}), true);
+  const summary = h.element("#tastes-summary").textContent;
+  assert.match(summary, /timing don’t count toward your interests/);
+  assert.match(summary, /Rainy days · indoor stops/);
+  assert.doesNotMatch(summary, /You might enjoy/);
+  const r = await compareRoutes([route("Art", 40, {choice_basis:"topic"}), route("Zoo", 25, {choice_basis:"indoor"})]);
+  r.find("Compare 2 options").click();
+  assert.match(r.comparison(), /Similar to your earlier picks.*picked indoor stops in similar weather/);
+});
+
 test("a shortest-drive choice need not imply a taste for its venue", async () => {
   const h = harness(() => ({session: session(), conversation: conversation("current"), preferences: {
     scope: "account", trip_choices: {counts: {chat: 1}, less_driving: true, themes: []}

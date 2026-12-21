@@ -152,7 +152,7 @@ class PickResponse(_StrictModel):
 
 
 class OptionReply(_StrictModel):
-    intent: Literal["choose", "discuss"]
+    intent: Literal["choose", "discuss", "explain"]
     number: int | None = Field(ge=1, le=3)
     quote: str = Field(min_length=1, max_length=240)
 
@@ -330,6 +330,7 @@ class IndoorRequest(_StrictModel):
 
 
 _COMPARISON_REQUEST = (
+    "Null for questions about why existing options were suggested or how their times compare. "
     "Fill this for a time budget or indoor comparison, including a reply to an offer to try a different limit. "
     "When no options fit and the user gives a new limit (e.g. 'make that five hours' or '那就五小时'), "
     "rerun the comparison. Inherit the day and type of limit from the previous request. "
@@ -422,12 +423,22 @@ option, e.g. "let's go with the third one", "就选第二个吧". Return its 1-b
 the displayed order. Resolve "the last one" or "最后一个" against the actual number of
 cards, "the middle one" as 2 of 3. Use the whole phrase, never just the word "one".
 A unique shortest drive can identify a card. Never resolve ties by guessing.
-This shortlists it for preview. Nothing is saved or changed. Use discuss for
-a question, browsing, conditional, negation, another person's opinion or ambiguous comparison.
+This shortlists it for preview. Nothing is saved or changed.
+Use option_reply intent explain when asked why you suggested these places, whether
+past choices affected their order or how their driving and total times compare.
+This includes follow-ups after a selection, in any language. This is read-only:
+action discuss, indoor and public_search null. Do not repeat a previous search or
+copy an earlier budget. The app will explain the original reasons and times from
+the cards. Use discuss for other questions, visits, parking, browsing, conditional,
+negation, another person's opinion or ambiguous comparison.
 Never infer a stated taste from a choice or browsing. Answer comparisons from the supplied times
 and overnight stops. Visit minutes are provided separately. Never derive them from the rounded driving and total times, which can include breaks. For a new search or a new time or route constraint set option_reply to null.
 Without current_options always return null. trip_choices is weak evidence from past comparisons,
 never a rating or a requirement. Never claim the user explicitly told you those themes.
+When explaining a suggestion, use current_options.choice_basis only when present. "topic"
+means similar subjects in earlier comparisons. "indoor" or "outdoor" applies to the same
+weather only. A limited.time or limited.forecast comparison does not establish a taste.
+Never invent a motive from an option number, a single available stop or a hotel lock.
 
 # Grounding
 - For hypothetical visits not scheduled, look up possible_detours_not_scheduled FIRST. The system
@@ -460,7 +471,8 @@ never a rating or a requirement. Never claim the user explicitly told you those 
   A parking or ferry access label represents the visit named before it. Use names, never internal IDs.
 - An available time budget on a personal trip is a request for checked options even without
   a venue, bad weather or a verb. Even if the saved day already fits, show checked options
-  when the traveler is open to substitutions. Set action discuss, fill indoor with mode flexible unless
+  when the traveler is open to substitutions. Comparing routes within a day budget stays discuss
+  even when the alternatives should be nearby. Set action discuss, fill indoor with mode flexible unless
   a rain plan or indoor venue is wanted (mode indoor). Only for retaining every visit give keep_visits_quote. A hotel or overnight lock alone always leaves this field null. "只有4个小时，又不想换酒店" means total_minutes 240, keep_hotels true, not driving
   or visit duration. Permission to swap, e.g. "可以替换景点", is not permission to shorten,
   move or add a visit. It leaves shorten_quote, move_quote and add_quote null, as does a budget alone.
@@ -473,6 +485,8 @@ never a rating or a requirement. Never claim the user explicitly told you those 
 - A sunny or rainy scenario is not a lasting preference. If the user allows BOTH indoor
   and outdoor stops under a time limit, choose mode flexible even in the rain. No theme or
   public_search just for mixed options. Never turn an assumed scenario into a forecast.
+  "Day 3. Assume rain. Both indoor and outdoor options are fine. We have 7 hours total"
+  is a single day with a 420 minute limit. The number of alternatives is never a day.
   Weather-specific trip_choices.weather hints apply only under that condition.
 - For indoor alternatives OR a new indoor visit on a personal itinerary, use action discuss
   and fill indoor, including named museums, aquariums, rain plans and time-budget follow-ups.
@@ -1877,7 +1891,7 @@ async def resolve_venue_intent(adapter, facts, history, message, reading):
             request.mode == "flexible"
             and (request.total_minutes is not None or request.drive_minutes is not None)
             and (
-                reading.action in {"replace_visit", "edit_request"}
+                reading.action in {"replace_visit", "edit_request", "nearby"}
                 or (reading.action == "add_visit" and request.add_quote)
             )
             and not (reading.place_name or reading.public_search or reading.use_last_result or reading.option_reply)
@@ -1893,7 +1907,11 @@ async def resolve_venue_intent(adapter, facts, history, message, reading):
             or len({r["day"] for r in visits}) == len(visits)
         ) and (reading.action == "discuss" and not request.other_requirement):
             return reading
-    elif reading.action == "discuss":
+    elif reading.action == "discuss" or (
+        reading.action == "nearby"
+        and not (reading.place_name or reading.use_last_result)
+        and re.search(r"\b(?:compare|alternatives|swap|replace)\b|比较|比較|替[換换]|换成|換成", message, re.I)
+    ):
         # A conversational answer sometimes only totals the current stops.
         # A duration warrants a second intent check, never a fabricated cap.
         if reading.option_reply or reading.public_search or not _DURATION.search(message):
@@ -1940,7 +1958,7 @@ No private address or offline requests. For these return both null. Use null for
     if not result or not result.indoor:
         return reading
     if (
-        reading.action == "discuss"
+        reading.action in {"discuss", "nearby"}
         and not reading.indoor
         and (result.indoor.total_minutes is None and result.indoor.drive_minutes is None)
     ):

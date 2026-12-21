@@ -188,6 +188,7 @@ def predict_next(history, arms, flexible, weather, *, gaps=None):
     return PickPrediction(
         prior_picks=len(picks),
         matching_picks=len(matching),
+        transfer=np.round(_ridge(ChoiceModel.for_trip(samples, weather), arms, flexible), 7).tolist(),
         probabilities={key: np.round(values, 7).tolist() for key, values in probabilities.items()},
     )
 
@@ -198,7 +199,7 @@ def match_summary(history):
     for row in history:
         if row.pick is None or row.undone or row.by_drive or not row.prediction or not row.prediction.prior_picks:
             continue
-        p = row.prediction.probabilities["context"]
+        p = row.prediction.transfer or row.prediction.probabilities["context"]
         if p.count(max(p)) == 1:
             hits += p[row.pick] == max(p)
             trials += 1

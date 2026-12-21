@@ -70,10 +70,15 @@ def summarize(events):
     if not events:
         return {"picks": 0}
     result = {"picks": len(events), "models": {}}
-    for name in ("chance", *PREDICTORS, TIMED_MODEL):
+    for name in ("chance", *PREDICTORS, TIMED_MODEL, "transfer"):
         if name == TIMED_MODEL and not all(name in f.probabilities for _, f in events):
             continue
-        probs = [[1 / f.size] * f.size if name == "chance" else f.probabilities[name] for _, f in events]
+        if name == "transfer":
+            if not all(f.transfer for _, f in events):
+                continue
+            probs = [f.transfer for _, f in events]
+        else:
+            probs = [[1 / f.size] * f.size if name == "chance" else f.probabilities[name] for _, f in events]
         scores = [score(p, r.pick) for p, (r, _) in zip(probs, events, strict=True)]
         summary = {key: mean(s[key] for s in scores) for key in scores[0]}
         # Fixed-width confidence calibration bins. With little data, read the

@@ -595,6 +595,9 @@ export function createCopilotController({
         : item.theme === "keep" ? say("Keep every stop", "保留所有景点")
         : source ? say("Found online", "联网找到") : say(item.theme, themes[item.theme] || "附近景点");
       const match = item.matched_interests?.length ? say("Your interests · ", "兴趣 · ") + item.matched_interests.join(zh ? "、" : ", ")
+        : item.choice_basis === "topic" ? say("Similar to your earlier picks", "和你之前选过的主题相近")
+        : item.choice_basis === "indoor" ? say("You’ve picked indoor stops in similar weather", "类似天气下你选过室内活动")
+        : item.choice_basis === "outdoor" ? say("You’ve picked outdoor stops in similar weather", "类似天气下你选过户外活动")
         : item.choice_fit ? say("Based on your choices", "根据之前的选择推荐")
         : item.fit ? say("Taste match", "符合偏好") : "";
       line(card, "small", say("Option " + number, "方案 " + number)
@@ -927,15 +930,20 @@ export function createCopilotController({
         hiking: "hikes", museum: "museums", coast: "coastal stops" };
       const hints = choices.themes.map(key => themes[key]).filter(Boolean);
       if (hints.length) parts.push("You might enjoy " + hints.join(" or ") + ".");
+      const limits = [choices, ...Object.values(choices.weather || {})].map(s => s.limited || {});
+      if (limits.some(l => l.time)) parts.push("Picks that could come down to timing don’t count toward your interests.");
+      if (limits.some(l => l.forecast)) parts.push("Picks with unclear weather tradeoffs don’t count toward your interests.");
       for (const [key, label] of [["rain", "Rainy days"], ["sun", "Sunny days"]]) {
         const scope = choices.weather?.[key];
         if (!scope) continue;
         const types = scope.themes.map(t => themes[t]).filter(Boolean);
         if (scope.indoors) types.unshift("indoor stops");
+        if (scope.outdoors) types.unshift("outdoor stops");
         if (scope.less_driving) types.push("shorter drives");
         const n = Object.values(scope.counts).reduce((a, b) => a + b, 0);
         parts.push(label + " · " + (types.length ? types.join(", ") : "no clear pattern yet")
           + " (" + n + (n === 1 ? " choice)." : " choices)."));
+        if (scope.limited?.setting) parts.push("An indoor or outdoor choice alone doesn’t tell us which topics you enjoy.");
       }
       const check = profile.choice_matches;
       if (check) {

@@ -171,7 +171,12 @@ def _one_stop_geography(trip, legs, drop=()):
                 {"day": 1, "origin_id": origin, "destination_id": destination} for origin, destination in legs
             ]
         }
-        | {plan["plan_id"]: [{"day": 1, "origin_id": AIRPORT, "destination_id": GOLDEN_GATE}]},
+        | {
+            plan["plan_id"]: [
+                {"day": 1, "origin_id": AIRPORT, "destination_id": GOLDEN_GATE},
+                {"day": 1, "origin_id": GOLDEN_GATE, "destination_id": AIRPORT},
+            ]
+        },
     )
     return workspace, next((row for row in workspace.get("plans", ()) if row["plan_id"] == other["plan_id"]), None)
 
@@ -202,7 +207,8 @@ def test_one_stop_geography_needs_every_declared_road(monkeypatch):
     assert shown["coverage"]["complete"] is False and shown["coverage"]["gap_count"] == 1
     assert [gap["properties"]["origin_id"] for gap in shown["gaps"]["features"]] == [GOLDEN_GATE]
 
-    # One stop with no declared roads is not a route.
-    workspace, shown = _one_stop_geography(trip, [])
-    assert shown is None
-    assert (workspace["status"], workspace["code"]) == ("unavailable", "plan_geography_invalid")
+    # One stop with no declared roads is not a route, and neither is one with only the road in.
+    for declared in ([], [out]):
+        workspace, shown = _one_stop_geography(trip, declared)
+        assert shown is None
+        assert (workspace["status"], workspace["code"]) == ("unavailable", "plan_geography_invalid")

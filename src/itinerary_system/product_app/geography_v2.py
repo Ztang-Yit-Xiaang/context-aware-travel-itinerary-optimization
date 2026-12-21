@@ -133,11 +133,21 @@ def _plan_geography(
     plan_id = str(plan.get("plan_id") or "")
     content_hash = str(plan.get("content_hash") or "")
     sequence = tuple(str(value) for value in plan.get("sequence") or () if str(value))
-    # One stop is a route only with its day's roads from the start and to the end: a round
-    # trip from one city. Each of those legs is still audited below. One stop with no declared
-    # legs has no road at all and stays invalid.
-    if not plan_id or not content_hash or len(sequence) < (1 if route_specs else 2):
+    if not plan_id or not content_hash or not sequence:
         raise GeographyV2Error("plan_geography_invalid")
+    if len(sequence) == 1:
+        # Airports and hotels are route nodes, not visits. A single visit has
+        # no stop-to-stop fallback, so require a connected route through it:
+        # its day's roads from the start and to the end, as in a round trip from
+        # one city. Each of those legs is still audited below. One stop with no
+        # declared legs has no road at all and stays invalid.
+        pairs = [(s.get("origin_id"), s.get("destination_id")) for s in route_specs]
+        if (
+            not any(dest == sequence[0] for _, dest in pairs[:-1])
+            or any(not a or not b or a == b for a, b in pairs)
+            or any(prev[1] != curr[0] for prev, curr in zip(pairs, pairs[1:], strict=False))
+        ):
+            raise GeographyV2Error("plan_geography_invalid")
     stop_lookup = {
         str(stop.get("stop_id") or stop.get("poi_id") or ""): stop
         for stop in plan.get("selected_stops") or ()
