@@ -83,6 +83,62 @@ def test_specific_kinds_are_never_interchanged(kind):
     assert len({v.categories[1] for v in mix}) == 3
 
 
+@pytest.mark.parametrize(
+    ("message", "mixed"),
+    [
+        ("我下次去明尼苏达州，想先找两三个不同类型的教会看看，给我公开地址和官网就好，不要改现在的行程。", False),
+        ("明尼蘇達州不同教派的教會，請給我兩三個選擇。", False),
+        ("Find churches of different denominations in Minnesota.", False),
+        ("明尼苏达州，看看教会、佛寺等不同宗教场所。", True),
+        ("Find churches or places of other faiths in Minnesota.", True),
+    ],
+)
+def test_church_variety_is_not_a_request_for_other_religions(monkeypatch, message, mixed):
+    queries = []
+
+    async def search(adapter, brief, zh, *, worship):
+        queries.append(brief)
+        # Search results may still include a venue outside the requested scope.
+        return [
+            (
+                {"place_categories": [kind]},
+                SimpleNamespace(name=kind, advice="Check access.", categories=[kind]),
+                ["https://example.org/" + kind],
+                "MN",
+                None,
+            )
+            for kind in ("catholic", "buddhist", "lutheran")
+        ]
+
+    monkeypatch.setattr(venues, "_search", search)
+    area = next(a for a in ("明尼苏达州", "明尼蘇達州", "Minnesota") if a in message)
+    broad = request(intent="find", area=area, kind="any")
+    _, event = ask(monkeypatch, broad, message)
+    assert len(queries) == 1 and ("churches" in queries[0]) is (not mixed)
+    assert [v.name for v in event.listings] == (
+        ["catholic", "buddhist", "lutheran"] if mixed else ["catholic", "lutheran"]
+    )
+    _, event = ask(monkeypatch, request(intent="find", kind="lutheran", area=area), message)
+    assert [v.name for v in event.listings] == ["lutheran"]
+
+
+def test_church_scope_applies_before_local_route_checks(monkeypatch):
+    compiler, session, *_ = _indoor_context()
+    original = compiler._planning_baseline_bundle
+    original["days"][0]["end_anchor_id"] = "golden_gate_bridge"
+    observed = []
+
+    def routes(_, bundle, parsed, pools):
+        observed.extend(item["visit"].categories[1] for item in pools[0])
+        return [], None, None
+
+    monkeypatch.setattr(venues, "_routes", routes)
+    parsed = request(evening=True, day=1, kind="any")
+    message = "第一天晚上加个教会，给我两三个不同类型的教会选，每次停留30分钟，保留其他景点和住宿。"
+    ask(monkeypatch, parsed, message, compiler, session)
+    assert len(set(observed)) >= 2 and set(observed) <= venues._CHURCHES
+
+
 def test_external_search_is_public_only_and_service_times_are_not_road_cards(monkeypatch):
     queries = []
 
@@ -91,8 +147,8 @@ def test_external_search_is_public_only_and_service_times_are_not_road_cards(mon
         queries.append(brief)
         return [
             (
-                {},
-                SimpleNamespace(name="Venue " + name, advice="Check the public hours."),
+                {"place_categories": ["lutheran"]},
+                SimpleNamespace(name="Venue " + name, advice="Check the public hours.", categories=["lutheran"]),
                 ["https://example.org/" + name],
                 "IL",
                 None,

@@ -35,9 +35,10 @@ from .worship_places import ADDRESS_CHECKED, PLACES
 # A positive reference to a type of public venue must come from this message.
 # The model decides what the traveler is asking. It cannot infer a religion from a trip.
 _VENUE = re.compile(
-    r"\b(?:church(?:es)?|cathedrals?|chapels?|parish(?:es)?|basilicas?|mosques?|masjids?|"
+    r"(?P<church>\b(?:church(?:es)?|cathedrals?|chapels?|parish(?:es)?|basilicas?)\b"
+    r"|教(?:[会會](?!我|你|他|她)|堂)|[礼禮]拜堂|大[教聖圣]堂)|\b(?:mosques?|masjids?|"
     r"synagogues?|temples?|mandirs?|gurdwaras?|monaster(?:y|ies)|shrines?|worship|religious (?:sites?|places?|stops?))\b"
-    r"|教(?:[会會](?!我|你|他|她)|堂)|[礼禮]拜堂|大[教聖圣]堂|清真寺|[犹猶]太[会會]堂|佛[寺堂庙廟]|寺[廟庙院]|神社|神[殿廟庙]|"
+    r"|清真寺|[犹猶]太[会會]堂|佛[寺堂庙廟]|寺[廟庙院]|神社|神[殿廟庙]|"
     r"[道圣聖][观觀堂]|宗教(?:场所|場所|建築|建筑|地[点點]|景[点點])|[锡錫]克教|[礼禮]拜[场場]所",
     re.I,
 )
@@ -107,8 +108,10 @@ area: only a verbatim city or state in this message. Never a hotel, street, pers
 If a city and state are both given, copy just the city. For 伊利诺伊州的芝加哥 copy 芝加哥.
 Do not translate or transliterate any area or specific. Do not include articles or possessives.
 specific: only the verbatim public venue name or a requested denomination/tradition outside the kind list.
-No personal data. Leave specific null for kinds already listed. Christian church generically = church.
-Use any for different religions. Use other with specific for an unlisted type. Never substitute a different faith.
+No personal data. Leave specific null for kinds already listed. Church means a Christian church.
+Different types or denominations of churches (不同类型的教会, 不同教派的教會) still mean kind=church.
+Use any for unspecified places of worship or explicitly different religions (不同宗教场所).
+Use other with specific for an unlisted type. Never substitute a different faith.
 day: the explicit trip day number or null. daily: every day or every evening, including 每晚.
 count: desired number of alternatives, null if unspecified. A stop per day is not a count.
 evening: after daytime sightseeing, evening/night. Separate visit duration from day total and driving
@@ -133,6 +136,14 @@ def _public_term(term, message):
     )
 
 
+def _matches_kind(wanted, kind):
+    if wanted == "any" or wanted == kind:
+        return True
+    if wanted == "church":
+        return kind in _CHURCHES or kind == "protestant"
+    return wanted == "protestant" and kind in _CHURCHES - {"catholic", "orthodox"}
+
+
 def _local_options(request, center, day):
     if request.specific or request.kind == "other":
         return []
@@ -140,13 +151,8 @@ def _local_options(request, center, day):
     area = _AREA_ALIASES.get(area, area)
     nearby = []
     for kind, name, address, lat, lon, source in PLACES:
-        if request.kind != "any" and request.kind != kind:
-            if request.kind == "church" and kind in _CHURCHES:
-                pass
-            elif request.kind == "protestant" and kind in _CHURCHES - {"catholic", "orthodox"}:
-                pass
-            else:
-                continue
+        if not _matches_kind(request.kind, kind):
+            continue
         if (
             area
             and area not in {"california", "ca", "加州", "加利福尼亚州", "加利福尼亞州"}
@@ -183,7 +189,7 @@ async def _lookup(adapter, request, area, zh):
         return []
     subject = request.specific or {
         "any": "different places of worship",
-        "church": "churches of different denominations",
+        "church": "Christian churches of different denominations",
         "buddhist": "Buddhist temple",
         "hindu": "Hindu temple",
         "gurdwara": "Sikh gurdwara",
@@ -192,7 +198,9 @@ async def _lookup(adapter, request, area, zh):
     }.get(request.kind, request.kind + " church")
     activity = "public worship times" if request.intent == "service" else "public visitor information"
     query = f"{subject} in {area}, {activity}" + (", evening access" if request.evening else "")
-    return await _search(adapter, query, zh, worship=True) or []
+    found = await _search(adapter, query, zh, worship=True) or []
+    # Filter before both displaying directory entries and requesting road pins.
+    return [result for result in found if result[1].categories and _matches_kind(request.kind, result[1].categories[0])]
 
 
 def _listings(context, found, zh, notice=""):
@@ -238,7 +246,7 @@ async def _pins(found, request, day):
                 checked=checked,
                 latitude=pin.latitude,
                 longitude=pin.longitude,
-                categories=["place_of_worship", request.kind],
+                categories=["place_of_worship", venue.categories[0]],
                 worship=WorshipVisit(day=day, evening=request.evening),
             )
         except ValueError:
@@ -373,6 +381,16 @@ async def worship_reply(service, session, context, message, *, new_trip_profile=
         return reply(say("Which public place or trip day should I look at?", "想查哪个公开场所，或哪一天的路线？"))
     if request.intent == "decline":
         return reply(say("I won’t add a stop. Your current route is unchanged.", "不会新增停靠点，原行程保持不变。"))
+    if request.kind == "any" and not request.specific:
+        venues = list(_VENUE.finditer(message))
+        # Variety within churches is common. An over-broad parse must not
+        # widen an explicit request, either for a directory or a whole trip.
+        if (
+            venues
+            and all(match["church"] for match in venues)
+            and not re.search(r"\b(?:faiths|religions|interfaith|multifaith)\b|宗教|不同信仰", message, re.I)
+        ):
+            request = request.model_copy(update={"kind": "church"})
     if not all(_public_term(term, message) for term in (request.specific, request.area)) or (
         request.kind == "other" and not request.specific
     ):

@@ -191,6 +191,10 @@ async def _search(adapter, brief, zh, *, area=None, weekday=None, worship=False)
                 """\nOnly public places of worship matching the area and tradition requested.
                 Use a congregation, venue or official directory page for the visitor address.
                 Exclude personal residences and private meeting locations. Do not infer anyone's beliefs.
+                Set categories[0] to the venue's actual type supported by the source. Use one lowercase value:
+                catholic, protestant, presbyterian, lutheran, congregational, orthodox, episcopal, baptist,
+                church, mosque, synagogue, buddhist, hindu, gurdwara, other. Use the most specific available.
+                Church requests are for Christian churches only. Skip unverifiable matches.
                 Where possible vary denominations for a general request. Keep advice under 45 words.
                 Distinguish visitor hours from public services, office hours and by-appointment access.
                 Never imply that worship is a tourist activity or that attendance is confirmed."""
