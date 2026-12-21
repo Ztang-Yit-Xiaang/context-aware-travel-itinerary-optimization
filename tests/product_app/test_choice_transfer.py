@@ -43,6 +43,83 @@ def test_sf_catalog_matches_brief_and_weekly_closure(name):
     assert not indoor_closed(date(2026, 12, 22), *INDOOR_VISITS[SF_ART])
 
 
+def test_academy_drives_to_public_garage_and_verifies_the_same_endpoint():
+    from itinerary_system.product_app.trip_planning import PersonalTripParameters
+    from itinerary_system.product_app.trip_replanner import _personal_places, _verify_map_visits
+    from itinerary_system.product_app.workspace import WorkspaceError
+
+    gate = (37.7694028, -122.467717)  # Music Concourse Garage, south vehicle entrance
+    address = (37.770275915537, -122.466649539562)
+    road = (37.769377, -122.467762)
+
+    def nearest(key, raw):
+        assert key == SF_SCIENCE and raw == gate
+        return SimpleNamespace(
+            validation_state="normal", snap_distance_m=4.9, confirmation_required=False, snapped_point=road
+        )
+
+    compiler = SimpleNamespace(
+        repository_root=Path(__file__).resolve().parents[2], planning_router=SimpleNamespace(nearest=nearest)
+    )
+    params = PersonalTripParameters(
+        start_city="San Francisco",
+        end_city="San Francisco",
+        total_days=1,
+        required_place_ids=[SF_SCIENCE],
+        visit_days={SF_SCIENCE: 1},
+        visit_minutes={SF_SCIENCE: 60},
+        verify_official=True,
+        max_daily_drive_minutes=300,
+    )
+    stops, points, names, refs = {}, {}, {}, {}
+    _personal_places(compiler, params, stops, points, names, refs)
+    stop = stops[SF_SCIENCE]
+    assert points[SF_SCIENCE] == road
+    assert "Music Concourse Garage" in stop["access_note"] and "walk" in stop["access_note"]
+    assert "https://www.openstreetmap.org/node/345507520" in stop["source_list"]
+    assert refs[SF_SCIENCE] == "https://www.calacademy.org/getting-here"
+    source = dict(
+        entity_id=SF_SCIENCE, name=names[SF_SCIENCE], source_ref=refs[SF_SCIENCE], latitude=road[0], longitude=road[1]
+    )
+    plan = SimpleNamespace(sequence=[SF_SCIENCE], selected_stops=[stop])
+    bundle = dict(place_sources=[source])
+    assert _verify_map_visits(params, params, plan, bundle) == {SF_SCIENCE: road}
+
+    source["source_ref"] = "https://invalid.example/"
+    with pytest.raises(WorkspaceError, match="trip_map_visit_mismatch"):
+        _verify_map_visits(params, params, plan, bundle)
+
+    # A previously accepted, hash-checked plan can be reopened. The same
+    # street address must never stand in for the garage on a new preview.
+    old_road = (37.77033, -122.466712)
+    stop["road_access"].update(raw_point=list(address), snap_distance_m=8.11)
+    for row in (source, stop):
+        row.update(latitude=old_road[0], longitude=old_road[1])
+    stop["source_list"] = [
+        "https://www.calacademy.org/hours-admission",
+        "https://geocoding.geo.census.gov/geocoder/locations/onelineaddress?address=55+Music+Concourse+Drive%2C+San+Francisco%2C+CA+94118&benchmark=Public_AR_Current&format=json",
+    ]
+    source["source_ref"] = stop["source_list"][0]
+    with pytest.raises(WorkspaceError, match="trip_map_visit_mismatch"):
+        _verify_map_visits(params, params, plan, bundle)
+    assert _verify_map_visits(params, params, plan, bundle, restoring_accepted=True) == {SF_SCIENCE: old_road}
+    stop["road_access"]["raw_point"][1] += 0.0001
+    with pytest.raises(WorkspaceError, match="trip_map_visit_mismatch"):
+        _verify_map_visits(params, params, plan, bundle, restoring_accepted=True)
+
+
+@pytest.mark.parametrize(
+    "reason,expected",
+    [("trip_planning_road_connection_unavailable", "public entrance"), ("routing_timeout", "temporarily unavailable")],
+)
+def test_unverified_road_and_temporary_outage_have_different_recovery(monkeypatch, reason, expected):
+    compiler, user, request, forecast = _indoor_context()
+    monkeypatch.setattr(indoor, "_ranked", lambda *args: ([], None))
+    monkeypatch.setattr(indoor, "_compare", lambda *args: ([], reason, []))
+    answer, event = indoor.indoor_choices(compiler, user, TravelProfile(), request, forecast, None, False)
+    assert event is None and expected in answer
+
+
 def learn(profile, menu, index=0):
     menu.prediction = predict_offer(profile, menu)
     profile.observe(message(PreferenceEvent(indoor=menu)))

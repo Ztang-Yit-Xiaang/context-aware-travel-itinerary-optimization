@@ -38,6 +38,7 @@ from .trip_planning import (
     INDOOR_VISITS,
     OPEN_DAY_STOPS,
     POINT_LOBOS,
+    SF_ACADEMY,
     CheckedTripParameters,
     DatedBigSurParameters,
     IndividualizedTripParameters,
@@ -246,6 +247,11 @@ def _personal_places(compiler, parameters, stops, points, names, access_sources)
             access_sources[key] = row["source_refs"][0]
             if overnight:
                 continue
+            note = (
+                "Indoor exhibits. Check hours, admission and the walk from parking."
+                if key in indoor
+                else "City center road point. Check parking separately."
+            )
             stops[key] = {
                 "poi_id": key,
                 "attraction_name": names[key],
@@ -258,9 +264,7 @@ def _personal_places(compiler, parameters, stops, points, names, access_sources)
                     if key in indoor
                     else {}
                 ),
-                "access_note": "Indoor exhibits. Check hours, admission and the walk from parking."
-                if key in indoor
-                else "City center road point. Check parking separately.",
+                "access_note": row["description"] if key == SF_ACADEMY else note,
                 "road_access": {
                     "status": "road_snap_only",
                     "snap_distance_m": snap.snap_distance_m,
@@ -536,7 +540,9 @@ def _catalog(compiler, parameters):
                 "source_list": row["source_refs"],
                 "place_categories": row["place_categories"],
                 "description": row.get("description"),
-                "access_note": "Fresh road snap within 50 m; entrance, opening hours and tickets remain unverified.",
+                "access_note": row["description"]
+                if key == SF_ACADEMY
+                else "Fresh road snap within 50 m; entrance, opening hours and tickets remain unverified.",
                 "road_access": {
                     "snap_distance_m": snap.snap_distance_m,
                     "raw_point": list(raw),
@@ -571,6 +577,12 @@ def _catalog(compiler, parameters):
                         for day, values in daily.items()
                     }
                 row["preference_penalty_minutes"] += best - weights.get(key, 0)
+    if SF_ACADEMY in stops:
+        # A retained stop on a map edit needs the same source and snapped
+        # point as a newly selected garage, even after route rounding.
+        academy = stops[SF_ACADEMY]
+        access_sources[SF_ACADEMY] = academy["source_list"][0]
+        points[SF_ACADEMY] = academy["latitude"], academy["longitude"]
     first = scenario["days"][0]["start_anchor_id"]
     start = CITY_ANCHORS.get(parameters.start_city, first)
     end = CITY_ANCHORS[parameters.end_city] if fresh else scenario["days"][-1]["end_anchor_id"]
@@ -683,7 +695,7 @@ def _matrix_record(matrix):
     return json.loads(json.dumps(record, allow_nan=False))
 
 
-def _verify_map_visits(requested, parameters, plan, bundle):
+def _verify_map_visits(requested, parameters, plan, bundle, *, restoring_accepted=False):
     """Bind user pins to the independently checked plan, including their actual routed endpoints."""
     visits = getattr(requested, "map_visits", ())
     if visits != getattr(parameters, "map_visits", ()):
@@ -731,6 +743,15 @@ def _verify_map_visits(requested, parameters, plan, bundle):
         pin = source.get("display_coordinate", {})
         access = stop.get("road_access") or {}
         raw = access.get("raw_point")
+        refs = source.get("source_refs", [])
+        if key == SF_ACADEMY:
+            # Only signed-off history may be bound to the former visitor address.
+            # New previews must always route both ways via the garage entrance.
+            address = source.get("visitor_address", {})
+            if restoring_accepted and address and raw == [address["latitude"], address["longitude"]]:
+                pin, refs = address, address.get("source_refs", [])
+            elif stop.get("access_note") != source.get("description"):
+                raise WorkspaceError("trip_map_visit_mismatch", 409)
         point = (stop["latitude"], stop["longitude"])
         if (
             not source
@@ -744,11 +765,12 @@ def _verify_map_visits(requested, parameters, plan, bundle):
                 row["entity_id"] == key
                 and (row["latitude"], row["longitude"]) == point
                 and (
-                    key not in web
+                    (key not in web and key != SF_ACADEMY)
                     or (
-                        row["source_ref"] == source["source_refs"][0]
+                        refs
+                        and row["source_ref"] == refs[0]
                         and row["name"] == source["name"]
-                        and stop.get("source_list") == source["source_refs"]
+                        and stop.get("source_list") == refs
                         and stop.get("place_categories") == source["place_categories"]
                     )
                 )
@@ -803,7 +825,7 @@ def _require_yosemite_access(sources):
         raise WorkspaceError("trip_planning_official_access_unresolved", 409)
 
 
-def validate_planning_bundle(parent, bundle, *, check_age=True):
+def validate_planning_bundle(parent, bundle, *, check_age=True, restoring_accepted=False):
     """Recompute artifact, road, user-requirement and schedule checks on every reuse."""
     from .draft_compiler import _plan_artifact, _route_matrix
 
@@ -877,7 +899,7 @@ def validate_planning_bundle(parent, bundle, *, check_age=True):
         if age < 0 or check_age and age > MAX_EVIDENCE_AGE_SECONDS:
             raise WorkspaceError("trip_planning_evidence_expired", 409)
     plan = _plan_artifact(bundle["plan"])
-    visit_points = _verify_map_visits(requested, parameters, plan, bundle)
+    visit_points = _verify_map_visits(requested, parameters, plan, bundle, restoring_accepted=restoring_accepted)
     fixed_stops = _fixed_replacement(parameters, parent)
     if (
         isinstance(requested, DatedBigSurParameters) != dated
@@ -1043,9 +1065,19 @@ def compile_trip_replan(compiler, operations, *, read_only=False, refresh_expire
     requested = validate_trip_parameters(record)
     parameters = resolve_trip_profile(requested, compiler._planning_baseline_bundle or {}, parent=compiler.parent_plan)
     locked = _locked_nights(parameters, compiler.parent_plan)
+    # Do not reuse an address-based route for a new garage preview.
+    uses_academy = (
+        SF_ACADEMY in parameters.required_place_ids
+        or (isinstance(parameters, PersonalTripParameters) and SF_ACADEMY in parameters.suggestion_ids())
+        or (
+            not isinstance(parameters, PersonalTripParameters)
+            and SF_ACADEMY in compiler.parent_plan.get("sequence", ())
+        )
+    )
     identity = stable_content_hash(
         {
             "parent": compiler.parent_plan["content_hash"],
+            **({"academy_access": "music_concourse_south"} if uses_academy else {}),
             "operation": operations[0],
             **({"map_solver": "daily_paths_v1"} if isinstance(parameters, MapTripParameters) else {}),
             **({"visitor_access": DATED_ACCESS_POINTS} if isinstance(parameters, DatedBigSurParameters) else {}),
@@ -1337,6 +1369,7 @@ def compile_trip_replan(compiler, operations, *, read_only=False, refresh_expire
                 "notices": [
                     "Road times exclude live traffic. Hotel availability is not booked or verified.",
                     *([STEARNS_ACCESS] if "stearns_wharf" in plan.sequence else []),
+                    *([stops[SF_ACADEMY]["access_note"]] if SF_ACADEMY in plan.sequence else []),
                     *([GRIFFITH_ACCESS] if "griffith_observatory" in access_sources else []),
                     *([LAX_ACCESS] if end in access_sources and end == "los_angeles_international_airport" else []),
                     *(

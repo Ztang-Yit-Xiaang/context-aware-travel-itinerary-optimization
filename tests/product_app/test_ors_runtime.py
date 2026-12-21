@@ -190,6 +190,17 @@ def test_malformed_directions_fail_closed(tmp_path, clock, mutation):
         service(tmp_path, FakeTransport(payload), clock).route(LEG)
 
 
+def test_restricted_approach_is_rejected_even_when_a_directory_pin_snaps(tmp_path, clock):
+    payload = route_payload()
+    payload["features"][0]["properties"]["warnings"] = [
+        {"code": 1, "message": "There may be restrictions on some roads"}
+    ]
+    provider = service(tmp_path, FakeTransport(snap_payload(8.72)), clock)
+    assert provider.nearest("museum", A).validation_state == "normal"
+    with pytest.raises(RuntimeRoutingError, match="routing_provider_rejected_request"):
+        service(tmp_path, FakeTransport(payload), clock).route(LEG)
+
+
 def test_directions_with_skipped_or_approximate_segment_warning_are_not_evidence(tmp_path, clock):
     payload = route_payload()
     payload["features"][0]["properties"]["warnings"] = [{"code": 3, "message": "skipped segment"}]

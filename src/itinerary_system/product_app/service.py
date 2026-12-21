@@ -523,7 +523,9 @@ class ProductService(PlacesServiceMixin, CopilotServiceMixin):
             with self._accepted_compiler_lock:
                 cached = self._accepted_planning_validation
                 if cached is None or cached[0] != validation_key:
-                    ancestor, _, _, checked = validate_planning_bundle(ancestor_parent, planning, check_age=False)
+                    ancestor, _, _, checked = validate_planning_bundle(
+                        ancestor_parent, planning, check_age=False, restoring_accepted=True
+                    )
                     if checked["comparison_eligibility"] != "eligible":
                         raise WorkspaceError("accepted_baseline_route_evidence_mismatch", 409)
                     self._accepted_planning_validation = (validation_key, ancestor)

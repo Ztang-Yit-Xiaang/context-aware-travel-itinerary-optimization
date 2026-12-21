@@ -1,7 +1,8 @@
 {
   "schema_version": "interest-local-places-v1",
-  "attribution": "San Francisco Museum of Modern Art, California Academy of Sciences and U.S. Census Bureau",
-  "retrieved_at": "2026-12-20T21:36:23+00:00",
+  "attribution": "SFMOMA, California Academy of Sciences, U.S. Census Bureau, SFMTA and OpenStreetMap contributors",
+  "license_url": "https://www.openstreetmap.org/copyright",
+  "retrieved_at": "2026-12-21T01:43:19+00:00",
   "places": [
     {
       "place_id": "sf_museum_of_modern_art",
@@ -23,17 +24,26 @@
       "place_id": "sf_california_academy_of_sciences",
       "name": "California Academy of Sciences",
       "display_coordinate": {
-        "latitude": 37.770275915537,
-        "longitude": -122.466649539562
+        "latitude": 37.7694028,
+        "longitude": -122.467717
       },
       "place_categories": ["culture", "museum", "science", "indoor"],
       "source_refs": [
-        "https://www.calacademy.org/hours-admission",
-        "https://geocoding.geo.census.gov/geocoder/locations/onelineaddress?address=55+Music+Concourse+Drive%2C+San+Francisco%2C+CA+94118&benchmark=Public_AR_Current&format=json"
+        "https://www.calacademy.org/getting-here",
+        "https://www.sfmta.com/garages-lots/music-concourse-garage",
+        "https://www.openstreetmap.org/node/345507520"
       ],
-      "source_attribution": "California Academy of Sciences and U.S. Census Bureau",
-      "coordinate_role": "geocoded_visitor_address",
-      "description": "Science museum at 55 Music Concourse Drive in Golden Gate Park. The map pin is a street address. Check admission and parking before visiting."
+      "source_attribution": "California Academy of Sciences, SFMTA and OpenStreetMap contributors",
+      "coordinate_role": "visitor_parking_entrance",
+      "description": "For the California Academy of Sciences, drive to the south entrance of Music Concourse Garage via MLK Drive. Allow extra time to park and walk. Check garage hours, availability and museum admission.",
+      "visitor_address": {
+        "latitude": 37.770275915537,
+        "longitude": -122.466649539562,
+        "source_refs": [
+          "https://www.calacademy.org/hours-admission",
+          "https://geocoding.geo.census.gov/geocoder/locations/onelineaddress?address=55+Music+Concourse+Drive%2C+San+Francisco%2C+CA+94118&benchmark=Public_AR_Current&format=json"
+        ]
+      }
     }
   ]
 }

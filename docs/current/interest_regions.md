@@ -62,6 +62,8 @@ When no specific search or stated interest takes precedence, the comparison chec
 
 Ask “Why these options?” or “你为什么推荐这几个地方？” while the cards are still current. Copilot recognizes the question and the app reads the original comparison, including any shorter visits, remaining time and differences in driving. A later pick cannot retroactively explain the order. The question itself gives no preference credit.
 
+A nearby street can still have driving restrictions. For the California Academy of Sciences, the trip and map pin use the [south vehicle entrance](https://www.openstreetmap.org/node/345507520) to [Music Concourse Garage](https://www.sfmta.com/garages-lots/music-concourse-garage), following the [Academy's driving directions](https://www.calacademy.org/getting-here). Both road legs still need independent checks. Allow extra time for parking and the walk. An already accepted itinerary retains the exact venue address and road evidence saved with it.
+
 ### How well did previous choices predict the next one?
 
 Open **Travel preferences** after choosing between routes several times. Once at least four earlier comparisons have a unique favorite and a confirmed pick, the drawer shows how often the weather-aware preference score matched the pick. It leaves out tied favorites, first picks, preview-only activity, explicit shortest-drive replies and undone saves. This measures behavior on the cards shown. A match does not establish that the traveler enjoyed the stop.
