@@ -121,7 +121,12 @@ def test_academy_drives_to_public_garage_and_verifies_the_same_endpoint():
 
 @pytest.mark.parametrize(
     "reason,expected",
-    [("trip_planning_road_connection_unavailable", "public entrance"), ("routing_timeout", "temporarily unavailable")],
+    [
+        ("trip_planning_road_connection_unavailable", "public entrance"),
+        ("routing_timeout", "temporarily unavailable"),
+        ("official_source_unavailable", "official"),
+        ("official_source_content_unrecognized", "official"),
+    ],
 )
 def test_unverified_road_and_temporary_outage_have_different_recovery(monkeypatch, reason, expected):
     compiler, user, request, forecast = _indoor_context()

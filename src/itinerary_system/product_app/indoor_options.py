@@ -932,6 +932,23 @@ async def suggest_indoor(adapter, compiler, session, profile, request, forecast,
     )
 
 
+def unavailable_checks(code, zh):
+    """Don't suggest relaxing a travel limit when verification itself was interrupted."""
+    if code.startswith("official_source_"):
+        return (
+            "暂时无法核实官方道路或公园公告。请稍后按原条件重试，行程未更改。"
+            if zh
+            else "I couldn’t verify an official road or park bulletin. Try the same request later. Your trip is unchanged."
+        )
+    if code.startswith("routing_"):
+        return (
+            "暂时无法核对道路，请稍后重试。行程未更改。"
+            if zh
+            else "Road checks are temporarily unavailable. Try again shortly. Nothing changed."
+        )
+    return None
+
+
 def indoor_choices(compiler, session, profile, request, forecast, event, zh, discoveries=(), web_only=False):
     def say(en, cn):
         return cn if zh else en
@@ -1004,6 +1021,8 @@ def indoor_choices(compiler, session, profile, request, forecast, event, zh, dis
         pool, elsewhere = _probes(pool, old)
     choices, reason, conflicts = _compare(compiler, bundle, old, request, pool, stamp, readings, explore)
     if not choices:
+        if notice := unavailable_checks(reason or "", zh):
+            return notice, event
         if conflicts:
             best = min(conflicts, key=lambda c: c.active)
             over = max(best.active - (request.total_minutes or 1440), best.driving - (request.drive_minutes or 1440))
@@ -1021,11 +1040,6 @@ def indoor_choices(compiler, session, profile, request, forecast, event, zh, dis
             return stop(
                 "I couldn't verify a driving route. Try a different public entrance or a nearby stop. Your trip is unchanged.",
                 "这条驾车路线未能通过核验。可以换一个公共入口或附近景点再试。行程未改动。",
-            )
-        if reason and reason.startswith("routing_"):
-            return stop(
-                "Road checks are temporarily unavailable. Try again shortly. Nothing changed.",
-                "暂时无法核对道路，请稍后重试。行程未更改。",
             )
         if preserve:
             return stop(

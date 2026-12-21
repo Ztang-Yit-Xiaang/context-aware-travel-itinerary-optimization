@@ -14,7 +14,7 @@ from pydantic import BaseModel, ConfigDict
 
 from .candidate_discovery import _haversine_m
 from .copilot_answers import _ask_trip, _sanitized_reply, answered
-from .indoor_options import _area, _evaluate, _nights, _readings, _summary, displayed_trip
+from .indoor_options import _area, _evaluate, _nights, _readings, _summary, displayed_trip, unavailable_checks
 from .persistence import run_blocking_to_completion
 from .travel_preferences import IndoorOptions, PreferenceEvent, PublicListing
 from .travel_research import _pin, _public_brief, _search
@@ -304,7 +304,6 @@ def _routes(compiler, bundle, request, pools):
     with TemporaryDirectory(prefix="visit-options-") as scratch:
         probe = copy(compiler)
         probe.planning_state_root = Path(scratch)
-        probe.official_source_batch = {}
         reason = None
         for i in range(min(3, max(map(len, pools)))):
             items = [pool[i % len(pool)] for pool in pools]
@@ -327,7 +326,11 @@ def _routes(compiler, bundle, request, pools):
                 reason = exc
             except WorkspaceError as exc:
                 reason = exc.code
-                if reason in {"routing_rate_limited", "routing_cache_busy", "routing_budget_exceeded"}:
+                if reason.startswith("official_source_") or reason in {
+                    "routing_rate_limited",
+                    "routing_cache_busy",
+                    "routing_budget_exceeded",
+                }:
                     break
     return choices, checked, reason
 
@@ -337,12 +340,7 @@ def _base_route(compiler, params):
     with TemporaryDirectory(prefix="visit-base-") as scratch:
         probe = copy(compiler)
         probe.planning_state_root = Path(scratch)
-        try:
-            result = _evaluate(probe, params)
-        except WorkspaceError as exc:
-            if exc.status_code >= 500 or exc.status_code == 429:
-                raise
-            return None
+        result = _evaluate(probe, params)
         return result.runtime_execution["planning_bundle"] if result.state == "eligible" else None
 
 
@@ -395,7 +393,10 @@ async def worship_reply(service, session, context, message, *, new_trip_profile=
         request.kind == "other" and not request.specific
     ):
         return reply(say("Please give only the public venue type and city.", "请只提供公开场所类型和城市。"))
-    compiler = await run_blocking_to_completion(service.compiler_for_session, session)
+    # Only the unsavable base and its alternatives share these reads. A
+    # traveler-initiated preview always checks the official sources afresh.
+    compiler = copy(await run_blocking_to_completion(service.compiler_for_session, session))
+    compiler.official_source_batch = {}
     if initial and request.intent == "visit":
         base, _ = await trip_proposal(new_trip_profile, message, brief, online=True, root=compiler.repository_root)
         if base.state != "proposal_ready":
@@ -410,7 +411,14 @@ async def worship_reply(service, session, context, message, *, new_trip_profile=
             )
         if not request.daily and request.day is None and params.total_days > 1:
             return reply(say("Which day should include this stop?", "想在哪一天加这一站？"))
-        bundle = await run_blocking_to_completion(_base_route, compiler, params)
+        try:
+            bundle = await run_blocking_to_completion(_base_route, compiler, params)
+        except WorkspaceError as exc:
+            if notice := unavailable_checks(exc.code, zh):
+                return reply(notice)
+            if exc.status_code >= 500 or exc.status_code == 429:
+                raise
+            bundle = None
         if not bundle:
             return reply(
                 say(
@@ -529,6 +537,8 @@ async def worship_reply(service, session, context, message, *, new_trip_profile=
 
     cards, stamp, reason = await run_blocking_to_completion(_routes, compiler, bundle, request, pools)
     if not cards:
+        if isinstance(reason, str) and (notice := unavailable_checks(reason, zh)):
+            return reply(notice)
         if isinstance(reason, IndoorTimeConflict):
             return reply(
                 say(

@@ -139,6 +139,23 @@ def test_church_scope_applies_before_local_route_checks(monkeypatch):
     assert len(set(observed)) >= 2 and set(observed) <= venues._CHURCHES
 
 
+def test_failed_bulletin_is_not_a_reason_to_shorten_the_visit(monkeypatch):
+    compiler, session, *_ = _indoor_context()
+    compiler._planning_baseline_bundle["days"][0]["end_anchor_id"] = "golden_gate_bridge"
+    calls = []
+
+    def offline(probe, params):
+        calls.append(probe)
+        raise WorkspaceError("official_source_unavailable", 409)
+
+    monkeypatch.setattr(venues, "_readings", lambda *args: None)
+    monkeypatch.setattr(venues, "_evaluate", offline)
+    answer, event = ask(monkeypatch, request(day=1, evening=True), "第一天晚上加个教会", compiler, session)
+    assert "官方" in answer.assistant_message and "缩短" not in answer.assistant_message
+    assert not event and not session.draft and len(calls) == 1
+    assert not hasattr(compiler, "official_source_batch")
+
+
 def test_external_search_is_public_only_and_service_times_are_not_road_cards(monkeypatch):
     queries = []
 
@@ -391,6 +408,43 @@ def test_start_from_a_fresh_account_never_exposes_partial_trip_or_a_fake_source(
     )
     assert seen == [message] and "stays" in response.assistant_message
     assert not event and not session.draft
+
+    def outage(probe, params):
+        raise WorkspaceError("official_source_unavailable", 409)
+
+    monkeypatch.setattr(venues, "_evaluate", outage)
+    response, event = asyncio.run(
+        venues.worship_reply(service, session, context, message, new_trip_profile=TravelProfile())
+    )
+    assert "official" in response.assistant_message and "fewer" not in response.assistant_message
+    assert not event and not session.draft
+
+    # The unsavable first pass that establishes the overnight stays and the
+    # proposed visits use one read per scope. No result leaks to a new preview.
+    from itinerary_system.product_app import trip_replanner as planner
+
+    original = _indoor_context()[0]._planning_baseline_bundle
+    original["place_sources"] += [
+        dict(entity_id="monterey", name="Hotel", latitude=36.6, longitude=-121.89),
+        dict(entity_id="lax", name="Airport", latitude=33.94, longitude=-118.4),
+    ]
+    reads, checks = [], []
+
+    def check(probe, params):
+        planner._official_sources(probe, big_sur=True, hearst=True)
+        checks.append(params)
+        if not params.web_visits:
+            return SimpleNamespace(state="eligible", runtime_execution={"planning_bundle": original})
+        return SimpleNamespace(state="ineligible")
+
+    monkeypatch.setattr(venues, "_readings", lambda *args: None)
+    monkeypatch.setattr(venues, "_evaluate", check)
+    monkeypatch.setattr(planner, "read_official_sources", lambda **scope: reads.append(scope) or [])
+    _, event = asyncio.run(venues.worship_reply(service, session, context, message, new_trip_profile=TravelProfile()))
+    assert len(checks) >= 2 and len(reads) == 1 and not event
+    assert not hasattr(compiler, "official_source_batch")
+    planner._official_sources(compiler, big_sur=True, hearst=True)
+    assert len(reads) == 2
     service.read_conversation = lambda _: SimpleNamespace(turns=[])
     with pytest.raises(WorkspaceError, match="trip_revision_mismatch"):
         require_sourced_offer(service, session, {"web_visits": [{"worship": {"day": 1}}], "timed_id": "web_1"})
