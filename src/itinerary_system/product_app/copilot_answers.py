@@ -174,6 +174,10 @@ _TIME_COMPONENTS = re.compile(
 class IndoorRequest(_StrictModel):
     weather: Weather | None = None
     temporary: bool = False
+    alternatives_quote: str | None = Field(
+        default=None,
+        description="Exact words from this message asking for alternative stops on an existing day, even without a budget. Null for mere advice or asking about current options.",
+    )
     mode: Literal["indoor", "flexible"] = Field(
         default="indoor",
         description="indoor for rain or indoor visits, flexible for a time budget with no venue requirement.",
@@ -229,7 +233,7 @@ class IndoorRequest(_StrictModel):
         addition = (self.add_quote or "").strip().casefold()
         daily = (self.daily_scope_quote or "").strip().casefold()
         changes = {}
-        for field in ("shorten_quote", "move_quote", "keep_visits_quote"):
+        for field in ("shorten_quote", "move_quote", "keep_visits_quote", "alternatives_quote"):
             quote = (getattr(self, field) or "").strip()
             if not quote or quote.casefold() not in message.casefold():
                 changes[field] = None
@@ -331,7 +335,7 @@ class IndoorRequest(_StrictModel):
 
 _COMPARISON_REQUEST = (
     "Null for questions about why existing options were suggested or how their times compare. "
-    "Fill this for a time budget or indoor comparison, including a reply to an offer to try a different limit. "
+    "Fill this for alternative places on an existing day, a time budget or indoor comparison, including a reply to an offer to try a different limit. "
     "When no options fit and the user gives a new limit (e.g. 'make that five hours' or '那就五小时'), "
     "rerun the comparison. Inherit the day and type of limit from the previous request. "
     "Use its exact user words for target_quote. Replace the old limit, keep other constraints. "
@@ -469,6 +473,12 @@ Never invent a motive from an option number, a single available stop or a hotel 
   A stop with weather_checked=false can be a conditional taste match only. Explicitly say it has no saved
   weather check and advise checking before going. For weather or safety questions only use checked options.
   A parking or ferry access label represents the visit named before it. Use names, never internal IDs.
+- For an open request to suggest a different stop on a day of a personal trip, proactively
+  compare feasible alternatives. Use discuss + indoor, mode flexible, alternatives_quote
+  from the current request. Leave unstated minutes null and keep the hotels by default.
+  Examples include "I'm undecided, what else could we do instead on day 2?" and
+  "第三天换个地方吧，帮我想想". This does not apply to general tourism questions,
+  specific places, discussing existing results, edits with no permission to swap or a new trip.
 - An available time budget on a personal trip is a request for checked options even without
   a venue, bad weather or a verb. Even if the saved day already fits, show checked options
   when the traveler is open to substitutions. Comparing routes within a day budget stays discuss
@@ -1889,7 +1899,7 @@ async def resolve_venue_intent(adapter, facts, history, message, reading):
         # including any constraints the route checker needs to reject.
         if (
             request.mode == "flexible"
-            and (request.total_minutes is not None or request.drive_minutes is not None)
+            and (request.total_minutes is not None or request.drive_minutes is not None or request.alternatives_quote)
             and (
                 reading.action in {"replace_visit", "edit_request", "nearby"}
                 or (reading.action == "add_visit" and request.add_quote)

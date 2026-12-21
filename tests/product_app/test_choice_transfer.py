@@ -1,6 +1,7 @@
 """Transfer only comparisons that distinguish tastes from trip constraints."""
 
 import asyncio
+from collections import Counter
 from datetime import date
 from pathlib import Path
 from types import SimpleNamespace
@@ -14,7 +15,17 @@ from test_trip_choices import ART, MOXI, SBMA, SCIENCE, action, first_trip, mess
 from test_trip_forecast import _discovery, _indoor_context
 
 from itinerary_system.product_app import indoor_options as indoor
-from itinerary_system.product_app.choice_learning import Arm, ChoiceModel, PickPrediction, TripChoice, sourced_topic
+from itinerary_system.product_app.choice_learning import (
+    TOPICS,
+    Arm,
+    ChoiceModel,
+    PickPrediction,
+    TripChoice,
+    comparable_topics,
+    comparison_menu,
+    sourced_topic,
+    topic_uncertainty,
+)
 from itinerary_system.product_app.choice_prediction import predict_offer
 from itinerary_system.product_app.conversations import ConversationRepository
 from itinerary_system.product_app.indoor_options import comparison_reply, numbered_pick
@@ -423,3 +434,148 @@ def test_locality_needs_two_eligible_nearby_options_before_stopping(monkeypatch,
         assert ART not in keys and SCIENCE in keys and len(keys) >= 2
     else:
         assert keys == {ART, SCIENCE} and len(tested) == 2
+
+
+def _four_routes():
+    a, b, c = offer().alternatives
+    twin = a.model_copy(update={"parameters": a.parameters.model_copy(update={"indoor_id": SBMA})})
+    return [(0.6, a), (0.5, b), (0.49, twin), (0.48, c)]
+
+
+def test_ask_with_checked_contrasts_and_only_learn_from_the_displayed_order():
+    routes = _four_routes()
+    profile = TravelProfile()
+    prior = topic_uncertainty(profile.choices, None)
+    shortlist = comparison_menu(routes, prior, None, Counter())
+    assert [c.theme for _, c in shortlist] == ["art", "culture", "science"]
+    menu = offer().model_copy(update={"alternatives": [c for _, c in shortlist]})
+    menu.prediction = predict_offer(profile, menu)
+    assert profile.choices == []
+    assert menu.prediction.size == 3
+    learn(profile, menu, 2)
+    [record] = profile.choices
+    assert record.pick == 2 and record.arms[2].topic == "science"
+    assert [a.topic for a in record.arms] == ["art", "culture", "science"]
+    assert topic_uncertainty(profile.choices, None).trace() < prior.trace()
+    assert comparison_menu(routes, None, None, Counter()) == routes[:3]
+
+
+def test_prefer_unresolved_questions_when_cost_and_local_reuse_are_equal():
+    profile = TravelProfile()
+    cards = offer().alternatives
+    history = cards[0].model_copy(update={"theme": "history"})
+    routes = [(0.5, c) for c in [cards[1], cards[2], history, cards[0]]]
+    assert comparison_menu(routes, topic_uncertainty([], None), None, Counter()) == routes[:3]
+    menu = offer().model_copy(update={"alternatives": [cards[1], cards[2], history]})
+    learn(profile, menu)
+    first = topic_uncertainty(profile.choices, None)
+    assert first[TOPICS.index("art"), TOPICS.index("art")] == 1
+    assert comparison_menu(routes, first, None, Counter())[-1] == routes[-1]
+    profile.choices[0].undone = True
+    assert np.array_equal(topic_uncertainty(profile.choices, None), np.eye(len(TOPICS)))
+
+
+@pytest.mark.parametrize(
+    "restriction",
+    [
+        dict(drive=85),
+        dict(active=146),
+        dict(active=225),
+        dict(changed_minutes=55),
+        dict(moved_to=2),
+        dict(issues=["Precipitation"]),
+        dict(chance=None),
+    ],
+)
+def test_comparison_value_never_rewards_a_weather_or_clock_confound(restriction):
+    routes = _four_routes()
+    routes[-1] = (0.48, routes[-1][1].model_copy(update=restriction))
+    assert comparison_menu(routes, np.eye(len(TOPICS)), None, Counter(science=40)) == routes[:3]
+
+
+def test_unknown_weather_setting_and_savings_do_not_dislodge_useful_options():
+    routes = _four_routes()
+    assert list(comparable_topics([routes[1][1], routes[3][1]], "rain")) == []
+    routes[2] = (0.49, routes[2][1].model_copy(update={"drive": 66}))
+    selected = comparison_menu(routes, np.eye(len(TOPICS)), "rain", Counter(science=20))
+    assert selected == routes[:3]  # retain the leader, campus and fastest drive
+    routes = _four_routes()
+    routes[-1] = (0.2, routes[-1][1])
+    assert comparison_menu(routes, np.eye(len(TOPICS)), None, Counter(science=40)) == routes[:3]
+
+
+def test_even_two_faster_probes_can_replace_only_one_baseline_option():
+    leader, peer, repeat, extra = _four_routes()
+    c = extra[1].model_copy(update={"drive": 66, "active": 127})
+    other = peer[1].model_copy(update={"theme": "animation", "drive": 67, "active": 128})
+    original = [leader, peer, repeat]
+    result = comparison_menu(original + [(0.85, c), (0.75, other)], np.eye(len(TOPICS)), None, Counter())
+    assert result[0] == leader
+    assert sum(item in original for item in result) == 2
+    assert len(result) == 3
+
+
+def test_an_open_request_uses_the_saved_cap_and_rechecks_each_extra_option(monkeypatch):
+    compiler, workspace, req, _ = _indoor_context()
+    bundle = compiler._planning_baseline_bundle
+    bundle["parameters"]["departure_date"] = None
+    req = req.model_copy(
+        update=dict(
+            mode="flexible",
+            day=1,
+            target_quote="Day 1",
+            drive_minutes=None,
+            total_minutes=None,
+            alternatives_quote="What else could we do instead",
+            visit_minutes=None,
+        )
+    )
+    assert not req.grounded("What did we choose on Day 1?", []).alternatives_quote
+    assert "How much time" in indoor._target(compiler, workspace, req.grounded("Day 1", []), None, False)
+    grounded = req.grounded("Day 1. What else could we do instead?", [])
+    ids = [ART, "uc_berkeley", SBMA, SCIENCE, MOXI, SF_ART]
+    items = [
+        dict(
+            km=1,
+            theme=theme,
+            place_id=key,
+            name=key,
+            source=None,
+            score=0.55 - i * 0.002,
+            fit=False,
+            feedback=None,
+            matched_interests=[],
+            weather=None,
+            fallback=False,
+        )
+        for i, (key, theme) in enumerate(zip(ids, ("art", "culture", "art", "science", "science", "art"), strict=True))
+    ]
+    attempts = []
+
+    def check(_, params):
+        assert params.day_drive_limit == 300 and params.day_time_limit is None
+        assert params.overnight_ids == ["monterey"]
+        key = params.focus_id
+        attempts.append(key)
+        return SimpleNamespace(
+            state="ineligible" if key == SCIENCE else "eligible", runtime_execution={"planning_bundle": bundle}
+        )
+
+    monkeypatch.setattr(indoor, "_ranked", lambda *_: (items, None))
+    monkeypatch.setattr(indoor, "_evaluate", check)
+    monkeypatch.setattr(
+        indoor,
+        "_summary",
+        lambda _, it, p, change: (
+            offer().alternatives[0].model_copy(update={"parameters": p, "name": it["name"], "theme": it["theme"]})
+        ),
+    )
+    text, event = indoor.indoor_choices(compiler, workspace, TravelProfile(), grounded, None, None, False)
+    assert "current trip limits" in text and "same time" in text
+    assert [c.name for c in event.indoor.alternatives] == [ART, "uc_berkeley", MOXI]
+    assert attempts == ids[:5] and not workspace.draft
+    attempts.clear()
+    _, event = indoor.indoor_choices(
+        compiler, workspace, TravelProfile(), grounded.model_copy(update={"temporary": True}), None, None, True
+    )
+    assert event.indoor.temporary and attempts == ids[:3]

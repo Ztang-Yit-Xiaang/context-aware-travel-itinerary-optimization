@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import re
+from itertools import combinations
 from typing import Literal
 
 import numpy as np
@@ -210,18 +211,19 @@ class PickPrediction(BaseModel):
         return len(self.probabilities["context"])
 
 
+def card_arm(row):
+    return Arm(
+        key=_key(row.parameters.focus_id),
+        topic=_topic(row.theme),
+        indoor=True if hasattr(row.parameters, "indoor_id") else _shelter(row.parameters.focus_id),
+    )
+
+
 def offered_arms(offer):
     # A forced choice and rescheduling the same stop reveal no place preference.
     if offer.temporary:
         return []
-    arms = [
-        Arm(
-            key=_key(row.parameters.focus_id),
-            topic=_topic(row.theme),
-            indoor=True if hasattr(row.parameters, "indoor_id") else _shelter(row.parameters.focus_id),
-        )
-        for row in offer.alternatives
-    ]
+    arms = [card_arm(row) for row in offer.alternatives]
     return arms if len(set(arms)) >= 2 and not all(arm.topic == "keep" for arm in arms) else []
 
 
@@ -239,6 +241,13 @@ class Conditions(BaseModel):
     near_limit: bool
     active_gap: int = Field(ge=0)
     outlook: Literal["unknown", "alert", "clear"]
+
+    def confound(self, other, drive_saving):
+        if self.near_limit or other.near_limit or other.active_gap - self.active_gap >= TIME_MARGIN:
+            return "time"
+        if self.outlook != other.outlook:
+            return "forecast"
+        return "time" if drive_saving is not None and drive_saving >= TIME_MARGIN else None
 
     @classmethod
     def from_card(cls, card, fastest):
@@ -325,13 +334,12 @@ class TripChoice(BaseModel):
         """What can this particular pair distinguish? Never infer a motive."""
         if self.by_drive:
             return "drive"
+        saving = self.drive_gaps[other] - self.drive_gaps[chosen] if self.drive_gaps else None
         if self.conditions:
             a, b = self.conditions[chosen], self.conditions[other]
-            if a.near_limit or b.near_limit or b.active_gap - a.active_gap >= TIME_MARGIN:
-                return "time"
-            if a.outlook != b.outlook:
-                return "forecast"
-        if self.drive_gaps and self.drive_gaps[other] - self.drive_gaps[chosen] >= TIME_MARGIN:
+            if reason := a.confound(b, saving):
+                return reason
+        elif saving is not None and saving >= TIME_MARGIN:
             return "time"
         if self.weather:
             settings = {self.arms[chosen].indoor, self.arms[other].indoor}
@@ -475,6 +483,86 @@ class ChoiceModel:
         elif self.theta[-2] < -0.16:
             result["outdoors"] = True
         return result
+
+
+def topic_uncertainty(history, weather):
+    """Marginal posterior covariance for interests that can travel to a new place."""
+    size = len(TOPICS)
+    models = ChoiceModel.for_trip(history, weather)
+    if not models:
+        return np.eye(size)
+    # A new observation will update only its own weather scope. General
+    # evidence still matters when deciding whether to offer a comparison.
+    covariance = []
+    for m in models:
+        columns = np.eye(len(m.theta), size)
+        covariance.append(np.linalg.solve(m.precision, columns)[:size])
+    return np.mean(covariance, axis=0)
+
+
+def comparable_topics(cards, weather):
+    """Prospective pairs must teach a topic in *both* directions of the choice."""
+    arms = [card_arm(c) for c in cards]
+    conditions = [Conditions.from_card(c, 0) for c in cards]
+    for i, j in combinations(range(len(cards)), 2):
+        a, b = arms[i], arms[j]
+        ca, cb = conditions[i], conditions[j]
+        if (
+            a.key != b.key
+            and a.topic != b.topic
+            and a.topic in TOPIC_LABELS
+            and b.topic in TOPIC_LABELS
+            and not ca.confound(cb, cards[j].drive - cards[i].drive)
+            and not cb.confound(ca, cards[i].drive - cards[j].drive)
+            and (not weather or (a.indoor is not None and a.indoor == b.indoor))
+        ):
+            yield i, j, a.topic, b.topic
+
+
+def comparison_menu(ranked, covariance, weather, transferable):
+    """Keep the best route. Use closely matched, checked peers to resolve uncertainty."""
+    if covariance is None or len(ranked) <= 3:
+        return ranked[:3]
+    scores, cards = zip(*ranked, strict=True)
+    # Preserve the shortest original drive and any indoor/outdoor choice.
+    # A fourth probe must not take away a useful option to save time.
+    fixed = {0, min(range(3), key=lambda i: cards[i].drive)}
+    if weather:
+        for setting in (True, False):
+            matches = [i for i in range(3) if card_arm(cards[i]).indoor is setting]
+            if matches:
+                fixed.add(matches[0])
+    gains = {}
+    # Bounded weight in [1, 2). Numerous venues cannot drown out a new topic.
+    reuse = np.array([2 - 1 / (1 + transferable[t]) for t in TOPICS])
+    for i, j, a, b in comparable_topics(cards, weather):
+        # Expected reduction of marginal topic variances from one ridge
+        # observation (Sherman-Morrison). A topic at other destinations has
+        # more opportunities for reuse. Keep a positive weight for rare ones.
+        x, y = TOPICS.index(a), TOPICS.index(b)
+        v = covariance[:, x] - covariance[:, y]
+        gain = np.dot(v * v, reuse)
+        gains[i, j] = (frozenset((a, b)), gain / (1 / WEIGHTS["chat"] + v[x] - v[y]))
+
+    def value(group):
+        # Repeating one contrast on two cards adds no new question.
+        contrasts = dict(gains[pair] for pair in combinations(group, 2) if pair in gains)
+        return sum(contrasts.values())
+
+    selected = (0, 1, 2)
+    best = value(selected)
+    for j in (1, 2):
+        if not fixed.issubset({0, j}):
+            continue
+        for k in range(3, len(cards)):
+            # Change at most one card. Compare the new card with the one
+            # it would displace, including the normal driving penalty.
+            trial = (0, j, k)
+            if scores[k] < scores[3 - j] - TIME_MARGIN / 540:
+                continue
+            if (gain := value(trial)) > best + 1e-9:
+                best, selected = gain, trial
+    return [ranked[i] for i in selected]
 
 
 def reconcile_decisions(choices, history):
