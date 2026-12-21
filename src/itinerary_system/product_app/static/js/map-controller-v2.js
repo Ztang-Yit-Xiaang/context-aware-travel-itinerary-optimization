@@ -1230,7 +1230,8 @@ export function createGeographicMapController({
         usedLayers.add(spec.id);
         const previous = layers.get(spec.id);
         if (!previous) {
-          const underRoute = spec.type === "fill" || spec.id === "interest-region-boundary";
+          const underRoute = spec.type === "fill" || spec.id === "interest-region-boundary"
+            || spec.id === "interest-pois" || spec.id === "interest-poi-labels";
           target.addLayer(spec, underRoute && layers.has("v2-route-original") ? "v2-route-original" : undefined);
         } else {
           if (JSON.stringify(previous.filter) !== JSON.stringify(spec.filter)) target.setFilter(spec.id, spec.filter);
@@ -1621,12 +1622,11 @@ export function createGeographicMapController({
           layout:{"text-field":["coalesce",["get","name"],"Island stop"],"text-font":["Noto Sans Regular"],"text-size":12,"text-anchor":"top","text-offset":[0,1],"text-max-width":18},
           paint:{"text-color":"#553078","text-halo-color":"#ffffff","text-halo-width":2}});
         addPoiCandidateLayers(overlay, candidatePoints, selectedCandidateId);
-        // A nearby label can cover a trip marker. In Edit, the visit wins over
-        // the label and the incoming and outgoing roads beneath it.
+        // Route markers sit above nearby places, even after the layer is toggled.
+        // A tap on a stop must select the same visit in Select and Edit.
         const stopLayers = ["v2-stops-active", "v2-stops-original", "v2-stops-selected-day"];
-        const hitsEditStop = event => interactionMode === "edit"
-          && nextMap.queryRenderedFeatures(event.point, {layers: stopLayers}).length > 0;
-        addInterestPointLayers(overlay, currentInterest, selectedInterestId, onInterestSelect, hitsEditStop);
+        const hitsStop = event => nextMap.queryRenderedFeatures(event.point, {layers: stopLayers}).length > 0;
+        addInterestPointLayers(overlay, currentInterest, selectedInterestId, onInterestSelect, hitsStop);
         overlay.finish();
         customMarkers = addDraftWaypointMarkers({
           map: nextMap,
@@ -1641,12 +1641,12 @@ export function createGeographicMapController({
         const hitsInterestPoint = event => currentInterest && nextMap.queryRenderedFeatures(event.point, {
           layers: interestHitLayers,
         }).length > 0;
-        const hitsPoint = event => hitsEditStop(event) || hitsInterestPoint(event);
+        const hitsPoint = event => hitsStop(event) || hitsInterestPoint(event);
         ["v2-route-active", "v2-route-original"].forEach((layerId) => {
           track(nextMap.on("click", layerId, (event) => { if (!hitsPoint(event)) exactRouteLegSelection(event, onRouteLegSelect); }));
         });
         if (interactionMode !== "edit") ["v2-stops-active", "v2-stops-original"].forEach((layerId) => {
-          track(nextMap.on("click", layerId, (event) => { if (!hitsInterestPoint(event)) exactStopSelection(event, onStopSelect); }));
+          track(nextMap.on("click", layerId, (event) => exactStopSelection(event, onStopSelect)));
         });
         track(nextMap.on("click", "v2-route-gap-markers", (event) => { if (!hitsPoint(event)) exactGapSelection(event, onGapSelect); }));
         ["v2-poi-candidates", "v2-poi-access-points"]

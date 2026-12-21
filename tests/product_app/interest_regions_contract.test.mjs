@@ -107,6 +107,21 @@ test("required color remains fixed and selection waits for map event dispatch",a
   await Promise.resolve();assert.deepEqual(selected,["p1","required"]);
 });
 
+test("dense nearby points preserve every address while leaving space for the route at low zoom",()=>{
+  const layers = new Map(), sources = new Map();
+  const map = {addLayer:layer=>layers.set(layer.id,layer),addSource:(id,x)=>sources.set(id,x),on:()=>{},
+    getStyle:()=>({layers:[{type:"symbol",layout:{"text-font":["Noto Sans Regular"]}}]})};
+  const data = example(), point = data.poi_predictions[0];
+  data.poi_predictions = Array.from({length:128},(_,i)=>({...point,place_id:"place"+i}));
+  addInterestPointLayers(map,data,"place32",()=>{});
+  assert.equal(sources.get("interest-pois").data.features.length,128);
+  const radius = layers.get("interest-pois").paint["circle-radius"];
+  assert.equal(radius[0],"interpolate");
+  assert.ok(radius[4].at(-1) < radius[6].at(-1));
+  assert.equal(layers.get("interest-poi-labels").filter[2][1][0],"zoom");
+  assert.deepEqual(layers.get("interest-selected-label").filter,["==",["get","place_id"],"place32"]);
+});
+
 test("application discards superseded requests and keeps previews on their parent",()=>{
   const app=readFileSync(new URL("../../src/itinerary_system/product_app/static/js/app.js",import.meta.url),"utf8");
   assert.match(app,/generation !== view\.generation/);

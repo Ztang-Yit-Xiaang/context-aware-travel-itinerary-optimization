@@ -156,14 +156,17 @@ export function addInterestPointLayers(map, payload, selectedId, onSelect, ignor
         .replace(/[\u2000-\u200a\u202f]/g, " ").replace(/…/g, "...")},
   }))};
   map.addSource("interest-pois", {type: "geojson", data: points});
+  const selected = ["==", ["get", "place_id"], selectedId || ""];
+  const dense = points.features.length > 30;
+  const radius = size => ["case", selected, 10, size];
   map.addLayer({id: "interest-pois", type: "circle", source: "interest-pois", paint: {
-    "circle-radius": ["case", ["==", ["get", "place_id"], selectedId || ""], 10, 6],
+    "circle-radius": dense ? ["interpolate", ["linear"], ["zoom"], 11, radius(2.5), 15, radius(6)] : radius(6),
     "circle-color": ["interpolate", ["linear"], ["get", "probability"], 0, "#bae6fd", 1, "#075985"],
-    "circle-stroke-color": "#ffffff", "circle-stroke-width": 1.5,
+    "circle-stroke-color": "#ffffff", "circle-stroke-width": dense ? 0.8 : 1.5,
   }});
   const font = map.getStyle?.().layers?.find(layer => layer.type === "symbol" && layer.layout?.["text-font"])?.layout["text-font"];
   if (font) map.addLayer({id: "interest-poi-labels", type: "symbol", source: "interest-pois",
-    filter: ["!=", ["get", "place_id"], selectedId || ""],
+    filter: dense ? ["all", ["!", selected], [">=", ["zoom"], 13]] : ["!", selected],
     layout: {"text-field": ["get", "name"], "text-font": font, "text-size": 12,
       "text-anchor": "top", "text-offset": [0, 0.8], "text-max-width": 16},
     paint: {"text-color": "#075985", "text-halo-color": "#ffffff", "text-halo-width": 2},
