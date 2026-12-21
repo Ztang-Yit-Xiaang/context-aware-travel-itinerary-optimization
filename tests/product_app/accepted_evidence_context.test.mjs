@@ -94,6 +94,32 @@ const keepOriginal = new Function("state","acceptedPlan","activeRenderPlan","pla
 keepOriginal();
 assert.ok(!panel.innerHTML.includes("Accepted repair is displayed"),"An independently evaluated original remains the original after Keep original");
 
+const savedTrip = {
+  workspace:{
+    issue:{summary:"Original Bixby disruption",targets:["Bixby"]},
+    accepted_plan_pointer:{decision_id:"saved",original_plan_id:originalBaseline.plan_id,accepted_plan_content_hash:child.content_hash},
+    draft_capabilities:{operations:{replan_trip:{accepted_profile:{end_city:"San Francisco"}}}}
+  },
+  session:{proposal:null,draft:[],selected_day:1},route:"/app/itinerary"
+};
+const renderSaved = new Function("state","acceptedPlan","activeRenderPlan","planPresentationEvidence",
+  "previewCanBeAccepted","escapeHtml","formatMetric","evaluatedEditEvidenceHtml","$","currentUnsafeStopFixes","acceptedChangeCanBeUndone",
+  "registeredWeatherChoice","dayActionsHtml","bindDayActions","previewClaimText",
+  `${repairCode};return renderRepair;`)(savedTrip,() => child,() => child,() => ({certificateId:"saved-checks"}),
+  () => false,String,String,() => "",() => panel,() => [],() => true,() => null,() => "",() => {},() => "");
+renderSaved();
+assert.match(panel.innerHTML,/Saved trip details and undo/);
+assert.match(panel.innerHTML,/Undo last accepted change/);
+assert.match(panel.innerHTML,/View trip checks/);
+assert.doesNotMatch(panel.innerHTML,/Bixby|Original issue/,"Personal trips must not inherit the sample disruption");
+savedTrip.session.proposal = proposal;
+renderSaved();
+assert.doesNotMatch(panel.innerHTML,/Bixby|Why this trip needed a change/);
+savedTrip.session.proposal = null;
+delete savedTrip.workspace.draft_capabilities.operations.replan_trip.accepted_profile;
+renderSaved();
+assert.match(panel.innerHTML,/Original Bixby disruption/,"Preserve the original issue on the sample trip");
+
 const toastStart = source.indexOf("function toast(");
 const startup = source.indexOf("\nensureHostedLogin()", toastStart);
 assert.ok(toastStart >= 0 && startup > toastStart);
