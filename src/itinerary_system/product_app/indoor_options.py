@@ -39,7 +39,7 @@ from .trip_planning import (
     PersonalTripParameters,
     indoor_closed,
 )
-from .trip_replanner import IndoorTimeConflict, check_indoor_time, discovery_places
+from .trip_replanner import IndoorTimeConflict, check_indoor_time, discovery_places, elapsed_day_minutes
 from .workspace import WorkspaceError
 
 # Prefer a genuinely local comparison over crossing a city to fill a third
@@ -360,9 +360,13 @@ def require_sourced_offer(service, session, parameters):
     else:
         bundle = service.compiler_for_session(session)._planning_baseline_bundle or {}
     plan_id = bundle.get("plan", {}).get("plan_id")
+    if not bundle and not session.draft and timed and any(isinstance(v, dict) and v.get("worship") for v in sources):
+        # A new trip can start on the demo itinerary, with no prior planning bundle.
+        # Still require this account's exact checked card against the accepted parent.
+        plan_id = session.accepted_plan_id
     if not plan_id or plan_id != (proposal.get("child_plan_id") if session.draft else session.accepted_plan_id):
         raise WorkspaceError("trip_revision_mismatch", 409)
-    previous = bundle["parameters"]
+    previous = bundle.get("parameters", {})
     known = all(v in previous.get("web_visits", ()) for v in sources)
     if known and not timed and not session.draft:
         return
@@ -551,10 +555,12 @@ def _ranked(root, bundle, old, stamp, profile, request, discoveries=(), web_only
     return ranked, checked
 
 
-def _drive(bundle, day):
+def _drive(bundle, day, *, final_only=False):
     row = bundle["days"][day - 1]
     path = [row["start_anchor_id"], *row["stop_ids"], row["end_anchor_id"]]
     durations = {(c["origin_id"], c["destination_id"]): c["duration_s"] for c in bundle["route_matrix"]["cells"]}
+    if final_only:
+        path = path[-2:]
     return sum(durations[u, v] for u, v in zip(path, path[1:], strict=False) if u != v) / 60
 
 
@@ -562,7 +568,7 @@ def indoor_timing(bundle, params, day=None):
     """Match itinerary driving labels. Round up the total to avoid overstating spare time."""
     day = day or params.visit_days[params.focus_id]
     drive = _drive(bundle, day)
-    active = check_indoor_time(params, bundle["days"][day - 1], drive)
+    active = check_indoor_time(params, bundle["days"][day - 1], drive, final_leg=_drive(bundle, day, final_only=True))
     return dict(drive=math.floor(drive + 0.5), active=math.ceil(active - 1e-6))
 
 
@@ -789,7 +795,9 @@ def _compare(compiler, bundle, old, request, pool, stamp, readings, explore=Fals
     return options, reason, conflicts
 
 
-def _target(compiler, session, request, forecast, zh):
+def displayed_trip(compiler, session, zh):
+    """Only the active personal trip or an exact, checked one-operation preview."""
+
     def stop(en, cn):
         return cn if zh else en
 
@@ -816,6 +824,16 @@ def _target(compiler, session, request, forecast, zh):
             "Open Plan my own trip and preview a California itinerary first. I can then compare indoor routes against your actual stops and nights.",
             "请先用 Plan my own trip 预览一份加州行程。我就能按你的实际景点和住宿比较室内路线。",
         )
+    return bundle
+
+
+def _target(compiler, session, request, forecast, zh):
+    def stop(en, cn):
+        return cn if zh else en
+
+    bundle = displayed_trip(compiler, session, zh)
+    if isinstance(bundle, str):
+        return bundle
     if request.other_requirement == "multiple_days":
         if not request.daily_scope_quote:
             return stop(
@@ -914,6 +932,23 @@ async def suggest_indoor(adapter, compiler, session, profile, request, forecast,
     )
 
 
+def unavailable_checks(code, zh):
+    """Don't suggest relaxing a travel limit when verification itself was interrupted."""
+    if code.startswith("official_source_"):
+        return (
+            "暂时无法核实官方道路或公园公告。请稍后按原条件重试，行程未更改。"
+            if zh
+            else "I couldn’t verify an official road or park bulletin. Try the same request later. Your trip is unchanged."
+        )
+    if code.startswith("routing_"):
+        return (
+            "暂时无法核对道路，请稍后重试。行程未更改。"
+            if zh
+            else "Road checks are temporarily unavailable. Try again shortly. Nothing changed."
+        )
+    return None
+
+
 def indoor_choices(compiler, session, profile, request, forecast, event, zh, discoveries=(), web_only=False):
     def say(en, cn):
         return cn if zh else en
@@ -952,15 +987,25 @@ def indoor_choices(compiler, session, profile, request, forecast, event, zh, dis
     else:
         pool, checked = _ranked(compiler.repository_root, bundle, old, stamp, profile, request, discoveries, web_only)
     original_active = None
+    evening = None
     if request.mode == "flexible" and bundle.get("route_matrix"):
-        from ..daily_limits import break_minutes
-
         drive = _drive(bundle, day)
         original_drive = math.floor(drive + 0.5)
-        minutes = sum(
-            r["visit_duration_minutes"] for r in plan["selected_stops"] if plan["day_assignments"][r["poi_id"]] == day
+        stops = [r for r in plan["selected_stops"] if plan["day_assignments"][r["poi_id"]] == day]
+        evening = next((r["visit_duration_minutes"] for r in stops if r.get("evening_visit")), None)
+        elapsed = elapsed_day_minutes(
+            drive,
+            bundle["parameters"]["pace"],
+            sum(r["visit_duration_minutes"] for r in stops),
+            evening_minutes=evening,
+            final_leg=_drive(bundle, day, final_only=True) if evening else None,
         )
-        original_active = math.ceil(drive + break_minutes(drive, bundle["parameters"]["pace"]) + minutes)
+        original_active = math.ceil(elapsed - 1e-6)
+        if preserve and evening and request.total_minutes and request.total_minutes < 540:
+            return stop(
+                f"Day {day} takes {original_active} min including the wait. From 09:00, your {request.total_minutes} min run out before the 18:00 visit. Could you move that visit to daytime or allow a later finish? Nothing changed.",
+                f"第 {day} 天含等候共 {original_active} 分钟。按 09:00 出发，{request.total_minutes} 分钟内还没到 18:00 的参访时段。可以把这站改到白天，或晚点结束吗？行程未改动。",
+            )
         if (
             preserve
             and not request.every_day
@@ -968,14 +1013,16 @@ def indoor_choices(compiler, session, profile, request, forecast, event, zh, dis
             and (not request.drive_minutes or drive <= request.drive_minutes)
         ):
             return stop(
-                f"Day {day} already fits. Driving takes {original_drive} min and the day takes {original_active} min including visits and breaks. All stops and stays are unchanged.",
-                f"第 {day} 天原安排已经符合要求，开车 {original_drive} 分钟，含参观和休息共 {original_active} 分钟。所有景点和住宿都保留。",
+                f"Day {day} already fits. Driving takes {original_drive} min and the day takes {original_active} min including visits and breaks{' and the evening wait' if evening else ''}. All stops and stays are unchanged.",
+                f"第 {day} 天原安排已经符合要求，开车 {original_drive} 分钟，含参观、休息{'和晚间等候' if evening else ''}共 {original_active} 分钟。所有景点和住宿都保留。",
             )
     explore = _open_comparison(request, profile, pool, web_only)
     if explore:
         pool, elsewhere = _probes(pool, old)
     choices, reason, conflicts = _compare(compiler, bundle, old, request, pool, stamp, readings, explore)
     if not choices:
+        if notice := unavailable_checks(reason or "", zh):
+            return notice, event
         if conflicts:
             best = min(conflicts, key=lambda c: c.active)
             over = max(best.active - (request.total_minutes or 1440), best.driving - (request.drive_minutes or 1440))
@@ -993,11 +1040,6 @@ def indoor_choices(compiler, session, profile, request, forecast, event, zh, dis
             return stop(
                 "I couldn't verify a driving route. Try a different public entrance or a nearby stop. Your trip is unchanged.",
                 "这条驾车路线未能通过核验。可以换一个公共入口或附近景点再试。行程未改动。",
-            )
-        if reason and reason.startswith("routing_"):
-            return stop(
-                "Road checks are temporarily unavailable. Try again shortly. Nothing changed.",
-                "暂时无法核对道路，请稍后重试。行程未更改。",
             )
         if preserve:
             return stop(
@@ -1066,8 +1108,8 @@ def indoor_choices(compiler, session, profile, request, forecast, event, zh, dis
             )
         if original_active is not None:
             headline += say(
-                f" The original day takes {original_active} min including visits and breaks.",
-                f" 原安排含参观和休息共 {original_active} 分钟。",
+                f" The original day takes {original_active} min including visits and breaks{' and the evening wait' if evening else ''}.",
+                f" 原安排含参观、休息{'和晚间等候' if evening else ''}共 {original_active} 分钟。",
             )
     current = next((v["weather"] for v in (forecast or {}).get("visits", []) if v["id"] == old), None)
     if current and not request.add_quote and not preserve:

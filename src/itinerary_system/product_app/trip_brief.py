@@ -115,7 +115,8 @@ Copy each requested visit's exact place phrase into quote. Use skip for exclusio
 Do not repeat a matched place in unresolved. "UC Berkeley" is the campus (uc_berkeley),
 distinct from the Berkeley Art Museum and the Lawrence Hall of Science.
 Only attach a day if specified, and minutes for an explicit stay, never driving. Days is total days or
-highest day in a pasted schedule. Missing values are null or empty. City endpoints are airport anchors
+the highest day in a pasted schedule. "Drive at most 6 hours per day" means drive_minutes 360 and
+must not appear in unresolved. Missing values are null or empty. City endpoints are airport anchors
 (SF/SFO and LA/LAX), not visits. A named city visit is a city center, not an attraction in that city.
 Do not double-count Santa Barbara when the request only specifies its wharf or courthouse.
 Use interests only for broad positive themes requested for THIS itinerary. Use avoid_big_sur for avoiding that corridor.
@@ -308,27 +309,31 @@ async def _personalize_trip(profile, params, scenarios, root):
     ), used if daily else set()
 
 
-async def plan_from_text(adapter, profile, text, *, root=None):
+async def read_trip_brief(adapter, text, schema=_Brief, guidance=""):
     from .copilot_answers import _ask_trip
 
+    return await _ask_trip(
+        adapter,
+        {
+            "places": {k: " / ".join(v) for k, v in sorted(PLACES.items())},
+            "california_today": datetime.now(ZoneInfo("America/Los_Angeles")).date().isoformat(),
+        },
+        (),
+        text.removeprefix(SKIP_HISTORY),
+        INSTRUCTIONS + guidance,
+        schema,
+    )
+
+
+async def plan_from_text(adapter, profile, text, *, root=None):
+    online = adapter.provider_name == "openai"
+    brief = await read_trip_brief(adapter, text) if online else _local_brief(text.removeprefix(SKIP_HISTORY))
+    return await trip_proposal(profile, text, brief, online=online, root=root)
+
+
+async def trip_proposal(profile, text, brief, *, online, root):
     skip_history = text.startswith(SKIP_HISTORY)
     text = text.removeprefix(SKIP_HISTORY)
-    online = adapter.provider_name == "openai"
-    brief = (
-        await _ask_trip(
-            adapter,
-            {
-                "places": {k: " / ".join(v) for k, v in sorted(PLACES.items())},
-                "california_today": datetime.now(ZoneInfo("America/Los_Angeles")).date().isoformat(),
-            },
-            (),
-            text,
-            INSTRUCTIONS,
-            _Brief,
-        )
-        if online
-        else _local_brief(text)
-    )
     zh = bool(re.search(r"[\u3400-\u9fff]", text))
     if not brief or not brief.days or not 1 <= brief.days <= 7:
         return _clarify(
@@ -376,6 +381,12 @@ async def plan_from_text(adapter, profile, text, *, root=None):
     # turn partial instructions into a previewable itinerary.
     verified = set()
     if online:
+        for clause in re.split(r"[.!?。！？;\n]", text):
+            cap = re.fullmatch(r"drive at most (\d{1,2}) hours? per day", clause.strip(), re.I)
+            if cap and brief.drive_minutes == int(cap[1]) * 60:
+                verified.update((cap[0].casefold(), cap[0].casefold() + "."))
+            elif cap:
+                unresolved.append(cap[0])
         for line in text.splitlines():
             heading = DAY.match(line.strip())
             if not heading:

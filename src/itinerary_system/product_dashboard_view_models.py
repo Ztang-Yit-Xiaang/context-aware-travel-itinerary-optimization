@@ -406,8 +406,20 @@ def _change_summary_text(diff: dict[str, Any], parent: dict[str, Any], child: di
             if isinstance(minutes, (int, float))
             else f"Changed the visit length at {name(item.get('stop_id'))}."
         )
+
+    def visit_window(constraint):
+        start = (constraint or {}).get("earliest_arrival")
+        end = (constraint or {}).get("latest_departure")
+        if start and end:
+            return f"{start}–{end}"
+        if start:
+            return f"a start at or after {start}"
+        return f"departure by {end}" if end else "no fixed time"
+
     for item in records("time_window_changes"):
-        sentences.append(f"Changed the time window at {name(item.get('stop_id'))}.")
+        before = visit_window(item.get("from_constraint"))
+        after = visit_window(item.get("to_constraint"))
+        sentences.append(f"Changed the visit at {name(item.get('stop_id'))} from {before} to {after}.")
     for item in records("role_changes"):
         sentences.append(f"Changed the trip role of {name(item.get('stop_id'))}.")
     if sentences:

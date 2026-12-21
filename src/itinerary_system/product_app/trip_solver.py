@@ -154,6 +154,7 @@ def solve_trip(
         return cell.require_duration_s() / 60
 
     bases = tuple(sorted(hotels))
+    evening = {key for key in names if stops[key].get("evening_visit")}
     nights = [(start,), *([bases] * (days - 1)), (end,)]
     for day, hotel in (locked_nights or {}).items():
         if not 1 <= day < days or hotel not in hotels:
@@ -161,6 +162,7 @@ def solve_trip(
         nights[day] = (hotel,)
     if (
         map_replan
+        and not evening
         and not closed_days
         and fixed_days is None
         and not rest_days_required
@@ -192,6 +194,11 @@ def solve_trip(
                 constraint({visits[day, point]: 1}, value, value)
             arrivals[day, point] = variable(binary=False)
             constraint({arrivals[day, point]: 1, visits[day, point]: -max_day}, high=0)
+            if point in evening:
+                # Elapsed minutes from 09:00. Keep the whole visit in 18:00–20:30.
+                duration = stops[point]["visit_duration_minutes"]
+                constraint({arrivals[day, point]: 1, visits[day, point]: -540}, low=0)
+                constraint({arrivals[day, point]: 1, visits[day, point]: duration - 690}, high=0)
         candidates = (
             [("start", h, p) for h in start_options for p in names]
             + [("visit", u, v) for u in names for v in names if u != v]
@@ -203,6 +210,8 @@ def solve_trip(
             candidates = list(zip(kinds, path[:-1], path[1:], strict=True))
         drive_terms = {}
         for kind, origin, destination in candidates:
+            if kind == "visit" and origin in evening:
+                continue
             travel = minutes(origin, destination)
             if not math.isfinite(travel) or travel > min(max_day, max_drive):
                 continue

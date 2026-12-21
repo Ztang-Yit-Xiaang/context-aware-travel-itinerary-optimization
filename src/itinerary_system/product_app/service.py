@@ -419,6 +419,22 @@ class ProductService(PlacesServiceMixin, CopilotServiceMixin):
                 or accepted_geography.get("content_hash") != pointer["accepted_plan_content_hash"]
             ):
                 raise WorkspaceError("acceptance_snapshot_invalid", 409)
+            # Older map snapshots omit timing fields. Rehydrate the display
+            # from the accepted stop records without rewriting a signed artifact.
+            plan = snapshot["plan"]
+            if (
+                plan["plan_id"] != session.accepted_plan_id
+                or plan["content_hash"] != accepted_geography["content_hash"]
+            ):
+                raise WorkspaceError("acceptance_snapshot_invalid", 409)
+            stops = {s.get("poi_id") or s.get("stop_id"): s for s in plan["selected_stops"]}
+            for feature in accepted_geography["stops"]["features"]:
+                props = feature["properties"]
+                stop = stops.get(props["stop_id"], {})
+                for field in ("time_window_constraint", "evening_visit"):
+                    if field in stop:
+                        if props.setdefault(field, deepcopy(stop[field])) != stop[field]:
+                            raise WorkspaceError("acceptance_snapshot_invalid", 409)
             geography["plans"] = [
                 *[plan for plan in plans if plan.get("plan_id") != session.accepted_plan_id],
                 accepted_geography,

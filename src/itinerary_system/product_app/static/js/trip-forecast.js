@@ -14,10 +14,12 @@ function timeCheck(data) {
   const key = p?.timed_id || p?.indoor_id;
   if (!data?.timing || !key) return "";
   const amount = (n, limit) => n + (limit ? " of " + limit : "") + " min";
+  const evening = p.web_visits?.some(v => v.worship?.evening && v.worship.day === p.visit_days[key]);
   return "Day " + p.visit_days[key] + " · " + amount(data.timing.drive, p.day_drive_limit)
-    + " driving · " + amount(data.timing.active, p.day_time_limit) + " including visits and breaks."
+    + " driving · " + amount(data.timing.active, p.day_time_limit)
+    + (evening ? " including visits, breaks and evening waits. Evening stops run within 18:00–20:30. Confirm entry and service times." : " including visits and breaks.")
     + (p.day_time_limit ? " " + (p.day_time_limit - data.timing.active) + " min left." : "")
-    + (p.overnight_ids.length ? " Overnight stops held fixed." : "");
+    + (p.overnight_ids.length ? " Checked with these overnight stops fixed." : "");
 }
 
 export function createForecast({ $, $$, api, escapeHtml: esc, state, getPlan, preview }) {
@@ -27,9 +29,10 @@ export function createForecast({ $, $$, api, escapeHtml: esc, state, getPlan, pr
     const plan = getPlan();
     const saved = plan?.plan_id === state.session?.accepted_plan_id;
     const proposal = state.session?.proposal;
-    const info = saved ? state.workspace?.draft_capabilities?.operations?.replan_trip?.accepted_profile
+    const accepted = state.workspace?.draft_capabilities?.operations?.replan_trip?.accepted_profile;
+    const info = saved ? accepted
       : proposal?.state === "eligible" && proposal.child_plan_id === plan?.plan_id
-        ? proposal.runtime_execution?.planning_bundle?.parameters : null;
+        ? proposal.runtime_execution?.planning_bundle?.parameters || accepted : null;
     if (!info?.end_city || !plan?.plan_id || state.workspaceSyncPending
         || state.previewRuntime.status === "PREVIEW_RUNNING") return null;
     return { id: plan.plan_id, date: info.departure_date || null, saved,
@@ -54,7 +57,8 @@ export function createForecast({ $, $$, api, escapeHtml: esc, state, getPlan, pr
     const visits = data?.visits || [];
     const alerts = visits.filter(v => v.weather?.issues.length);
     const options = data?.options || [];
-    const label = !current.date && data?.status !== "unavailable" ? "Add departure date" : !data ? "Checking the forecast…" : data.status === "outside" ? "Outside the 16-day forecast"
+    const label = !current.date && data?.edited ? "No departure date"
+      : !current.date && data?.status !== "unavailable" ? "Add departure date" : !data ? "Checking the forecast…" : data.status === "outside" ? "Outside the 16-day forecast"
       : data.status === "unavailable" ? "Forecast unavailable" : alerts.length
         ? "Day " + alerts[0].day + " · " + alerts[0].weather.issues[0]
         : data.status === "partial" ? "Partial forecast" : "No weather flags at stops";
@@ -63,7 +67,8 @@ export function createForecast({ $, $$, api, escapeHtml: esc, state, getPlan, pr
     const credit = data?.checked_at ? " · Checked " + new Date(data.checked_at).toLocaleString("en-US", {
       timeZone: "America/Los_Angeles", month: "short", day: "numeric", hour: "numeric", minute: "2-digit",
     }) + " PT" : "";
-    const note = !current.date ? "Choose a date for your trip. See the next 16 days of weather using public stop coordinates."
+    const note = !current.date && data?.edited ? "This edited trip has no travel date. Include a date when planning your next trip for a daily forecast."
+      : !current.date ? "Choose a date for your trip. See the next 16 days of weather using public stop coordinates."
       : data?.status === "outside" ? "Forecasts cover today and the next 15 days in California. Check again closer to departure."
       : data?.status === "unavailable" ? "Try again later. Your trip is still available."
       : "Daily estimates at stops. Weather along roads, ferry conditions and closures need separate checks.";
@@ -89,7 +94,7 @@ export function createForecast({ $, $$, api, escapeHtml: esc, state, getPlan, pr
     map.classList.toggle("at-risk", Boolean(alerts.length));
     map.textContent = stop ? when(stop.date) + " · " + stop.name + " · " + conditions(stop.weather) + nudge + " ›" : label + " ›";
     const evidence = $(".route-view[data-evidence-plan-id]");
-    const sources = data?.base?.web_visits || [];
+    const sources = data?.sources || data?.base?.web_visits || [];
     if ((current.date || data?.timing || sources.length) && evidence?.dataset.evidencePlanId === current.id) {
       let box = evidence.querySelector(".visitor-forecast");
       if (!box) {
@@ -103,13 +108,16 @@ export function createForecast({ $, $$, api, escapeHtml: esc, state, getPlan, pr
       const venues = sources.map(v => {
         const url = new URL(v.source);
         if (url.protocol !== "https:" || url.username || url.password) return "";
-        return '<li><strong>' + esc(v.name) + '</strong><span>' + esc(v.address) + '</span>'
+        const window = [v.window?.earliest_arrival || "…", v.window?.latest_departure || "…"].join("–");
+        const visit = v.worship ? ["Day " + (v.day || v.worship.day), window !== "…–…" && window,
+          v.minutes && v.minutes + " min"].filter(Boolean).join(" · ") + " · " : "";
+        return '<li><strong>' + esc(visit + v.name) + '</strong><span>' + esc(v.address) + '</span>'
           + '<a target="_blank" rel="noopener noreferrer" href="' + esc(url.href) + '">'
           + esc(url.hostname.replace(/^www\./, "")) + ' ↗</a> · ' + esc(v.checked) + ' UTC</li>';
       }).join("");
       box.innerHTML = (timing ? "<h3>Time and stays</h3><p>" + esc(timing) + "</p>" : "")
-        + (venues ? '<h3>Places found online</h3><ul class="forecast-days">' + venues
-          + '</ul><p>Street addresses matched with US Census data. Check opening hours, tickets and parking with the venue.</p>' : "")
+        + (venues ? '<h3>' + (sources.some(v => v.worship) ? "Visitor addresses" : "Places found online") + '</h3><ul class="forecast-days">' + venues
+          + '</ul><p>Street addresses matched with US Census data. Check visitor access, opening hours and parking with the venue.</p>' : "")
         + `<h3>Forecast for your dates · ${esc(label)}</h3>${details}<p>These forecasts can change independently of saved route checks.</p>`;
     }
     $("#forecast-title").textContent = label;
@@ -118,7 +126,8 @@ export function createForecast({ $, $$, api, escapeHtml: esc, state, getPlan, pr
     const busy = state.previewRuntime.status === "PREVIEW_RUNNING" || (current.saved && state.session.draft.length);
     $("#forecast-reschedule").hidden = Boolean(busy || !data?.base);
     $("#forecast-refresh").hidden = !current.date && data?.status === "undated";
-    $("#forecast-options").innerHTML = alerts.length ? busy
+    $("#forecast-options").innerHTML = alerts.length ? data?.edited
+      ? "<p>Forecasts follow the edited stops. Review the flagged days on the map before changing the trip.</p>" : busy
       ? "<p>Finish the current edit before previewing a weather change.</p>" : options.length
         ? `<h3>Ways around the weather</h3><p>Preview rechecks roads and stays${current.saved ? "" : " and replaces this preview"}. Your saved trip stays in place.</p>${options.map(option).join("")}`
         : "<p>No lower-risk alternative found nearby or within three days. Try a different departure date.</p>" : "";

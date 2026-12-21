@@ -91,6 +91,43 @@ def test_reject_unverifiable_trip_inputs(change):
         PersonalTripParameters.model_validate({**params, **change})
 
 
+@pytest.mark.parametrize(
+    ("minutes", "unresolved", "ok"),
+    [
+        (360, ["Drive at most 6 hours per day"], True),
+        (360, ["Drive at most 6 hours per day."], True),
+        (360, ["Drive at most 6 hours per day except Sundays"], False),
+        (420, [], False),
+        (None, [], False),
+    ],
+)
+def test_explicit_daily_drive_clause_requires_an_exact_match(monkeypatch, minutes, unresolved, ok):
+    async def read(adapter, facts, history, message, instructions, schema):
+        return schema(
+            days=4,
+            start="San Francisco",
+            finish="Los Angeles",
+            visits=[],
+            pace="active",
+            drive_minutes=minutes,
+            interests=[],
+            avoid_big_sur=False,
+            unresolved=unresolved,
+        )
+
+    monkeypatch.setattr("itinerary_system.product_app.copilot_answers._ask_trip", read)
+    proposal, _ = asyncio.run(
+        plan_from_text(
+            SimpleNamespace(provider_name="openai"),
+            TravelProfile(),
+            "Four days from San Francisco to Los Angeles. Active pace. Drive at most 6 hours per day.",
+        )
+    )
+    assert proposal.state == ("proposal_ready" if ok else "clarification_required")
+    if ok:
+        assert proposal.intents[0].parameters["max_daily_drive_minutes"] == 360
+
+
 @pytest.mark.parametrize("issue", ["unknown", "invented", "missing", "wrong day", "extra request", None])
 def test_structured_brief_preserves_requirements_without_guessing_tastes(monkeypatch, issue):
     async def extract(adapter, facts, history, message, instructions, schema):

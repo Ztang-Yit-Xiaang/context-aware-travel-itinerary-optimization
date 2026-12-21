@@ -291,7 +291,7 @@ def create_product_app(
 
     @app.get("/api/sessions/{session_id}/forecast")
     def visitor_forecast(session_id: str, plan_id: str, x_session_token: str | None = Header(default=None)):
-        from .trip_forecast import trip_forecast
+        from .trip_forecast import edited_forecast, trip_forecast
 
         _validate_session_id(session_id)
         service = runtime.require_service()
@@ -306,7 +306,13 @@ def create_product_app(
                 if proposal.get("state") == "eligible"
                 else None
             )
-        if not bundle or bundle["plan"]["plan_id"] != plan_id or not bundle["parameters"].get("end_city"):
+        if not bundle or bundle["plan"]["plan_id"] != plan_id:
+            return edited_forecast(
+                compiler if plan_id == session.accepted_plan_id else service.compiler_for_session(session),
+                session,
+                plan_id,
+            )
+        if not bundle["parameters"].get("end_city"):
             raise WorkspaceError("dated_trip_required", 409)
         profile = service.conversations.travel_profile(session_id, service.read_conversation(session))
         return trip_forecast(bundle, profile)

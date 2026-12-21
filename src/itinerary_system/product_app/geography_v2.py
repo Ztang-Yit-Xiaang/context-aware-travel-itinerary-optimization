@@ -276,6 +276,8 @@ def _stop_features(
                             "selected_access_point",
                             "route_access_point",
                             "access_note",
+                            "time_window_constraint",
+                            "evening_visit",
                             "arrival_time",
                             "departure_time",
                             "expected_arrival",

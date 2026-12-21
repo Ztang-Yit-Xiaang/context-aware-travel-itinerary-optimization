@@ -513,7 +513,9 @@ Never invent a motive from an option number, a single available stop or a hotel 
   use null for target_quote, day and replace_id. Let the forecast select the affected visit even
   if the map highlights a different day. Carry explicit targets only on direct follow-ups.
   Preserve hotels unless explicitly flexible. Use explicit minutes only, converting hours to minutes.
-  Distinguish driving from total time (drive + stops + breaks) and duration of the new visit.
+  Distinguish driving from total time and the duration of the new visit. Where present, use
+  elapsed_minutes for the checked day total. It already includes waiting_minutes for timed visits
+  and driving breaks. Do not add them twice or use driving plus visits to claim a day fits.
   Time limits normally apply to the affected day alone, including when the day is inferred from weather.
   Quote the user's daily modifier in daily_scope_quote only when the time limit explicitly applies
   to every day. "每天最多开车3小时" gives "每天" and drive_minutes 180. "当天", "全天", "一天",
@@ -586,6 +588,9 @@ Choose ONE action. Use null for irrelevant parameters, false for another unless 
   If genuinely ambiguous, discuss and ask for the missing detail. Do not drop conditions or choose one operation
   from a compound request. Use edit_request for other compound, trip-wide, dated, constraint and repair edits.
   Time-budget comparisons and changing their limits always use discuss + indoor, never edit_request.
+  For a question about the traveler’s scheduled stop, use visit_minutes and planned_window on that visit.
+  This is the requested local interval from earliest permitted start to latest departure. It is not a precise
+  arrival time, a venue opening schedule, confirmation of entry or a scheduled service. Never infer religious beliefs.
   This includes relaxing a budget after a failed comparison, with or without a venue or hotel lock.
   Give a useful answer even if the full edit cannot be applied, including practical alternatives or tradeoffs.
 
@@ -786,6 +791,24 @@ def _stop_weather_facts(metadata: dict[str, Any], trip_passed: bool) -> dict[str
     }
 
 
+def _elapsed_facts(plan, assessment, day, stops):
+    """Attach the evaluator's elapsed time only to the day and plan that earned it."""
+    if not any(stop.get("evening_visit") for stop in stops):
+        return {}
+    certificate = (assessment or {}).get("certificate") or {}
+    if not plan.get("content_hash") or (
+        certificate.get("plan_content_hash") != plan["content_hash"]
+        or certificate.get("plan_id") != plan.get("plan_id")
+    ):
+        return {}
+    metrics = certificate.get("metrics") or {}
+    total = metrics.get(f"day_{day}_total_minutes")
+    wait = metrics.get(f"day_{day}_waiting_minutes")
+    if _recorded_sum((total, wait)) is None:
+        return {}
+    return {"elapsed_minutes": math.ceil(total - 1e-6), "waiting_minutes": _rounded(wait, 1)}
+
+
 def draft_facts(context, proposal, trip=None):
     """Project only traveler-facing changes, never raw waypoints, receipts, hashes or mutation data."""
     draft = []
@@ -852,11 +875,17 @@ def draft_facts(context, proposal, trip=None):
                     {
                         "name": row.get("name"),
                         "visit_minutes": row.get("visit_duration_minutes"),
+                        **(
+                            {"planned_window": row["time_window_constraint"]}
+                            if row.get("time_window_constraint")
+                            else {}
+                        ),
                         **_stop_weather_facts(row.get("inspector_metadata") or {}, preview["can_accept"]),
                     }
                     for row in visits
                 ],
                 "drive_minutes": _rounded(_recorded_sum(row.get("duration_s") for row in roads), 60) if roads else None,
+                **_elapsed_facts(plan, repair.get("plan_assessment"), day, visits),
                 "day_ends_at": _humanize(roads[-1].get("destination_id") or "") if roads else None,
             }
         )
@@ -971,6 +1000,11 @@ def build_trip_facts(
                         "city": row.get("city"),
                         "order": row.get("stop_order"),
                         "visit_minutes": row.get("visit_duration_minutes"),
+                        **(
+                            {"planned_window": row["time_window_constraint"]}
+                            if row.get("time_window_constraint")
+                            else {}
+                        ),
                         "itinerary_role": row.get("itinerary_role"),
                         "place_categories": row.get("place_categories") or [],
                         **_stop_weather_facts(row.get("inspector_metadata") or {}, trip_passed),
@@ -987,6 +1021,7 @@ def build_trip_facts(
                     for row in day_stops
                 ],
                 "drive_minutes": _rounded(drive_s, 60.0),
+                **_elapsed_facts(plan, assessment, day, day_stops),
                 "drive_miles": _rounded(distance_m, 1609.344),
                 "drive_legs": [
                     {

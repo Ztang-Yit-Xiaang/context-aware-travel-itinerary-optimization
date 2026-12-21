@@ -54,6 +54,22 @@ def test_reorder_duration_and_route_only_changes() -> None:
     assert _change_summary_text({}, PARENT, None) == "No stop changed."
 
 
+def test_time_window_confirmation_names_both_times_and_an_open_end() -> None:
+    window = {"earliest_arrival": "18:00", "latest_departure": "20:30"}
+    change = {
+        "stop_id": "stearns_wharf",
+        "from_constraint": window,
+        "to_constraint": {**window, "earliest_arrival": "18:30"},
+    }
+    diff = {"time_window_changes": [change]}
+    assert (
+        _change_summary_text(diff, PARENT, None)
+        == "Changed the visit at Stearns Wharf from 18:00–20:30 to 18:30–20:30."
+    )
+    change.update(from_constraint=None, to_constraint={"latest_departure": "20:00"})
+    assert "from no fixed time to departure by 20:00." in _change_summary_text(diff, PARENT, None)
+
+
 def test_undo_requests_and_undo_targets() -> None:
     result = subprocess.run(
         ["node", "--test", str(Path(__file__).with_name("copilot_undo_request.test.mjs"))],
