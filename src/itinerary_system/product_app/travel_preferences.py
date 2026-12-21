@@ -7,7 +7,6 @@ its trip context belong to one chat. Trip feasibility is never a model input.
 
 from __future__ import annotations
 
-import asyncio
 import re
 from dataclasses import dataclass, field
 from typing import Literal
@@ -17,6 +16,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from ..interest_model import CULTURE_CATEGORIES, NATURE_CATEGORIES
 from .choice_learning import HISTORY_LIMIT, THEMES, ChoiceModel, PickPrediction, TripChoice, Weather, weather_scenario
+from .provider_spend import parse_within
 from .trip_planning import DayFitParameters, IndoorTripParameters
 
 Topic = Literal["nature", "culture", "coast", "hiking", "short_drives"]
@@ -750,7 +750,16 @@ def _local_signals(message):
     ):
         if not re.search(_LIKES, part, re.I):
             continue
-        negative = re.search(r"don['’]t|do not|not into|no longer|dislike|hate|avoid|不|[討讨][厭厌]", part, re.I)
+        # A Chinese 不 negates the opinion only on its verb: 不喜歡海邊 dislikes the coast,
+        # while 喜歡不擁擠的海邊 likes an uncrowded coast. An adverb may stand between the two:
+        # 不再喜欢 (no longer like), 不那么喜欢, 没那么喜欢.
+        negative = re.search(
+            r"don['’]t|do not|not into|no longer|dislike|hate|avoid"
+            r"|不(?:再|太|大|是很|怎麼|怎么|那麼|那么)?(?:喜[歡欢]|[愛爱]|想|要|偏[愛爱好])"
+            r"|[沒没]有?(?:那麼|那么|很|多)?(?:喜[歡欢]|偏[愛爱好])|[討讨][厭厌]",
+            part,
+            re.I,
+        )
         for key, pattern in _TOPICS.items():
             if re.search(pattern, part, re.I):
                 # The stored topic is short drives. Disliking long drives has positive polarity.
@@ -763,18 +772,19 @@ async def _read_preferences(adapter, message):
     from .openai_copilot import OpenAICopilotError, _classify_error, _normalized_error
 
     try:
-        async with asyncio.timeout(adapter.timeout_seconds):
-            result = await adapter._require_client().responses.parse(
-                model=adapter.model,
-                instructions=READ_INSTRUCTIONS,
-                input=message,
-                text_format=PreferenceReading,
-                reasoning={"effort": "low"},
-                max_output_tokens=1000,
-                tools=[],
-                store=False,
-                timeout=adapter.timeout_seconds,
-            )
+        result = await parse_within(
+            adapter._require_client(),
+            adapter.timeout_seconds,
+            model=adapter.model,
+            instructions=READ_INSTRUCTIONS,
+            input=message,
+            text_format=PreferenceReading,
+            reasoning={"effort": "low"},
+            max_output_tokens=1000,
+            tools=[],
+            store=False,
+            timeout=adapter.timeout_seconds,
+        )
     except TimeoutError as exc:
         raise OpenAICopilotError("openai_timeout", 504, diagnostic_code="local_timeout") from exc
     except OpenAICopilotError:
@@ -1274,7 +1284,33 @@ async def preference_reply(adapter, context, profile, message, nearby):
     return await nearby_reply(context, profile, message, nearby, day, radius, area, another, requested_topic, event)
 
 
-async def nearby_reply(
+async def nearby_reply(*args, search=None, **options):
+    """Answer a request for a nearby place from the local list, then from a public search.
+
+    `search(event)` is the public search the traveler's message allows. It returns the final
+    reply and event, or None when it found nothing. It runs at most once: before the model
+    when the local list has nothing to rank, otherwise after a local reply that offers no
+    place. A radius the traveler must correct first is never searched.
+    """
+    radius = args[5]
+    if search is None or not 1 <= radius <= 25:
+        return await _local_reply(*args, **options)
+    tried = []
+
+    async def once(event):
+        if not tried:
+            tried.append(await search(event))
+        return tried[0]
+
+    result, event = await _local_reply(*args, search=once, **options)
+    if tried and tried[0]:
+        return tried[0]
+    if not (event and event.offer):
+        return await once(event) or (result, event)
+    return result, event
+
+
+async def _local_reply(
     context,
     profile,
     message,
@@ -1289,6 +1325,7 @@ async def nearby_reply(
     adapter=None,
     criteria=None,
     basis=None,
+    search=None,
 ):
     from .copilot_answers import answered, match_nearby
 
@@ -1368,6 +1405,13 @@ async def nearby_reply(
         explanation = "你之前對這個地點有好感。" if zh else "You responded positively to this place before."
     elif adapter and (criteria or profile.interests):
         candidates = ranked[:150]
+        if not candidates and search is not None:
+            # Nothing local to rank. A model reply about an empty list would be replaced by
+            # what the search finds, so the search goes first; the model explains only when
+            # the search finds nothing.
+            found = await search(event)
+            if found:
+                return found
         match = await match_nearby(adapter, profile, criteria, focus["name"], candidates, zh=zh)
         if match:
             explanation = match.explanation.strip()

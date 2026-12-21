@@ -37,6 +37,7 @@ from .copilot_answers import (
 from .copilot_memory import bound_records, context_binding, derive_memory, empty_memory, project_capabilities
 from .copilot_prompt import PROMPT_VERSION, prompt_sha256
 from .copilot_relative_duration import planned_visit_minutes, relative_duration_mismatch, resolve_relative_duration
+from .copilot_steps import StepOperation, StepOutcomeUnknown, StepRecordUnavailable, StepScope, running_operation
 from .draft_compiler import CANONICAL_OPERATIONS
 from .models import (
     ConversationV1,
@@ -336,7 +337,15 @@ class CopilotServiceMixin:
         client_message_id: str,
         message: str,
         expected_conversation_id: str | None = None,
+        retry_of: str | None = None,
+        retry_generation: int | None = None,
     ) -> dict[str, Any]:
+        """Interpret one message. ``retry_of`` continues an earlier message's operation.
+
+        A retry reuses every model step that operation finished. ``retry_generation`` is the
+        confirmation count the traveler saw (see ``copilot_message_status``); a step with no
+        known result is sent again only while that count still holds.
+        """
         lock = self._copilot_locks.setdefault(session_id, asyncio.Lock())
         async with lock:
             # The session, conversation and dispatch files are read and written (with fsync and
@@ -351,6 +360,7 @@ class CopilotServiceMixin:
                 expected_revision=expected_revision,
                 client_message_id=client_message_id,
                 message=message,
+                retry_of=retry_of,
             )
             if isinstance(began, dict):
                 return began
@@ -381,7 +391,21 @@ class CopilotServiceMixin:
                     self._persist_failed_turn_and_raise, **failure, provider="openai", model=None, code=code
                 )
 
+            # Every model request of this turn is registered before it is sent, and a step this
+            # operation already finished is read from its record instead of being sent again.
+            operation = StepOperation(
+                self.copilot_steps,
+                self._copilot_step_scope(session, conversation.conversation_id),
+                root=client_message_id,
+                message=client_message_id,
+                resend=False,
+            )
+            steps = running_operation(operation)
+            steps.__enter__()
             try:
+                operation.root, operation.resend = await run_blocking_to_completion(
+                    self.copilot_steps.join, operation.scope, client_message_id, retry_of, retry_generation
+                )
                 # Resolve complete, named visit instructions before a preference
                 # or plan-question classifier can turn them into a discussion.
                 refined = self._refine_visit_time(context, history, message)
@@ -465,6 +489,25 @@ class CopilotServiceMixin:
                     message=message,
                 )
                 raise
+            except StepOutcomeUnknown:
+                # A step of this operation was sent before and has no known result. It is not
+                # sent again here; the traveler may confirm a retry of that step.
+                return await run_blocking_to_completion(
+                    self._persist_failed_turn_and_raise,
+                    **failure,
+                    provider=self.copilot.provider_name,
+                    model=getattr(self.copilot, "model", None),
+                    code="copilot_outcome_unknown",
+                )
+            except StepRecordUnavailable:
+                # The request that could not be registered was not sent.
+                return await run_blocking_to_completion(
+                    self._persist_failed_turn_and_raise,
+                    **failure,
+                    provider=self.copilot.provider_name,
+                    model=getattr(self.copilot, "model", None),
+                    code="copilot_step_record_unavailable",
+                )
             except Exception as exc:  # provider/contract details are normalized below
                 code = self._copilot_error_code(exc)
                 return await run_blocking_to_completion(
@@ -474,6 +517,8 @@ class CopilotServiceMixin:
                     model=getattr(self.copilot, "model", None),
                     code=code,
                 )
+            finally:
+                steps.__exit__(None, None, None)
             return await run_blocking_to_completion(
                 self._finish_copilot_turn,
                 interpretation,
@@ -630,6 +675,17 @@ class CopilotServiceMixin:
             # A reaction to this pick is separate from asking to revisit a past favorite.
             quote = (reading.previous_favorite_quote or "").strip().strip('"“”「」')
             recall = quote and quote in message and not (reading.pick_response and quote in reading.pick_response.quote)
+            web_reply = []
+
+            async def public_search(event):
+                found = await discover(self.copilot, search, profile, zh, context.accepted_plan_id)
+                if not found:
+                    return None
+                event = event.model_copy(update={"research": found[0]}) if event else PreferenceEvent(research=found[0])
+                note = " 尚未核實是否在搜尋半徑內。" if zh else " Distance from your stop is unverified."
+                web_reply.append(True)
+                return answered(context, found[1] + note, day_ids=[day]), event
+
             result, event = await nearby_reply(
                 context,
                 profile,
@@ -646,18 +702,11 @@ class CopilotServiceMixin:
                 adapter=self.copilot,
                 criteria=reading.nearby_criteria,
                 basis="prior_positive" if recall else reading.nearby_basis,
+                search=public_search if search else None,
             )
-            if search and not (event and event.offer):
-                found = await discover(self.copilot, search, profile, zh, context.accepted_plan_id)
-                if found:
-                    event = (
-                        event.model_copy(update={"research": found[0]}) if event else PreferenceEvent(research=found[0])
-                    )
-                    note = " 尚未核實是否在搜尋半徑內。" if zh else " Distance from your stop is unverified."
-                    return answered(context, found[1] + note, day_ids=[day]), event
             # The inventory decides the pick. A first-pass guess could name
             # another destination and disagree with both the pin and feedback.
-            if not reading.separate_question:
+            if web_reply or not reading.separate_question:
                 return result, event
         elif action in ("add_visit", "replace_visit"):
             result, visit = await run_blocking_to_completion(
@@ -1036,6 +1085,7 @@ class CopilotServiceMixin:
         client_message_id: str,
         message: str,
         expected_conversation_id: str | None = None,
+        retry_of: str | None = None,
     ) -> dict[str, Any] | tuple[Any, ...]:
         """Blocking setup: a finished response to return as-is, or the reserved turn's inputs."""
         session = self.workspace.authenticate(session_id, mutation_token)
@@ -1054,6 +1104,17 @@ class CopilotServiceMixin:
         if previous is not None:
             return self._recover_copilot_dispatch(previous, conversation, session)
         self.workspace.expect_revision(session, expected_revision)
+        if retry_of is not None:
+            if (
+                retry_of == client_message_id
+                # The same words in the same conversation: a retry cannot attach to another message.
+                or self.conversations.dispatch_record(conversation.conversation_id, session_id, retry_of, message)
+                is None
+            ):
+                raise CopilotServiceError("copilot_retry_target_unknown", 409)
+            if self._copilot_operation_result(session, conversation, retry_of)[1] is not None:
+                # Another retry already finished this request; its reply is in the conversation.
+                raise CopilotServiceError("copilot_operation_completed", 409)
         view = self.workspace_view_for_session(session, read_only_geography=True)
         records = self.conversations.dispatch_history(conversation.conversation_id, session_id)
         context = self.copilot_context(session, view=view, dispatch_records=records)
@@ -1137,7 +1198,9 @@ class CopilotServiceMixin:
         if current and bundle["parameters"].get("departure_date"):
             from .trip_forecast import trip_forecast
 
-            forecast = trip_forecast(bundle, profile)
+            # Read for every chat turn: a forecast that just failed is reported as unavailable
+            # instead of being requested again for each message.
+            forecast = trip_forecast(bundle, profile, wait_after_failure=True)
             facts["visitor_forecast"] = {
                 "scope": "preview" if preview else "saved",
                 **(
@@ -1158,6 +1221,95 @@ class CopilotServiceMixin:
                 ],
             }
         return facts
+
+    def _copilot_step_scope(self, session: ProductSession, conversation_id: str) -> StepScope:
+        group = session.trip_id if self.isolate_session_trips else ""
+        return StepScope.of(self._copilot_step_namespace, group, session.session_id, conversation_id)
+
+    def _forget_copilot_steps(self, session: ProductSession, conversation_id: str | None) -> None:
+        """Remove the stored model results of one conversation, or of all the session may delete."""
+        try:
+            self.copilot_steps.forget(
+                self._copilot_step_scope(session, conversation_id or ""), whole_group=conversation_id is None
+            )
+        except StepRecordUnavailable:
+            raise CopilotServiceError("copilot_step_record_unavailable", 503) from None
+
+    def _copilot_operation_result(
+        self, session: ProductSession, conversation: ConversationV1, client_message_id: str
+    ) -> tuple[dict[str, Any] | None, CopilotTurnV1 | None]:
+        """The step record of a message's operation, and the turn that finished it, if any."""
+        try:
+            recorded = self.copilot_steps.status(
+                self._copilot_step_scope(session, conversation.conversation_id), client_message_id
+            )
+        except StepRecordUnavailable:
+            raise CopilotServiceError("copilot_step_record_unavailable", 503) from None
+        members = set((recorded or {}).get("messages", ())) | {client_message_id}
+        finished = next(
+            (turn for turn in conversation.turns if turn.client_message_id in members and turn.state != "failed"),
+            None,
+        )
+        return recorded, finished
+
+    def copilot_message_status(self, session: ProductSession, client_message_id: str) -> dict[str, Any]:
+        """What is known about one message. Reads only: no model request, no write.
+
+        ``steps`` lists the model requests its operation registered, oldest first. A step is
+        ``completed`` (``reusable`` when a retry can read its result instead of sending it),
+        ``failed`` (the provider refused it), ``executing`` (a request of this process is
+        waiting for it) or ``unknown`` (sent, no result recorded). ``generation`` goes back
+        with a confirmed retry. ``completed_by`` names the message whose reply finished the
+        request, which may be a retry of this one. A message this conversation never received
+        (the page stopped waiting before the request arrived) is ``not_received``: an ordinary
+        answer, so the page can send it as its first attempt.
+        """
+        conversation = self._conversation_for(session)
+        turn = next((row for row in conversation.turns if row.client_message_id == client_message_id), None)
+        record = next(
+            (
+                row
+                for row in self.conversations.dispatch_history(conversation.conversation_id, session.session_id)
+                if row["client_message_id"] == client_message_id
+            ),
+            None,
+        )
+        recorded, finished = self._copilot_operation_result(session, conversation, client_message_id)
+        steps = (recorded or {}).get("steps", [])
+        # A request of this process holds the session's chat lock from start to end. A pending
+        # message with no such request belongs to a process that is gone.
+        lock = self._copilot_locks.get(session.session_id)
+        working = lock is not None and lock.locked()
+        if turn is None and record is None and recorded is None:
+            state = "not_received"
+        elif finished is not None:
+            state = "completed"
+        elif any(step["state"] == "executing" for step in steps) or (
+            turn is None and record is not None and record["outcome"] == "pending" and not steps and working
+        ):
+            state = "executing"
+        elif any(step["state"] == "unknown" for step in steps) or (
+            # No step record (it expired, or the request predates it): the message's own outcome.
+            record is not None and record["outcome"] in {"pending", "unknown"}
+        ):
+            state = "unknown"
+        else:
+            state = "failed"
+        return {
+            "client_message_id": client_message_id,
+            "conversation_id": conversation.conversation_id,
+            "state": state,
+            "error_code": turn.error_code if turn is not None else None,
+            "completed_by": finished.client_message_id if finished is not None else None,
+            # False when only the step record knows the message: the conversation's own record
+            # was rolled back. The page then sends the same message again, which reuses every
+            # finished step and never sends an unknown one.
+            "received": turn is not None or record is not None,
+            "generation": (recorded or {}).get("generation", 0),
+            "steps": steps,
+            # A new attempt is the traveler's decision, and only for a request that did not finish.
+            "can_retry": state in {"unknown", "failed"},
+        }
 
     def _abandon_copilot_dispatch(
         self,
@@ -1345,6 +1497,9 @@ class CopilotServiceMixin:
         with self.workspace._lock:
             self.workspace.expect_revision(session, expected_revision)
             conversation = self._conversation_for(session)
+            # A deleted conversation's model results go with it and are never restored. They go
+            # first: if they cannot be removed, the conversation stays and the delete can be repeated.
+            self._forget_copilot_steps(session, conversation.conversation_id)
             self.workspace.clear_conversation_id(session, expected_revision, conversation.conversation_id)
             try:
                 return self.conversations.delete(conversation.conversation_id, session.session_id)
@@ -1356,6 +1511,7 @@ class CopilotServiceMixin:
     def delete_all_conversations(self, session: ProductSession, expected_revision: int) -> int:
         self.workspace.expect_revision(session, expected_revision)
         # A trial visitor may clear only their own conversations, never other visitors'.
+        self._forget_copilot_steps(session, None)
         return self.conversations.delete_all(session.trip_id if self.isolate_session_trips else None)
 
     def _configured_copilot(
@@ -1443,6 +1599,7 @@ class CopilotServiceMixin:
                 "openai_timeout",
                 "openai_provider_unavailable",
                 "copilot_provider_unavailable",
+                "copilot_outcome_unknown",
             }
             else "failed",
         )
@@ -1569,12 +1726,14 @@ class CopilotServiceMixin:
             "copilot_weekly_budget_reached": 429,
             "openai_invalid_structured_output": 502,
             "copilot_interpretation_invalid": 422,
+            "copilot_outcome_unknown": 409,
         }.get(code, 503)
 
     @staticmethod
     def _safe_failure_message(code: str) -> str:
         return {
             "copilot_outcome_unknown": "This message may already have reached the provider. No automatic retry is permitted; check the saved conversation before explicitly requesting a new attempt.",
+            "copilot_step_record_unavailable": "Copilot could not record this request, so it was not sent. Nothing was changed.",
             "openai_not_configured": "OpenAI Copilot is not configured on this device.",
             "openai_transport_unavailable": "OpenAI Copilot is unavailable in this runtime.",
             "openai_authentication_failed": "OpenAI authentication failed. Check the local provider configuration.",

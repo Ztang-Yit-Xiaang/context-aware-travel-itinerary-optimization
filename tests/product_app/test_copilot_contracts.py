@@ -345,6 +345,21 @@ def test_validation_rejects_stale_or_malformed_context() -> None:
         "I booked and paid successfully.",
         "Your reservation has been confirmed.",
         "We charged your card for the ticket.",
+        "我已經幫你預訂了飯店。",
+        "我帮你订好了酒店。",
+        "你的訂單已確認。",
+        "机票已经预订成功。",
+        "信用卡已扣款。",
+        # No subject, both scripts: the action is still reported as done for the traveler.
+        "已经帮你订好了酒店。",
+        "已經幫你訂好了飯店。",
+        "帮你把酒店订好了。",
+        "门票我刚刚帮你买好了。",
+        "已为你取消了预订。",
+        "已帮你申请退款，三天内到账。",
+        "退款已经办好了。",
+        "我已经确认了你的订单。",
+        "行程已调整，另外我替你付款了。",
     ),
 )
 def test_validation_rejects_false_external_execution_claims(message: str) -> None:
@@ -372,3 +387,40 @@ def test_deterministic_adapter_does_not_silently_use_history() -> None:
     assert result.state == "clarification_required"
     assert result.permission is None
     assert result.schema_version == "copilot-interpretation-v1"
+
+
+@pytest.mark.parametrize(
+    "message",
+    (
+        "我可以幫你查飯店，但無法替你預訂。",
+        "預訂需要你自己到官方網站完成。",
+        "I can't book hotels for you.",
+        # A checked fact about the trip, not an outside action.
+        "我确认了这段路线需要多开十分钟。",
+        "我確認了這段路線需要多開十分鐘。",
+        # A condition, a question, a refusal, an offer, advice and the traveler's own action.
+        "如果你的机票已经预订成功，请核对日期。",
+        "如果你的機票已經預訂成功，請核對日期。",
+        "你的订单是否已确认？请查看邮件。",
+        "我不能帮你预订酒店。",
+        "我没有帮你订好酒店，请你自己预订。",
+        "我无法替你取消预订或退款，请联系酒店。",
+        "我可以帮你订好行程顺序，但不能代你付款。",
+        "建议你提前预订门票。",
+        "你说你已经订好了酒店，所以我保留了这一晚。",
+        "这一站是已预订的住宿，所以我没有移动它。",
+        # 制订 (to draw up a plan) is not 订 (to book).
+        "我帮你制订了一个三天的计划。",
+        "我已经把金门大桥移到第二天，并缩短了停留时间。",
+    ),
+)
+def test_validation_keeps_replies_that_only_offer_or_refuse_an_external_action(message: str) -> None:
+    interpretation = CopilotInterpretationV1(
+        state="unsupported",
+        assistant_message=message,
+        intents=(CopilotIntentV1(type="external_action_not_supported"),),
+    )
+
+    assert (
+        validate_copilot_interpretation(context=context(), interpretation=interpretation).assistant_message == message
+    )

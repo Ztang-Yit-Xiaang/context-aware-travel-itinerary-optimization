@@ -82,10 +82,16 @@ class PostgresStateStore:
         self._poisoned = False
         self._revision: int | None = None
         self._hashes: dict[str, str] = {}
+        self._usage = (0, 0)
 
     @property
     def revision(self) -> int | None:
         return self._revision
+
+    @property
+    def usage(self) -> tuple[int, int]:
+        """Files and bytes of the last committed snapshot, to stay clear of the limits."""
+        return self._usage
 
     @property
     def poisoned(self) -> bool:
@@ -148,6 +154,7 @@ class PostgresStateStore:
                             handle.write(content)
                 # Never advertise a revision until the connection has committed.
                 self._hashes = hashes
+                self._usage = (len(files), sum(map(len, files.values())))
                 self._revision = revision
             except BaseException as exc:
                 self._fail(exc, "postgres_state_restore_failed_restart_required")
@@ -197,6 +204,7 @@ class PostgresStateStore:
                             raise PostgresStateError("postgres_state_stale_revision_restart_required")
                         revision = row[0]
                 self._hashes = hashes
+                self._usage = (len(files), sum(map(len, files.values())))
                 self._revision = revision
             except BaseException as exc:
                 self._fail(exc, "postgres_state_transaction_failed_restart_required")

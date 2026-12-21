@@ -9,6 +9,7 @@ import http.client
 import json
 import os
 import re
+import shutil
 import sys
 import tempfile
 import threading
@@ -21,7 +22,7 @@ from dataclasses import dataclass, field, replace
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
-from uuid import UUID
+from uuid import UUID, uuid5
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -29,6 +30,7 @@ from fastapi.responses import JSONResponse, Response
 from starlette.datastructures import MutableHeaders
 
 from .config import ProductConfigError, ProductRuntimeConfig
+from .copilot_steps import StepJournal
 from .models import ComponentHealthV1
 from .persistence import run_blocking_to_completion
 from .preview_diagnostics import (
@@ -42,6 +44,78 @@ from .provider_spend import SpendReservations, WeeklySpendBudget
 from .runtime import PRODUCT_ID, ProductRuntime
 
 MAX_HOSTED_RESPONSE_BYTES = 16 * 1024 * 1024
+# A store that commits over its limits poisons and restarts the process, and the next
+# write fails the same way. Free unused state well before the limit; past the second
+# mark, refuse writes with a plain 503 instead. One request writes far less than the gap.
+STORAGE_RECLAIM_FRACTION = 0.75
+STORAGE_REFUSE_FRACTION = 0.85
+# A cleanup reads every session, so run it at most this often per store.
+STORAGE_RECLAIM_INTERVAL_SECONDS = 60.0
+
+
+def _storage_above(store: Any, fraction: float) -> bool:
+    from .postgres_state import MAX_FILES, MAX_TOTAL_BYTES
+
+    usage = getattr(store, "usage", None)
+    if not isinstance(usage, tuple):
+        return False
+    files, size = usage
+    return files > MAX_FILES * fraction or size > MAX_TOTAL_BYTES * fraction
+
+
+def _cache_usage(store: Any) -> tuple[int, int] | None:
+    """Files and bytes now in the store's local cache, or None when they cannot be read."""
+    root = getattr(store, "state_root", None)
+    if root is None or not Path(root).is_dir():
+        return None
+    files = size = 0
+    for path in Path(root).rglob("*"):
+        try:
+            if path.is_file():
+                files, size = files + 1, size + path.stat().st_size
+        except OSError:
+            return None
+    return files, size
+
+
+def _cache_above(store: Any, fraction: float) -> bool:
+    """Like _storage_above, for the files a cleanup has left on disk and not yet committed."""
+    from .postgres_state import MAX_FILES, MAX_TOTAL_BYTES
+
+    usage = _cache_usage(store)
+    if usage is None:
+        return True  # Unknown: go on freeing what is safe to free.
+    return usage[0] > MAX_FILES * fraction or usage[1] > MAX_TOTAL_BYTES * fraction
+
+
+# Past the refuse mark a traveler must still be able to give space back. These requests are
+# authenticated by the core like any other and can only remove the caller's own conversations.
+# They are named one by one: a DELETE is not known to free space because of its method.
+SPACE_FREEING_ROUTES = (
+    ("DELETE", re.compile(r"/api/sessions/[^/]+/conversation")),
+    ("DELETE", re.compile(r"/api/conversations")),
+)
+
+
+def _frees_space(method: Any, path: str) -> bool:
+    return any(method == verb and route.fullmatch(path) for verb, route in SPACE_FREEING_ROUTES)
+
+
+async def reclaim_store(service: Any, store: Any) -> None:
+    """Free unused state in its own store transaction, until the cache is under the first mark.
+
+    The cleanup deletes files in a worker thread. A cancelled request waits for that thread
+    before the transaction ends, so no file is deleted after the rollback.
+    """
+
+    async def reclaim():
+        await run_blocking_to_completion(
+            service.reclaim_storage, enough=lambda: not _cache_above(store, STORAGE_RECLAIM_FRACTION)
+        )
+
+    await run_in_store_transaction(store, reclaim)
+
+
 # EX_TEMPFAIL: a non-zero code, so the host's on-failure restart policy starts a fresh process.
 POISONED_STORE_EXIT_CODE = 75
 POISONED_STORE_EXIT_DELAY_SECONDS = 0.5
@@ -266,6 +340,9 @@ class HostedSettings:
 class HostedRuntimeConfig(ProductRuntimeConfig):
     frontend_origin: str = ""
     hosted_spend_budget: WeeklySpendBudget | None = field(default=None, repr=False)
+    # Which model requests each chat operation sent, kept outside the workspace snapshot.
+    copilot_step_journal: StepJournal | None = field(default=None, repr=False)
+    copilot_step_namespace: str = ""
 
     @property
     def allowed_authorities(self) -> frozenset[str]:
@@ -388,8 +465,11 @@ class HostedBoundary:
         accounts=None,
         owner_poisoned=None,
         owner_committed=None,
+        owner_runtime=None,
     ) -> None:
         self.app, self.settings, self.store, self.auth, self.lock = app, settings, store, auth, lock
+        self.owner_runtime = owner_runtime
+        self._reclaimed_at: dict[int, float] = {}
         self.guest_workspace = guest_workspace
         self.accounts = accounts
         self.owner_poisoned = owner_poisoned
@@ -489,6 +569,25 @@ class HostedBoundary:
                 # this lock separately, only when writing the owner's ledger.
                 if store is self.store:
                     await request.enter_async_context(self.lock)
+                last_reclaim = self._reclaimed_at.get(id(store))
+                if _storage_above(store, STORAGE_RECLAIM_FRACTION) and (
+                    last_reclaim is None or time.monotonic() - last_reclaim >= STORAGE_RECLAIM_INTERVAL_SECONDS
+                ):
+                    self._reclaimed_at[id(store)] = time.monotonic()
+                    runtime = (
+                        self.owner_runtime
+                        if store is self.store
+                        else getattr(getattr(core, "state", None), "product_runtime", None)
+                    )
+                    service = getattr(runtime, "service", None)
+                    if service is not None:
+                        await reclaim_store(service, store)
+                held = None
+                if scope.get("method") not in {"GET", "HEAD"} and _storage_above(store, STORAGE_REFUSE_FRACTION):
+                    held = _cache_usage(store) if _frees_space(scope.get("method"), path) else None
+                    if held is None:
+                        await reject("hosted_state_capacity", 503)
+                        return
 
                 async def body():
                     if diagnostic:
@@ -497,6 +596,12 @@ class HostedBoundary:
                     if (scope.get("state") or {}).get(UNEXPECTED_FAILURE_STATE):
                         # Raised inside the transaction, so the uncertain state rolls back.
                         raise RuntimeError("hosted_handler_failed_restart_required")
+                    if held is not None:
+                        # A request let through to free space must not add any. Growth here
+                        # means the route is misclassified: roll back instead of committing it.
+                        now = _cache_usage(store)
+                        if now is None or now[0] > held[0] or now[1] > held[1]:
+                            raise RuntimeError("hosted_capacity_request_grew_state_restart_required")
 
                 await run_in_store_transaction(store, body)
                 if store is self.store and self.owner_committed is not None:
@@ -520,7 +625,12 @@ class HostedBoundary:
             await send(message)
 
 
-def _hosted_workspace(settings, root, cache, *, store=None, router=None, spend_budget=None):
+def step_record_namespace(owner_id: str) -> str:
+    """The state namespace of the model-request record, derived from the deployment's owner."""
+    return str(uuid5(UUID(owner_id), "copilot-steps-v1"))
+
+
+def _hosted_workspace(settings, root, cache, *, store=None, router=None, spend_budget=None, step_journal=None):
     if store is None:
         from .postgres_state import PostgresStateStore
 
@@ -542,6 +652,8 @@ def _hosted_workspace(settings, root, cache, *, store=None, router=None, spend_b
         openai_model=settings.openai_model,
         openai_weekly_budget_usd=settings.openai_weekly_budget_usd,
         hosted_spend_budget=spend_budget,
+        copilot_step_journal=step_journal,
+        copilot_step_namespace=settings.owner_id,
         isolate_session_trips=settings.public_trial,
         account_preferences=not settings.public_trial,
     )
@@ -562,11 +674,18 @@ def create_hosted_app(
     auth: Any = None,
     router: Any = None,
     on_owner_poisoned: Any = exit_for_restart,
+    step_store: Any = None,
 ) -> FastAPI:
     """One worker with bounded private workspaces and durable state per verified UID.
 
     A poisoned owner store cannot recover in this process, so on_owner_poisoned runs once
     (by default it exits the process for a restart). A poisoned guest store is rebuilt instead.
+
+    ``step_store`` holds the record of sent model requests. A request's workspace transaction
+    stays open while the model answers and is rolled back when the request fails, so that
+    record has a store of its own: each entry is committed in a short transaction before the
+    request leaves. Without a database (an injected ``store`` in tests) the record is kept on
+    disk for the life of the process.
     """
     settings = settings or HostedSettings.from_environment()
     root = (repository_root or Path(__file__).resolve().parents[3]).resolve()
@@ -593,8 +712,21 @@ def create_hosted_app(
         limit_usd=settings.openai_weekly_budget_usd,
         reservations=reservations,
     )
+    # Never inside a workspace cache: a workspace store commits and rolls back everything there.
+    steps_directory = Path(tempfile.mkdtemp(prefix="itinerary-hosted-steps-"))
+    if step_store is None and store is None:
+        from .postgres_state import PostgresStateStore
+
+        step_store = PostgresStateStore(
+            steps_directory / "state", settings.database_url, step_record_namespace(settings.owner_id)
+        )
+    if step_store is not None:
+        step_store.restore()
+        step_journal = StepJournal(step_store.state_root, transaction=step_store.transaction)
+    else:
+        step_journal = StepJournal(steps_directory / "state")
     core, store, runtime = _hosted_workspace(
-        settings, root, cache, store=store, router=router, spend_budget=spend_budget
+        settings, root, cache, store=store, router=router, spend_budget=spend_budget, step_journal=step_journal
     )
     # A guest request owns a different database transaction. Charge the shared
     # ledger inside its own owner transaction, never before its manifest check.
@@ -615,9 +747,13 @@ def create_hosted_app(
     idle = {}
     owner_poison_reported = False
 
+    def state_poisoned():
+        # The step record has no rebuild path either: only a fresh restore makes it usable.
+        return store.poisoned or bool(getattr(step_store, "poisoned", False))
+
     def owner_poisoned():
         nonlocal owner_poison_reported
-        if store.poisoned and not owner_poison_reported:
+        if state_poisoned() and not owner_poison_reported:
             owner_poison_reported = True
             on_owner_poisoned()
 
@@ -627,7 +763,12 @@ def create_hosted_app(
             guest_cache = Path(loading.enter_context(tempfile.TemporaryDirectory(prefix="itinerary-guest-")))
             # A cancellation waits for the build thread, so the directory is never deleted under it.
             guest_core, guest_store, _ = await run_blocking_to_completion(
-                _hosted_workspace, guest_settings, root, guest_cache, spend_budget=guest_budget
+                _hosted_workspace,
+                guest_settings,
+                root,
+                guest_cache,
+                spend_budget=guest_budget,
+                step_journal=step_journal,
             )
             await loading.enter_async_context(guest_core.router.lifespan_context(guest_core))
             return guest_core, guest_store, loading.pop_all()
@@ -674,6 +815,7 @@ def create_hosted_app(
                 await lifetime.aclose()
             if ephemeral is not None:
                 ephemeral.cleanup()
+            shutil.rmtree(steps_directory, ignore_errors=True)
 
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
     app.state.product_runtime, app.state.hosted_store = runtime, store
@@ -692,7 +834,7 @@ def create_hosted_app(
         # Never queue behind the serial lock: a slow request or a flood of unauthenticated
         # health checks must not delay each other or real users. Answer from memory, and
         # probe the store deeply only when the lock is idle and no recent success vouches for it.
-        ready = not store.poisoned
+        ready = not state_poisoned()
         now = time.monotonic()
         if ready and health.probe_due(now) and not serial.busy():
             health.last_probe = now
@@ -774,6 +916,7 @@ def create_hosted_app(
         accounts=accounts,
         owner_poisoned=owner_poisoned,
         owner_committed=owner_committed,
+        owner_runtime=runtime,
     )
     app.add_middleware(
         CORSMiddleware,

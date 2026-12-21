@@ -205,7 +205,10 @@ test("captured proposal action cannot act after its conversation has been delete
 });
 
 test("old SSE callback cannot update an explicit Retry reusing the same message identity", async () => {
-  const h = harness(async () => reply(session()));
+  // Retry reads the message's saved status first. The server never received this one, so
+  // the same identity is sent as its first attempt.
+  const h = harness(async (_h, path) => path.endsWith("/status")
+    ? { state: "not_received", can_retry: false, generation: 0, steps: [] } : reply(session()));
   const first = h.submit("RETRY_SAME_ID");
   const firstOptions = h.streamOptions;
   h.stream.reject(Object.assign(new Error("Aborted"), { name: "AbortError" }));
@@ -214,6 +217,9 @@ test("old SSE callback cannot update an explicit Retry reusing the same message 
   assert.ok(retry);
   h.stream = deferred();
   const second = retry.listeners.click({});
+  assert.equal(h.streamCalls, 1, "The status read itself opens no stream");
+  while (h.streamOptions === firstOptions) await new Promise(resolve => setTimeout(resolve, 0));
+  assert.ok(h.calls.at(-1).path.endsWith(`/copilot/messages/${firstOptions.body.client_message_id}/status`));
   const secondOptions = h.streamOptions;
   assert.equal(secondOptions.body.client_message_id, firstOptions.body.client_message_id);
   firstOptions.onEvent({ type: "assistant.status", state: "interpreting", message: "OLD_ATTEMPT_CALLBACK" });

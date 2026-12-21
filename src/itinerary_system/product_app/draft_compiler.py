@@ -12,7 +12,6 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
-from ..daily_limits import daily_limit_fields
 from ..evaluation import PlanEvaluator, PlanEvaluatorConfig
 from ..pipeline_runner import _daily_limits_for_request
 from ..plans.attribute_ownership import attribute_ownership_rows
@@ -443,10 +442,7 @@ class FrozenDraftCompiler(DraftVerificationMixin, OperationCompilersMixin):
             raise WorkspaceError("draft_evaluated_operation_combination_unsupported", 409)
         self._validate_operations(normalized)
         self._reject_conflicts(normalized)
-        if self._coherent_product and (
-            any(row["type"] in {"move_day", "set_stop_day", "remove_stop"} for row in normalized)
-            or self._has_endpoint_role_edit(normalized)
-        ):
+        if self._coherent_product and self.changes_day_routes(normalized):
             prepared = self._prepare_day_routes(normalized, read_only=read_only)
             if prepared is not self:
                 compiled = prepared.compile(normalized, accepted_plan_id=accepted_plan_id, read_only=read_only)
@@ -614,8 +610,13 @@ class FrozenDraftCompiler(DraftVerificationMixin, OperationCompilersMixin):
                     stops.remove(target)
             days[day].insert(0, target) if role == "origin" else days[day].append(target)
             endpoints[role] = target
+        removed = {row["target"] for row in operations if row["type"] in {"replace_nearby", "remove_stop"}}
         for row in operations:
             if row["type"] == "set_stop_order":
+                if row["target"] in removed:
+                    # The same draft takes this stop out of the trip. That is the conflict to
+                    # report, not a position that no longer exists.
+                    raise WorkspaceError("draft_conflicts_with_replacement", 409)
                 stops = days[row["parameters"]["day"]]
                 if row["target"] not in stops or row["parameters"]["sequence_index"] >= len(stops):
                     raise WorkspaceError("draft_order_index_invalid", 409)
@@ -629,6 +630,17 @@ class FrozenDraftCompiler(DraftVerificationMixin, OperationCompilersMixin):
         ):
             raise WorkspaceError("trip_endpoint_position_conflict", 409)
         return days
+
+    def changes_day_routes(self, operations: Iterable[dict[str, Any]]) -> bool:
+        """Whether these edits put a day's stops on roads the accepted plan may not hold.
+
+        A new stop order drives new legs as much as a move does. The preview fetches any leg
+        the plan has no checked road for; acceptance replays that evidence and fetches nothing.
+        """
+        rows = tuple(operations)
+        return any(
+            row["type"] in {"move_day", "set_stop_day", "remove_stop", "set_stop_order"} for row in rows
+        ) or self._has_endpoint_role_edit(rows)
 
     def _prepare_day_routes(self, operations: tuple[dict[str, Any], ...], *, read_only: bool) -> FrozenDraftCompiler:
         """Fetch absent directed roads once, then replay the exact additive evidence."""
@@ -660,9 +672,21 @@ class FrozenDraftCompiler(DraftVerificationMixin, OperationCompilersMixin):
         from .persistence import LocalStateLayout
         from .route_delta import DRIVING_ACCESS, at_parking
         from .routing_runtime import RUNTIME_ROUTING_PROVIDERS, RuntimeRoutingError, RuntimeRoutingService
+        from .trip_replanner import _crosses_big_sur, _road_leg
 
         matrix, _, _ = self._runtime_inputs()
-        missing = set(required - matrix.cells.keys())
+        # An accepted whole-trip plan that avoids Big Sur (a closure or the traveler's
+        # request) binds every later edit too: a leg through the corridor is routed again.
+        avoid_big_sur = bool((self._planning_baseline_bundle or {}).get("enforced_avoid_big_sur"))
+        # A whole-trip plan stores road-table times for pairs it did not drive. Those
+        # cells have no checked road, so a leg that now uses one must be routed too.
+        missing = {
+            pair
+            for pair in required
+            if pair not in matrix.cells
+            or len(matrix.cells[pair].geometry) < 2
+            or (avoid_big_sur and _crosses_big_sur(matrix.cells[pair].geometry))
+        }
         # When a new leg uses parking, connect the original return leg at
         # the same lot. Do not change unrelated days or the registered plan.
         parking = {}
@@ -670,7 +694,7 @@ class FrozenDraftCompiler(DraftVerificationMixin, OperationCompilersMixin):
             adjacent = [
                 (pair, matrix.cells[pair], 0 if pair[0] == node else -1)
                 for pair in required
-                if node in pair and pair in matrix.cells
+                if node in pair and pair not in missing
             ]
             checked = next(
                 (
@@ -687,7 +711,12 @@ class FrozenDraftCompiler(DraftVerificationMixin, OperationCompilersMixin):
         if not missing or self.planning_state_root is None:
             return self
         identity = stable_content_hash(
-            {"parent": self.parent_plan["content_hash"], "base": matrix.source_content_sha256, "pairs": missing}
+            {
+                "parent": self.parent_plan["content_hash"],
+                "base": matrix.source_content_sha256,
+                "pairs": missing,
+                **({"avoid_big_sur": True} if avoid_big_sur else {}),
+            }
         )
         cache = self.planning_state_root / "route_edits" / (identity + ".json")
         with self._runtime_cache_lock:
@@ -723,10 +752,16 @@ class FrozenDraftCompiler(DraftVerificationMixin, OperationCompilersMixin):
                 for origin, destination in missing:
                     if origin not in points or destination not in points:
                         raise WorkspaceError("draft_candidate_route_evidence_missing", 409)
-                    try:
-                        leg = router.route(RouteLegRequest(origin, destination, points[origin], points[destination]))
-                    except RuntimeRoutingError as exc:
-                        raise WorkspaceError(exc.code, 409) from exc
+                    if avoid_big_sur:
+                        # The planner's own detour through Highway 101; it fails closed.
+                        leg = _road_leg(router, origin, destination, points, True)
+                    else:
+                        try:
+                            leg = router.route(
+                                RouteLegRequest(origin, destination, points[origin], points[destination])
+                            )
+                        except RuntimeRoutingError as exc:
+                            raise WorkspaceError(exc.code, 409) from exc
                     if leg.origin_id != origin or leg.destination_id != destination:
                         raise WorkspaceError("route_edit_evidence_invalid", 409)
                     raw = asdict(leg)
@@ -737,7 +772,19 @@ class FrozenDraftCompiler(DraftVerificationMixin, OperationCompilersMixin):
                 apply_edit_route_evidence(self._base_bundle.route_matrix, evidence)
                 cache.parent.mkdir(parents=True, exist_ok=True)
                 LocalStateLayout._atomic_json_write(cache, evidence)
-        accumulated = [*(self._route_evidence or {}).get("cells", []), *evidence["cells"]]
+        # A pair routed again above had no usable road in the evidence so far: a map stop's
+        # direct leg through a corridor this plan avoids, or a leg to an entrance cars cannot
+        # reach. The new road replaces exactly that directed pair. A pair repeated for any
+        # other reason is still refused when the evidence is applied.
+        routed_again = {(row["origin_id"], row["destination_id"]) for row in evidence["cells"]}
+        accumulated = [
+            *(
+                row
+                for row in (self._route_evidence or {}).get("cells", [])
+                if (row["origin_id"], row["destination_id"]) not in routed_again
+            ),
+            *evidence["cells"],
+        ]
         complete = edit_route_evidence(self._edit_route_base, accumulated)
         return self.for_parent(self.parent_plan, route_evidence=complete)
 
@@ -969,7 +1016,7 @@ class FrozenDraftCompiler(DraftVerificationMixin, OperationCompilersMixin):
             end_anchor_by_day=dict(day_config.end_anchor_by_day),
             require_lodging_assignments=bool(child.lodging_assignments),
             include_schedule_metrics=True,
-            **daily_limit_fields(day_config),
+            **self._evaluator_rule_fields(day_config),
         )
         if requirements is not None:
             config = replace(

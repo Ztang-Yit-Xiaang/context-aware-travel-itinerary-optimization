@@ -73,6 +73,21 @@ jobs:
             tests/product_app/test_evaluated_time_window_frontend_contract.py \
             tests/product_app/test_evaluated_role_frontend_contract.py \
             tests/product_app/test_provider_spend.py \
+            tests/product_app/test_copilot_step_recovery.py \
+            tests/product_app/test_copilot_api.py \
+            tests/product_app/test_hosted_step_record.py \
+            tests/product_app/test_copilot_answers.py \
+            tests/product_app/test_copilot_contracts.py \
+            tests/product_app/test_copilot_memory.py \
+            tests/product_app/test_conversations.py \
+            tests/product_app/test_accepted_plan_rules.py \
+            tests/product_app/test_plan_rules_after_edits.py \
+            tests/product_app/test_rest_days_planning.py \
+            tests/product_app/test_route_evidence_after_edits.py \
+            tests/product_app/test_map_stop_avoidance.py \
+            tests/product_app/test_runtime_routing.py \
+            tests/product_app/test_hosted_storage_bounds.py \
+            tests/product_app/test_storage_reclaim_keeps_work.py \
             tests/product_app/test_hosted.py::test_private_model_wait_does_not_block_another_chat_or_public_read \
             tests/product_app/test_hosted.py::test_registered_accounts_keep_separate_durable_workspaces \
             tests/product_app/test_hosted.py::test_concurrent_logins_queue_without_bypassing_attempt_limits \
@@ -142,6 +157,7 @@ jobs:
           set -o pipefail
           python -m pytest -q -rs --basetemp=tmp/pg \
             tests/product_app/test_postgres_state.py tests/product_app/test_hosted.py \
+            tests/product_app/test_hosted_step_record.py \
             -k "postgres_integration or real_postgres_restart" | tee pg-tests.log
           if grep -q "SKIPPED" pg-tests.log; then
             echo "A PostgreSQL integration test was skipped; this job must run all of them." >&2

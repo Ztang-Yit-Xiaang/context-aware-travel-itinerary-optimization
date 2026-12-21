@@ -147,11 +147,20 @@ def test_quality_ci_runs_every_postgres_test_against_a_local_database_and_fails_
     selection = re.search(r'-k "([^"]+)"', job).group(1).split(" or ")
     # Every test that needs the database must match the job's -k selection.
     database_tests = []
+    on_request = []
     for path in sorted((REPO_ROOT / "tests").rglob("test_*.py")):
         source = path.read_text(encoding="utf-8")
         if path.resolve() == Path(__file__).resolve() or "ITINERARY_TEST_POSTGRES_DSN" not in source:
             continue
-        assert path.relative_to(REPO_ROOT).as_posix() in job
+        name = path.relative_to(REPO_ROOT).as_posix()
+        if name.startswith("tests/product_app/browser/"):
+            # A browser journey runs on request: no job of this workflow has a browser. It
+            # must skip without a database address, and it stays out of this job, where a
+            # skip is a failure.
+            assert name not in job and "pytest.skip(" in source, name
+            on_request.append(name)
+            continue
+        assert name in job
         for node in ast.walk(ast.parse(source)):
             if isinstance(node, ast.FunctionDef) and node.name.startswith("test_"):
                 body = ast.get_source_segment(source, node)
@@ -162,6 +171,8 @@ def test_quality_ci_runs_every_postgres_test_against_a_local_database_and_fails_
                     database_tests.append(node.name)
                     assert any(term in node.name for term in selection), node.name
     assert len(database_tests) >= 3
+    # The exemption is this one file. Another database test in the browser folder is a decision.
+    assert on_request == ["tests/product_app/browser/test_hosted_process_restart.py"]
 
 
 def test_pages_deploy_refuses_a_commit_without_a_passing_quality_run() -> None:

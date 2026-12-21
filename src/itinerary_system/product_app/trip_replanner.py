@@ -76,14 +76,22 @@ GRANT_GROVE_NAME = "Kings Canyon National Park (Grant Grove)"
 
 
 def _fixed_replacement(parameters, parent):
-    """Keep the parent's daily visit order for a single explicit Big Sur substitution."""
+    """Keep the parent's daily visit order for a single explicit Big Sur substitution.
+
+    Chat promises this swap keeps the other stops, days and lodging. After a personalized
+    plan the request carries that profile and the plan's earlier exclusions; neither changes
+    the swap, so the days stay fixed instead of becoming a full re-optimization.
+    """
     sequence = set(parent["sequence"])
+    excluded = set(parameters.excluded_place_ids)
     if (
-        type(parameters) in {TripPlanParameters, DatedBigSurParameters}
+        type(parameters) in {TripPlanParameters, DatedBigSurParameters, IndividualizedTripParameters}
         and parameters.avoid_regions == ["big_sur"]
         and not parameters.coastal
         and parameters.start_city is None
-        and parameters.excluded_place_ids == [BIXBY]
+        and BIXBY in excluded
+        and not (excluded - {BIXBY}) & sequence
+        and getattr(parameters, "total_days", len(parent["ordered_days"])) == len(parent["ordered_days"])
         and BIXBY in sequence
         and POINT_LOBOS not in sequence
         and set(parameters.required_place_ids) == (sequence - {BIXBY}) | {POINT_LOBOS}
@@ -671,7 +679,8 @@ def _road_leg(routing, origin, destination, points, avoid_big_sur):
         geometry=geometry,
         duration_s=sum(p.duration_s for p in legs),
         distance_m=sum(p.distance_m for p in legs),
-        query_hash=stable_content_hash([p.query_hash for p in legs]),
+        # A full SHA-256 like every routed leg, so later edits can reuse the detour as road evidence.
+        query_hash=_hash([p.query_hash for p in legs]),
         routing_status="ors_waypoint_detour_validated"
         if leg.provider == "openrouteservice"
         else "osrm_waypoint_detour_validated",
@@ -679,6 +688,41 @@ def _road_leg(routing, origin, destination, points, avoid_big_sur):
         if leg.provider == "openrouteservice"
         else "runtime_osrm_geojson_via_highway_101",
     )
+
+
+def _official_sources(compiler, **scope):
+    """Read the official pages. Versions compared together share one read of each scope.
+
+    A comparison checks several versions of one trip within seconds, and each used to read
+    the same pages again. The comparison's probe carries a batch: the first version reads a
+    scope and the others receive a copy with the same retrieval time and page hashes. A read
+    that failed fails for the whole batch. A preview or a refresh has no batch and reads the
+    pages itself, so a draft the traveler can save never rests on a comparison's read.
+    """
+    batch = getattr(compiler, "official_source_batch", None)
+    if batch is None:
+        return read_official_sources(**scope)
+    key = tuple(sorted(scope.items()))
+    if key not in batch:
+        try:
+            batch[key] = read_official_sources(**scope)
+        except WorkspaceError as error:
+            batch[key] = error
+    held = batch[key]
+    if isinstance(held, WorkspaceError):
+        raise WorkspaceError(held.code, held.status_code)
+    return deepcopy(held)
+
+
+def road_table_requests(ids):
+    """Point sets whose road tables together hold every directed pair of a trip over 25 points.
+
+    Each set joins two different groups of twelve. Every group is in at least one set, so a
+    set also holds the pairs inside its two groups: a table of one group alone adds no pair.
+    """
+    ids = sorted(ids)
+    groups = [ids[i : i + 12] for i in range(0, len(ids), 12)]
+    return [group + other for i, group in enumerate(groups) for other in groups[i + 1 :]]
 
 
 def _matrix_record(matrix):
@@ -1123,7 +1167,8 @@ def compile_trip_replan(compiler, operations, *, read_only=False, refresh_expire
                     }
                     for day, stop_ids in enumerate(fixed_stops, 1)
                 ]
-            official = read_official_sources(
+            official = _official_sources(
+                compiler,
                 big_sur=not dated,
                 hearst=not dated,
                 channel_islands=CHANNEL_ISLANDS in required,
@@ -1177,27 +1222,25 @@ def compile_trip_replan(compiler, operations, *, read_only=False, refresh_expire
                 # Keep each router request within its 25-point bound while
                 # retaining a complete directed matrix for the longer trip.
                 ids = sorted(points)
-                groups = [ids[i : i + 12] for i in range(0, len(ids), 12)]
                 cells = {}
-                for i, group in enumerate(groups):
-                    for other in groups[i:]:
-                        subset = {key: points[key] for key in set(group + other)}
-                        cells.update(road_table(subset).cells)
+                for subset in road_table_requests(ids):
+                    cells.update(road_table({key: points[key] for key in subset}).cells)
                 matrix = RouteMatrix("route_matrix_" + stable_content_hash(points), context, tuple(ids), cells)
             cells = dict(matrix.cells)
-            # Compare uses the original route. Copying every unused pair's polyline into a
-            # map preview duplicates the entire network in the signed request and the UI.
-            parent_pairs = None
-            if fresh or isinstance(parameters, MapTripParameters):
-                _, anchors, _ = compiler._runtime_inputs()
-                parent_pairs = set()
-                for row in compiler.parent_plan["ordered_days"]:
-                    d = row["day"]
-                    path = [anchors.start_anchor_by_day[d], *row["stop_ids"], anchors.end_anchor_by_day[d]]
-                    parent_pairs.update(zip(path, path[1:], strict=False))
+            # Compare uses the original route, so only the parent's legs keep their polylines.
+            # Copying every unused pair's polyline duplicates the whole road network into the
+            # stored request and the session (75 MB for a default trip, over the 8 MiB file
+            # limit of the hosted store). The chosen legs are routed below, and later edits
+            # route any other pair they need.
+            _, anchors, _ = compiler._runtime_inputs()
+            parent_pairs = set()
+            for row in compiler.parent_plan["ordered_days"]:
+                d = row["day"]
+                path = [anchors.start_anchor_by_day[d], *row["stop_ids"], anchors.end_anchor_by_day[d]]
+                parent_pairs.update(zip(path, path[1:], strict=False))
             for raw in compiler._base_bundle.route_matrix["cells"]:
                 pair = (raw["origin_id"], raw["destination_id"])
-                if parent_pairs is not None and pair not in parent_pairs:
+                if pair not in parent_pairs:
                     continue
                 if pair in cells and len(raw.get("geometry", [])) >= 2:
                     cells[pair] = replace(cells[pair], geometry=tuple(tuple(p) for p in raw["geometry"]))

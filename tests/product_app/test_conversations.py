@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from uuid import uuid4
@@ -206,3 +207,91 @@ def test_capacity_and_turn_limits_never_truncate_active_data(tmp_path: Path, mon
     with assert_code("conversation_turn_limit_reached"):
         repository.append_turn(first.conversation_id, first_owner.session_id, turn("second"))
     assert repository.get(first.conversation_id, first_owner.session_id) == saved
+
+
+def test_preferences_expire_by_their_saved_time_not_the_file_time(tmp_path: Path) -> None:
+    # The hosted store restores every file on restart, so a file's modified time is the
+    # restart time. Retention must follow the time the preferences were saved.
+    import os
+
+    clock = Clock(datetime(2026, 8, 5, tzinfo=UTC))
+    preferences = tmp_path / "state" / "preferences"
+    preferences.mkdir(parents=True)
+
+    def saved(session_id: str, updated: datetime) -> Path:
+        path = preferences / f"{session_id}.json"
+        record = {
+            "version": f"copilot_turn_{uuid4().hex}",
+            "updated_at": updated.isoformat(),
+            "signals": {},
+            "ratings": [],
+        }
+        path.write_text(json.dumps(record), encoding="utf-8")
+        return path
+
+    old = saved(f"session_{uuid4().hex}", clock.value - timedelta(days=31))
+    recent = saved(f"session_{uuid4().hex}", clock.value - timedelta(days=1))
+    restored = clock.value.timestamp()
+    os.utime(old, (restored, restored))
+    os.utime(recent, (restored - 60 * 86400, restored - 60 * 86400))
+
+    ConversationRepository(tmp_path / "state", clock=clock).purge_expired()
+    assert not old.exists()
+    assert recent.exists()
+
+
+@pytest.mark.parametrize(
+    "damage",
+    [
+        '{"version": 7}',
+        "{not json",
+        '{"version": "copilot_turn_x", "updated_at": "yesterday", "signals": {}, "ratings": []}',
+    ],
+    ids=["wrong shape", "not json", "unreadable time"],
+)
+def test_one_damaged_saved_preference_does_not_stop_the_shared_repository(tmp_path: Path, caplog, damage) -> None:
+    # Trial visitors share one repository. One record that failed validation made the
+    # repository refuse to start (conversation_store_invalid) for every visitor.
+    clock = Clock(datetime(2026, 8, 5, tzinfo=UTC))
+    preferences = tmp_path / "state" / "preferences"
+    preferences.mkdir(parents=True)
+
+    def saved(updated: datetime) -> tuple[str, Path]:
+        session_id = f"session_{uuid4().hex}"
+        path = preferences / f"{session_id}.json"
+        record = {
+            "version": f"copilot_turn_{uuid4().hex}",
+            "updated_at": updated.isoformat(),
+            "signals": {},
+            "ratings": [],
+        }
+        path.write_text(json.dumps(record), encoding="utf-8")
+        return session_id, path
+
+    _expired_id, expired = saved(clock.value - timedelta(days=31))
+    valid_id, valid = saved(clock.value - timedelta(days=1))
+    damaged_id = f"session_{uuid4().hex}"
+    damaged = preferences / f"{damaged_id}.json"
+    damaged.write_text(damage, encoding="utf-8")
+    kept = valid.read_bytes()
+
+    with caplog.at_level("WARNING"):
+        repository = ConversationRepository(tmp_path / "state", clock=clock)
+    # Each record is handled on its own: expired removed, valid untouched, damaged left in place.
+    assert not expired.exists()
+    assert valid.read_bytes() == kept
+    assert damaged.read_text(encoding="utf-8") == damage
+    report = "\n".join(record.getMessage() for record in caplog.records)
+    assert "Skipped 1 unreadable saved-preference record(s)" in report
+    assert damaged_id not in report and damage not in report
+
+    # The other visitor chats and loads their preferences as before.
+    owner = replace(session(), session_id=valid_id)
+    conversation = repository.get_or_create(owner)
+    repository.append_turn(conversation.conversation_id, valid_id, turn("hello"))
+    assert repository.travel_profile(valid_id).summary() is not None
+    # Only the visitor whose record is damaged is told, and the periodic cleanup still runs.
+    with assert_code("preference_store_invalid"):
+        repository.travel_profile(damaged_id)
+    assert repository.purge_expired() == 0
+    assert damaged.exists() and valid.exists()

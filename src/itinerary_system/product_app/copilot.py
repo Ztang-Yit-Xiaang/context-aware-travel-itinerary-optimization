@@ -94,6 +94,69 @@ _FALSE_EXECUTION_CLAIMS = (
         re.IGNORECASE,
     ),
 )
+
+# The same claims in Chinese, where the reply follows the traveler's language. A claim is read
+# clause by clause: it needs an outside action (book, pay, cancel, refund, contact) that the
+# reply says is done. A condition, a question, a refusal, an offer and the traveler's own
+# reported action are not claims. 確認 alone states a fact (我确认了这段路线需要多开十分钟);
+# it is a claim only with a booking as its object.
+_ZH_ACTION = (
+    r"(?:(?<![制修擬拟簽签])(?:預訂|预订|訂|订)|預約|预约|付款|支付|購買|购买|買|买|取消|退訂|退订|"
+    r"退款|退費|退费|聯繫|联系|聯絡|联络|寄|發送|发送|出票|刷卡|扣款|下單|下单)"
+)
+_ZH_DONE = r"(?:好|了|完成|成功|妥|完了|到了)"
+# 帮你 / 为您, and 帮你申请 (applied for a refund on the traveler's behalf).
+_ZH_FOR_YOU = r"(?:幫|帮|為|为|替|給|给)(?:你們|你们|你|您|大家)(?:申請|申请|辦理|办理)?"
+_ZH_ALREADY = r"(?:已經|已经|已|剛剛|刚刚|剛|刚)"
+_ZH_BOOKING = r"(?:訂單|订单|預訂|预订|訂位|订位|預約|预约|訂房|订房|付款|支付)"
+_ZH_EXECUTION_CLAIMS = (
+    # 已经帮你订好了酒店 / 帮你把酒店订好了: done for the traveler, with or without a subject.
+    re.compile(rf"{_ZH_FOR_YOU}(?:把[^，。]{{1,10}}?)?(?P<act>{_ZH_ACTION}){_ZH_DONE}"),
+    re.compile(rf"{_ZH_ALREADY}{_ZH_FOR_YOU}(?:把[^，。]{{1,10}}?)?(?P<act>{_ZH_ACTION})"),
+    # 我订好了 / 我已预订: the assistant names itself as the one who did it.
+    re.compile(
+        rf"(?:我們|我们|我|副駕|副驾|行程助手|系統|系统)(?:這邊|这边)?{_ZH_ALREADY}?(?:{_ZH_FOR_YOU})?"
+        rf"(?P<act>{_ZH_ACTION}){_ZH_DONE}"
+    ),
+    re.compile(rf"(?:我們|我们|我)(?:這邊|这边)?(?:已經|已经|已)(?:{_ZH_FOR_YOU})?(?P<act>{_ZH_ACTION})"),
+    # 我已确认你的订单: confirming a booking, not a fact about the trip.
+    re.compile(
+        rf"(?:我們|我们|我|{_ZH_ALREADY}|{_ZH_FOR_YOU})(?P<act>確認|确认)(?:好|過|过)?了?"
+        rf"(?:你的|您的|這筆|这笔|這個|这个|了)?{_ZH_BOOKING}"
+    ),
+    # 订单已确认 / 退款已到账: the booking, payment or refund is reported as done.
+    re.compile(
+        r"(?P<act>訂單|订单|預訂|预订|訂位|订位|房間|房间|機票|机票|門票|门票|車票|车票|付款|退款|信用卡|卡)"
+        r"(?:已經|已经|已)(?:被)?(?:確認|确认|完成|成功|取消|付款|支付|扣款|預訂|预订|訂好|订好|刷|"
+        r"辦好|办好|到賬|到账|到帳|退回|處理|处理)"
+    ),
+)
+_ZH_CLAUSE = re.compile(r"[^。！？!?；;，,\n]+[。！？!?；;，,\n]?")
+_ZH_HYPOTHETICAL = re.compile(r"如果|假如|假設|假设|若是|要是|一旦|倘若|萬一|万一|除非|是否|有沒有|有没有|是不是|嗎|吗")
+_ZH_REPORTED = re.compile(
+    r"(?:你|您)(?:之前|剛才|刚才|先前|曾)?(?:說|说|提到|告訴我|告诉我|表示|提過|提过)|(?:根據|根据|據|据)(?:你|您)"
+)
+# Before the action: it did not happen, or it is only offered, advised or planned.
+_ZH_NOT_DONE = re.compile(
+    r"沒有|没有|沒|没|不能|無法|无法|不可以|不可能|尚未|還未|还未|還沒|还没|並未|并未|未曾|不曾|未能|並非|并非|不是|"
+    r"可以|能夠|能够|能否|我能|(?<![機机])(?:會|会)|將|将|想|打算|準備|准备|應該|应该|建議|建议|"
+    r"(?<!申)(?:請|请)|讓我|让我|要不要|要我|需要"
+)
+
+
+def claims_external_execution(text: str) -> bool:
+    """Whether a reply says a booking, payment, cancellation, refund or contact was carried out."""
+    if any(pattern.search(text) for pattern in _FALSE_EXECUTION_CLAIMS):
+        return True
+    for clause in _ZH_CLAUSE.findall(text):
+        if clause.rstrip().endswith(("？", "?")) or _ZH_HYPOTHETICAL.search(clause) or _ZH_REPORTED.search(clause):
+            continue
+        for pattern in _ZH_EXECUTION_CLAIMS:
+            if any(not _ZH_NOT_DONE.search(clause[: match.start("act")]) for match in pattern.finditer(clause)):
+                return True
+    return False
+
+
 _STOP_REMOVAL_REQUEST = re.compile(
     r"\b(?:remove|delete|exclude|skip|drop)\b|\b(?:do not|don't|dont)\s+want\s+to\s+(?:go\s+to|visit|include)\b",
     re.IGNORECASE,
@@ -1080,7 +1143,7 @@ def validate_copilot_interpretation(
         type(interpretation.assistant_message) is not str
         or not interpretation.assistant_message.strip()
         or len(interpretation.assistant_message) > MAX_ASSISTANT_MESSAGE_CHARACTERS
-        or any(pattern.search(interpretation.assistant_message) for pattern in _FALSE_EXECUTION_CLAIMS)
+        or claims_external_execution(interpretation.assistant_message)
     ):
         raise CopilotContractError
     if type(interpretation.intents) is not tuple or len(interpretation.intents) > MAX_INTENTS:

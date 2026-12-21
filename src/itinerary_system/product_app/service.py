@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import math
+from collections.abc import Callable
 from copy import deepcopy
 from dataclasses import replace
 from datetime import timedelta
@@ -19,10 +20,11 @@ from ..product_dashboard_adapter import load_product_dashboard_source
 from ..product_dashboard_view_models import build_plan_assessment, build_product_dashboard_view_model
 from ..research_artifacts import stable_content_hash
 from .acceptance import AcceptanceError, AcceptanceStore
-from .conversations import ConversationRepository
+from .conversations import ConversationError, ConversationRepository
 from .copilot import (
     CopilotAdapter,
 )
+from .copilot_steps import StepJournal
 from .draft_compiler import CANONICAL_OPERATIONS, FrozenDraftCompiler
 from .evaluated_stop_edits import build_role_constraint_evidence
 from .geography_v2 import build_geographic_workspace_v2
@@ -152,6 +154,12 @@ class ProductService(PlacesServiceMixin, CopilotServiceMixin):
         )
         self.copilot = copilot if copilot is not None else self._configured_copilot(runtime_config)
         self._copilot_locks: dict[str, asyncio.Lock] = {}
+        # Which model requests each chat operation sent. A hosted runtime passes a journal kept
+        # outside the workspace snapshot, so a rolled-back request cannot erase a sent request.
+        self.copilot_steps = getattr(runtime_config, "copilot_step_journal", None) or StepJournal(
+            Path(state_root) / "copilot_steps"
+        )
+        self._copilot_step_namespace = str(getattr(runtime_config, "copilot_step_namespace", "") or "")
         self._bundles: dict[str, Any] = {}
         self._views: dict[str, dict[str, Any]] = {}
         self._geographies: dict[str, dict[str, Any]] = {}
@@ -655,17 +663,76 @@ class ProductService(PlacesServiceMixin, CopilotServiceMixin):
             raise WorkspaceError("acceptance_pointer_conflict", 409)
         return compiler
 
+    def _discard_departed_visitor_trips(self) -> None:
+        # Visitor trips live only as long as their session; drop the ones whose session is gone
+        # so stored decisions stay bounded by the active visitors, not by every past visitor.
+        live = self.workspace.live_trip_ids()
+        for stale in self.acceptance.trip_ids():
+            if VISITOR_TRIP_MARKER in stale and stale not in live:
+                self.acceptance.discard_trip(stale)
+
+    def _session_has_work(self, session: ProductSession) -> bool:
+        """Whether deleting this session would lose something its visitor made.
+
+        A visitor trip is discarded with its last session, so an accepted change on it counts.
+        So does a chat: its turns and any pending model request are read back through the
+        session. Anything that cannot be read is treated as work and kept.
+        """
+        try:
+            if VISITOR_TRIP_MARKER in session.trip_id and self.acceptance.load_pointer(session.trip_id)["revision"]:
+                return True
+            if session.conversation_id is None:
+                return False
+            conversation = self.conversations.get(session.conversation_id, session.session_id)
+            return bool(conversation.turns) or bool(
+                self.conversations.dispatch_history(session.conversation_id, session.session_id)
+            )
+        except (AcceptanceError, ConversationError, WorkspaceError):
+            return True
+
+    def reclaim_storage(self, *, enough: Callable[[], bool] | None = None) -> None:
+        """Delete state that no live session can use again, for a store with a hard size limit.
+
+        Caches and expired sessions go first: a whole-trip request file is a cache (an accepted
+        plan keeps its own copy of the bundle, and a pending preview is kept only while a live
+        session's proposal names it), and any other request is computed again if asked. Only if
+        ``enough()`` still says the store is short do idle sessions go, and then only the ones
+        that hold no draft, preview, accepted change or chat. A visitor who comes back inside
+        the session lifetime finds their work; when nothing safe is left to free, the caller
+        refuses new writes instead.
+        """
+
+        def drop_unreferenced_requests(proposals: list[dict[str, Any]]) -> None:
+            referenced = {
+                str(((proposal.get("runtime_execution") or {}).get("planning_bundle") or {}).get("request_id") or "")
+                for proposal in proposals
+            }
+            if self._planning_state_root.is_dir():
+                for path in self._planning_state_root.glob("*.json"):
+                    if "trip_request_" + path.stem not in referenced:
+                        path.unlink(missing_ok=True)
+
+        drop_unreferenced_requests(self.workspace.reclaim_idle_sessions())
+        if self.isolate_session_trips:
+            self._discard_departed_visitor_trips()
+        if enough is not None and enough():
+            return
+        # Read each idle session's trip and chat before taking the workspace lock again; the
+        # locked step re-checks that the session is still idle and still has no draft.
+        empty = frozenset(
+            session.session_id for session in self.workspace.idle_sessions() if not self._session_has_work(session)
+        )
+        if empty:
+            self.workspace.reclaim_idle_sessions(evict=empty, enough=enough)
+            if self.isolate_session_trips:
+                self._discard_departed_visitor_trips()
+
     def create_session(self, run_id: str) -> tuple[Any, str, dict[str, Any]]:
         bundle, view = self.load(run_id)
         record = self.registry.get(run_id)
         trip_id = record.trip_id
         if self.isolate_session_trips:
-            # Visitor trips live only as long as their session; drop the ones whose session is gone
-            # so stored decisions stay bounded by the active visitors, not by every past visitor.
-            live = self.workspace.live_trip_ids()
-            for stale in self.acceptance.trip_ids():
-                if VISITOR_TRIP_MARKER in stale and stale not in live:
-                    self.acceptance.discard_trip(stale)
+            self._discard_departed_visitor_trips()
             # A visitor's own trip starts from the original plan, not from anyone's accepted change.
             trip_id = f"{record.trip_id}{VISITOR_TRIP_MARKER}{uuid4().hex[:20]}"
             self.acceptance.ensure_pointer(trip_id=trip_id, run_id=run_id, original_plan=bundle.parent_plan)
@@ -716,8 +783,8 @@ class ProductService(PlacesServiceMixin, CopilotServiceMixin):
         compiled = compiler.compile(
             session.draft,
             accepted_plan_id=session.accepted_plan_id,
-            read_only=any(operation.type in {"move_day", "set_stop_day", "remove_stop"} for operation in session.draft)
-            or compiler._has_endpoint_role_edit(tuple(operation.as_dict() for operation in session.draft)),
+            # Acceptance replays the roads the preview fetched; it never routes a new leg.
+            read_only=compiler.changes_day_routes(operation.as_dict() for operation in session.draft),
         )
         child = deepcopy(compiled.child_plan or {})
         diff = deepcopy(compiled.diff or {})

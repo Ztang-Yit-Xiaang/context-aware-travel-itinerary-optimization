@@ -18,6 +18,8 @@ HERE = Path(__file__).parent
 SUITES = (
     "changed_day_summary_contract",
     "copilot_context_actions_contract",
+    "copilot_interrupted_message_contract",
+    "copilot_retry_contract",
     "copilot_staged_lifecycle_contract",
     "deployment_client",
     "hosted_frontend_integration",

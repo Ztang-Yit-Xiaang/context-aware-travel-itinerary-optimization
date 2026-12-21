@@ -185,7 +185,7 @@ def hosted_factory(tmp_path, monkeypatch, settings, offline_network):
     created = []
 
     @contextmanager
-    def start(*, configure=None, chosen_settings=None, store=None):
+    def start(*, configure=None, chosen_settings=None, store=None, step_store=None):
         cache = store.state_root if store is not None else tmp_path / f"cache_{len(created)}"
         store = store or FakeStore(cache)
         auth, router = FakeAuth(), FakeORS()
@@ -199,6 +199,7 @@ def hosted_factory(tmp_path, monkeypatch, settings, offline_network):
             auth=auth,
             router=router,
             on_owner_poisoned=lambda: owner_poison_reports.append(True),
+            step_store=step_store,
         )
         core = next(route.app for route in app.routes if isinstance(route, Mount) and route.path == "")
         bundle = SimpleNamespace(

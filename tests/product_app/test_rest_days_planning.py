@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 from itinerary_system.product_app.copilot_answers import REST_DAY_RULE, _rest_day_numbers
 from itinerary_system.product_app.copilot_prompt import DEVELOPER_INSTRUCTIONS, PROMPT_VERSION
 from itinerary_system.product_app.trip_planning import IndividualizedTripParameters
@@ -216,3 +218,53 @@ def test_copilot_rest_days_read_the_accepted_plans_own_nights():
     assert moved["trip"]["rest_days"] == [3]
     assert moved["trip"]["nights"] == 3
     assert moved["budget_estimate_usd"]["lodging"] == facts["budget_estimate_usd"]["lodging"]
+
+
+@pytest.mark.parametrize(
+    ("seconds", "rest"),
+    [(3600, [2]), (3601, []), (3624, [])],
+    ids=["60 min", "one second over", "60.4 min shown as 60"],
+)
+def test_copilot_rest_days_use_the_exact_drive_and_only_round_it_for_display(seconds, rest):
+    # Day 2 keeps the same hotel and has no fixed stop. The planner's rule allows at most 60
+    # minutes of driving, read from the recorded seconds. The chat used the rounded minutes,
+    # so a 60.4-minute day was reported to the model as a rest day.
+    from types import SimpleNamespace
+
+    from itinerary_system.daily_limits import rest_days
+    from itinerary_system.product_app.copilot_answers import build_trip_facts
+
+    def stop(day, stop_id):
+        return {"properties": {"day": day, "stop_order": 1, "stop_id": stop_id}}
+
+    view = {
+        "geography": {
+            "plans": [
+                {
+                    "plan_id": "p",
+                    "stops": {"features": [stop(1, "a"), stop(2, "b")]},
+                    "validated_legs": {
+                        "features": [
+                            {"properties": {"day": 1, "duration_s": 1800, "distance_m": 1000}},
+                            {"properties": {"day": 2, "duration_s": seconds, "distance_m": 1000}},
+                        ]
+                    },
+                }
+            ]
+        },
+        "timeline": [{"day": 1, "lodging": "monterey"}, {"day": 2, "lodging": "monterey"}],
+    }
+    context = SimpleNamespace(
+        allowed_days=[1, 2],
+        known_places=[],
+        capabilities={},
+        accepted_plan_id="p",
+        selected_day=None,
+        selected_stop_id=None,
+        draft_operations=(),
+    )
+    facts = build_trip_facts(view, context)
+    assert facts["days"][1]["drive_minutes"] == 60  # The display value is the same in all three cases.
+    assert facts["trip"]["rest_days"] == rest
+    planner = rest_days({1: (30.0, ("a",)), 2: (seconds / 60, ("b",))}, {1: "monterey", 2: "monterey"}, (), None)
+    assert list(planner) == rest

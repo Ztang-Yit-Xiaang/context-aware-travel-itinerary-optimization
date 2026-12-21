@@ -3,15 +3,16 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from copy import copy
-from dataclasses import dataclass, field
-from math import isfinite
+from dataclasses import dataclass, field, replace
+from math import ceil, isfinite
 from typing import Any
 
 from ..daily_limits import (
     DEFAULT_MIN_DAILY_REST_MINUTES,
     anchors_at_own_hotels,
+    break_minutes,
     daily_limit_violations,
     required_rest_days,
     rest_days,
@@ -75,6 +76,17 @@ class PlanEvaluatorConfig:
     require_lodging_assignments: bool = True
     include_schedule_metrics: bool = False
     official_visit_access: dict[str, dict[str, Any]] = field(default_factory=dict)
+    # Official hours can depend on the calendar day of the visit (a weekly closing day, a
+    # seasonal road). When set, every evaluated plan gets the rows for its own day
+    # assignments (stop id -> day), so a stop moved to another day is checked on that day.
+    official_visit_access_for: Callable[[Mapping[str, int]], dict[str, dict[str, Any]]] | None = None
+    # A time budget the traveler set for some days (trip_replanner.check_indoor_time). Keys:
+    # drive_limit and time_limit (minutes or None), every_day, days (day numbers), stop_id
+    # (the day that holds this stop is limited too) and pace (for the required breaks).
+    traveler_day_budget: dict[str, Any] | None = None
+    # Stops a rest day may not hold beyond the required ones (an accepted whole-trip plan's
+    # required stops when a later edit is checked without that request).
+    rest_day_fixed_stop_ids: tuple[str, ...] = ()
     # Generated research instances use computed travel times, never road-validated legs.
     # Only those runs set this: the missing road evidence becomes a recorded warning, and
     # every schedule, closure and requirement check still decides eligibility.
@@ -105,6 +117,12 @@ class PlanEvaluator:
     def _at_own_hotels(self, plan: PlanArtifactV2) -> PlanEvaluator:
         """This evaluator with the day anchors at the plan's own hotels (see lodging_anchor_ids)."""
         config = anchors_at_own_hotels(self.config, plan.lodging_assignments)
+        if config.official_visit_access_for is not None:
+            config = replace(
+                config,
+                official_visit_access=config.official_visit_access_for(dict(plan.day_assignments)),
+                official_visit_access_for=None,
+            )
         if config is self.config:
             return self
         evaluator = copy(self)
@@ -1007,7 +1025,10 @@ class PlanEvaluator:
         trip_days = len(set(driving_by_day) | set(lodging))
         needed = required_rest_days(self.config.pace, trip_days)
         found = rest_days(
-            driving_by_day, lodging, rest_day_fixed_stop_ids(plan, self.config.required_stop_ids), self.config.pace
+            driving_by_day,
+            lodging,
+            rest_day_fixed_stop_ids(plan, (*self.config.required_stop_ids, *self.config.rest_day_fixed_stop_ids)),
+            self.config.pace,
         )
         if len(found) < needed:
             failures.append(
@@ -1210,6 +1231,32 @@ class PlanEvaluator:
         ):
             code = violation.split(":", 1)[0]
             failures.append(_failure(code, limit_messages[code], "hard", (str(day),)))
+        budget = self.config.traveler_day_budget
+        if budget and (budget["every_day"] or day in budget["days"] or budget["stop_id"] in sequence):
+            # The same sum the planner checked: unrounded driving, that pace's breaks, every visit.
+            active = travel_minutes + break_minutes(travel_minutes, budget["pace"]) + visit_minutes
+            drive_limit, time_limit = budget["drive_limit"], budget["time_limit"]
+            if drive_limit is not None and travel_minutes > drive_limit + 1e-6:
+                failures.append(
+                    _failure(
+                        "traveler_day_drive_limit_exceeded",
+                        f"Day {day} needs {ceil(travel_minutes)} minutes of driving. "
+                        f"The driving limit set for this day is {drive_limit:g} minutes.",
+                        "hard",
+                        (str(day),),
+                    )
+                )
+            if time_limit is not None and active > time_limit + 1e-6:
+                failures.append(
+                    _failure(
+                        "traveler_day_time_limit_exceeded",
+                        f"Day {day} needs {ceil(active)} minutes for driving, breaks and visits. "
+                        f"The limit set for this day is {time_limit:g} minutes, so it is "
+                        f"{ceil(active - time_limit)} minutes over. Shorten a visit or change the limit.",
+                        "hard",
+                        (str(day),),
+                    )
+                )
         return {
             "travel_minutes": float(travel_minutes),
             "visit_minutes": float(visit_minutes),
@@ -1225,7 +1272,15 @@ class PlanEvaluator:
 # Trip-level daily limits (daily_limits.py). They fail the evaluation as findings, but the
 # schedule-accounting artifacts describe the timed schedule only, and their readers
 # re-derive blocking codes from the stop traces and the day overrun.
-DAILY_LIMIT_FINDING_CODES = frozenset({"daily_travel_exceeded", "daily_rest_violated", "rest_days_insufficient"})
+DAILY_LIMIT_FINDING_CODES = frozenset(
+    {
+        "daily_travel_exceeded",
+        "daily_rest_violated",
+        "rest_days_insufficient",
+        "traveler_day_drive_limit_exceeded",
+        "traveler_day_time_limit_exceeded",
+    }
+)
 
 
 def _schedule_failures(failures: list[EvaluationFinding]) -> list[EvaluationFinding]:

@@ -1617,6 +1617,59 @@ class WorkspaceStore:
                 self._purge_expired_locked()
                 return {session.trip_id for session in self._sessions.values() if not self._is_expired(session)}
 
+    def _last_used(self, session: ProductSession) -> datetime:
+        try:
+            return datetime.fromisoformat(session.last_accessed_at)
+        except ValueError:
+            return datetime.min.replace(tzinfo=UTC)
+
+    def idle_sessions(self) -> list[ProductSession]:
+        """Sessions idle past SESSION_EVICTION_IDLE that hold no draft and no preview."""
+        with self._lock:
+            with self._snapshots.locked():
+                self._refresh_locked()
+                cutoff = datetime.now(UTC) - self.SESSION_EVICTION_IDLE
+                return [
+                    deepcopy(session)
+                    for session in self._sessions.values()
+                    if self._last_used(session) < cutoff and not session.draft and not session.proposal
+                ]
+
+    def reclaim_idle_sessions(
+        self,
+        *,
+        evict: frozenset[str] = frozenset(),
+        enough: Callable[[], bool] | None = None,
+    ) -> list[dict[str, Any]]:
+        """Free storage without taking away anything a visitor can still come back to.
+
+        Expired sessions always go. Of the sessions named in ``evict``, one goes only if it is
+        still idle past SESSION_EVICTION_IDLE and still holds no draft and no preview; the
+        caller names the ones with nothing else in them (see idle_sessions). They go oldest
+        first, and stop as soon as ``enough()`` says the store has room again. Returns the
+        proposals of the sessions that remain, so callers can keep their evidence.
+        """
+        with self._lock:
+            with self._snapshots.locked():
+                self._refresh_locked()
+                self._purge_expired_locked()
+
+                def delete(session: ProductSession) -> None:
+                    self._snapshots.delete(session.session_id)
+                    self._sessions.pop(session.session_id, None)
+
+                for session in tuple(self._sessions.values()):
+                    if self._is_expired(session):
+                        delete(session)
+                cutoff = datetime.now(UTC) - self.SESSION_EVICTION_IDLE
+                for session in sorted(self._sessions.values(), key=self._last_used):
+                    if self._last_used(session) >= cutoff or (enough is not None and enough()):
+                        break  # Sorted by last use: every later session is in use.
+                    # Checked again under the lock: a visitor may have come back since.
+                    if session.session_id in evict and not session.draft and not session.proposal:
+                        delete(session)
+                return [deepcopy(session.proposal) for session in self._sessions.values() if session.proposal]
+
     def _evict_idle_session_locked(self) -> None:
         # The caller holds the shared layout lock and has just refreshed every
         # session, so last_accessed_at is current across processes.

@@ -137,7 +137,10 @@ def _plan_geography(
         raise GeographyV2Error("plan_geography_invalid")
     if len(sequence) == 1:
         # Airports and hotels are route nodes, not visits. A single visit has
-        # no stop-to-stop fallback, so require a connected route through it.
+        # no stop-to-stop fallback, so require a connected route through it:
+        # its day's roads from the start and to the end, as in a round trip from
+        # one city. Each of those legs is still audited below. One stop with no
+        # declared legs has no road at all and stays invalid.
         pairs = [(s.get("origin_id"), s.get("destination_id")) for s in route_specs]
         if (
             not any(dest == sequence[0] for _, dest in pairs[:-1])

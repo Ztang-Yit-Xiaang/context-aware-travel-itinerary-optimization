@@ -30,6 +30,11 @@ DRIVING_ACCESS = {
 }
 
 
+# A road re-fetched for the same place may snap a few metres away; about 28 m, the same
+# allowance trip_replanner gives a dated plan's access points.
+ENDPOINT_TOLERANCE = 0.00025
+
+
 def at_parking(node, coordinate):
     return all(abs(a - b) <= 0.00012 for a, b in zip(coordinate, DRIVING_ACCESS[node][1], strict=True))
 
@@ -52,6 +57,7 @@ def edit_route_evidence(base: dict[str, Any], cells: list[dict[str, Any]]) -> di
 def apply_edit_route_evidence(base: dict[str, Any], evidence: dict[str, Any]) -> dict[str, Any]:
     from ..routing.matrix import RouteMatrixCell
     from .routing_runtime import valid_runtime_route_provenance
+    from .trip_replanner import _crosses_big_sur
 
     if (
         not isinstance(evidence, dict)
@@ -66,6 +72,12 @@ def apply_edit_route_evidence(base: dict[str, Any], evidence: dict[str, Any]) ->
     if evidence != expected or not evidence["cells"]:
         raise WorkspaceError("route_edit_evidence_invalid", 409)
     original = {(row["origin_id"], row["destination_id"]): row for row in base["cells"]}
+    # Where each place's checked roads begin and end in the registered matrix.
+    known_points: dict[str, list[Any]] = {}
+    for row in base["cells"]:
+        if len(row.get("geometry") or ()) >= 2:
+            known_points.setdefault(row["origin_id"], []).append(row["geometry"][0])
+            known_points.setdefault(row["destination_id"], []).append(row["geometry"][-1])
     pairs = set()
     rerouted = set()
     nodes = set(base["entity_ids"])
@@ -79,6 +91,7 @@ def apply_edit_route_evidence(base: dict[str, Any], evidence: dict[str, Any]) ->
                 raise ValueError("incomplete road evidence")
             cell = RouteMatrixCell(**row)
             pair = cell.origin_id, cell.destination_id
+            avoids_big_sur = not _crosses_big_sur(cell.geometry)
             cell.require_publication_eligible()
             if (
                 pair in pairs
@@ -91,7 +104,7 @@ def apply_edit_route_evidence(base: dict[str, Any], evidence: dict[str, Any]) ->
                 or row.get("road_validated") is not True
                 or row.get("fallback_used") is not False
                 or cell.context_snapshot_id != base["context_snapshot_id"]
-                or not valid_runtime_route_provenance(cell)
+                or not valid_runtime_route_provenance(cell, allow_detours=True)
                 or len(cell.geometry) < 2
                 or any(
                     len(point) != 2
@@ -103,7 +116,25 @@ def apply_edit_route_evidence(base: dict[str, Any], evidence: dict[str, Any]) ->
                 )
             ):
                 raise ValueError("invalid additive road")
-            if pair in original:
+            if pair in original and (
+                len(original[pair].get("geometry") or ()) < 2
+                or (avoids_big_sur and _crosses_big_sur(original[pair]["geometry"]))
+            ):
+                # A whole-trip plan keeps road-table times without a road for pairs it
+                # did not drive, and a plan that avoids Big Sur replaces a registered
+                # road through the corridor with a checked road outside it. Either way the
+                # new road must still start and end where the plan's places are.
+                old = original[pair].get("geometry") or ()
+                for i, node in ((0, pair[0]), (-1, pair[1])):
+                    expected = [old[i]] if len(old) >= 2 else known_points.get(node, ())
+                    if (
+                        expected
+                        and not any(math.dist(cell.geometry[i], point) <= ENDPOINT_TOLERANCE for point in expected)
+                        and not (node in DRIVING_ACCESS and at_parking(node, cell.geometry[i]))
+                    ):
+                        raise ValueError("replacement road moved an endpoint")
+                rerouted.add(pair)
+            elif pair in original:
                 # A registered leg may only change in a derived matrix for
                 # the exact original entrances with checked replacement access.
                 old = original[pair]["geometry"]

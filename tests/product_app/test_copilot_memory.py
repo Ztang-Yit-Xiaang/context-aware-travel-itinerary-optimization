@@ -542,6 +542,16 @@ def test_nearby_feedback_updates_map_but_never_stages_an_edit(runtime):
         ("I don't like short drives.", {"short_drives": -1}),
         ("我不喜歡博物館卻喜歡步道。", {"culture": -1, "hiking": 1}),
         ("我喜歡海邊也不喜歡博物館。", {"coast": 1, "culture": -1}),
+        ("我喜歡不擁擠的海邊。", {"coast": 1}),
+        ("我喜欢不拥挤的海边和不太热的公园。", {"coast": 1, "nature": 1}),
+        ("我不太喜歡博物館。", {"culture": -1}),
+        # "No longer like" is a dislike, in both scripts and with other opinions beside it.
+        ("我不再喜欢海边了。", {"coast": -1}),
+        ("我不再喜歡海邊了。", {"coast": -1}),
+        ("我不再喜欢海边了，但还是喜欢博物馆。", {"coast": -1, "culture": 1}),
+        ("我没那么喜欢博物馆。", {"culture": -1}),
+        ("我再也不喜欢博物馆了。", {"culture": -1}),
+        ("我不想長途開車。", {"short_drives": 1}),
         ("Do I like museums?", {}),
         ("Do I like beaches and dislike museums?", {}),
         ("My friend likes beaches and hates museums.", {}),
@@ -691,6 +701,30 @@ def test_preferences_survive_new_chat_and_are_scoped_to_verified_storage(runtime
     else:
         assert service.conversations.travel_profile(session.session_id).signals
         assert not (root / "preferences" / "account.json").exists()
+
+
+@pytest.mark.parametrize("account", [False, True])
+def test_a_withdrawn_liking_is_stored_as_a_dislike_and_survives_a_new_chat(runtime, tmp_path, account):
+    from itinerary_system.product_app.conversations import ConversationRepository
+
+    service, session = runtime.service, runtime.session
+    root = tmp_path / "state"
+    service.conversations = ConversationRepository(root, account_preferences=account)
+    runtime.send("我喜歡不擁擠的海邊。")
+    assert service.conversations.travel_profile(session.session_id).signals == {"coast": 1}
+    # This sentence was read as another liking, so the saved preference stayed positive.
+    runtime.send("我不再喜欢海边了。")
+    assert service.conversations.travel_profile(session.session_id).signals == {"coast": -1}
+    # A limit for this trip only is not an opinion and does not touch the saved preference.
+    runtime.send("这次行程每天最多开三小时。")
+    assert service.conversations.travel_profile(session.session_id).signals == {"coast": -1}
+    old = service.read_conversation(session)
+    fresh = asyncio.run(service.new_chat(session, session.revision, old.conversation_id))
+    assert fresh["preferences"]["topics"] == {"coast": -1}
+    # A rebuilt repository reads the same stored direction.
+    service.conversations = ConversationRepository(root, account_preferences=account)
+    assert service.conversations.travel_profile(session.session_id).signals == {"coast": -1}
+    assert session.draft == [] and session.proposal is None
 
 
 def test_nearby_question_and_reaction_use_only_the_actual_map_pick(runtime):

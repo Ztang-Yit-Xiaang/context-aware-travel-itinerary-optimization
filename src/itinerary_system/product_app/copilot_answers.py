@@ -23,6 +23,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from ..daily_limits import pace_limits_summary, rest_days
 from .choice_learning import Weather, weather_scenario
 from .models import CopilotContextV1, CopilotHighlightsV1, CopilotIntentV1, CopilotInterpretationV1, CopilotTurnV1
+from .provider_spend import parse_within
 from .travel_preferences import _SITUATIONAL, Signal, Topic, TravelProfile, is_trip_pick
 from .trip_planning import _number as _trip_number
 
@@ -1024,7 +1025,7 @@ def build_trip_facts(
     }
     # The planner uses the final day's destination as a base for rest-day checks.
     # It does not represent another hotel night in the trip or its detours.
-    light = _rest_day_numbers(days, fixed)
+    light = _rest_day_numbers(days, fixed, drive_seconds=drive_by_day)
     if days:
         days[-1]["lodging"] = None
     facts: dict[str, Any] = {
@@ -1120,16 +1121,29 @@ REST_DAY_RULE = "Whole-trip planning by pace: " + pace_limits_summary()
 FIXED_OWNERSHIP_STRENGTHS = frozenset({"locked", "booked"})
 
 
-def _rest_day_numbers(days: list[dict[str, Any]], fixed_stop_ids: Iterable[str] = ()) -> list[int]:
+def _rest_day_numbers(
+    days: list[dict[str, Any]],
+    fixed_stop_ids: Iterable[str] = (),
+    *,
+    drive_seconds: Iterable[float | None] | None = None,
+) -> list[int]:
     """Rest days by the planner's rule (daily_limits.rest_days): the same overnight base as the
-    night before, at most the rest-day driving limit, and no fixed (required, locked or booked) stop."""
+    night before, at most the rest-day driving limit, and no fixed (required, locked or booked) stop.
+
+    ``drive_seconds`` is each day's recorded driving in ``days`` order. The rule is applied to
+    that exact time: the rounded ``drive_minutes`` is for display, and a 60.4-minute day
+    shown as 60 minutes is not a rest day.
+    """
+    exact = [None if row["drive_minutes"] is None else row["drive_minutes"] * 60.0 for row in days]
+    if drive_seconds is not None:
+        exact = list(drive_seconds)
     # An unrecorded drive cannot be shown to be within the rest-day limit.
     driving = {
         row["day"]: (
-            math.inf if row["drive_minutes"] is None else float(row["drive_minutes"]),
+            math.inf if seconds is None else float(seconds) / 60.0,
             tuple(str(stop["stop_id"]) for stop in row["stops"]),
         )
-        for row in days
+        for row, seconds in zip(days, exact, strict=True)
     }
     nights = {row["day"]: row["lodging"] for row in days if row["lodging"]}
     return list(rest_days(driving, nights, fixed_stop_ids, None))
@@ -1147,11 +1161,11 @@ def _sanitized_reply(text: str, *, limit: int, empty: str) -> str:
     The interpretation validator rejects a message that claims a booking, payment or change, so
     every provider-written reply (an answer or an off-topic redirect) is replaced here first.
     """
-    from .copilot import _FALSE_EXECUTION_CLAIMS
+    from .copilot import claims_external_execution
 
     body = text.replace("\\n", "\n").strip()[:limit] or empty
     body = re.sub(r"\*\*([^*\n]+)\*\*", r"\1", body)
-    if any(pattern.search(body) for pattern in _FALSE_EXECUTION_CLAIMS):
+    if claims_external_execution(body):
         body = "I can describe the current plan, but I cannot book, pay for or confirm anything."
     return body
 
@@ -1494,18 +1508,19 @@ async def _ask_trip(adapter, facts, history, message, instructions, schema):
 
     client = adapter._require_client()
     try:
-        async with asyncio.timeout(adapter.timeout_seconds):
-            response = await client.responses.parse(
-                model=adapter.model,
-                instructions=instructions,
-                input=_prompt_input(facts, _recent(history), message),
-                text_format=schema,
-                reasoning={"effort": "low"},
-                max_output_tokens=2_200,
-                store=False,
-                tools=[],
-                timeout=adapter.timeout_seconds,
-            )
+        response = await parse_within(
+            client,
+            adapter.timeout_seconds,
+            model=adapter.model,
+            instructions=instructions,
+            input=_prompt_input(facts, _recent(history), message),
+            text_format=schema,
+            reasoning={"effort": "low"},
+            max_output_tokens=2_200,
+            store=False,
+            tools=[],
+            timeout=adapter.timeout_seconds,
+        )
     except asyncio.CancelledError:
         raise
     except TimeoutError as exc:

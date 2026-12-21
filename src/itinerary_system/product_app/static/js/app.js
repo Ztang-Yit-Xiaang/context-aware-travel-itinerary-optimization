@@ -90,13 +90,14 @@ let workspaceNoticeEpoch = 0;
 const SESSION_STORAGE_KEY = "itinerary-repair-copilot.session.v1";
 const PENDING_MUTATION_KEY = "itinerary-repair-copilot.pending-mutation.v1";
 const PENDING_INPUT_KEY = "itinerary-repair-copilot.pending-input.v1";
+const PENDING_MESSAGE_KEY = "itinerary-repair-copilot.pending-message.v1";
 
 // Reading window.localStorage throws when a browser blocks site data; without this guard the
 // module stops before startup can show anything. The storage wrapper treats null as unavailable.
 const browserStorage = name => { try { return window[name]; } catch { return null; } };
 const workspaceStorage = createWorkspaceStorage({
   persistent: browserStorage("localStorage"), tab: browserStorage("sessionStorage"), sessionKey: SESSION_STORAGE_KEY,
-  scopedKeys: [PENDING_MUTATION_KEY, PENDING_INPUT_KEY],
+  scopedKeys: [PENDING_MUTATION_KEY, PENDING_INPUT_KEY, PENDING_MESSAGE_KEY],
   accountScope: workspaceAccountScope,
 });
 let interestRefreshRunning = false;
@@ -147,6 +148,11 @@ const copilot = createCopilotController({
   renderAll,
   syncPreviewRuntime: syncPreviewRuntimeFromSession,
   onIdle: flushQueuedWorkspaceRefresh,
+  messageMemory: {
+    read: () => JSON.parse(workspaceStorage.getItem(PENDING_MESSAGE_KEY) || "null"),
+    write: record => record ? workspaceStorage.setItem(PENDING_MESSAGE_KEY, JSON.stringify(record))
+      : workspaceStorage.removeItem(PENDING_MESSAGE_KEY),
+  },
   onPreferenceChange() {
     if (state.session && state.workspace) void forecast.update(true);
     if (!state.interestRegions.enabled) return;
@@ -4150,6 +4156,9 @@ const API_ERROR_COPY = {
   invalid_copilot_stream: "The reply could not be read. Check the saved conversation before trying again.",
   copilot_stream_incomplete: "The connection closed before the reply finished. Check its saved status before sending it again.",
   copilot_outcome_unknown: "The provider outcome is unknown. This message will not be sent again automatically; checking it only reconciles saved status.",
+  copilot_operation_completed: "This request already has a reply. Nothing was sent again.",
+  copilot_retry_target_unknown: "The message to retry is no longer in this conversation. Send it as a new message.",
+  copilot_step_record_unavailable: "Copilot could not record this request, so it was not sent. Nothing was changed. Try again in a moment.",
   copilot_result_context_stale: "The itinerary changed while the reply was running. The reply is retained in history but cannot stage changes for this newer itinerary.",
   conversation_turn_limit_reached: "This conversation is full. Start a new conversation before sending another message. No provider call was made.",
   conversation_size_limit_reached: "This conversation has reached its storage limit. Start a new conversation. No provider call was made.",
@@ -4165,6 +4174,8 @@ const API_ERROR_COPY = {
   trip_planning_constraints_infeasible: "No route satisfies the trip constraints together. Review the trip length, required stops and daily driving limit before trying again.",
   trip_planning_required_place_unavailable: "A requested stop is unavailable under the current road or weather checks. Undo this draft and try another stop.",
   trip_planning_driving_limit_exceeded: "The validated driving route exceeds your daily driving limit. Increase the limit or change the stops.",
+  trip_planning_dated_profile_requires_clarification: "This trip was planned with rest days, and the dated swap cannot check them. Your saved trip is unchanged. Ask for a new whole-trip plan with your travel dates instead.",
+  trip_planning_extension_profile_requires_clarification: "This trip was planned with a pace, interests or rest days that the extra Yosemite days cannot keep. Your saved trip is unchanged. Ask for a new whole-trip plan with the longer stay instead.",
   trip_indoor_budget_exceeded: "The latest drive and visit times exceed your limit. Keep your trip or ask for a shorter stop.",
   trip_planning_solver_timeout: "The optimizer ran out of time before finding a feasible itinerary. Try a simpler draft or preview again.",
   trip_planning_solver_quality: "The search stopped before it could rule out a much shorter route. We kept your saved trip. Retry or set a daily driving limit.",
