@@ -1256,8 +1256,10 @@ export function createCopilotController({
           tcl_chinese_theatre: "TCL Chinese Theatre", santa_barbara_county_courthouse: "Santa Barbara County Courthouse",
         };
         if (p.end_city) {
-          const label = id => placeNames[id] || ({ uc_berkeley: "UC Berkeley", elephant_seal: "Elephant Seal Vista Point",
-            santa_barbara: "Santa Barbara downtown" })[id] || id.replace(/^ca_gateway_/, "").split("_").map(w => w[0].toUpperCase() + w.slice(1)).join(" ") + " city center";
+          const labels = getState().workspace.trip_place_labels;
+          const label = id => placeNames[id] || labels?.[id] || ({
+            uc_berkeley: "UC Berkeley", elephant_seal: "Elephant Seal Vista Point", santa_barbara: "Santa Barbara downtown",
+          })[id] || "Unlisted stop";
           const stops = p.required_place_ids.map(id => [
             p.visit_days[id] ? "Day " + p.visit_days[id] : "Flexible", label(id),
             p.visit_minutes[id] && p.visit_minutes[id] + " min",
