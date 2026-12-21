@@ -114,7 +114,7 @@ def _key(place_id):
     return hashlib.sha256(place_id.encode()).hexdigest()[:24]
 
 
-def _topic(theme):
+def choice_topic(theme):
     if theme == "historical":
         return "history"
     return theme if theme in TOPICS else "other"
@@ -170,7 +170,7 @@ class Arm(BaseModel):
             theme = next((t for t in TOPICS if t in tags), None)
         return cls(
             key=_key(key),
-            topic=_topic(theme),
+            topic=choice_topic(theme),
             indoor=_shelter(key, point.get("place_categories", ())),
         )
 
@@ -214,7 +214,7 @@ class PickPrediction(BaseModel):
 def card_arm(row):
     return Arm(
         key=_key(row.parameters.focus_id),
-        topic=_topic(row.theme),
+        topic=choice_topic(row.theme),
         indoor=True if hasattr(row.parameters, "indoor_id") else _shelter(row.parameters.focus_id),
     )
 
