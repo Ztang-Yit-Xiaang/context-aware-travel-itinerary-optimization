@@ -559,8 +559,11 @@ button::before,
 .copilot-preview-result[data-preview-state="PREVIEW_RENDERED"] { border-left: 3px solid var(--success); }
 .copilot-preview-result.is-error { border-left: 3px solid var(--danger); background: #fff3f1; }
 .copilot-preview-result p { color: var(--muted); font-size: 12px; line-height: 1.45; }
-.copilot-recovery-actions { display: flex; gap: 7px; margin-top: 10px; }
-.copilot-recovery-actions button { min-height: 40px; padding: 0 11px; border: 1px solid var(--line); border-radius: 8px; background: white; color: var(--ink); font-weight: 700; cursor: pointer; }
+.copilot-recovery-actions, .copilot-recovery-choices { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 10px; }
+.copilot-recovery-actions[hidden], .copilot-recovery-choices[hidden] { display: none; }
+.copilot-recovery-actions button, .copilot-recovery-choices button { min-height: 44px; padding: 0 11px; border: 1px solid var(--line); border-radius: 8px; background: white; color: var(--ink); font-weight: 700; cursor: pointer; }
+.copilot-recovery-actions button:disabled, .copilot-recovery-choices button:disabled { opacity: .55; cursor: default; }
+.copilot-recovery-detail { margin-top: 8px; color: var(--muted); font-size: 13px; line-height: 1.45; }
 .quick-prompts { display: flex; gap: 7px; overflow-x: auto; padding: 9px 14px; }
 .quick-prompts button { min-height: 44px; border: 1px solid var(--line); background: white; border-radius: 999px; white-space: nowrap; font-size: 12px; cursor: pointer; }
 .copilot-dock .icon-button { width: 44px; height: 44px; }
