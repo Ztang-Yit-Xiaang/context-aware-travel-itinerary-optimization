@@ -411,7 +411,13 @@ class CopilotServiceMixin:
                 refined = self._refine_visit_time(context, history, message)
                 direct = explicit_visit_change(context, message) or replacement_question(context, message)
                 brief = personal_brief(message)
-                if brief is not None:
+                from .worship import asks_about_worship, worship_reply
+
+                if brief is not None and asks_about_worship(brief) and self.copilot.provider_name == "openai":
+                    interpretation, preference_event = await worship_reply(
+                        self, session, context, brief, new_trip_profile=profile
+                    )
+                elif brief is not None:
                     interpretation, preference_event = await plan_from_text(
                         self.copilot, profile, brief, root=self.registry.repository_root
                     )
@@ -425,7 +431,10 @@ class CopilotServiceMixin:
                 ):
                     interpretation, preference_event = direct, None
                 elif self.copilot.provider_name == "openai":
-                    interpretation, preference_event = await self._travel_dialogue(
+                    public_stops = None
+                    if asks_about_worship(message):
+                        public_stops = await worship_reply(self, session, context, message)
+                    interpretation, preference_event = public_stops or await self._travel_dialogue(
                         session, view, context, history, profile, message, clarification=direct
                     )
                 else:

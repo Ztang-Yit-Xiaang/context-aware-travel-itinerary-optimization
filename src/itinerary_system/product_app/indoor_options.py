@@ -360,9 +360,13 @@ def require_sourced_offer(service, session, parameters):
     else:
         bundle = service.compiler_for_session(session)._planning_baseline_bundle or {}
     plan_id = bundle.get("plan", {}).get("plan_id")
+    if not bundle and not session.draft and timed and any(isinstance(v, dict) and v.get("worship") for v in sources):
+        # A new trip can start on the demo itinerary, with no prior planning bundle.
+        # Still require this account's exact checked card against the accepted parent.
+        plan_id = session.accepted_plan_id
     if not plan_id or plan_id != (proposal.get("child_plan_id") if session.draft else session.accepted_plan_id):
         raise WorkspaceError("trip_revision_mismatch", 409)
-    previous = bundle["parameters"]
+    previous = bundle.get("parameters", {})
     known = all(v in previous.get("web_visits", ()) for v in sources)
     if known and not timed and not session.draft:
         return
@@ -551,10 +555,12 @@ def _ranked(root, bundle, old, stamp, profile, request, discoveries=(), web_only
     return ranked, checked
 
 
-def _drive(bundle, day):
+def _drive(bundle, day, *, final_only=False):
     row = bundle["days"][day - 1]
     path = [row["start_anchor_id"], *row["stop_ids"], row["end_anchor_id"]]
     durations = {(c["origin_id"], c["destination_id"]): c["duration_s"] for c in bundle["route_matrix"]["cells"]}
+    if final_only:
+        path = path[-2:]
     return sum(durations[u, v] for u, v in zip(path, path[1:], strict=False) if u != v) / 60
 
 
@@ -562,7 +568,7 @@ def indoor_timing(bundle, params, day=None):
     """Match itinerary driving labels. Round up the total to avoid overstating spare time."""
     day = day or params.visit_days[params.focus_id]
     drive = _drive(bundle, day)
-    active = check_indoor_time(params, bundle["days"][day - 1], drive)
+    active = check_indoor_time(params, bundle["days"][day - 1], drive, final_leg=_drive(bundle, day, final_only=True))
     return dict(drive=math.floor(drive + 0.5), active=math.ceil(active - 1e-6))
 
 
@@ -789,7 +795,9 @@ def _compare(compiler, bundle, old, request, pool, stamp, readings, explore=Fals
     return options, reason, conflicts
 
 
-def _target(compiler, session, request, forecast, zh):
+def displayed_trip(compiler, session, zh):
+    """Only the active personal trip or an exact, checked one-operation preview."""
+
     def stop(en, cn):
         return cn if zh else en
 
@@ -816,6 +824,16 @@ def _target(compiler, session, request, forecast, zh):
             "Open Plan my own trip and preview a California itinerary first. I can then compare indoor routes against your actual stops and nights.",
             "请先用 Plan my own trip 预览一份加州行程。我就能按你的实际景点和住宿比较室内路线。",
         )
+    return bundle
+
+
+def _target(compiler, session, request, forecast, zh):
+    def stop(en, cn):
+        return cn if zh else en
+
+    bundle = displayed_trip(compiler, session, zh)
+    if isinstance(bundle, str):
+        return bundle
     if request.other_requirement == "multiple_days":
         if not request.daily_scope_quote:
             return stop(

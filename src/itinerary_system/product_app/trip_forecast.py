@@ -20,6 +20,7 @@ from .trip_planning import (
     DayFitParameters,
     IndoorTripParameters,
     PersonalTripParameters,
+    SourcedVisit,
     validate_trip_parameters,
 )
 from .workspace import WorkspaceError
@@ -361,12 +362,72 @@ def _alternatives(bundle, places, profile, grids, start, today, visits):
     return (swaps[:1] + shifts[:1] + swaps[1:] + shifts[1:])[:3]
 
 
+def _visit_sources(params, places):
+    """Match addresses to the current stop, including repeat visits on other days."""
+    sources = []
+    for info in params.get("web_visits", []):
+        place = places.get(SourcedVisit.model_validate(info).place_id)
+        if place and (place.get("name") or place.get("attraction_name")) == info["name"]:
+            sources.append(
+                dict(
+                    info,
+                    day=place["day"],
+                    minutes=place["visit_duration_minutes"],
+                    window=place.get("time_window_constraint"),
+                )
+            )
+    return sources
+
+
+def edited_forecast(compiler, session, plan_id, *, today=None):
+    """Read current stops after a map edit. Never offer the ancestor as a new plan."""
+    previous = getattr(compiler, "_planning_baseline_bundle", None)
+    if not previous or not previous["parameters"].get("end_city"):
+        raise WorkspaceError("dated_trip_required", 409)
+    params = previous["parameters"]
+    places = {}
+    if plan_id == session.accepted_plan_id and compiler.parent_plan_id == plan_id:
+        for stop in compiler.parent_plan["selected_stops"]:
+            places[stop["poi_id"]] = dict(stop, name=stop["attraction_name"])
+    else:
+        proposal = session.proposal or {}
+        plan = proposal.get("geography_plan") or {}
+        if (
+            proposal.get("state") != "eligible"
+            or plan.get("plan_id") != plan_id
+            or proposal.get("child_plan_id") != plan_id
+            or not plan.get("content_hash")
+            or plan["content_hash"] != proposal.get("child_plan_content_hash")
+            or proposal.get("parent_plan_id") != session.accepted_plan_id
+        ):
+            raise WorkspaceError("dated_trip_required", 409)
+        for feature in plan["stops"]["features"]:
+            row = feature["properties"]
+            lon, lat = feature["geometry"]["coordinates"]
+            places[row["stop_id"]] = dict(row, latitude=lat, longitude=lon)
+    sources = _visit_sources(params, places)
+    departure = params.get("departure_date")
+    result = dict(plan_id=plan_id, departure_date=departure, edited=True, sources=sources, status="undated")
+    if not departure:
+        return result
+    start = date.fromisoformat(departure)
+    visits = [
+        dict(
+            day=p["day"], id=key, name=p["name"], date=(start + timedelta(days=p["day"] - 1)).isoformat(), weather=None
+        )
+        for key, p in places.items()
+    ]
+    return _outlook(result, visits, places, today or datetime.now(ZoneInfo(ZONE)).date(), start)
+
+
 def trip_forecast(bundle, profile, *, today=None, wait_after_failure=False):
     today = today or datetime.now(ZoneInfo(ZONE)).date()
     params = bundle["parameters"]
     plan = bundle["plan"]
     base = _change(bundle, params.get("departure_date"))
     result = dict(plan_id=plan["plan_id"], departure_date=params.get("departure_date"), base=base, status="undated")
+    if any(v.get("worship") for v in params.get("web_visits", ())):
+        result["sources"] = _visit_sources(params, {s["poi_id"]: s for s in plan["selected_stops"]})
     if "indoor_id" in params or "timed_id" in params:
         from .indoor_options import indoor_timing
 
@@ -384,15 +445,21 @@ def trip_forecast(bundle, profile, *, today=None, wait_after_failure=False):
         d = plan["day_assignments"][key]
         stamp = (start + timedelta(days=d - 1)).isoformat()
         visits.append(dict(day=d, id=key, name=places[key]["name"], date=stamp, weather=None))
+    return _outlook(
+        result, visits, places, today, start, bundle=bundle, profile=profile, wait_after_failure=wait_after_failure
+    )
+
+
+def _outlook(result, visits, places, today, start, *, bundle=None, profile=None, wait_after_failure=False):
     result.update(visits=visits, checked_at=None, status="outside", options=[])
     horizon = today + timedelta(days=HORIZON)
-    if start >= horizon or (start - today).days + params["total_days"] <= 0:
+    if start >= horizon or not any(today.isoformat() <= v["date"] < horizon.isoformat() for v in visits):
         return result
-    keys = sorted((set(plan["sequence"]) | TAGS.keys()) & places.keys())
-    points = tuple((round(places[k]["latitude"], 3), round(places[k]["longitude"], 3)) for k in keys)
+    keys = sorted(({v["id"] for v in visits} | (TAGS.keys() if bundle else set())) & places.keys())
     try:
+        points = tuple((round(places[k]["latitude"], 3), round(places[k]["longitude"], 3)) for k in keys)
         checked, forecasts = _forecast(points, wait_after_failure=wait_after_failure)
-    except (requests.RequestException, ValueError, TypeError):
+    except (requests.RequestException, ValueError, TypeError, KeyError):
         return {**result, "status": "unavailable"}
     grids = dict(zip(keys, forecasts, strict=True))
     for visit in visits:
@@ -404,5 +471,5 @@ def trip_forecast(bundle, profile, *, today=None, wait_after_failure=False):
         **result,
         "status": status,
         "checked_at": checked,
-        "options": _alternatives(bundle, places, profile, grids, start, today, visits),
+        "options": _alternatives(bundle, places, profile, grids, start, today, visits) if bundle else [],
     }

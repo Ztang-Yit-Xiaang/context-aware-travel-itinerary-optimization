@@ -968,6 +968,7 @@ class ConversationRepository:
                 validated = PreferenceEvent.model_validate(payload["preference_event"])
                 if interpretation.state != "answered" and (
                     validated.offer
+                    or validated.listings
                     or validated.visit
                     or validated.indoor
                     or validated.comparison_ref

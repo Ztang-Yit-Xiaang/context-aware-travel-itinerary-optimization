@@ -586,6 +586,9 @@ Choose ONE action. Use null for irrelevant parameters, false for another unless 
   If genuinely ambiguous, discuss and ask for the missing detail. Do not drop conditions or choose one operation
   from a compound request. Use edit_request for other compound, trip-wide, dated, constraint and repair edits.
   Time-budget comparisons and changing their limits always use discuss + indoor, never edit_request.
+  For a question about the traveler’s scheduled stop, use visit_minutes and planned_window on that visit.
+  This is the requested local interval from earliest permitted start to latest departure. It is not a precise
+  arrival time, a venue opening schedule, confirmation of entry or a scheduled service. Never infer religious beliefs.
   This includes relaxing a budget after a failed comparison, with or without a venue or hotel lock.
   Give a useful answer even if the full edit cannot be applied, including practical alternatives or tradeoffs.
 
@@ -852,6 +855,11 @@ def draft_facts(context, proposal, trip=None):
                     {
                         "name": row.get("name"),
                         "visit_minutes": row.get("visit_duration_minutes"),
+                        **(
+                            {"planned_window": row["time_window_constraint"]}
+                            if row.get("time_window_constraint")
+                            else {}
+                        ),
                         **_stop_weather_facts(row.get("inspector_metadata") or {}, preview["can_accept"]),
                     }
                     for row in visits
@@ -971,6 +979,11 @@ def build_trip_facts(
                         "city": row.get("city"),
                         "order": row.get("stop_order"),
                         "visit_minutes": row.get("visit_duration_minutes"),
+                        **(
+                            {"planned_window": row["time_window_constraint"]}
+                            if row.get("time_window_constraint")
+                            else {}
+                        ),
                         "itinerary_role": row.get("itinerary_role"),
                         "place_categories": row.get("place_categories") or [],
                         **_stop_weather_facts(row.get("inspector_metadata") or {}, trip_passed),

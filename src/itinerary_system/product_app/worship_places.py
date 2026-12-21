@@ -1,0 +1,138 @@
+"""Public contact addresses for route planning, never a directory of private meeting sites.
+
+The final column is the venue's own public page. Points are Census public street matches
+rounded to six decimals. Each trip still requires a road snap and checked route both ways.
+No office hours or recurring service times are assumed.
+"""
+
+ADDRESS_CHECKED = "2026-12-21"
+PLACES = (
+    (
+        "catholic",
+        "St. Thomas More Church",
+        "1300 Junipero Serra Boulevard, San Francisco, CA 94132",
+        37.711534,
+        -122.471324,
+        "https://stmchurch.com/contact-2/",
+    ),
+    (
+        "lutheran",
+        "St. Mark's Lutheran Church",
+        "1111 O'Farrell Street, San Francisco, CA 94109",
+        37.784433,
+        -122.423029,
+        "https://www.stmarks-sf.org/about/directions",
+    ),
+    (
+        "presbyterian",
+        "St. John's Presbyterian Church",
+        "25 Lake Street, San Francisco, CA 94118",
+        37.786843,
+        -122.459588,
+        "https://www.stjohnssf.org/contact",
+    ),
+    (
+        "buddhist",
+        "San Francisco Zen Center – City Center",
+        "300 Page Street, San Francisco, CA 94102",
+        37.773713,
+        -122.425783,
+        "https://www.sfzc.org/locations/city-center",
+    ),
+    (
+        "buddhist",
+        "Sokoji Soto Mission",
+        "1691 Laguna Street, San Francisco, CA 94115",
+        37.786589,
+        -122.428384,
+        "https://www.sokoji.org/",
+    ),
+    (
+        "synagogue",
+        "Congregation Emanu-El",
+        "2 Lake Street, San Francisco, CA 94118",
+        37.786968,
+        -122.459356,
+        "https://www.emanuelsf.org/about-us/contact-visit",
+    ),
+    (
+        "mosque",
+        "Islamic Society of San Francisco",
+        "20 Jones Street, San Francisco, CA 94102",
+        37.781356,
+        -122.411997,
+        "https://islamsf.org/",
+    ),
+    (
+        "mosque",
+        "Islamic Center of San Francisco",
+        "400 Crescent Avenue, San Francisco, CA 94110",
+        37.734827,
+        -122.416756,
+        "https://www.icofsf.org/contact-1",
+    ),
+    (
+        "catholic",
+        "Our Lady of Peace Shrine",
+        "2800 Mission College Boulevard, Santa Clara, CA 95054",
+        37.38712,
+        -121.98018,
+        "https://www.olop-shrine.org/contact-us/",
+    ),
+    (
+        "presbyterian",
+        "First Presbyterian Church of Monterey",
+        "501 El Dorado Street, Monterey, CA 93940",
+        36.591674,
+        -121.892354,
+        "https://fpcmonterey.org/",
+    ),
+    (
+        "presbyterian",
+        "First Presbyterian Church of Santa Barbara",
+        "21 E Constance Ave, Santa Barbara, CA 93105",
+        34.436677,
+        -119.722085,
+        "https://www.fpcsb.org/contact",
+    ),
+    (
+        "catholic",
+        "Saint Barbara Parish",
+        "2201 Laguna Street, Santa Barbara, CA 93105",
+        34.437159,
+        -119.712557,
+        "https://www.saintbarbaraparish.org/contact",
+    ),
+    (
+        "congregational",
+        "First Congregational Church of Los Angeles",
+        "540 S Commonwealth Ave, Los Angeles, CA 90020",
+        34.064579,
+        -118.285595,
+        "https://www.fccla.org/visit",
+    ),
+    (
+        "catholic",
+        "Resurrection Catholic Church",
+        "3324 East Opal St, Los Angeles, CA 90023",
+        34.023018,
+        -118.205934,
+        "https://www.resurrectionla.com/visit-us",
+    ),
+    (
+        "hindu",
+        "ISKCON Los Angeles",
+        "3764 Watseka Ave, Los Angeles, CA 90034",
+        34.025331,
+        -118.397509,
+        "https://iskconla.com/contact-us/",
+    ),
+    (
+        "mosque",
+        "Masjid Bilal Islamic Center",
+        "4016 S. Central Ave., Los Angeles, CA 90011",
+        34.010654,
+        -118.256432,
+        "https://www.masjidbilalonline.com/about-masjid-bilal-islamic-center.html",
+    ),
+)

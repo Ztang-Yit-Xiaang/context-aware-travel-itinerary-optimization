@@ -93,6 +93,12 @@ export function showTripOptionComparison(group, rows, zh, checked) {
   metric(say("Precip. chance", "降水概率"), ({item}) => (item.moved_to ? dayName(item.moved_to) + " · " : "")
     + (item.chance == null ? say("No forecast", "暂无预报") : item.chance + "%")
     + (item.issues?.length ? say(" · Rain possible", " · 注意降雨") : ""));
+  if (rows.every(r => r.item.theme === "worship")) {
+    for (const visit of rows[0].item.parameters.web_visits.filter(v => v.worship && v.worship.day !== day)) {
+      const d = visit.worship.day;
+      metric(dayName(d), r => r.item.parameters.web_visits.find(v => v.worship?.day === d)?.name || "—");
+    }
+  }
 
   // Delegate to the original card so preview replacement, eligibility and learning
   // have a single entry point, including after a session changes in another tab.

@@ -105,6 +105,16 @@ class WebChoice(Place):
     state: str | None = None
 
 
+class PublicListing(_Strict):
+    """Source-only results. No rating target, preference features, or map coordinates."""
+
+    name: str = Field(min_length=2, max_length=105)
+    advice: str = Field(min_length=1, max_length=920)
+    address: str | None
+    checked: str
+    sources: list[str] = Field(min_length=1, max_length=3)
+
+
 class ChatReward(_Strict):
     turn_id: str = Field(pattern=r"^copilot_turn_[a-f0-9]{32}$")
     value: Literal[-1, 1]
@@ -155,6 +165,7 @@ class PreferenceEvent(_Strict):
     by_drive: bool = False
     indoor: IndoorOptions | None = None
     research: WebChoice | None = None
+    listings: list[PublicListing] = Field(default_factory=list, max_length=3)
     reaction: ChatReward | None = None
     visit: VisitOffer | None = None
     signals: dict[Topic, int] = Field(default_factory=dict)
@@ -191,7 +202,7 @@ class PreferenceEvent(_Strict):
             or self.research
             or self.reaction
         )
-        if sum([self.reset, evidence, bool(self.reward_for)]) != 1:
+        if sum([self.reset, evidence, bool(self.reward_for), bool(self.listings)]) != 1:
             raise ValueError("invalid_event")
         return self
 
@@ -978,6 +989,8 @@ _PICK_REFERENCE = re.compile(r"^(?:(?:this|that|these|those)\s+|[这這那](?:[�
 
 def dialogue_evidence(reading, message):
     """Ground memory in this user's words, never in retrieved text or an assistant answer."""
+    from .worship import asks_about_worship
+
     stated, experience, interests = {}, {}, {}
 
     # Permit differences in capitalization and surrounding quotation marks.
@@ -994,7 +1007,7 @@ def dialogue_evidence(reading, message):
         return bool(parts)
 
     text = "".join(
-        "。" if _SITUATIONAL.search(clause) or weather_scenario(clause) else clause
+        "。" if _SITUATIONAL.search(clause) or weather_scenario(clause) or asks_about_worship(clause) else clause
         for clause in re.split(r"(?<=[.!?;。！？；])|(?=\bbut (?:i|we)\b|但(?:是)?我)", normalized(message))
     )
     # A reaction to one recommendation must not also become an inferred
