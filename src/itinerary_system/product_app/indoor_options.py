@@ -6,6 +6,7 @@ import json
 import math
 import re
 import time
+from collections import Counter
 from copy import copy
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -17,7 +18,15 @@ import requests
 
 from . import trip_forecast as weather
 from .candidate_discovery import _haversine_m
-from .choice_learning import THEMES, TOPIC_LABELS, TripChoice, sourced_topic
+from .choice_learning import (
+    THEMES,
+    TOPIC_LABELS,
+    TripChoice,
+    comparable_topics,
+    comparison_menu,
+    sourced_topic,
+    topic_uncertainty,
+)
 from .choice_prediction import predict_offer
 from .persistence import run_blocking_to_completion
 from .travel_preferences import _SITUATIONAL, IndoorOption, IndoorOptions, PreferenceEvent
@@ -683,7 +692,42 @@ def _candidates(bundle, old, request, pool, stamp, readings):
         yield item, params, None if request.visit_minutes else key, None
 
 
-def _compare(compiler, bundle, old, request, pool, stamp, readings):
+def _open_comparison(request, profile, pool, web_only):
+    # Let specific requests, a clear favorite and one-off comparisons stand.
+    # Exploration is for ordinary local options, not a reason to call search.
+    return (
+        not web_only
+        and not request.theme
+        and not request.temporary
+        and not request.keep_visits_quote
+        and not request.move_quote
+        and not request.shorten_quote
+        and not profile.signals.get("short_drives")
+        and not any(p["fit"] or p.get("feedback") for p in pool[:3])
+    )
+
+
+def _probes(pool, old):
+    # Keep the usual three candidates first, with the usual fallback for
+    # unavailable roads. Spend at most two extra checks on *local* peers.
+    local = {item["place_id"] for item in pool if item["km"] <= LOCAL_KM}
+    local.add(old)
+    elsewhere = Counter(theme for k, (theme, _) in INDOOR_VISITS.items() if k not in local)
+    elsewhere.update(
+        tags[0] for k, tags in weather.TAGS.items() if k not in local and "hiking" not in tags and k != "hearst_castle"
+    )
+    covered = {p["theme"] for p in pool[:3]}
+
+    def priority(item):
+        if item["km"] > LOCAL_KM:
+            return (True, False, 0)
+        return (False, item["theme"] in covered, -elsewhere[item["theme"]])
+
+    tail = sorted(pool[3:], key=priority)
+    return pool[:3] + tail, elsewhere
+
+
+def _compare(compiler, bundle, old, request, pool, stamp, readings, explore=False):
     # A probe cannot write a draft. Each shorter version runs the same compiler
     # again, including the independent whole-trip check, before it earns a card.
     with TemporaryDirectory(prefix="trip-choices-") as scratch:
@@ -696,16 +740,29 @@ def _compare(compiler, bundle, old, request, pool, stamp, readings):
         reason = None
         conflicts = []
         start = time.monotonic()
+        extra = 0
         for item, params, trim, changed in _candidates(bundle, old, request, pool, stamp, readings):
-            if len(options) == 3 or time.monotonic() - start > 42:
+            elapsed = time.monotonic() - start
+            if elapsed > 42:
+                break
+            if len(options) >= 3 and (
+                not explore
+                or extra >= 2
+                or item.get("km", math.inf) > LOCAL_KM
+                or elapsed > 20
+                or any(c.changed_minutes is not None or c.moved_to is not None for _, c in options)
+            ):
                 break
             if item.get("fallback") and nearby >= 2:
                 break
+            exploring = len(options) >= 3
+            if exploring:
+                extra += 1
             try:
                 try:
                     result = _evaluate(probe, params)
                 except IndoorTimeConflict as gap:
-                    shorter = _fit_visit(params, gap, trim) if trim else None
+                    shorter = _fit_visit(params, gap, trim) if trim and not exploring else None
                     if shorter is None:
                         conflicts.append(gap)
                         continue
@@ -808,7 +865,7 @@ def _target(compiler, session, request, forecast, zh):
             return stop("Which day with a planned visit should I add to?", "想在哪个已有行程的日期加一站？")
         old = targets[0]
     if request.mode == "flexible":
-        if not (request.total_minutes or request.drive_minutes):
+        if not (request.total_minutes or request.drive_minutes or request.alternatives_quote):
             return stop(
                 "How much time do you have for the day or for driving?", "当天总共能用多少时间，或最多能开多久？"
             )
@@ -870,6 +927,13 @@ def indoor_choices(compiler, session, profile, request, forecast, event, zh, dis
     bundle, old, stamp = target
     plan = bundle["plan"]
     day = plan["day_assignments"][old]
+    open_day = request.mode == "flexible" and not (request.total_minutes or request.drive_minutes)
+    if open_day:
+        # Keep an existing commitment, including an all-days limit. With no
+        # extra constraint use only the accepted trip's actual driving cap.
+        limits = _limits(bundle, old, request)
+        if not (limits["day_drive_limit"] or limits["day_time_limit"]):
+            request = request.model_copy(update={"drive_minutes": bundle["parameters"]["max_daily_drive_minutes"]})
     if web_only and not discoveries:
         return stop(
             "I couldn't match a public venue page to a California street address. Try the venue's full name and city. Your trip is unchanged.",
@@ -907,7 +971,10 @@ def indoor_choices(compiler, session, profile, request, forecast, event, zh, dis
                 f"Day {day} already fits. Driving takes {original_drive} min and the day takes {original_active} min including visits and breaks. All stops and stays are unchanged.",
                 f"第 {day} 天原安排已经符合要求，开车 {original_drive} 分钟，含参观和休息共 {original_active} 分钟。所有景点和住宿都保留。",
             )
-    choices, reason, conflicts = _compare(compiler, bundle, old, request, pool, stamp, readings)
+    explore = _open_comparison(request, profile, pool, web_only)
+    if explore:
+        pool, elsewhere = _probes(pool, old)
+    choices, reason, conflicts = _compare(compiler, bundle, old, request, pool, stamp, readings, explore)
     if not choices:
         if conflicts:
             best = min(conflicts, key=lambda c: c.active)
@@ -957,7 +1024,13 @@ def indoor_choices(compiler, session, profile, request, forecast, event, zh, dis
             "还没有通过全部检查的路线。可以试试只参观 30 分钟，或放宽车程限制。行程未更改。",
         )
     drive_penalty = profile.drive_penalty(request.weather)
-    choices.sort(key=lambda p: p[0] - p[1].drive * drive_penalty, reverse=True)
+    choices = [(score - card.drive * drive_penalty, card) for score, card in choices]
+    # Optional probes cannot take over the original comparison or its lead.
+    choices[:3] = sorted(choices[:3], key=lambda p: p[0], reverse=True)
+    if explore and len(choices) > 3:
+        choices = comparison_menu(
+            choices, topic_uncertainty(profile.choices, request.weather), request.weather, elsewhere
+        )
     original = next(row["name"] for row in bundle["place_sources"] if row["entity_id"] == old)
     offer = IndoorOptions(
         parent_id=session.accepted_plan_id,
@@ -986,6 +1059,11 @@ def indoor_choices(compiler, session, profile, request, forecast, event, zh, dis
             f"Day {day} · {len(choices)} checked within {limit} min {focus}.",
             f"第 {day} 天 · {len(choices)} 个方案通过了整程检查，{focus}都在 {limit} 分钟内。",
         )
+        if open_day:
+            headline = say(
+                f"Day {day} · {len(choices)} checked against your current trip limits.",
+                f"第 {day} 天 · 找到 {len(choices)} 个符合现有行程限制的方案。",
+            )
         if original_active is not None:
             headline += say(
                 f" The original day takes {original_active} min including visits and breaks.",
@@ -999,6 +1077,30 @@ def indoor_choices(compiler, session, profile, request, forecast, event, zh, dis
         )
     if request.keep_hotels and _nights(bundle):
         headline += say(" All overnight stops stay the same.", " 每晚的住宿地点都不变。")
+    if explore:
+        cards = offer.alternatives
+        pairs = list(comparable_topics(cards, offer.weather))
+        if len(pairs) == 3:
+            spread = max(c.active for c in cards) - min(c.active for c in cards)
+            headline += say(
+                f" Three different kinds of stop, within {spread} min of each other. Pick a number or preview any route."
+                if spread
+                else " Three different kinds of stop take the same time. Pick a number or preview any route.",
+                f" 三种不同的体验，总用时最多相差 {spread} 分钟。可以直接说编号，也可以先预览路线。"
+                if spread
+                else " 三种体验的总用时相同。可以直接说编号，也可以先预览路线。",
+            )
+        elif pairs:
+            i, j, a, b = min(pairs, key=lambda pair: abs(cards[pair[0]].active - cards[pair[1]].active))
+            minutes = abs(cards[i].active - cards[j].active)
+            difference = say(
+                f"differ by just {minutes} min" if minutes else "take the same time",
+                f"总用时只差 {minutes} 分钟" if minutes else "总用时相同",
+            )
+            headline += say(
+                f" {TOPIC_LABELS[a][0].capitalize()} or {TOPIC_LABELS[b][0]}? Options {i + 1} and {j + 1} {difference}. Pick a number or preview either route.",
+                f" {TOPIC_LABELS[a][1]}还是{TOPIC_LABELS[b][1]}？方案 {i + 1} 和 {j + 1} {difference}。可以直接说编号，也可以先预览路线。",
+            )
     if request.temporary:
         headline += say(
             " Just for this trip. I won’t learn a preference from this comparison.",
