@@ -22,7 +22,14 @@ from .choice_prediction import predict_offer
 from .persistence import run_blocking_to_completion
 from .travel_preferences import _SITUATIONAL, IndoorOption, IndoorOptions, PreferenceEvent
 from .travel_research import search_indoor
-from .trip_planning import INDOOR_VISITS, DayFitParameters, IndoorTripParameters, PersonalTripParameters, indoor_closed
+from .trip_planning import (
+    INDOOR_VISITS,
+    SF_ACADEMY,
+    DayFitParameters,
+    IndoorTripParameters,
+    PersonalTripParameters,
+    indoor_closed,
+)
 from .trip_replanner import IndoorTimeConflict, check_indoor_time, discovery_places
 from .workspace import WorkspaceError
 
@@ -913,7 +920,12 @@ def indoor_choices(compiler, session, profile, request, forecast, event, zh, dis
                 f"第 {best.day} 天超出预算。一条实际测算的路线需要开车 {best.driving} 分钟，含参观和休息共 {best.active} 分钟。可以留出这些时间吗？行程未更改。",
             )
 
-        if reason and (reason.startswith("routing_") or reason == "trip_planning_road_connection_unavailable"):
+        if reason == "trip_planning_road_connection_unavailable":
+            return stop(
+                "I couldn't verify a driving route. Try a different public entrance or a nearby stop. Your trip is unchanged.",
+                "这条驾车路线未能通过核验。可以换一个公共入口或附近景点再试。行程未改动。",
+            )
+        if reason and reason.startswith("routing_"):
             return stop(
                 "Road checks are temporarily unavailable. Try again shortly. Nothing changed.",
                 "暂时无法核对道路，请稍后重试。行程未更改。",
@@ -998,4 +1010,9 @@ def indoor_choices(compiler, session, profile, request, forecast, event, zh, dis
                 f" 按{label}情境规划，实际预报另列。",
             )
         headline += say(f" Choices here will guide suggestions only in {label}.", f" 这次选择只用于{label}推荐。")
+    if any(option.parameters.focus_id == SF_ACADEMY for option in offer.alternatives):
+        headline += say(
+            " For the Academy of Sciences, directions end at the south entrance to Music Concourse Garage. Allow extra time to park and walk.",
+            " 加州科学院的驾车终点是 Music Concourse 车库南入口。请另留停车和步行时间。",
+        )
     return headline, update

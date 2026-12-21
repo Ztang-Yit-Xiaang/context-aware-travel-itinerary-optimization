@@ -1,7 +1,7 @@
 {
   "schema_version": "interest-exploration-manifest-v1",
   "file": "exploration_catalog.json",
-  "sha256": "9d95542d6598afd9ef39394e5591b6833b862657592fb33bf6271b46f07d5cb6",
+  "sha256": "ed3c4016c619de479707dfe86c7609978b768ccb2512e4ac37e74587f2797515",
   "source_file": "results\\outputs\\production_enriched_poi_catalog.csv",
   "source_sha256": "2cd06b29103a04fb7d52cadbad5786c9eed87b0953764fded6893e407608fb3d",
   "count": 411,
@@ -42,11 +42,11 @@
     },
     {
       "file": "san_francisco_places.json",
-      "sha256": "600450b0ea3f792d2e3b157c74b5adf89113bdced00ccd0bce417fe795a21d4f",
+      "sha256": "4c0a9dde77cf5421db9be82ea7d40b91bc04d370fd27b95f20cccfff3da5c802",
       "count": 2,
-      "attribution": "San Francisco Museum of Modern Art, California Academy of Sciences and U.S. Census Bureau",
-      "license_url": null,
-      "retrieved_at": "2026-12-20T21:36:23+00:00"
+      "attribution": "SFMOMA, California Academy of Sciences, U.S. Census Bureau, SFMTA and OpenStreetMap contributors",
+      "license_url": "https://www.openstreetmap.org/copyright",
+      "retrieved_at": "2026-12-21T01:43:19+00:00"
     }
   ],
   "visitor_areas": [

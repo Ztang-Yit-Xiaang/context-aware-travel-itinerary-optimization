@@ -65,6 +65,7 @@ CITY_VISITS = frozenset(
 )
 # Reviewed indoor galleries in the hash-pinned discovery catalogue. Weekday
 # exclusions are a coarse filter only. No ticket or opening time is guaranteed.
+SF_ACADEMY = "sf_california_academy_of_sciences"
 INDOOR_VISITS = {
     "interest_poi_628faa9a926ed7e1": ("art", {0}),  # Santa Barbara Museum of Art
     "interest_poi_b53e3ac3f32496d4": ("history", {0, 1}),
@@ -77,7 +78,7 @@ INDOOR_VISITS = {
     "ucb_lawrence_hall_of_science": ("science", {0, 1}),
     "osm_relation_12236339": ("art", {0, 1}),
     "sf_museum_of_modern_art": ("art", {2}),
-    "sf_california_academy_of_sciences": ("science", set()),
+    SF_ACADEMY: ("science", set()),
 }
 
 # The original open-day pool. Extra indoor candidates need a positive match.
