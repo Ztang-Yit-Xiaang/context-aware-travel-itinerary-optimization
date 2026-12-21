@@ -506,6 +506,44 @@ def test_explicit_map_port_allows_isolated_map(tmp_path, monkeypatch):
     assert config.map_base_url == "http://127.0.0.1:8186"
 
 
+def test_copilot_trip_card_labels_match_the_checked_venue_catalog(tmp_path):
+    import subprocess
+
+    from itinerary_system.product_app.interest_regions import load_exploration_catalog
+    from itinerary_system.product_app.trip_planning import CITY_VISITS, INDOOR_VISITS
+
+    service = ProductService(ProductRunRegistry(ROOT, ROOT / "configs/product_app_registry.json"), tmp_path)
+    _, _, workspace = service.create_session(service.registry.default.run_id)
+    catalog = {row["place_id"]: row["name"] for row in load_exploration_catalog(ROOT)[0]}
+    expected = {key: catalog[key] for key in INDOOR_VISITS}
+    expected.update(
+        {key: key.removeprefix("ca_gateway_").replace("_", " ").title() + " city center" for key in CITY_VISITS}
+    )
+    source = (ROOT / "src/itinerary_system/product_app/static/js/copilot.js").read_text(encoding="utf-8")
+    render = source[source.index("function intentDescription(") : source.index("function buildProposalSummary(")]
+    script = (
+        render
+        + """
+const {labels, ids} = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
+const getState = () => ({workspace: {trip_place_labels: labels}});
+console.log(JSON.stringify(ids.map((id, i) => intentDescription({type:"replan_trip", parameters:{
+  start_city:"San Francisco", end_city:"San Francisco", total_days:1, interests:[], avoid_regions:[],
+  required_place_ids:[id], visit_days:{[id]:1}, visit_minutes:{[id]:60},
+  excluded_place_ids:[ids[(i + 1) % ids.length]]
+}}))));
+"""
+    )
+    cards = json.loads(
+        subprocess.check_output(
+            ["node", "-e", script],
+            input=json.dumps({"labels": workspace["trip_place_labels"], "ids": list(expected)}).encode(),
+        )
+    )
+    names = list(expected.values())
+    for i, (name, card) in enumerate(zip(names, cards, strict=True)):
+        assert f"Day 1 · {name} · 60 min\nSkip {names[(i + 1) % len(names)]}" in card
+
+
 def test_planning_hash_matches_actual_frontend_for_mixed_numbers_and_unicode():
     import subprocess
 

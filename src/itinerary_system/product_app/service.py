@@ -100,6 +100,8 @@ from .service_support import (  # noqa: F401  (re-exported: callers import these
     _utc_now,
     _weekly_spend_budget,
 )
+from .trip_brief import PLACES
+from .trip_planning import CITY_VISITS, INDOOR_VISITS
 from .workspace import WorkspaceError, WorkspaceStore
 
 if TYPE_CHECKING:
@@ -326,6 +328,13 @@ class ProductService(PlacesServiceMixin, CopilotServiceMixin):
                 "candidate_choices": [],
             }
         )
+        if "replan_trip" in view["draft_capabilities"]["operations"]:
+            # Presentation only. Keep venue labels out of edit parameters and model requests.
+            view["trip_place_labels"] = {
+                key: aliases[0] + (" city center" if key in CITY_VISITS else "")
+                for key, aliases in PLACES.items()
+                if key in INDOOR_VISITS or key in CITY_VISITS
+            }
         view["map_edit_capabilities"] = {
             "schema_version": "map-edit-capabilities-v1",
             "operations": {
