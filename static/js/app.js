@@ -3,25 +3,25 @@ import {
   normalizePoiCandidateResponse,
   reduceConfirmedMapDraftOperations,
   renderGeographicMap,
-} from "./map.js?v=acb4e838a9ab89bc";
+} from "./map.js?v=a7fcac65b4927d57";
 import {
   copilotOperationForIntent,
   createCopilotController,
   sameCopilotDraftOperation,
-} from "./copilot.js?v=acb4e838a9ab89bc";
+} from "./copilot.js?v=a7fcac65b4927d57";
 import {
   disposeCompareWorkspace,
   renderCompareWorkspace,
   resolveCompareSelection,
-} from "./compare.js?v=acb4e838a9ab89bc";
+} from "./compare.js?v=a7fcac65b4927d57";
 
-import { dayDirectionsUrls, hasSeaCrossing, dayDriving, durationLabel, tripDifference, weatherReplacement } from "./trip-summary.js?v=acb4e838a9ab89bc";
-import { createForecast } from "./trip-forecast.js?v=acb4e838a9ab89bc";
-import { createMutationRecovery } from "./mutation-recovery.js?v=acb4e838a9ab89bc";
-import { interestPlacesInRegion, normalizeInterestResponse } from "./interest-regions.js?v=acb4e838a9ab89bc";
+import { dayDirectionsUrls, hasSeaCrossing, dayDriving, durationLabel, tripDifference, weatherReplacement } from "./trip-summary.js?v=a7fcac65b4927d57";
+import { createForecast } from "./trip-forecast.js?v=a7fcac65b4927d57";
+import { createMutationRecovery } from "./mutation-recovery.js?v=a7fcac65b4927d57";
+import { interestPlacesInRegion, normalizeInterestResponse } from "./interest-regions.js?v=a7fcac65b4927d57";
 
-import { createWorkspaceStorage, restoreInterestPreferences } from "./workspace-storage.js?v=acb4e838a9ab89bc";
-import { productFetch as fetch, currentAppPath, appRouteUrl, ensureHostedLogin, loadTripHealth, signOutHosted, workspaceAccountScope, accountName } from "./deployment-client.js?v=acb4e838a9ab89bc";
+import { createWorkspaceStorage, restoreInterestPreferences } from "./workspace-storage.js?v=a7fcac65b4927d57";
+import { productFetch as fetch, currentAppPath, appRouteUrl, ensureHostedLogin, loadTripHealth, signOutHosted, workspaceAccountScope, accountName } from "./deployment-client.js?v=a7fcac65b4927d57";
 
 const SKIP_HISTORY = "Skip past preferences for this trip.\n";
 const state = {
@@ -8011,7 +8011,10 @@ function renderRepair() {
           : repairFacts && !repairFacts.certificateId ? "Weather risk change: Unavailable"
           : `Weather risk change: ${formatMetric(repair.tradeoffs.weather_risk_delta)}`}</p>
       </details>` : `<p>This route can’t be saved yet. ${escapeHtml(humanLabel(proposal?.reason || "Unavailable"))}</p>`;
-  const issueCard = `<article class="issue-card">
+  // The workspace issue belongs to the sample trip, even after a traveler starts their own route.
+  const ownTrip = parameters?.end_city || state.session.draft?.[0]?.parameters?.end_city
+    || state.workspace.draft_capabilities?.operations?.replan_trip?.accepted_profile?.end_city;
+  const issueCard = ownTrip ? "" : `<article class="issue-card">
     <h3>${issueResolved ? "Original issue · resolved" : hasRenderedRepair ? "Original repair context" : "Issue detected"}</h3>
     ${issueResolved ? `<p>Resolved in your accepted trip: ${escapeHtml(issue.targets.join(", "))} ${issue.targets.length === 1 ? "is" : "are"} no longer on it.</p><p class="truth-note">Original issue: ${escapeHtml(issue.summary)}</p>` : `<p>${escapeHtml(issue.summary)}</p>`}
   </article>`;
@@ -8044,7 +8047,7 @@ function renderRepair() {
         ? '<button id="undo-accepted">Undo last accepted change</button>' : ""}
     </div>
     ${datedDetails ? `${issueCard}${evaluatedEditEvidenceHtml(proposal)}` : ""}
-    ${eligible && !showMapPlan && !datedDetails ? `<details class="decision-detail"><summary>Why this trip needed a change</summary>${issueCard}</details>` : ""}
+    ${issueCard && eligible && !showMapPlan && !datedDetails ? `<details class="decision-detail"><summary>Why this trip needed a change</summary>${issueCard}</details>` : ""}
     <p class="truth-note">You can undo a saved change later.</p>
     ${showMapPlan ? "</details>" : ""}
     <details class="decision-detail"><summary>How decisions are saved</summary><p>Each confirmed change creates a new entry in your trip history. You can undo it without losing the previous plan.</p></details>
