@@ -14,7 +14,7 @@ function timeCheck(data) {
   const key = p?.timed_id || p?.indoor_id;
   if (!data?.timing || !key) return "";
   const amount = (n, limit) => n + (limit ? " of " + limit : "") + " min";
-  const evening = p.web_visits?.some(v => v.worship?.evening);
+  const evening = p.web_visits?.some(v => v.worship?.evening && v.worship.day === p.visit_days[key]);
   return "Day " + p.visit_days[key] + " · " + amount(data.timing.drive, p.day_drive_limit)
     + " driving · " + amount(data.timing.active, p.day_time_limit)
     + (evening ? " including visits, breaks and evening waits. Evening stops run within 18:00–20:30. Confirm entry and service times." : " including visits and breaks.")

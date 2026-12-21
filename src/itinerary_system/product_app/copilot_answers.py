@@ -513,7 +513,9 @@ Never invent a motive from an option number, a single available stop or a hotel 
   use null for target_quote, day and replace_id. Let the forecast select the affected visit even
   if the map highlights a different day. Carry explicit targets only on direct follow-ups.
   Preserve hotels unless explicitly flexible. Use explicit minutes only, converting hours to minutes.
-  Distinguish driving from total time (drive + stops + breaks) and duration of the new visit.
+  Distinguish driving from total time and the duration of the new visit. Where present, use
+  elapsed_minutes for the checked day total. It already includes waiting_minutes for timed visits
+  and driving breaks. Do not add them twice or use driving plus visits to claim a day fits.
   Time limits normally apply to the affected day alone, including when the day is inferred from weather.
   Quote the user's daily modifier in daily_scope_quote only when the time limit explicitly applies
   to every day. "每天最多开车3小时" gives "每天" and drive_minutes 180. "当天", "全天", "一天",
@@ -789,6 +791,24 @@ def _stop_weather_facts(metadata: dict[str, Any], trip_passed: bool) -> dict[str
     }
 
 
+def _elapsed_facts(plan, assessment, day, stops):
+    """Attach the evaluator's elapsed time only to the day and plan that earned it."""
+    if not any(stop.get("evening_visit") for stop in stops):
+        return {}
+    certificate = (assessment or {}).get("certificate") or {}
+    if not plan.get("content_hash") or (
+        certificate.get("plan_content_hash") != plan["content_hash"]
+        or certificate.get("plan_id") != plan.get("plan_id")
+    ):
+        return {}
+    metrics = certificate.get("metrics") or {}
+    total = metrics.get(f"day_{day}_total_minutes")
+    wait = metrics.get(f"day_{day}_waiting_minutes")
+    if _recorded_sum((total, wait)) is None:
+        return {}
+    return {"elapsed_minutes": math.ceil(total - 1e-6), "waiting_minutes": _rounded(wait, 1)}
+
+
 def draft_facts(context, proposal, trip=None):
     """Project only traveler-facing changes, never raw waypoints, receipts, hashes or mutation data."""
     draft = []
@@ -865,6 +885,7 @@ def draft_facts(context, proposal, trip=None):
                     for row in visits
                 ],
                 "drive_minutes": _rounded(_recorded_sum(row.get("duration_s") for row in roads), 60) if roads else None,
+                **_elapsed_facts(plan, repair.get("plan_assessment"), day, visits),
                 "day_ends_at": _humanize(roads[-1].get("destination_id") or "") if roads else None,
             }
         )
@@ -1000,6 +1021,7 @@ def build_trip_facts(
                     for row in day_stops
                 ],
                 "drive_minutes": _rounded(drive_s, 60.0),
+                **_elapsed_facts(plan, assessment, day, day_stops),
                 "drive_miles": _rounded(distance_m, 1609.344),
                 "drive_legs": [
                     {

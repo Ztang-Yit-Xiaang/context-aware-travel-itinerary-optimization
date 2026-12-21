@@ -23,7 +23,7 @@ function load(name, context) {
   return new Function(...Object.keys(context), `${extract("drivingAccessNote")}\n${checks}\n${extract(name)}\nreturn ${name};`)(...Object.values(context));
 }
 
-test("Sign out is initially hidden, hosted-only, and calls the auth helper before reload", () => {
+test("Sign out is initially hidden, hosted-only, and returns to the itinerary after clearing auth", async () => {
   assert.match(html, /<button[^>]*id="hosted-sign-out"[^>]*hidden[^>]*>Sign out<\/button>/);
   assert.match(source, /import \{[^}]*productFetch as fetch[^}]*signOutHosted[^}]*\} from "\.\/deployment-client\.js"/);
   const start = source.indexOf("function bindEvents()");
@@ -33,14 +33,39 @@ test("Sign out is initially hidden, hosted-only, and calls the auth helper befor
   for (const deployment of [undefined, null, config]) {
     const events = [];
     const button = {hidden: true, addEventListener(event, callback) { assert.equal(event, "click"); this.click = callback; }};
-    const bind = new Function("window", "$", "signOutHosted", "location", binding)(
+    const location = new URL("https://owner.github.io/repo/?view=evidence");
+    const client = createDeploymentClient({config: deployment, location});
+    const bind = new Function("window", "$", "signOutHosted", "location", "history", "appRouteUrl", binding)(
       {PRODUCT_DEPLOYMENT: deployment}, selector => { assert.equal(selector, "#hosted-sign-out"); return button; },
-      () => events.push("clear hosted auth"), {reload: () => events.push("reload")});
+      () => events.push("clear hosted auth"), {reload: () => events.push("reload")},
+      {replaceState: (_, title, url) => {
+        assert.deepEqual(events, ["clear hosted auth"]);
+        location.href = new URL(url, location).href;
+      }},
+      client.appRouteUrl);
     bind();
     assert.equal(button.hidden, deployment == null);
-    if (deployment) { button.click(); assert.deepEqual(events, ["clear hosted auth", "reload"]); }
+    if (deployment) {
+      await button.click();
+      assert.deepEqual(events, ["clear hosted auth", "reload"]);
+      assert.equal(location.href, "https://owner.github.io/repo/");
+    }
     else { assert.equal(button.click, undefined); assert.deepEqual(events, []); }
   }
+});
+
+test("Trip checks attributes an evening wait only to the day of the visit", () => {
+  const js = readFileSync(new URL("../../src/itinerary_system/product_app/static/js/trip-forecast.js", import.meta.url), "utf8");
+  const timeCheck = new Function(js.slice(js.indexOf("function timeCheck"), js.indexOf("export function createForecast"))
+    + ";return timeCheck;")();
+  const base = {visit_days: {church:1, science:2}, web_visits:[{worship:{day:1, evening:true}}],
+    day_time_limit:360, overnight_ids:["zephyr"]};
+  const timing = {active:256, drive:180};
+  const next = timeCheck({base:{...base, indoor_id:"science"}, timing});
+  assert.match(next, /Day 2 .*256 of 360 min.*104 min left/);
+  assert.doesNotMatch(next, /evening|18:00/i);
+  assert.match(timeCheck({base:{...base, timed_id:"church", day_time_limit:null},
+    timing:{active:577,drive:54}}), /Day 1 .*577 min.*evening waits/);
 });
 
 for (const hosted of [false, true]) {

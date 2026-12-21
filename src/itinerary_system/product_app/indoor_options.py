@@ -39,7 +39,7 @@ from .trip_planning import (
     PersonalTripParameters,
     indoor_closed,
 )
-from .trip_replanner import IndoorTimeConflict, check_indoor_time, discovery_places
+from .trip_replanner import IndoorTimeConflict, check_indoor_time, discovery_places, elapsed_day_minutes
 from .workspace import WorkspaceError
 
 # Prefer a genuinely local comparison over crossing a city to fill a third
@@ -970,15 +970,25 @@ def indoor_choices(compiler, session, profile, request, forecast, event, zh, dis
     else:
         pool, checked = _ranked(compiler.repository_root, bundle, old, stamp, profile, request, discoveries, web_only)
     original_active = None
+    evening = None
     if request.mode == "flexible" and bundle.get("route_matrix"):
-        from ..daily_limits import break_minutes
-
         drive = _drive(bundle, day)
         original_drive = math.floor(drive + 0.5)
-        minutes = sum(
-            r["visit_duration_minutes"] for r in plan["selected_stops"] if plan["day_assignments"][r["poi_id"]] == day
+        stops = [r for r in plan["selected_stops"] if plan["day_assignments"][r["poi_id"]] == day]
+        evening = next((r["visit_duration_minutes"] for r in stops if r.get("evening_visit")), None)
+        elapsed = elapsed_day_minutes(
+            drive,
+            bundle["parameters"]["pace"],
+            sum(r["visit_duration_minutes"] for r in stops),
+            evening_minutes=evening,
+            final_leg=_drive(bundle, day, final_only=True) if evening else None,
         )
-        original_active = math.ceil(drive + break_minutes(drive, bundle["parameters"]["pace"]) + minutes)
+        original_active = math.ceil(elapsed - 1e-6)
+        if preserve and evening and request.total_minutes and request.total_minutes < 540:
+            return stop(
+                f"Day {day} takes {original_active} min including the wait. From 09:00, your {request.total_minutes} min run out before the 18:00 visit. Could you move that visit to daytime or allow a later finish? Nothing changed.",
+                f"第 {day} 天含等候共 {original_active} 分钟。按 09:00 出发，{request.total_minutes} 分钟内还没到 18:00 的参访时段。可以把这站改到白天，或晚点结束吗？行程未改动。",
+            )
         if (
             preserve
             and not request.every_day
@@ -986,8 +996,8 @@ def indoor_choices(compiler, session, profile, request, forecast, event, zh, dis
             and (not request.drive_minutes or drive <= request.drive_minutes)
         ):
             return stop(
-                f"Day {day} already fits. Driving takes {original_drive} min and the day takes {original_active} min including visits and breaks. All stops and stays are unchanged.",
-                f"第 {day} 天原安排已经符合要求，开车 {original_drive} 分钟，含参观和休息共 {original_active} 分钟。所有景点和住宿都保留。",
+                f"Day {day} already fits. Driving takes {original_drive} min and the day takes {original_active} min including visits and breaks{' and the evening wait' if evening else ''}. All stops and stays are unchanged.",
+                f"第 {day} 天原安排已经符合要求，开车 {original_drive} 分钟，含参观、休息{'和晚间等候' if evening else ''}共 {original_active} 分钟。所有景点和住宿都保留。",
             )
     explore = _open_comparison(request, profile, pool, web_only)
     if explore:
@@ -1084,8 +1094,8 @@ def indoor_choices(compiler, session, profile, request, forecast, event, zh, dis
             )
         if original_active is not None:
             headline += say(
-                f" The original day takes {original_active} min including visits and breaks.",
-                f" 原安排含参观和休息共 {original_active} 分钟。",
+                f" The original day takes {original_active} min including visits and breaks{' and the evening wait' if evening else ''}.",
+                f" 原安排含参观、休息{'和晚间等候' if evening else ''}共 {original_active} 分钟。",
             )
     current = next((v["weather"] for v in (forecast or {}).get("visits", []) if v["id"] == old), None)
     if current and not request.add_quote and not preserve:

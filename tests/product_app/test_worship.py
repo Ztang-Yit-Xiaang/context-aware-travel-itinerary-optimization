@@ -145,6 +145,54 @@ def test_legacy_source_and_repeated_evenings_are_independently_verifiable():
         validate_trip_parameters(wrong_day)
 
 
+def test_keep_every_stop_budget_counts_wait_and_uses_only_the_requested_days_clock():
+    from itinerary_system.product_app.copilot_answers import _elapsed_facts
+    from itinerary_system.product_app.indoor_options import indoor_choices, indoor_timing
+
+    compiler, session, comparison, _ = _indoor_context()
+    bundle = compiler._planning_baseline_bundle
+    evening = request(evening=True)
+    v = venues._local_options(evening, SF, 1)[0]
+    params = venues._parameters(bundle, evening, [v])
+    bundle["parameters"] = params.model_dump()
+    stop = dict(poi_id=v.place_id, day=1, visit_duration_minutes=30, **_worship_fields(v.worship))
+    plan = bundle["plan"]
+    plan.update(day_assignments=dict(params.visit_days), sequence=list(params.required_place_ids), content_hash="h")
+    plan["selected_stops"].append(stop)
+    bundle["place_sources"].append(dict(entity_id=v.place_id, name=v.name, latitude=v.latitude, longitude=v.longitude))
+    bundle["days"][0]["stop_ids"].append(v.place_id)
+    path = ["sfo", *bundle["days"][0]["stop_ids"], "monterey", "griffith_observatory", "lax"]
+    bundle["route_matrix"] = {
+        "cells": [dict(origin_id=u, destination_id=w, duration_s=600) for u, w in zip(path, path[1:], strict=False)]
+    }
+
+    def fit(day, total, zh=False):
+        ask = comparison.model_copy(
+            update=dict(
+                mode="flexible", total_minutes=total, day=day, visit_minutes=None, keep_visits_quote="keep all stops"
+            )
+        )
+        response, event = indoor_choices(compiler, session, TravelProfile(), ask, None, None, zh)
+        assert not event
+        return response
+
+    assert indoor_timing(bundle, params, 1) == {"drive": 30, "active": 580}
+    assert "580 min" in fit(1, 240) and "18:00" in fit(1, 240, True)
+    assert "already fits" not in fit(1, 579)
+    assert "already fits" in fit(1, 580)
+    assert "80 min" in fit(2, 240) and "evening" not in fit(2, 240)
+    evidence = dict(
+        certificate=dict(
+            plan_id=plan["plan_id"],
+            plan_content_hash="h",
+            metrics={"day_1_total_minutes": 579.9, "day_1_waiting_minutes": 459.9},
+        )
+    )
+    assert _elapsed_facts(plan, evidence, 1, [stop]) == {"elapsed_minutes": 580, "waiting_minutes": 460}
+    assert not _elapsed_facts(plan, evidence, 2, [{}])
+    assert not _elapsed_facts(dict(plan, content_hash="x"), evidence, 1, [stop])
+
+
 def test_independent_verifier_rejects_tampered_evening_hours_and_order():
     v = venues._local_options(request(evening=True), SF, 1)[0]
     key = v.place_id

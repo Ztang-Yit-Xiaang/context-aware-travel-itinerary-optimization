@@ -4673,6 +4673,8 @@ function bindEvents() {
     signOut.disabled = true;
     const signOutRequest = signOutHosted();
     if (accounts) await signOutRequest;
+    // A new traveler should land on their itinerary, even after signing out from Trip checks.
+    history.replaceState({}, "", appRouteUrl("/app/itinerary"));
     location.reload();
   });
   $$("[data-route]").forEach((button) => button.addEventListener("click", () => navigate(button.dataset.route)));

@@ -862,24 +862,38 @@ class IndoorTimeConflict(WorkspaceError):
         self.active = math.ceil(active)
 
 
-def check_indoor_time(parameters, day, travel, *, final_leg=None):
-    """Compare unrounded road minutes including required breaks and every visit."""
+def elapsed_day_minutes(travel, pace, visits, *, evening_minutes=None, final_leg=None):
+    """Use the same clock when explaining an existing route and checking a new one."""
     from ..daily_limits import break_minutes
 
+    end = travel + visits
+    if evening_minutes is not None:
+        if final_leg is None:
+            raise WorkspaceError("trip_planning_request_requirements_mismatch", 409)
+        # A 09:00 start and no earlier than 18:00 at the last visit. Reserve
+        # driving breaks separately even if the day has time to spare.
+        end = max(end, 540 + evening_minutes + final_leg)
+    return end + break_minutes(travel, pace)
+
+
+def check_indoor_time(parameters, day, travel, *, final_leg=None):
+    """Compare unrounded road minutes including required breaks and every visit."""
     d = day["day"]
-    active = travel + break_minutes(travel, parameters.pace) + sum(parameters.visit_minutes[k] for k in day["stop_ids"])
+    evening = None
     for visit in getattr(parameters, "web_visits", ()):
         if visit.worship and visit.worship.evening and visit.worship.day == d:
-            if final_leg is None or day["stop_ids"][-1:] != [visit.place_id]:
+            if day["stop_ids"][-1:] != [visit.place_id]:
                 raise WorkspaceError("trip_planning_request_requirements_mismatch", 409)
-            # Start at 09:00. Wait for 18:00 if early. Reserve breaks separately,
-            # even on a day with spare time before the final stop.
-            active = max(
-                active,
-                540 + parameters.visit_minutes[visit.place_id] + final_leg + break_minutes(travel, parameters.pace),
-            )
-            if active > 720 + 1e-6:
-                raise IndoorTimeConflict(d, travel, active)
+            evening = parameters.visit_minutes[visit.place_id]
+    active = elapsed_day_minutes(
+        travel,
+        parameters.pace,
+        sum(parameters.visit_minutes[k] for k in day["stop_ids"]),
+        evening_minutes=evening,
+        final_leg=final_leg,
+    )
+    if evening is not None and active > 720 + 1e-6:
+        raise IndoorTimeConflict(d, travel, active)
     if parameters.every_day or d == parameters.visit_days[parameters.focus_id]:
         if (parameters.day_drive_limit is not None and travel > parameters.day_drive_limit + 1e-6) or (
             parameters.day_time_limit is not None and active > parameters.day_time_limit + 1e-6
