@@ -1211,6 +1211,11 @@ class PlanEvaluator:
                 leg_minutes = 0.0
             travel_minutes += leg_minutes
         total = travel_minutes + visit_minutes + waiting_minutes + transfer_minutes
+        evening = any(stop_lookup.get(key, {}).get("evening_visit") for key in sequence)
+        # Keep breaks separate from waiting so a time edit can still reproduce
+        # every minute of waiting from the arrival and departure traces.
+        breaks = break_minutes(travel_minutes, self.config.pace) if evening else 0.0
+        total += breaks
         slack = max(0.0, self.config.max_day_minutes - total)
         overrun = max(0.0, total - self.config.max_day_minutes)
         if total > self.config.max_day_minutes:
@@ -1235,6 +1240,8 @@ class PlanEvaluator:
         if budget and (budget["every_day"] or day in budget["days"] or budget["stop_id"] in sequence):
             # The same sum the planner checked: unrounded driving, that pace's breaks, every visit.
             active = travel_minutes + break_minutes(travel_minutes, budget["pace"]) + visit_minutes
+            if evening:
+                active += waiting_minutes
             drive_limit, time_limit = budget["drive_limit"], budget["time_limit"]
             if drive_limit is not None and travel_minutes > drive_limit + 1e-6:
                 failures.append(
@@ -1250,8 +1257,9 @@ class PlanEvaluator:
                 failures.append(
                     _failure(
                         "traveler_day_time_limit_exceeded",
-                        f"Day {day} needs {ceil(active)} minutes for driving, breaks and visits. "
-                        f"The limit set for this day is {time_limit:g} minutes, so it is "
+                        f"Day {day} needs {ceil(active)} minutes for driving, breaks and visits"
+                        + (" including evening waits. " if evening else ". ")
+                        + f"The limit set for this day is {time_limit:g} minutes, so it is "
                         f"{ceil(active - time_limit)} minutes over. Shorten a visit or change the limit.",
                         "hard",
                         (str(day),),
@@ -1261,6 +1269,7 @@ class PlanEvaluator:
             "travel_minutes": float(travel_minutes),
             "visit_minutes": float(visit_minutes),
             "waiting_minutes": float(waiting_minutes),
+            **({"break_minutes": breaks} if evening else {}),
             **({"access_transfer_minutes": transfer_minutes} if self.config.official_visit_access else {}),
             "total_minutes": float(total),
             "limit_minutes": float(self.config.max_day_minutes),

@@ -179,6 +179,21 @@ def discovery_places(root):
     return json.loads(payload)["places"]
 
 
+def _worship_fields(visit):
+    from .evaluated_stop_edits import _canonical_time_window_parameters
+
+    note = "Public address only. Check entry, opening hours and services with the venue."
+    if not visit.evening:
+        return {"access_note": note}
+    return {
+        "access_note": "Evening stop after 6 pm. " + note,
+        "evening_visit": True,
+        "time_window_constraint": _canonical_time_window_parameters(
+            {"earliest_arrival": "18:00", "latest_departure": "20:30"}
+        ),
+    }
+
+
 def _personal_places(compiler, parameters, stops, points, names, access_sources):
     """Resolve extra pins from the same map inventory. Never route to model coordinates."""
     from .service_places import COAST_VISITS
@@ -273,6 +288,7 @@ def _personal_places(compiler, parameters, stops, points, names, access_sources)
                     else {}
                 ),
                 "access_note": row["description"] if key == SF_ACADEMY else note,
+                **(_worship_fields(row["worship"]) if row.get("worship") else {}),
                 "road_access": {
                     "status": "road_snap_only",
                     "snap_distance_m": snap.snap_distance_m,
@@ -788,6 +804,16 @@ def _verify_map_visits(requested, parameters, plan, bundle, *, restoring_accepte
         access = stop.get("road_access") or {}
         raw = access.get("raw_point")
         refs = source.get("source_refs", [])
+        if request := source.get("worship"):
+            # Rebuild the traveler's window from the signed request, not the solver output.
+            if any(stop.get(k) != value for k, value in _worship_fields(request).items()) or (
+                request.evening
+                and (
+                    request.day > len(bundle.get("days") or ())
+                    or bundle["days"][request.day - 1].get("stop_ids", [])[-1:] != [key]
+                )
+            ):
+                raise WorkspaceError("trip_planning_request_requirements_mismatch", 409)
         if key == SF_ACADEMY:
             # Only signed-off history may be bound to the former visitor address.
             # New previews must always route both ways via the garage entrance.
@@ -836,12 +862,24 @@ class IndoorTimeConflict(WorkspaceError):
         self.active = math.ceil(active)
 
 
-def check_indoor_time(parameters, day, travel):
+def check_indoor_time(parameters, day, travel, *, final_leg=None):
     """Compare unrounded road minutes including required breaks and every visit."""
     from ..daily_limits import break_minutes
 
     d = day["day"]
     active = travel + break_minutes(travel, parameters.pace) + sum(parameters.visit_minutes[k] for k in day["stop_ids"])
+    for visit in getattr(parameters, "web_visits", ()):
+        if visit.worship and visit.worship.evening and visit.worship.day == d:
+            if final_leg is None or day["stop_ids"][-1:] != [visit.place_id]:
+                raise WorkspaceError("trip_planning_request_requirements_mismatch", 409)
+            # Start at 09:00. Wait for 18:00 if early. Reserve breaks separately,
+            # even on a day with spare time before the final stop.
+            active = max(
+                active,
+                540 + parameters.visit_minutes[visit.place_id] + final_leg + break_minutes(travel, parameters.pace),
+            )
+            if active > 720 + 1e-6:
+                raise IndoorTimeConflict(d, travel, active)
     if parameters.every_day or d == parameters.visit_days[parameters.focus_id]:
         if (parameters.day_drive_limit is not None and travel > parameters.day_drive_limit + 1e-6) or (
             parameters.day_time_limit is not None and active > parameters.day_time_limit + 1e-6
@@ -1084,7 +1122,9 @@ def validate_planning_bundle(parent, bundle, *, check_age=True, restoring_accept
         if travel > pace_limits(parameters)[0] + 1e-6:
             raise WorkspaceError("trip_planning_driving_limit_exceeded", 409)
         if isinstance(parameters, CheckedTripParameters):
-            check_indoor_time(parameters, day, travel)
+            check_indoor_time(
+                parameters, day, travel, final_leg=matrix.cell(ids[-2], ids[-1]).require_duration_s() / 60
+            )
     if isinstance(parameters, IndividualizedTripParameters):
         found = planned_rest_days(bundle["days"], matrix, set(bundle["required_stop_ids"]), parameters.pace)
         if len(found) < pace_limits(parameters)[1]:

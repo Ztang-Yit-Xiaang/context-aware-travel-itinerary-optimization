@@ -1348,6 +1348,9 @@ async function normalizeRolePlanDiff(value, proposal, draft) {
 }
 
 function durationScheduleMetricKeys() {
+  const plan = state.workspace?.geography?.plans?.find(row => row.plan_id === state.session?.accepted_plan_id);
+  const eveningDays = new Set((plan?.stops?.features || [])
+    .filter(row => row.properties.evening_visit === true).map(row => row.properties.day));
   const keys = [
     "route_required_leg_count", "route_present_leg_count", "route_road_validated_leg_count",
     "route_fallback_leg_count", "route_missing_leg_count",
@@ -1356,6 +1359,7 @@ function durationScheduleMetricKeys() {
     for (const metric of ["travel", "visit", "waiting", "total", "limit", "slack", "overrun"]) {
       keys.push(`day_${day}_${metric}_minutes`);
     }
+    if (eveningDays.has(day)) keys.push(`day_${day}_break_minutes`);
   }
   return keys;
 }
@@ -1446,7 +1450,8 @@ async function normalizeScheduleAccounting(
     const limit = value.metrics[`day_${day}_limit_minutes`];
     const slack = value.metrics[`day_${day}_slack_minutes`];
     const overrun = value.metrics[`day_${day}_overrun_minutes`];
-    if (Math.abs(total - travel - visit - waiting) > 1e-8
+    const breaks = value.metrics[`day_${day}_break_minutes`] ?? 0;
+    if (Math.abs(total - travel - visit - waiting - breaks) > 1e-8
         || Math.abs(slack - Math.max(0, limit - total)) > 1e-8
         || Math.abs(overrun - Math.max(0, total - limit)) > 1e-8) return null;
   }
@@ -1503,7 +1508,7 @@ async function normalizeDurationScheduleImpact(value, identity, proposal, planDi
     const parentMetrics = parent.metrics;
     const childMetrics = child.metrics;
     const delta = deltaByDay.get(day) || 0;
-    for (const name of ["travel", "limit"]) {
+    for (const name of ["travel", "limit", "break"]) {
       if (childMetrics[`day_${day}_${name}_minutes`] !== parentMetrics[`day_${day}_${name}_minutes`]) return null;
     }
     const waitingDelta = childMetrics[`day_${day}_waiting_minutes`]
@@ -1973,8 +1978,9 @@ async function normalizeTimeWindowScheduleAccounting(
         + (trace.required_window_wait_minutes ?? 0),
       0,
     );
+    const breaks = value.metrics[`day_${day}_break_minutes`] ?? 0;
     if (Math.abs(travel - (routeMinutesByDay.get(day) || 0)) > 1e-8
-        || Math.abs(total - travel - visit - waiting) > 1e-8
+        || Math.abs(total - travel - visit - waiting - breaks) > 1e-8
         || Math.abs(slack - Math.max(0, limit - total)) > 1e-8
         || Math.abs(overrun - Math.max(0, total - limit)) > 1e-8
         || Math.abs(visit - traceVisit) > 1e-8
@@ -2076,7 +2082,7 @@ async function normalizeTimeWindowScheduleImpact(value, identity, proposal, plan
   for (const { day } of acceptedScheduleDays()) {
     const parentMetrics = parent.metrics;
     const childMetrics = child.metrics;
-    for (const name of ["travel", "visit", "limit"]) {
+    for (const name of ["travel", "visit", "limit", "break"]) {
       if (childMetrics[`day_${day}_${name}_minutes`] !== parentMetrics[`day_${day}_${name}_minutes`]) return null;
     }
     const waitingDelta = childMetrics[`day_${day}_waiting_minutes`]
@@ -6346,7 +6352,7 @@ function mapVisitImpact(proposal, displayed, parent) {
     moreDriving: delta > 0,
     longest: longest ? `Most driving on Day ${longest[0]} · ${durationLabel(Math.round(longest[1]))} total.` : "",
     removed: skipped.length ? `No longer visiting ${skipped.join(", ")}.` : "",
-    lodging: count ? `${count} overnight ${count === 1 ? "stay changes" : "stays change"}.` : "",
+    lodging: count ? `Compared with your saved trip, ${count} overnight ${count === 1 ? "stay changes" : "stays change"}.` : "",
     changedNights,
     lengthHint: delta > 0 && oldDays && newDays > oldDays
       ? `Each day needs a stop. To compare, try ${oldDays} days again with the same visits.` : "",
@@ -6363,6 +6369,7 @@ function personalDays(bundle) {
     visits: day.stop_ids.map(id => {
       const stop = stops.get(id);
       return stop.attraction_name + " · " + durationLabel(stop.visit_duration_minutes)
+        + (stop.evening_visit ? " within 18:00–20:30" : "")
         + (bundle.parameters.required_place_ids.includes(id) ? ""
           : (bundle.parameters.day_preference_minutes?.[i + 1] ?? bundle.parameters.preference_minutes)?.[id] > 0
             ? " (matches your preferences)" : " (suggested)");
@@ -7259,7 +7266,7 @@ function evaluatedEditEvidenceHtml(proposal) {
     }).join("") : "";
   const modeledSchedule = schedule ? schedule.affected_days.map((day) => {
     const metrics = scheduleAccounting.metrics;
-    return `<li><strong>Day ${escapeHtml(day)}</strong><span>Road travel ${escapeHtml(formatMetric(metrics[`day_${day}_travel_minutes`]))} min · visit ${escapeHtml(formatMetric(metrics[`day_${day}_visit_minutes`]))} min · modeled wait ${escapeHtml(formatMetric(metrics[`day_${day}_waiting_minutes`]))} min · modeled total ${escapeHtml(formatMetric(metrics[`day_${day}_total_minutes`]))} min · limit ${escapeHtml(formatMetric(metrics[`day_${day}_limit_minutes`]))} min · slack ${escapeHtml(formatMetric(metrics[`day_${day}_slack_minutes`]))} min · overrun ${escapeHtml(formatMetric(metrics[`day_${day}_overrun_minutes`]))} min</span></li>`;
+    return `<li><strong>Day ${escapeHtml(day)}</strong><span>Road travel ${escapeHtml(formatMetric(metrics[`day_${day}_travel_minutes`]))} min · visit ${escapeHtml(formatMetric(metrics[`day_${day}_visit_minutes`]))} min · modeled wait ${escapeHtml(formatMetric(metrics[`day_${day}_waiting_minutes`]))} min${metrics[`day_${day}_break_minutes`] ? ` · driving breaks ${escapeHtml(formatMetric(metrics[`day_${day}_break_minutes`]))} min` : ""} · modeled total ${escapeHtml(formatMetric(metrics[`day_${day}_total_minutes`]))} min · limit ${escapeHtml(formatMetric(metrics[`day_${day}_limit_minutes`]))} min · slack ${escapeHtml(formatMetric(metrics[`day_${day}_slack_minutes`]))} min · overrun ${escapeHtml(formatMetric(metrics[`day_${day}_overrun_minutes`]))} min</span></li>`;
   }).join("") : "";
   const scheduleDisclosure = schedule ? `<p><strong>Modeled components:</strong> ${timeWindowEvidence ? "road travel, visit duration, opening wait when window evidence exists, required-window wait, required latest departure, and day limit" : "road travel, visit duration, opening wait when window evidence exists, and day limit"}.</p>
     <p><strong>Unavailable components:</strong> parking/drop-off, walking transfer, queue wait, and service buffer.</p>
@@ -8793,14 +8800,15 @@ function typedCapabilityNote(type) {
   return `<p class="typed-capability-note is-draft-only">Draft only; full evaluation is not supported for this edit${capability.blocking_code ? ` (${escapeHtml(humanLabel(capability.blocking_code))})` : ""}.</p>`;
 }
 
-function typedDurationFields(prefix, mode = "exact") {
+function typedDurationFields(prefix, mode = "exact", current = null) {
   const enabled = {
     preferred: ["exact", "preferred"].includes(mode),
     minimum: ["minimum", "range"].includes(mode),
     maximum: ["maximum", "range"].includes(mode),
   };
   const row = (field, label) => `<label data-duration-field="${field}" ${enabled[field] ? "" : "hidden"}>${label}
-    <input name="${prefix}-${field}" type="number" min="15" max="480" step="15" ${enabled[field] ? "required" : "disabled"}>
+    <input name="${prefix}-${field}" type="number" min="15" max="480" step="15" ${enabled[field] ? "required" : "disabled"}
+      ${mode === "exact" && field === "preferred" && Number.isInteger(current) ? `value="${current}"` : ""}>
   </label>`;
   return `${row("preferred", mode === "exact" ? "Exact visit minutes" : "Preferred visit minutes")}
     ${row("minimum", "Minimum visit minutes")}${row("maximum", "Maximum visit minutes")}`;
@@ -8832,6 +8840,8 @@ function stopTypedEditorHtml(stop, properties) {
   if (!contract) return '<p class="typed-editor-recovery">Typed editing is unavailable because the capability contract is invalid. Restart the local product.</p>';
   const vocab = contract.vocabularies;
   const currentDay = Number(properties?.day || stop.day || state.session.selected_day || 1);
+  const windowRule = properties?.time_window_constraint;
+  const timedVenue = properties?.place_categories?.includes("place_of_worship");
   const currentOrder = Number.isInteger(properties?.sequence_index)
     ? Math.max(0, properties.sequence_index - 1)
     : 0;
@@ -8850,7 +8860,7 @@ function stopTypedEditorHtml(stop, properties) {
       <p>Each save appends exactly one server-validated operation. Draft-only edits cannot be previewed.</p>
       <p class="truth-note" data-combination-policy>Preview repair evaluates the complete supported draft as one proposed itinerary. Conflicting or draft-only changes block preview. Protected rules still apply.</p>
     </details>
-    <details open><summary>Role, day, and order</summary>
+    <details ${timedVenue ? "" : "open"}><summary>Role, day, and order</summary>
       <form class="typed-operation-form" data-typed-operation="set_stop_role">
         <label>Itinerary role<select name="role" data-role-select required>${roleOptionsHtml(properties?.itinerary_role ?? null)}</select></label>
         <div class="field-help">Choose how you’ll use this stop. Changing the start or end of the trip requires a new route check.
@@ -8872,15 +8882,16 @@ function stopTypedEditorHtml(stop, properties) {
         ${typedCapabilityNote("set_stop_order")}<button type="submit" ${currentDayStopCount > 1 ? "" : 'disabled title="This accepted day has only one stop, so no different order exists"'}>Save order draft</button>
       </form>
     </details>
-    <details><summary>Duration and time window</summary>
+    <details ${timedVenue ? "open" : ""}><summary>Duration and time window</summary>
+      ${timedVenue ? '<p class="field-help">These are your travel plans. Confirm visitor access and service times with the venue.</p>' : ""}
       <form class="typed-operation-form" data-typed-operation="set_stop_duration">
         <label>Duration rule<select name="duration_mode" data-duration-mode>${durationModeOptionsHtml("exact")}</select></label>
-        <div data-duration-fields>${typedDurationFields("duration", "exact")}</div>
+        <div data-duration-fields>${typedDurationFields("duration", "exact", timedVenue ? properties.visit_duration_minutes : null)}</div>
         ${durationCapabilityNote("exact")}<button type="submit">Save duration draft</button>
       </form>
       <form class="typed-operation-form" data-typed-operation="set_stop_time_window">
-        <div class="typed-inline-fields"><label>Earliest service admission<input name="earliest_arrival" type="time" aria-describedby="time-window-help"></label>
-          <label>Latest departure after visit<input name="latest_departure" type="time" aria-describedby="time-window-help"></label></div>
+        <div class="typed-inline-fields"><label>${timedVenue ? "Earliest visit start" : "Earliest service admission"}<input name="earliest_arrival" type="time" value="${escapeHtml(windowRule?.earliest_arrival || "")}" aria-describedby="time-window-help"></label>
+          <label>Latest departure after visit<input name="latest_departure" type="time" value="${escapeHtml(windowRule?.latest_departure || "")}" aria-describedby="time-window-help"></label></div>
         <div class="field-help" id="time-window-help">Set a start time, a departure deadline or both. Use local time on the same day.
           <details><summary>How timing works</summary><p>Raw road arrival may be earlier. Your visit waits until the start time and must end by the departure deadline. This is separate from place opening hours and is not a latest-start rule. Cross-midnight windows are not supported.</p></details></div>
         ${typedCapabilityNote("set_stop_time_window")}<button type="submit">Save time-window draft</button>

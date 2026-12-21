@@ -7,6 +7,8 @@ says the product applies its rules consistently, not that a road or a venue is o
 
 from __future__ import annotations
 
+import json
+import subprocess
 import tempfile
 from copy import deepcopy
 from dataclasses import replace
@@ -266,11 +268,13 @@ def test_reviewed_hours_follow_each_stop_and_skip_places_without_reviewed_hours(
     assert rows[GRIFFITH]["blocking_code"] == "griffith_observatory_closed_monday"
 
 
-def _budget_codes(budget, *, visit_a=30, day_of_a=1):
+def _budget_codes(budget, *, visit_a=30, day_of_a=1, fields=None):
     """Evaluate the four-day fixture (each stop 45 minutes from its hotels) under a day budget."""
     parent = rest._parent()
     stops = tuple(
-        {**stop, "day": day_of_a, "visit_duration_minutes": visit_a} if stop["stop_id"] == "a" else stop
+        {**stop, "day": day_of_a, "visit_duration_minutes": visit_a, **(fields or {})}
+        if stop["stop_id"] == "a"
+        else stop
         for stop in parent.selected_stops
     )
     assignments = {**parent.day_assignments, "a": day_of_a}
@@ -314,6 +318,73 @@ def test_a_day_time_budget_counts_the_breaks_its_pace_requires():
     assert _budget_codes(_budget(time_limit=needed - 1, **day_three)) == {("traveler_day_time_limit_exceeded", ("3",))}
     # Without a pace no break is required, so the same day fits a budget without them.
     assert _budget_codes(_budget(time_limit=needed - breaks, **{**day_three, "pace": None})) == set()
+
+
+def test_subsequent_edits_include_the_evening_wait_in_the_original_budget():
+    from itinerary_system.product_app.trip_planning import WorshipVisit
+
+    fields = replanner._worship_fields(WorshipVisit(day=1, evening=True))
+    # The 45-minute outbound drive is already part of the 09:00 to 18:00 interval.
+    needed = 540 + 30 + 45
+    assert _budget_codes(_budget(time_limit=needed), fields=fields) == set()
+    assert _budget_codes(_budget(time_limit=needed - 1), fields=fields) == {
+        ("traveler_day_time_limit_exceeded", ("1",))
+    }
+
+
+def test_evening_breaks_are_separate_from_waiting_in_the_evaluator_and_browser():
+    from itinerary_system.product_app.trip_planning import WorshipVisit
+
+    parent = rest._parent()
+    fields = replanner._worship_fields(WorshipVisit(day=3, evening=True))
+    plan = replace(
+        parent,
+        selected_stops=tuple(
+            {**stop, **fields} if stop["stop_id"] == "far2" else stop for stop in parent.selected_stops
+        ),
+    )
+    config = replace(
+        rest._evaluator("relaxed").config, max_day_minutes=720, day_start_time="09:00", include_schedule_metrics=True
+    )
+    evaluator = PlanEvaluator(route_matrix=rest._matrix(), config=config, reference_plan=parent)
+    schedule = evaluator.evaluate_schedule_accounting(plan)
+    timed = evaluator.evaluate_time_window_schedule_accounting(plan)
+    metrics = schedule["metrics"]
+    assert metrics == timed["metrics"]
+    assert metrics["day_3_break_minutes"] == break_minutes(135, "relaxed") > 0
+    assert metrics["day_3_waiting_minutes"] == 540 - 90 - 30
+    assert metrics["day_3_total_minutes"] == 540 + 30 + 45 + metrics["day_3_break_minutes"]
+    assert "day_1_break_minutes" not in metrics
+    # Check the actual JS boundary, including a validly hashed, inconsistent total.
+    script = """
+    const {readFileSync} = require('node:fs');
+    const assert = require('node:assert/strict');
+    const source = readFileSync('src/itinerary_system/product_app/static/js/app.js','utf8');
+    const code = source.slice(source.indexOf("const TYPED_EDIT_OPERATIONS"),source.indexOf("function safeExternalLink"));
+    const {schedule:s, route:r} = JSON.parse(readFileSync(0,'utf8'));
+    const plan = {plan_id:s.plan_id, stops:{features:[{properties:{day:3,evening_visit:true}}]}};
+    const state = {session:{accepted_plan_id:s.plan_id},workspace:{trip:{day_count:4}, geography:{plans:[plan]}}};
+    const {check,hash} = new Function("state",code+";return {check:normalizeScheduleAccounting,hash:computedStableContentHash}")(state);
+    const args = {planId:s.plan_id,planContentHash:s.plan_content_hash,routeMatrixId:s.route_matrix_id,
+      evaluatorVersion:s.evaluator_version,routeValidation:r};
+    (async()=>{
+      assert.ok(await check(s,args));
+      plan.stops.features[0].properties.evening_visit = false;
+      assert.equal(await check(s,args),null);
+      plan.stops.features[0].properties.evening_visit = true;
+      delete s.content_hash;
+      s.metrics.day_3_break_minutes--;
+      s.content_hash = await hash(s);
+      assert.equal(await check(s,args),null);
+    })().catch(e=>{console.error(e);process.exitCode=1});
+    """
+    subprocess.run(
+        ["node", "-e", script],
+        cwd=ROOT,
+        check=True,
+        text=True,
+        input=json.dumps({"schedule": schedule, "route": evaluator.evaluate_final_plan(plan).route_validation}),
+    )
 
 
 def test_a_day_driving_budget_is_checked_on_its_own():

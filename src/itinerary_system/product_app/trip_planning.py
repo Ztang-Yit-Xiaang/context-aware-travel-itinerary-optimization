@@ -259,6 +259,14 @@ class IndividualizedTripParameters(TripPlanParameters):
         return self
 
 
+class WorshipVisit(BaseModel):
+    """A requested stop at a public address, never a claim of entry or a service."""
+
+    model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
+    day: int = Field(ge=1, le=7)
+    evening: bool
+
+
 class SourcedVisit(BaseModel):
     """Public evidence carried by a checked trip, independent of chat retention."""
 
@@ -270,12 +278,24 @@ class SourcedVisit(BaseModel):
     latitude: float = Field(ge=32.4, le=42.1)
     longitude: float = Field(ge=-124.6, le=-114)
     categories: list[str] = Field(min_length=2, max_length=10)
+    worship: WorshipVisit | None = None
+
+    @model_serializer(mode="wrap")
+    def serialize_source(self, handler):
+        # Prior signed evidence must still round-trip byte for byte.
+        data = handler(self)
+        if not self.worship:
+            data.pop("worship", None)
+        return data
 
     @property
     def place_id(self):
         from urllib.parse import urlsplit
 
         identity = "|".join([self.name.casefold(), "CA", urlsplit(self.source).hostname])
+        if self.worship:
+            # The same address can be a distinct visit on successive evenings.
+            identity += f"|day-{self.worship.day}"
         return "web_" + hashlib.sha256(identity.encode()).hexdigest()[:20]
 
     def catalog_row(self):
@@ -285,6 +305,7 @@ class SourcedVisit(BaseModel):
             source_refs=[self.source],
             display_coordinate=dict(latitude=self.latitude, longitude=self.longitude),
             place_categories=self.categories,
+            **({"worship": self.worship} if self.worship else {}),
         )
 
 
@@ -358,6 +379,11 @@ class PersonalTripParameters(IndividualizedTripParameters):
         ids = {v.place_id for v in self.web_visits}
         if len(ids) != len(self.web_visits) or not ids <= set(self.required_place_ids):
             raise ValueError("Invalid sourced visits")
+        visits = [v for v in self.web_visits if v.worship]
+        if len({v.worship.day for v in visits}) != len(visits) or any(
+            self.visit_days.get(v.place_id) != v.worship.day or v.place_id not in self.visit_minutes for v in visits
+        ):
+            raise ValueError("Invalid worship visit day")
         if self.departure_date is not None:
             start = date.fromisoformat(self.departure_date)
             if (
@@ -407,7 +433,9 @@ class IndoorTripParameters(CheckedTripParameters):
 
     @model_validator(mode="after")
     def indoor_venue(self):
-        if self.indoor_id not in INDOOR_VISITS and self.indoor_id not in {v.place_id for v in self.web_visits}:
+        if self.indoor_id not in INDOOR_VISITS and self.indoor_id not in {
+            v.place_id for v in self.web_visits if not v.worship
+        }:
             raise ValueError("Invalid indoor alternative")
         return self
 
