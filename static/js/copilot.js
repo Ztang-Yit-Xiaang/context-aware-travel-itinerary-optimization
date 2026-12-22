@@ -1,4 +1,4 @@
-import { showTripOptionComparison } from "./trip-option-comparison.js?v=be66783350c1617b";
+import { showTripOptionComparison } from "./trip-option-comparison.js?v=1c7d9d3b06ad043c";
 
 const TYPED_EDIT_INTENT_TYPES = new Set(["set_stop_duration", "set_stop_order", "set_stop_time_window", "set_stop_role"]);
 
@@ -591,8 +591,26 @@ export function createCopilotController({
       if (picked) card.classList.add("picked");
       const themes = { culture: "文化", coast: "海岸", historical: "历史", museum: "博物馆", art: "艺术", science: "科学", animation: "动画", history: "历史", maritime: "海洋", nature: "自然" };
       const source = key.startsWith("web_") && p.web_visits?.find(v => v.name === item.name);
+      const publicStops = item.theme === "worship"
+        ? p.web_visits.filter(v => v.worship).sort((a, b) => a.worship.day - b.worship.day) : [];
+      const multiple = publicStops.length > 1;
+      const dayLabel = d => say("Day " + d, "第 " + d + " 天");
+      const venueType = place => {
+        const kind = place.categories?.[1];
+        const types = {
+          catholic: ["Catholic church", "天主教堂"], presbyterian: ["Presbyterian church", "长老会教堂"],
+          lutheran: ["Lutheran church", "路德会教堂"], episcopal: ["Episcopal church", "圣公会教堂"],
+          congregational: ["Congregational church", "公理会教堂"], baptist: ["Baptist church", "浸信会教堂"],
+          orthodox: ["Orthodox church", "东正教堂"], church: ["Church", "教堂"], protestant: ["Protestant church", "新教教堂"],
+          mosque: ["Mosque", "清真寺"], synagogue: ["Synagogue", "犹太会堂"], buddhist: ["Buddhist temple", "佛寺"],
+          hindu: ["Hindu temple", "印度教寺庙"], gurdwara: ["Gurdwara", "锡克教谒师所"],
+        };
+        return Object.hasOwn(types, kind) ? say(...types[kind]) : say("Place of worship", "宗教场所");
+      };
       const tag = item.moved_to ? say("Move a stop", "调整日期")
         : item.theme === "keep" ? say("Keep every stop", "保留所有景点")
+        : multiple ? say("Daily visits", "每天一站")
+        : publicStops.length ? venueType(publicStops[0])
         : source ? say("Found online", "联网找到") : say(item.theme, themes[item.theme] || "附近景点");
       const match = item.matched_interests?.length ? say("Your interests · ", "兴趣 · ") + item.matched_interests.join(zh ? "、" : ", ")
         : item.choice_basis === "topic" ? say("Similar to your earlier picks", "和你之前选过的主题相近")
@@ -602,17 +620,20 @@ export function createCopilotController({
         : item.fit ? say("Taste match", "符合偏好") : "";
       line(card, "small", say("Option " + number, "方案 " + number)
         + (picked ? say(" · Your pick", " · 已选") : "")
-        + " · " + say("Day " + day, "第 " + day + " 天") + " · " + tag + (match ? " · " + match : ""));
-      line(card, "strong", item.name);
+        + (multiple ? " · " + say(publicStops.length + " days", publicStops.length + " 天") : " · " + dayLabel(day))
+        + " · " + tag + (match ? " · " + match : ""));
+      if (!multiple) line(card, "strong", item.name);
       if (item.moved_to) {
         line(card, "p", say("Move to day " + item.moved_to + " · new day total ",
           "挪到第 " + item.moved_to + " 天 · 那天共 ") + duration(item.moved_active));
       } else if (offer.flexible && item.theme !== "keep") {
         line(card, "p", say("Instead of ", "替换 ") + offer.original);
       }
-      if (source) {
-        const info = line(card, "p", source.address + " · ");
-        const url = new URL(source.source);
+      for (const place of publicStops.length ? publicStops : source ? [source] : []) {
+        if (multiple) line(card, "strong", dayLabel(place.worship.day) + " · " + place.name);
+        const info = line(card, "p", (multiple ? venueType(place) + " · " : "")
+          + (place.worship?.evening ? "18:00–20:30 · " : "") + place.address + " · ");
+        const url = new URL(place.source);
         if (url.protocol === "https:" && !url.username && !url.password) {
           const link = line(info, "a", say("Source", "来源") + " ↗ " + url.hostname.replace(/^www\./, ""));
           link.href = url.href;
@@ -620,6 +641,7 @@ export function createCopilotController({
           link.rel = "noopener noreferrer";
         }
       }
+      if (multiple) line(card, "small", dayLabel(day) + say(" timing", "用时"));
       const spent = duration(item.active);
       const available = p.day_time_limit;
       if (available) {
@@ -664,6 +686,7 @@ export function createCopilotController({
       }, selected || !previewWithMapVisits);
       action.className = "secondary";
       action.setAttribute("aria-label", action.textContent + " · " + item.name
+        + (multiple ? " · " + say("Option ", "方案 ") + number : "")
         + (item.moved_to ? say(" · Day ", " · 第 ") + item.moved_to + say("", " 天") : ""));
       card.append(action);
       group.append(card);
@@ -681,6 +704,11 @@ export function createCopilotController({
     const title = document.createElement("strong");
     title.textContent = research.name;
     details.append(title);
+    if (research.advice) {
+      const note = document.createElement("span");
+      note.textContent = research.advice;
+      details.append(note);
+    }
     const facts = [];
     if (visit) facts.push(zh ? `第 ${visit.day} 天 · 草案停留 ${visit.minutes} 分鐘`
       : `Day ${visit.day} · Proposed visit ${visit.minutes} min`);
@@ -785,9 +813,10 @@ export function createCopilotController({
     }
     if (role === "assistant" && turn?.interpretation?.state === "answered") {
       article.classList.add("message-answer");
-      const answerActions = turn.preference_event?.indoor || turn.preference_event?.comparison_ref || turn.preference_event?.visit || (turn.preference_event?.offer && showNearbyPick)
+      const answerActions = turn.preference_event?.listings?.length || turn.preference_event?.indoor || turn.preference_event?.comparison_ref || turn.preference_event?.visit || (turn.preference_event?.offer && showNearbyPick)
         ? null : buildAnswerActions(turn.interpretation, text);
       const event = turn.preference_event;
+      for (const listing of event?.listings || []) appendResearch(copy, listing, /[\u3400-\u9fff]/.test(turn.user_message));
       if (event?.research) appendResearch(copy, event.research, /[\u3400-\u9fff]/.test(turn.user_message), event.visit);
       if (event?.reaction) {
         const notice = document.createElement("small");
@@ -796,7 +825,7 @@ export function createCopilotController({
           : (event.reaction.value > 0 ? "Your reply favors similar picks." : "Your reply gives similar picks less weight.");
         copy.append(notice);
       }
-      if (event && !event.reset && lastConversation?.turns?.at(-1)?.turn_id === turn.turn_id) {
+      if (event && !event.listings?.length && !event.reset && lastConversation?.turns?.at(-1)?.turn_id === turn.turn_id) {
         const zh = /[\u3400-\u9fff]/.test(turn.user_message);
         const actions = document.createElement("div");
         actions.className = "copilot-answer-actions preference-actions";
@@ -874,6 +903,8 @@ export function createCopilotController({
     if (weather) {
       const own = getState().session?.proposal?.runtime_execution?.planning_bundle?.parameters?.end_city
         || getState().workspace?.draft_capabilities?.operations?.replan_trip?.accepted_profile?.end_city;
+      const worship = $("#ask-worship");
+      if (worship) worship.hidden = !own || interaction().provider !== "openai";
       weather.textContent = own ? "Rainy-day options" : "Review risk repair";
       weather.dataset.prompt = own ? "If it rains, find indoor alternatives that fit my interests. Keep my hotels and stay within my driving budget."
         : "Review the safer weather repair";
@@ -2067,7 +2098,7 @@ export function createCopilotController({
     let progress;
     try {
       progress = setTimeout(() => {
-        if (!requestIsCurrent(epoch) || !ephemeralTurn || !/indoor|rain|inside|museum|aquarium|search|室内|室內|下雨|博物|搜|查找/i.test(message)) return;
+        if (!requestIsCurrent(epoch) || !ephemeralTurn || !/indoor|rain|inside|museum|aquarium|search|worship|church|temple|synagogue|mosque|室内|室內|下雨|博物|搜|查找|教[会會堂]|[寺廟庙]|宗教/i.test(message)) return;
         ephemeralTurn.assistant_message = /[一-鿿]/.test(message) ? "正在核对需求。查找场馆、比较路线和住宿可能需要几十秒，原行程会保留。"
           : "Checking your request. Looking up places and comparing routes and stays can take a little longer. Your saved trip stays in place.";
         renderConversation(lastConversation);
