@@ -139,19 +139,27 @@ def test_church_scope_applies_before_local_route_checks(monkeypatch):
     assert len(set(observed)) >= 2 and set(observed) <= venues._CHURCHES
 
 
-def test_failed_bulletin_is_not_a_reason_to_shorten_the_visit(monkeypatch):
+@pytest.mark.parametrize(
+    "code,status,detail",
+    [
+        ("official_source_unavailable", 409, "官方"),
+        ("routing_minute_budget_exceeded", 429, "一分钟"),
+        ("routing_daily_budget_exceeded", 429, "每日"),
+    ],
+)
+def test_interrupted_check_is_not_a_reason_to_shorten_the_visit(monkeypatch, code, status, detail):
     compiler, session, *_ = _indoor_context()
     compiler._planning_baseline_bundle["days"][0]["end_anchor_id"] = "golden_gate_bridge"
     calls = []
 
     def offline(probe, params):
         calls.append(probe)
-        raise WorkspaceError("official_source_unavailable", 409)
+        raise WorkspaceError(code, status)
 
     monkeypatch.setattr(venues, "_readings", lambda *args: None)
     monkeypatch.setattr(venues, "_evaluate", offline)
     answer, event = ask(monkeypatch, request(day=1, evening=True), "第一天晚上加个教会", compiler, session)
-    assert "官方" in answer.assistant_message and "缩短" not in answer.assistant_message
+    assert detail in answer.assistant_message and "缩短" not in answer.assistant_message
     assert not event and not session.draft and len(calls) == 1
     assert not hasattr(compiler, "official_source_batch")
 

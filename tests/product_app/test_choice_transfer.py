@@ -124,6 +124,8 @@ def test_academy_drives_to_public_garage_and_verifies_the_same_endpoint():
     [
         ("trip_planning_road_connection_unavailable", "public entrance"),
         ("routing_timeout", "temporarily unavailable"),
+        ("routing_minute_budget_exceeded", "Wait a minute"),
+        ("routing_daily_budget_exceeded", "daily limit"),
         ("official_source_unavailable", "official"),
         ("official_source_content_unrecognized", "official"),
     ],
@@ -134,6 +136,36 @@ def test_unverified_road_and_temporary_outage_have_different_recovery(monkeypatc
     monkeypatch.setattr(indoor, "_compare", lambda *args: ([], reason, []))
     answer, event = indoor.indoor_choices(compiler, user, TravelProfile(), request, forecast, None, False)
     assert event is None and expected in answer
+
+
+@pytest.mark.parametrize(
+    "scope,reason", [("minute", "routing_minute_budget_exceeded"), ("day", "routing_daily_budget_exceeded")]
+)
+def test_route_quota_stops_further_comparisons_but_keeps_a_checked_card(monkeypatch, tmp_path, scope, reason):
+    from test_ors_runtime import FakeTransport
+
+    from itinerary_system.product_app.ors_runtime import ORSRuntimeRoutingService
+    from itinerary_system.product_app.trip_replanner import _road_leg
+
+    compiler, _, req, _ = _indoor_context()
+    bundle = compiler._planning_baseline_bundle
+    transport = FakeTransport()
+    router = ORSRuntimeRoutingService("test", tmp_path, transport=transport, **{f"requests_per_{scope}": 0})
+    pool = [dict(place_id=k, source=None, theme="science", score=1) for k in (SCIENCE, MOXI, ART)]
+    attempts = []
+
+    def evaluate(_, params):
+        attempts.append(params.focus_id)
+        if params.focus_id == SCIENCE:
+            return SimpleNamespace(state="eligible", runtime_execution={"planning_bundle": bundle})
+        _road_leg(router, "a", "b", {"a": (37.8, -122.4), "b": (37.81, -122.41)}, False)
+        pytest.fail("Quota must block the route")
+
+    monkeypatch.setattr(indoor, "_evaluate", evaluate)
+    monkeypatch.setattr(indoor, "_summary", lambda child, item, p, changed: p.focus_id)
+    options, error, _ = indoor._compare(compiler, bundle, "griffith_observatory", req, pool, None, {})
+    assert options == [(1, SCIENCE)] and error == reason
+    assert attempts == [SCIENCE, MOXI] and not transport.calls
 
 
 def learn(profile, menu, index=0):
@@ -439,6 +471,59 @@ def test_locality_needs_two_eligible_nearby_options_before_stopping(monkeypatch,
         assert ART not in keys and SCIENCE in keys and len(keys) >= 2
     else:
         assert keys == {ART, SCIENCE} and len(tested) == 2
+
+
+def test_reusable_topics_count_other_days_with_a_real_contrast_not_venue_density():
+    old, point = "today", dict(latitude=37.9, longitude=-122.4)
+    bundle = {
+        "plan": {"day_assignments": {old: 2, "a": 1, "b": 1, "c": 3}},
+        "place_sources": [dict(point, entity_id=key) for key in (old, "a", "b", "c", "hotel")],
+    }
+    venues = {key: dict(display_coordinate=point) for key in (ART, SCIENCE, SF_ART)}
+    venues[MOXI] = dict(display_coordinate=dict(point, latitude=33.0))
+
+    def reach(stamp=None, exclude=(), sites=venues, outdoor=None):
+        return indoor._other_day_topics(bundle, old, stamp, sites, outdoor or {}, set(exclude))
+
+    assert reach() == Counter(art=2, science=2)
+    assert not reach(exclude=[SCIENCE])  # Several art venues, no comparison.
+    # Monday is closed for Lawrence. Only Wednesday can contribute a
+    # comparison. A hotel never counts as a separate visit.
+    assert reach(date(2026, 12, 22)) == Counter(art=1, science=1)
+    assert reach(exclude=[SCIENCE], outdoor={"santa_barbara_county_courthouse": point}) == Counter(art=2, history=2)
+    assert not reach(sites={})
+
+
+@pytest.mark.parametrize(
+    ("campus", "latitude", "longitude", "history", "science"),
+    [
+        ("stanford_university_main_quad", 37.4275, -122.17, 1, 1),
+        ("uc_berkeley", 37.87, -122.25, 0, 2),
+    ],
+)
+def test_same_candidate_pool_prioritizes_topics_present_on_this_route(campus, latitude, longitude, history, science):
+    compiler, _, request, _ = _indoor_context()
+    bundle = compiler._planning_baseline_bundle
+    old = "santa_barbara_county_courthouse"
+    bundle["plan"]["sequence"] = ["golden_gate_bridge", campus, old, "griffith_observatory"]
+    bundle["plan"]["day_assignments"] = {k: i for i, k in enumerate(bundle["plan"]["sequence"], 1)}
+    bundle["place_sources"].extend(
+        [
+            dict(entity_id=campus, name=campus, latitude=latitude, longitude=longitude),
+            dict(entity_id=old, name=old, latitude=34.424, longitude=-119.703),
+        ]
+    )
+    pool, _ = indoor._ranked(
+        compiler.repository_root,
+        bundle,
+        old,
+        None,
+        TravelProfile(),
+        request.model_copy(update={"mode": "flexible", "day": 3}),
+    )
+    checked_order, weights = indoor._probes(pool, old)
+    assert checked_order[:3] == pool[:3]
+    assert weights["art"] == 2 and weights["history"] == history and weights["science"] == science
 
 
 def _four_routes():

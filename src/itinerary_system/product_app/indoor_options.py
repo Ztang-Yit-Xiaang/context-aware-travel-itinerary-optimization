@@ -22,6 +22,7 @@ from .choice_learning import (
     THEMES,
     TOPIC_LABELS,
     TripChoice,
+    choice_topic,
     comparable_topics,
     comparison_menu,
     sourced_topic,
@@ -416,6 +417,40 @@ def _specific_interests(profile, pool):
     return ranked
 
 
+def _other_day_topics(bundle, old, stamp, indoor, outdoor, excluded):
+    """Count days with nearby topic contrasts, never treating proximity as a road check."""
+    assignments = bundle["plan"]["day_assignments"]
+    here = assignments[old]
+    by_day = {}
+
+    def nearby(anchor, point):
+        distance = _haversine_m(anchor["latitude"], anchor["longitude"], point["latitude"], point["longitude"])
+        return distance <= 1000 * LOCAL_KM
+
+    for anchor in bundle["place_sources"]:
+        day = assignments.get(anchor["entity_id"])
+        if not day or day == here:
+            continue
+        when = stamp + timedelta(days=day - here) if stamp else None
+
+        topics = set()
+        for key, row in indoor.items():
+            theme, closed = INDOOR_VISITS[key]
+            if (
+                key not in excluded
+                and not indoor_closed(when, theme, closed)
+                and nearby(anchor, row["display_coordinate"])
+            ):
+                topics.add(theme)
+        for key, row in outdoor.items():
+            if key not in excluded and nearby(anchor, row):
+                topics.add(choice_topic(weather.TAGS[key][0]))
+        if len(topics) >= 2:
+            by_day.setdefault(day, set()).update(topics)
+    # Do not overweight a city just because it contains several similar museums.
+    return Counter(topic for topics in by_day.values() for topic in topics)
+
+
 def _ranked(root, bundle, old, stamp, profile, request, discoveries=(), web_only=False):
     excluded = (
         set(bundle["plan"]["sequence"])
@@ -470,6 +505,7 @@ def _ranked(root, bundle, old, stamp, profile, request, discoveries=(), web_only
                 source=source,
             )
         )
+    outdoor = {}
     if request.mode == "flexible" and not web_only:
         # Use the same public, routable places as the weather planner. No ferry,
         # guided tours, or park hikes as quick stops to fill spare minutes.
@@ -479,6 +515,7 @@ def _ranked(root, bundle, old, stamp, profile, request, discoveries=(), web_only
             if key in excluded or key not in places or "hiking" in tags or key == "hearst_castle":
                 continue
             row = places[key]
+            outdoor[key] = row
             point = row["latitude"], row["longitude"]
             km = _haversine_m(origin["latitude"], origin["longitude"], *point) / 1000
             if km <= 165 and label(row["name"]) not in seen:
@@ -552,6 +589,11 @@ def _ranked(root, bundle, old, stamp, profile, request, discoveries=(), web_only
         ranked.sort(key=lambda p: p["km"] > LOCAL_KM)
         for item in ranked:
             item["fallback"] = item["km"] > LOCAL_KM
+    if len(ranked) > 3 and _open_comparison(request, profile, ranked, web_only):
+        reach = _other_day_topics(bundle, old, stamp, local, outdoor, excluded)
+        if reach:
+            for item in ranked:
+                item["other_days"] = reach[choice_topic(item["theme"])]
     return ranked, checked
 
 
@@ -716,21 +758,31 @@ def _open_comparison(request, profile, pool, web_only):
 def _probes(pool, old):
     # Keep the usual three candidates first, with the usual fallback for
     # unavailable roads. Spend at most two extra checks on *local* peers.
-    local = {item["place_id"] for item in pool if item["km"] <= LOCAL_KM}
-    local.add(old)
-    elsewhere = Counter(theme for k, (theme, _) in INDOOR_VISITS.items() if k not in local)
-    elsewhere.update(
-        tags[0] for k, tags in weather.TAGS.items() if k not in local and "hiking" not in tags and k != "hearst_castle"
-    )
-    covered = {p["theme"] for p in pool[:3]}
+    elsewhere = Counter({choice_topic(p["theme"]): p["other_days"] for p in pool if "other_days" in p})
+    if not elsewhere:
+        local = {item["place_id"] for item in pool if item["km"] <= LOCAL_KM}
+        local.add(old)
+        elsewhere.update(theme for k, (theme, _) in INDOOR_VISITS.items() if k not in local)
+        elsewhere.update(
+            choice_topic(tags[0])
+            for k, tags in weather.TAGS.items()
+            if k not in local and "hiking" not in tags and k != "hearst_castle"
+        )
+    covered = {choice_topic(p["theme"]) for p in pool[:3]}
 
     def priority(item):
         if item["km"] > LOCAL_KM:
             return (True, False, 0)
-        return (False, item["theme"] in covered, -elsewhere[item["theme"]])
+        theme = choice_topic(item["theme"])
+        return (False, theme in covered, -elsewhere[theme])
 
     tail = sorted(pool[3:], key=priority)
     return pool[:3] + tail, elsewhere
+
+
+def routing_paused(error: WorkspaceError) -> bool:
+    # Provider-wide limits cannot be resolved by trying a different stop.
+    return error.status_code == 429 or error.code in {"routing_cache_busy", "routing_forbidden_or_quota_exceeded"}
 
 
 def _compare(compiler, bundle, old, request, pool, stamp, readings, explore=False):
@@ -790,7 +842,7 @@ def _compare(compiler, bundle, old, request, pool, stamp, readings, explore=Fals
                 conflicts.append(gap)
             except WorkspaceError as exc:
                 reason = exc.code
-                if reason in {"routing_rate_limited", "routing_budget_exceeded", "routing_cache_busy"}:
+                if routing_paused(exc):
                     break
     return options, reason, conflicts
 
@@ -939,6 +991,18 @@ def unavailable_checks(code, zh):
             "暂时无法核实官方道路或公园公告。请稍后按原条件重试，行程未更改。"
             if zh
             else "I couldn’t verify an official road or park bulletin. Try the same request later. Your trip is unchanged."
+        )
+    if code == "routing_minute_budget_exceeded":
+        return (
+            "道路核验已达到每分钟上限。请等一分钟再按原条件重试，行程未更改。"
+            if zh
+            else "Road checks reached the per-minute limit. Wait a minute and try again. Your trip is unchanged."
+        )
+    if code == "routing_daily_budget_exceeded":
+        return (
+            "道路核验已达到每日上限。请等额度恢复后再按原条件重试，行程未更改。"
+            if zh
+            else "Road checks reached the daily limit. Try again when the quota resets. Your trip is unchanged."
         )
     if code.startswith("routing_"):
         return (
