@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import hashlib
 import http.client
+import logging
 import re
 import urllib.error
 import urllib.request
 from datetime import UTC, datetime
 from html.parser import HTMLParser
+from time import monotonic, sleep
 
 from .island_excursion import CHANNEL_URLS
 from .official_visit_hours import GOLDEN_GATE_PARKING_URL, GRANT_GROVE_ROADS
@@ -70,6 +72,23 @@ def _from_marker(plain: str, marker: str, *, last: bool = False) -> str:
     return plain[position:]
 
 
+def _open_bulletin(opener, request):
+    """One fresh GET on a reset before headers, within the original connection budget."""
+    deadline = monotonic() + 8
+    try:
+        return opener.open(request, timeout=8)
+    except (ConnectionResetError, urllib.error.URLError) as exc:
+        # RemoteDisconnected is a ConnectionResetError. A reset during TLS setup may be wrapped.
+        cause = exc.reason if isinstance(exc, urllib.error.URLError) else exc
+        if not isinstance(cause, ConnectionResetError) or deadline - monotonic() <= 0.25:
+            raise
+        sleep(0.25)
+        remaining = deadline - monotonic()
+        if remaining <= 0:
+            raise
+    return opener.open(request, timeout=remaining)
+
+
 def read_official_sources(
     *,
     big_sur: bool,
@@ -96,13 +115,14 @@ def read_official_sources(
         url = OFFICIAL_URLS[name]
         try:
             request = urllib.request.Request(url, headers={"User-Agent": "ItineraryRepair/0.3", "Accept": "text/html"})
-            with opener.open(request, timeout=8) as response:
+            with _open_bulletin(opener, request) as response:
                 if response.status != 200 or response.geturl() != url:
                     raise WorkspaceError("official_source_response_invalid", 409)
                 raw = response.read(1_000_001)
                 if len(raw) > 1_000_000:
                     raise WorkspaceError("official_source_response_too_large", 409)
-        except (OSError, urllib.error.URLError, TimeoutError, http.client.HTTPException):
+        except (OSError, http.client.HTTPException) as exc:
+            logging.getLogger(__name__).warning("Official bulletin unavailable (%s, %s)", name, type(exc).__name__)
             raise WorkspaceError("official_source_unavailable", 409) from None
         parser = _Text()
         parser.feed(raw.decode("utf-8", errors="replace"))

@@ -3,15 +3,21 @@
 from __future__ import annotations
 
 import asyncio
+import http.client
+import io
 import itertools
 import json
+import urllib.error
+import urllib.response
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
 from itinerary_system.plans.diff import PlanDiffBuilder
+from itinerary_system.product_app import official_travel
 from itinerary_system.product_app.copilot import DeterministicCopilotAdapter
 from itinerary_system.product_app.official_travel import OFFICIAL_URLS, read_official_sources
 from itinerary_system.product_app.openai_copilot import OpenAICopilotAdapter
@@ -397,6 +403,70 @@ def test_snapshot_change_requires_explicit_lineage_and_opt_in():
     assert PlanDiffBuilder(allow_snapshot_transition=True).diff(parent, child).parent_plan_id == "parent"
     with pytest.raises(ValueError, match="explicit parent-child lineage"):
         PlanDiffBuilder(allow_snapshot_transition=True).diff(parent, replace(child, parent_plan_id="someone_else"))
+
+
+def test_disconnected_bulletin_retries_only_that_get_and_keeps_closure_evidence(monkeypatch, caplog):
+    park = OFFICIAL_URLS["big_sur_park"]
+    road = OFFICIAL_URLS["highway_1"]
+    body = b"<p>Latest reported: SR 1</p><p>[IN THE CENTRAL CALIFORNIA AREA]</p><p>SR 1 is closed in Monterey.</p>"
+    park_body = b"<h1>Pfeiffer Big Sur</h1><p>Current Restrictions</p><p>The park is currently Closed.</p>"
+    get = Mock(
+        side_effect=[
+            urllib.response.addinfourl(io.BytesIO(park_body), {}, park, 200),
+            http.client.RemoteDisconnected("private transport detail"),
+            urllib.response.addinfourl(io.BytesIO(body), {}, road, 200),
+        ]
+    )
+    monkeypatch.setattr(official_travel.urllib.request, "build_opener", lambda *_: SimpleNamespace(open=get))
+    sources = read_official_sources(big_sur=True, hearst=False)
+    assert [c.args[0].full_url for c in get.call_args_list] == [park, road, road]
+    assert all(c.args[0].get_method() == "GET" for c in get.call_args_list)
+    assert 0 < get.call_args_list[-1].kwargs["timeout"] < 8
+    assert [s["source_id"] for s in sources] == ["big_sur_park", "highway_1"]
+    assert sources[1]["big_sur_highway_closure"] is True
+    assert "private transport detail" not in caplog.text
+
+
+@pytest.mark.parametrize(
+    "error, attempts",
+    [
+        (http.client.RemoteDisconnected("private detail"), 2),
+        (urllib.error.URLError(ConnectionResetError("private detail")), 2),
+        (urllib.error.HTTPError(OFFICIAL_URLS["big_sur_park"], 429, "private detail", {}, None), 1),
+        (TimeoutError("private detail"), 1),
+        (http.client.IncompleteRead(b"private detail"), 1),
+    ],
+)
+def test_official_get_failure_stays_closed_and_reports_only_source_and_kind(monkeypatch, caplog, error, attempts):
+    get = Mock(side_effect=error)
+    monkeypatch.setattr(official_travel.urllib.request, "build_opener", lambda *_: SimpleNamespace(open=get))
+    with pytest.raises(WorkspaceError, match="official_source_unavailable") as caught:
+        read_official_sources(big_sur=True, hearst=True)
+    assert caught.value.status_code == 409
+    assert get.call_count == attempts
+    assert all(c.args[0].full_url == OFFICIAL_URLS["big_sur_park"] for c in get.call_args_list)
+    assert "big_sur_park" in caplog.text and type(error).__name__ in caplog.text
+    assert "private detail" not in caplog.text and "https://" not in caplog.text
+
+
+@pytest.mark.parametrize("elapsed", [(0, 7.9), (0, 1, 8.1)])
+def test_bulletin_retry_never_restarts_an_expired_budget(monkeypatch, elapsed):
+    get = Mock(side_effect=http.client.RemoteDisconnected())
+    monkeypatch.setattr(official_travel.urllib.request, "build_opener", lambda *_: SimpleNamespace(open=get))
+    monkeypatch.setattr(official_travel, "monotonic", Mock(side_effect=elapsed))
+    monkeypatch.setattr(official_travel, "sleep", Mock())
+    with pytest.raises(WorkspaceError, match="official_source_unavailable"):
+        read_official_sources(big_sur=True, hearst=False)
+    assert get.call_count == 1
+
+
+def test_bulletin_retry_still_rejects_an_unexpected_response_url(monkeypatch):
+    wrong = urllib.response.addinfourl(io.BytesIO(b""), {}, "https://example.org/", 200)
+    get = Mock(side_effect=[http.client.RemoteDisconnected(), wrong])
+    monkeypatch.setattr(official_travel.urllib.request, "build_opener", lambda *_: SimpleNamespace(open=get))
+    with pytest.raises(WorkspaceError, match="official_source_response_invalid"):
+        read_official_sources(big_sur=True, hearst=False)
+    assert get.call_count == 2
 
 
 def test_official_reader_uses_only_fixed_sources_and_reports_conflicting_access(monkeypatch):
