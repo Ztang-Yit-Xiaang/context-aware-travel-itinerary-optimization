@@ -19,11 +19,8 @@ class CoherentProductDemoError(ValueError):
     """Raised when the coherent package fails exact lineage validation."""
 
 
-def load_coherent_product_demo_package(package_dir: Path) -> Any:
-    """Load a content-addressed direct package into the existing product bundle."""
-
-    from .product_demo import ProductDemoPackage
-
+def verified_manifest(package_dir: Path) -> dict[str, Any]:
+    """Check the on-disk inventory even when reusing an already evaluated public package."""
     manifest = _json(package_dir / "manifest.json")
     if (
         manifest.get("schema_version") != "product-demo-package-v2"
@@ -32,6 +29,15 @@ def load_coherent_product_demo_package(package_dir: Path) -> Any:
     ):
         _fail("product_demo_schema_invalid")
     _verify_inventory(package_dir, manifest.get("artifacts_sha256"))
+    return manifest
+
+
+def load_coherent_product_demo_package(package_dir: Path) -> Any:
+    """Load a content-addressed direct package into the existing product bundle."""
+
+    from .product_demo import ProductDemoPackage
+
+    manifest = verified_manifest(package_dir)
 
     parent_record = manifest.get("parent")
     route_evidence = manifest.get("route_evidence")

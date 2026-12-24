@@ -96,9 +96,15 @@ def export_pages(
     )
     (output / "index.html").write_text(html, encoding="utf-8", newline="\n")
     (output / "static/index.html").unlink()
-    # Each Pages deploy replaces the branch, including the standalone tour.
+    # Publish only the tour's own assets. Relative paths also work from docs/.
     (output / "demo").mkdir()
-    shutil.copyfile(root / "docs/portfolio-previews/california-coast.html", output / "demo/index.html")
+    tour = root / "docs/portfolio-previews"
+    shutil.copyfile(tour / "california-coast.html", output / "demo/index.html")
+    shutil.copyfile(tour / "california-terrain.js", output / "demo/california-terrain.js")
+    assets = output / "assets/readme"
+    assets.mkdir(parents=True)
+    for asset in ("tour-itinerary.jpg", "tour-preview.jpg", "day-five.jpg", "day-five.mp4"):
+        shutil.copyfile(root / "docs/assets/readme" / asset, assets / asset)
     (output / ".nojekyll").touch()
     receipt = {
         "schema_version": "hosted-pages-release-v1",

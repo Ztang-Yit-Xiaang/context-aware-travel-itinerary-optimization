@@ -241,7 +241,7 @@ def test_assets_are_build_bound_for_evaluated_role_contract() -> None:
     assert 'name="product-build-id" content="__PRODUCT_BUILD_ID__"' in markup
 
 
-def test_real_replacement_duration_time_window_role_acceptance_survives_restart(tmp_path, monkeypatch):
+def test_real_replacement_duration_time_window_role_acceptance_survives_restart(tmp_path, monkeypatch, request):
     monkeypatch.setenv("PRODUCT_COPILOT_ADAPTER", "deterministic")
     monkeypatch.setenv("OPENAI_API_KEY", "")
     monkeypatch.setattr(
@@ -250,6 +250,13 @@ def test_real_replacement_duration_time_window_role_acceptance_survives_restart(
     state_root = tmp_path / "s"
     exchanges, snapshots, plan_ids = [], {}, []
     authentication = {}
+
+    # Keep the complete diagnostic on success or failure, but serialize the
+    # accumulating multi-megabyte HTTP trace only once.
+    def save_trace():
+        (tmp_path / "exact_role_chain_io.json").write_text(json.dumps(exchanges, sort_keys=True), encoding="utf-8")
+
+    request.addfinalizer(save_trace)
 
     def client():
         return TestClient(
@@ -261,7 +268,7 @@ def test_real_replacement_duration_time_window_role_acceptance_survives_restart(
             )
         )
 
-    def request(api, method, path, body=None):
+    def send(api, method, path, body=None):
         response = api.request(method, path, json=body, headers=authentication)
         output = response.json()
         exchanges.append(
@@ -273,12 +280,11 @@ def test_real_replacement_duration_time_window_role_acceptance_survives_restart(
                 "output": {key: value for key, value in output.items() if key != "mutation_token"},
             }
         )
-        (tmp_path / "exact_role_chain_io.json").write_text(json.dumps(exchanges, sort_keys=True), encoding="utf-8")
         assert response.status_code == 200, response.text
         return output
 
     with client() as api:
-        created = request(api, "POST", "/api/sessions", {})
+        created = send(api, "POST", "/api/sessions", {})
     session = created["session"]
     authentication["X-Session-Token"] = created["mutation_token"]
     path = f"/api/sessions/{session['session_id']}"
@@ -306,16 +312,16 @@ def test_real_replacement_duration_time_window_role_acceptance_survives_restart(
     parent_id = original
     for index, operation in enumerate(operations):
         with client() as api:
-            restored = request(api, "GET", path)
+            restored = send(api, "GET", path)
             session = restored["session"]
             assert session["accepted_plan_id"] == parent_id
-            staged = request(
+            staged = send(
                 api,
                 "POST",
                 path + "/draft/operations",
                 {"expected_revision": session["revision"], "source": "typed_stop_editor", **operation},
             )
-            preview = request(api, "POST", path + "/preview", {"expected_revision": staged["session"]["revision"]})
+            preview = send(api, "POST", path + "/preview", {"expected_revision": staged["session"]["revision"]})
             proposal = preview["proposal"]
             assert proposal["state"] == "eligible" and proposal["acceptance_eligible"] is True
             assert proposal["parent_plan_id"] == parent_id
@@ -342,7 +348,7 @@ def test_real_replacement_duration_time_window_role_acceptance_survives_restart(
                 forged["warnings"][0]["evidence_refs"] = ("forged_stop",)
                 with pytest.raises(WorkspaceError, match="draft_role_proposal_invalid"):
                     _replay_role_certificate_with_persisted_timestamp(forged, proposal)
-            accepted = request(
+            accepted = send(
                 api,
                 "POST",
                 path + "/accept",
@@ -365,7 +371,7 @@ def test_real_replacement_duration_time_window_role_acceptance_survives_restart(
             parent_id = proposal["child_plan_id"]
             plan_ids.append(parent_id)
         with client() as api:
-            restored = request(api, "GET", path)
+            restored = send(api, "GET", path)
             assert restored["session"]["accepted_plan_id"] == parent_id
             plan = next(row for row in restored["workspace"]["geography"]["plans"] if row["plan_id"] == parent_id)
             assert plan["content_hash"] == proposal["child_plan_content_hash"]

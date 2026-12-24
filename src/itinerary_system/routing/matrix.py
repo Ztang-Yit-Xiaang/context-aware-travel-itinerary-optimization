@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -108,15 +109,39 @@ def _safe_bool(value: Any, default: bool = False) -> bool:
     return text in {"1", "true", "yes", "y", "validated", "road_validated"}
 
 
-def _parse_geometry(
-    value: Any, point_pool: dict[tuple[float, float], tuple[float, float]] | None = None
-) -> tuple[tuple[float, float], ...]:
+# The frozen CSV writer emits compact JSON pairs. Parse a repeated spelling
+# just once. Other valid JSON (e.g. exponents or spaces) and malformed rows
+# must retain the ordinary parser's exact handling, including signed zero.
+_DECIMAL = r"-?(?:0|[1-9][0-9]{0,2})(?:\.[0-9]{1,15})?"
+_COORDINATE = re.compile(rf"({_DECIMAL}),({_DECIMAL})")
+_PointPool = dict[str | tuple[float, float], tuple[float, float]]
+
+
+def _compact_pairs(value: str, points: _PointPool) -> tuple[tuple[float, float], ...] | None:
+    result = []
+    for token in value[2:-2].split("],["):
+        point = points.get(token)
+        if point is None:
+            match = _COORDINATE.fullmatch(token)
+            if not match or "-0" in match.groups():
+                return None
+            point = float(match[1]), float(match[2])
+            points[token] = point
+        result.append(point)
+    return tuple(result)
+
+
+def _parse_geometry(value: Any, point_pool: _PointPool | None = None) -> tuple[tuple[float, float], ...]:
     if isinstance(value, list | tuple):
         raw_points = value
     else:
         text = _safe_str(value)
         if not text:
             return ()
+        if point_pool is not None and text.startswith("[[") and text.endswith("]]"):
+            pairs = _compact_pairs(text, point_pool)
+            if pairs is not None:
+                return pairs
         try:
             raw_points = json.loads(text)
         except Exception:

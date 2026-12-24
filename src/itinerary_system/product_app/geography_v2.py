@@ -574,7 +574,11 @@ def _plan_points(plan: Mapping[str, Any]) -> list[list[float]]:
                 continue
             geometry = feature.get("geometry")
             if isinstance(geometry, Mapping):
-                result.extend(_points(geometry.get("coordinates")))
+                if collection_name == "validated_legs" and geometry.get("type") == "LineString":
+                    # _leg_features already checked and converted every pair.
+                    result.extend(geometry["coordinates"])
+                else:
+                    result.extend(_points(geometry.get("coordinates")))
     return result
 
 

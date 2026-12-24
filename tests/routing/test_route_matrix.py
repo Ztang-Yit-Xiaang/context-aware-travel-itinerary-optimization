@@ -188,6 +188,23 @@ class RouteMatrixTests(unittest.TestCase):
         self.assertEqual(json.dumps(geometry), json.dumps(points))
         self.assertIs(geometry[0], geometry[2])
 
+    def test_compact_cache_preserves_json_parser_semantics(self):
+        from itinerary_system.routing.matrix import _parse_geometry
+
+        pool = {}
+        for row in (
+            "[[1.0,-2.123456789012345],[1.0,-2.123456789012345]]",
+            "[[1.0,-2.123456789012345],[-0.0,3.2],[0.0,3.2]]",
+            "[[-0,0],[1.1e-5,1e+1],[0.0, 0.9]]",
+            "[[1,2],[01,2]]",
+            "[[1,2],[true,null],[3,4,5]]",
+            "[[1,2],[3,4.]]",
+        ):
+            self.assertEqual(json.dumps(_parse_geometry(row, pool)), json.dumps(_parse_geometry(row)))
+        a = _parse_geometry("[[1.0,2.123456],[1.0,2.123456]]", pool)
+        b = _parse_geometry("[[3.1,-4],[1.0,2.123456]]", pool)
+        self.assertIs(a[0], b[1])
+
     def test_loaded_matrix_id_hashes_content_not_file_location(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             first_path = Path(temp_dir) / "first.csv"

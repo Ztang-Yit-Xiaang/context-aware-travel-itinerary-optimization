@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import io
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -71,6 +72,25 @@ def test_pages_export_preserves_subpath_routes_and_public_build_contract(tmp_pat
         "static_frontend": True,
     }
     assert not (tmp_path / "pages/static/index.html").exists()
+
+
+def test_tour_loads_lightweight_html_and_resolves_deferred_media_on_project_pages(tmp_path, monkeypatch):
+    export(tmp_path, monkeypatch)
+    tour = tmp_path / "pages/demo"
+    page = (tour / "index.html").read_text(encoding="utf-8")
+    assert len(page.encode()) < 300_000
+    assert ";base64," not in page
+    assert 'preload="none" data-src="../assets/readme/day-five.mp4"' in page
+    assert "movie.src=movie.dataset.src" in page and "location.hash==='#walkthrough'" in page
+    assert "IntersectionObserver" in page and "script.src='./california-terrain.js'" in page
+    assert (tour / "california-terrain.js").read_bytes() == (
+        ROOT / "docs/portfolio-previews/california-terrain.js"
+    ).read_bytes()
+    media = set(re.findall(r'src="(\.\./assets/readme/[^"]+)"', page))
+    assert len(media) == 4
+    for name in media:
+        assert (tour / name).read_bytes() == (ROOT / "docs/portfolio-previews" / name).read_bytes()
+    assert set((tour.parent / "assets/readme").iterdir()) == {(tour / name).resolve() for name in media}
 
 
 @pytest.mark.parametrize(

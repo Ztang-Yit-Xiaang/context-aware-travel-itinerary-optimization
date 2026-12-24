@@ -184,6 +184,9 @@ def test_actual_frozen_delta_preserves_every_base_cell_and_enables_exact_additio
         "raw_response.json",
         "runtime_witness.json",
         "production_road_route_cache.csv",
+        "production_road_route_cache_audit.csv",
+        "production_road_route_requests.csv",
+        "source-provenance.json",
         "route_evidence_bundle_manifest.json",
     ],
 )
@@ -228,9 +231,14 @@ def test_base_or_descriptor_hash_mismatch_blocks_loading():
         load_frozen_route_delta(ROOT, FROZEN / "descriptor.json", DESCRIPTOR_HASH, base)
 
 
-def test_real_api_accept_pfeiffer_add_point_lobos_accept_restart(tmp_path):
+def test_real_api_accept_pfeiffer_add_point_lobos_accept_restart(tmp_path, request):
     state_root = tmp_path / "s"
     exchanges = []
+
+    def save_trace():
+        (tmp_path / "exact_addition_api_io.json").write_text(json.dumps(exchanges), encoding="utf-8")
+
+    request.addfinalizer(save_trace)
 
     def client():
         return TestClient(
@@ -254,7 +262,6 @@ def test_real_api_accept_pfeiffer_add_point_lobos_accept_restart(tmp_path):
                 "output": {key: item for key, item in value.items() if key != "mutation_token"},
             }
         )
-        (tmp_path / "exact_addition_api_io.json").write_text(json.dumps(exchanges), encoding="utf-8")
         assert response.status_code == 200, response.text
         return value
 

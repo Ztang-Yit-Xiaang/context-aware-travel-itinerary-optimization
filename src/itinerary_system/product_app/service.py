@@ -9,6 +9,8 @@ from collections.abc import Callable
 from copy import deepcopy
 from dataclasses import replace
 from datetime import timedelta
+from functools import lru_cache
+from hashlib import sha256
 from pathlib import Path
 from threading import RLock
 from typing import TYPE_CHECKING, Any
@@ -114,6 +116,47 @@ TRIAL_SESSION_TTL = timedelta(hours=24)
 TRIAL_SESSION_RETENTION = timedelta(days=2)
 
 
+def _demo_artifacts(root: Path, run_dir: Path):
+    package = load_product_demo_package(root, run_dir)
+    geography = build_geographic_workspace_v2(
+        package.primary_bundle,
+        additional_plans=package.additional_plans,
+        route_legs_by_plan=package.route_legs_by_plan,
+    )
+    return package, geography, build_product_dashboard_view_model(package.primary_bundle)
+
+
+@lru_cache(maxsize=1)
+def _public_coast(root: Path, run_dir: Path, manifest_hash: str):
+    # The template never leaves this module. In particular, never retain a
+    # workspace, compiler, router, user snapshot or bound method here.
+    result = _demo_artifacts(root, run_dir)
+    if sha256((run_dir / "manifest.json").read_bytes()).hexdigest() != manifest_hash:
+        raise ValueError("manifest_hash_mismatch")
+    return result
+
+
+def _workspace_demo(registry: ProductRunRegistry, run_id: str):
+    root, run_dir = registry.repository_root, registry.run_dir(run_id)
+    # The older package references external runs outside its inventory.
+    if run_id != "california_coast_coherent_demo_v1":
+        return _demo_artifacts(root, run_dir)
+    from .coherent_product_demo import verified_manifest
+
+    digest = registry.get(run_id).manifest_hash
+    if sha256((run_dir / "manifest.json").read_bytes()).hexdigest() != digest:
+        raise ValueError("manifest_hash_mismatch")
+    verified_manifest(run_dir)
+    package, geography, view = _public_coast(root, run_dir, digest)
+    # Numeric coordinate pairs dominate deepcopy. Clone their two list
+    # levels directly and keep the same isolation for the remaining records.
+    lines = [cell["geometry"] for cell in package.primary_bundle.route_matrix["cells"] if cell.get("geometry")]
+    lines.extend(
+        leg["geometry"]["coordinates"] for plan in geography["plans"] for leg in plan["validated_legs"]["features"]
+    )
+    return deepcopy((package, geography, view), {id(line): [p.copy() for p in line] for line in lines})
+
+
 class ProductService(PlacesServiceMixin, CopilotServiceMixin):
     MAX_STORED_SNAP_PREVIEWS = 128
 
@@ -183,14 +226,8 @@ class ProductService(PlacesServiceMixin, CopilotServiceMixin):
         if run_id not in self._bundles:
             run_dir = self.registry.run_dir(run_id)
             if "multi_plan_product_demo" in self.registry.get(run_id).capabilities:
-                package = load_product_demo_package(self.registry.repository_root, run_dir)
+                package, geography, view = _workspace_demo(self.registry, run_id)
                 bundle = package.primary_bundle
-                geography = build_geographic_workspace_v2(
-                    bundle,
-                    additional_plans=package.additional_plans,
-                    route_legs_by_plan=package.route_legs_by_plan,
-                )
-                view = build_product_dashboard_view_model(bundle)
                 view["alternatives"] = [deepcopy(row) for row in package.alternatives]
                 view["alternative_evidence"] = deepcopy(package.evidence)
                 self._alternative_evidence[run_id] = deepcopy(package.evidence)
@@ -752,7 +789,7 @@ class ProductService(PlacesServiceMixin, CopilotServiceMixin):
             if self.isolate_session_trips:
                 self._discard_departed_visitor_trips()
 
-    def create_session(self, run_id: str) -> tuple[Any, str, dict[str, Any]]:
+    def create_session(self, run_id: str, *, read_only_geography: bool = False) -> tuple[Any, str, dict[str, Any]]:
         bundle, view = self.load(run_id)
         record = self.registry.get(run_id)
         trip_id = record.trip_id
@@ -769,7 +806,11 @@ class ProductService(PlacesServiceMixin, CopilotServiceMixin):
             trip_id=trip_id,
         )
         self._conversation_for(session)
-        return session, mutation_token, self.workspace_view_for_session(session)
+        return (
+            session,
+            mutation_token,
+            self.workspace_view_for_session(session, read_only_geography=read_only_geography),
+        )
 
     def accept_evaluated(
         self,

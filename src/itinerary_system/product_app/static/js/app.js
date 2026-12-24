@@ -3,6 +3,7 @@ import {
   normalizePoiCandidateResponse,
   reduceConfirmedMapDraftOperations,
   renderGeographicMap,
+  restoreMapLines,
 } from "./map.js?v=20260817-e2e3";
 import {
   copilotOperationForIntent,
@@ -4287,7 +4288,7 @@ async function api(path, { method = "GET", body, headers: extraHeaders = {}, sig
     throw Object.assign(new Error("Refresh the current workspace before making another change."), {code:"workspace_refresh_required"});
   }
   if (state.buildRecovery) throw Object.assign(new Error(state.buildRecovery), {code:state.buildRecovery, status:409});
-  const headers = { Accept: "application/json", ...extraHeaders, "X-Product-Build-Id":state.clientBuildId || "" };
+  const headers = { Accept: "application/json; profile=trip-map-v1", ...extraHeaders, "X-Product-Build-Id":state.clientBuildId || "" };
   if (body !== undefined) headers["Content-Type"] = "application/json";
   if (state.token) headers["X-Session-Token"] = state.token;
   const response = await fetch(path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body), signal });
@@ -4301,6 +4302,7 @@ async function api(path, { method = "GET", body, headers: extraHeaders = {}, sig
     error.status = response.status;
     throw error;
   }
+  if (payload?.map_lines_v1 !== undefined) restoreMapLines(payload);
   if (method !== "GET" && !path.endsWith("/draft/impact-preview")) announceWorkspaceChange(payload);
   return payload;
 }
