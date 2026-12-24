@@ -149,6 +149,7 @@ const copilot = createCopilotController({
   renderAll,
   syncPreviewRuntime: syncPreviewRuntimeFromSession,
   holdPreviewLayout,
+  onComposerChange: savePendingMutationInput,
   onIdle: flushQueuedWorkspaceRefresh,
   messageMemory: {
     read: () => JSON.parse(workspaceStorage.getItem(PENDING_MESSAGE_KEY) || "null"),

@@ -396,6 +396,7 @@ export function createCopilotController({
   renderAll,
   syncPreviewRuntime,
   holdPreviewLayout,
+  onComposerChange = () => {},
   onIdle = () => {},
   onPreferenceChange = () => {},
   messageMemory = null,
@@ -1901,7 +1902,10 @@ export function createCopilotController({
     const input = $("#copilot-input");
     input.value = message;
     resizeInput();
-    input.focus();
+    // Assigning .value skips the input listener. Sign-out closes access
+    // to this account's draft before the pagehide fallback runs.
+    onComposerChange();
+    if (message) input.focus();
   }
 
   function updateProviderPresentation() {
@@ -2038,9 +2042,6 @@ export function createCopilotController({
 
   // Chat "undo that" runs on this page and is kept only in this tab.
   async function runLocalUndo(message) {
-    const input = $("#copilot-input");
-    input.value = "";
-    resizeInput();
     const note = {
       conversationId: lastConversation?.conversation_id ?? null,
       afterTurns: (lastConversation?.turns || []).length,
@@ -2065,14 +2066,19 @@ export function createCopilotController({
     }
   }
 
-  async function startMessage(rawMessage, { clientMessageId = null, retryOf = null, retryGeneration = null } = {}) {
+  async function startMessage(rawMessage, {
+    clientMessageId = null, retryOf = null, retryGeneration = null, fromComposer = false,
+  } = {}) {
     const origin = conversationOrigin();
     if (previewActionActive || (getState().undoPending || getState().mutationRecovery?.blocked || getState().workspaceConflict || getState().workspaceSyncPending)) return toast("Wait for the draft action to finish. Your message has not been sent.", true);
     if (pendingConversationReset) return toast("Wait for this conversation to finish resetting. Your message has not been sent.", true);
     if (requestActive || !available()) return;
     const message = rawMessage.trim();
     if (!message) return;
-    if (!clientMessageId && undoLastChange && isUndoRequest(message)) return runLocalUndo(message);
+    if (!clientMessageId && undoLastChange && isUndoRequest(message)) {
+      if (fromComposer) editMessage("");
+      return runLocalUndo(message);
+    }
     // A map/day click may still be saving; its revision must land first, or the
     // message is sent at a stale revision and rejected.
     if (settleSelection) {
@@ -2108,8 +2114,9 @@ export function createCopilotController({
       state: "sending",
     };
     const input = $("#copilot-input");
-    input.value = "";
-    resizeInput();
+    // Retries, trip briefs and map actions have their own message. A map
+    // selection may also have settled after the traveler started typing again.
+    if (fromComposer && input.value === rawMessage) editMessage("");
     setSubmitting(true);
     setLifecycle("sending");
     renderConversation(lastConversation);
@@ -2233,7 +2240,7 @@ export function createCopilotController({
       return;
     }
     const input = $("#copilot-input");
-    await startMessage(input.value);
+    await startMessage(input.value, { fromComposer: true });
   }
 
   // Read updated preferences without applying an older session or touching
@@ -2450,9 +2457,7 @@ export function createCopilotController({
       $("#copilot-form").requestSubmit();
     });
     $$(".quick-prompts button").forEach((control) => control.addEventListener("click", () => {
-      $("#copilot-input").value = control.dataset.prompt;
-      resizeInput();
-      $("#copilot-input").focus();
+      editMessage(control.dataset.prompt);
     }));
     $("#transcript-settings-button").addEventListener("click", (event) => openSettings(event.currentTarget));
     $("#copilot-disclosure").addEventListener("click", (event) => openSettings(event.currentTarget));
