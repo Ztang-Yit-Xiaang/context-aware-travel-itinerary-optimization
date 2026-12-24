@@ -15,6 +15,7 @@ from typing import Any
 
 from ..routing import ROAD_ROUTE_CACHE_FILENAME, freeze_route_evidence_bundle
 from ..routing.matrix import load_route_matrix_from_cache, validate_route_matrix
+from ..routing.road_cache_builder import ROAD_ROUTE_CACHE_AUDIT_FILENAME, ROAD_ROUTE_REQUESTS_FILENAME
 from .workspace import WorkspaceError
 
 _MAP_STOP_NODE = re.compile(r"waypoint_[0-9a-f]{32}")
@@ -208,8 +209,22 @@ def configured_route_matrix(
         raise WorkspaceError("route_delta_evidence_invalid", 409) from exc
 
 
-# Share only the decoded public roads. Every load still validates the descriptor,
-# hashes, freeze audit and publication rules before handing any cells to a compiler.
+# Cache only successful audits of identical public inputs. Rehash every file,
+# including the provenance and cache audit CSV, on each workspace load.
+@lru_cache(maxsize=1)
+def _checked_freeze(directory, expected_count, days, generated_at, bundle_id, hashes):
+    audit = freeze_route_evidence_bundle(
+        directory,
+        provider_provenance_path=directory / "source-provenance.json",
+        expected_request_count=expected_count,
+        max_cache_age_days=days,
+        as_of=datetime.fromisoformat(generated_at),
+        write=False,
+    )
+    if not audit.publication_ready or audit.bundle_id != bundle_id or audit.artifact_hashes != dict(hashes):
+        raise ValueError("route_delta_freeze_mismatch")
+
+
 @lru_cache(maxsize=1)
 def _decoded_roads(path: Path, context: str, bundle_id: str, source_hash: str):
     return load_route_matrix_from_cache(
@@ -250,25 +265,27 @@ def load_frozen_route_delta(
     saved = json.loads((directory / "route_evidence_bundle_manifest.json").read_text(encoding="utf-8"))
     # Recheck the recorded freeze instant, not today's time: historical cells
     # retain their original evidence age and are never relabeled as fresh.
-    audit = freeze_route_evidence_bundle(
-        directory,
-        provider_provenance_path=directory / "source-provenance.json",
-        expected_request_count=len(descriptor["directed_pairs"]),
-        max_cache_age_days=saved["max_allowed_cache_age_days"],
-        as_of=datetime.fromisoformat(saved["generated_at"]),
-        write=False,
-    )
-    if (
-        not audit.publication_ready
-        or audit.bundle_id != descriptor["delta_bundle_id"]
-        or audit.artifact_hashes != saved["artifact_hashes"]
-    ):
+    hashes = {
+        "cache_audit": _sha256(directory / ROAD_ROUTE_CACHE_AUDIT_FILENAME),
+        "provider_provenance": _sha256(directory / "source-provenance.json"),
+        "requests": _sha256(directory / ROAD_ROUTE_REQUESTS_FILENAME),
+        "validated_cache": _sha256(directory / ROAD_ROUTE_CACHE_FILENAME),
+    }
+    if hashes != saved["artifact_hashes"]:
         raise ValueError("route_delta_freeze_mismatch")
+    _checked_freeze(
+        directory,
+        len(descriptor["directed_pairs"]),
+        saved["max_allowed_cache_age_days"],
+        saved["generated_at"],
+        descriptor["delta_bundle_id"],
+        tuple(hashes.items()),
+    )
     matrix = _decoded_roads(
         directory / ROAD_ROUTE_CACHE_FILENAME,
         base["context_snapshot_id"],
-        audit.bundle_id,
-        audit.artifact_hashes["validated_cache"],
+        descriptor["delta_bundle_id"],
+        hashes["validated_cache"],
     )
     pairs = {tuple(pair) for pair in descriptor["directed_pairs"]}
     if matrix.matrix_id != descriptor["delta_matrix_id"] or set(matrix.cells) != pairs:
@@ -280,7 +297,14 @@ def load_frozen_route_delta(
     old_pairs = {(cell["origin_id"], cell["destination_id"]) for cell in base["cells"]}
     if old_pairs & pairs:
         raise ValueError("route_delta_must_not_replace_base_cells")
-    combined = deepcopy(base)
+    combined = deepcopy(
+        base,
+        {
+            id(row["geometry"]): [point.copy() for point in row["geometry"]]
+            for row in base["cells"]
+            if row.get("geometry") and isinstance(row["geometry"][0], list)
+        },
+    )
     # Each workspace owns the rows. Compilers can reuse the immutable point
     # tuples directly. Standalone evidence records keep their JSON list shape.
     for cell in matrix.cells.values():

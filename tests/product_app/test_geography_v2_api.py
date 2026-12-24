@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import json
+import shutil
 from pathlib import Path
 
 import pytest
@@ -11,6 +13,49 @@ from itinerary_system.product_app.runtime import ProductRuntime
 
 ROOT = Path(__file__).resolve().parents[2]
 REGISTRY = ROOT / "configs" / "product_app_registry.json"
+
+
+def test_warm_workspace_reuses_only_verified_public_template(tmp_path: Path) -> None:
+    from itinerary_system.product_app.coherent_product_demo import CoherentProductDemoError
+    from itinerary_system.product_app.registry import ProductRunRegistry
+    from itinerary_system.product_app.service import _public_coast, _workspace_demo
+
+    config = json.loads(REGISTRY.read_text(encoding="utf-8"))
+    config["runs"] = [row for row in config["runs"] if row["default"]]
+    row = config["runs"][0]
+    directory = tmp_path / row["relative_path"]
+    shutil.copytree(ROOT / row["relative_path"], directory)
+    path = tmp_path / "registry.json"
+    path.write_text(json.dumps(config), encoding="utf-8")
+    registry = ProductRunRegistry(tmp_path, path)
+
+    def load():
+        return _workspace_demo(registry, row["run_id"])
+
+    package, geography, view = load()
+    road = next(cell for cell in package.primary_bundle.route_matrix["cells"] if cell.get("geometry"))
+    road["geometry"][0][0] = 999
+    geography["plans"][0]["validated_legs"]["features"][0]["geometry"]["coordinates"][0][0] = 999
+    view["private"] = True
+    hits = _public_coast.cache_info().hits
+    second, other, dashboard = load()
+    assert _public_coast.cache_info().hits == hits + 1
+    assert all(
+        cell["geometry"][0][0] != 999 for cell in second.primary_bundle.route_matrix["cells"] if cell.get("geometry")
+    )
+    assert other["plans"][0]["validated_legs"]["features"][0]["geometry"]["coordinates"][0][0] != 999
+    assert "private" not in dashboard
+
+    manifest = directory / "manifest.json"
+    artifact = directory / next(iter(json.loads(manifest.read_bytes())["artifacts_sha256"]))
+    data = artifact.read_bytes()
+    artifact.write_bytes(bytes([data[0] ^ 1]) + data[1:])
+    with pytest.raises(CoherentProductDemoError, match="artifact_hash_mismatch"):
+        load()
+    artifact.write_bytes(data)
+    manifest.write_bytes(manifest.read_bytes() + b" ")
+    with pytest.raises(ValueError, match="manifest_hash_mismatch"):
+        load()
 
 
 @pytest.fixture(autouse=True)

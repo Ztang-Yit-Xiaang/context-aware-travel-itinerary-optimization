@@ -184,6 +184,9 @@ def test_actual_frozen_delta_preserves_every_base_cell_and_enables_exact_additio
         "raw_response.json",
         "runtime_witness.json",
         "production_road_route_cache.csv",
+        "production_road_route_cache_audit.csv",
+        "production_road_route_requests.csv",
+        "source-provenance.json",
         "route_evidence_bundle_manifest.json",
     ],
 )
