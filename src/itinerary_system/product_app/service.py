@@ -507,7 +507,7 @@ class ProductService(PlacesServiceMixin, CopilotServiceMixin):
                 snapshot["plan"],
                 diff,
                 certificate,
-                day_budget=checked_day_budget(snapshot.get("planning_bundle"), snapshot["plan"]),
+                day_budget=checked_day_budget(snapshot.get("planning_bundle"), snapshot["plan"], certificate),
             )
         view["accepted_plan_pointer"] = {
             "schema_version": pointer["schema_version"],
@@ -1715,13 +1715,13 @@ class ProductService(PlacesServiceMixin, CopilotServiceMixin):
                 metrics={} if compiled.runtime_execution else compiled.source_bundle.metrics,
             )
             repair = build_product_dashboard_view_model(runtime_bundle)["repair"]
-            bundle = (compiled.runtime_execution or {}).get("planning_bundle")
+            bundle = (compiled.runtime_execution or {}).get("planning_bundle") or compiler._planning_baseline_bundle
             repair["plan_assessment"] = build_plan_assessment(
                 compiler.parent_plan,
                 child,
                 diff,
                 certificate,
-                day_budget=checked_day_budget(bundle, child) if eligible else None,
+                day_budget=checked_day_budget(bundle, child, certificate) if eligible else None,
             )
             geography_plan = next(
                 (

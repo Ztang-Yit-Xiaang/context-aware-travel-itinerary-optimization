@@ -83,6 +83,7 @@ jobs:
             tests/product_app/test_product_route_delta.py::test_frozen_delta_tampering_blocks_loading \
             tests/product_app/test_evaluated_time_window_frontend_contract.py \
             tests/product_app/test_evaluated_role_frontend_contract.py \
+            tests/product_app/test_confirmed_waypoint_frontend_contract.py \
             tests/product_app/test_provider_spend.py \
             tests/product_app/test_copilot_step_recovery.py \
             tests/product_app/test_copilot_api.py \

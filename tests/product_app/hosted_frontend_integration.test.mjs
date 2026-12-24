@@ -55,6 +55,107 @@ test("Sign out is initially hidden, hosted-only, and returns to the itinerary af
   }
 });
 
+test("day controls only open a visit on the same saved plan after the selection is confirmed", async () => {
+  const plan = {plan_id:"active",content_hash:"v1", stops:{features:[
+    {properties:{day:3,stop_id:"visit",name:"Museum",visit_duration_minutes:60}},
+    {properties:{day:3,stop_id:"fixed",name:"Hotel"}},
+    {properties:{day:1,stop_id:"old",name:"Old stop"}},
+  ]}};
+  const state = {session:{selected_day:3, accepted_plan_id:"active", draft:[]}, navigationRevision:4,
+    mapInteraction:{selectionKind:"stop", selectedStopPlanId:"previous"},
+    workspace:{draft_capabilities:{parent_targets:["visit","old"]}}};
+  const display = load("dayActionsHtml",{state,escapeHtml:String,dayDriving:()=>new Map(),durationLabel:String,
+    skipVisitButton:()=>"",savedDriveLink:()=>""});
+  assert.deepEqual([...display(plan,3).matchAll(/data-day-edit-time="([^"]+)"/g)].map(m=>m[1]),["visit"]);
+  let current = plan, selections = 0, opened = [];
+  const edit = load("editVisitTime",{state, activeRenderPlan:()=>current, pendingSelection:null,
+    selectMapStop:async patch=>{selections++; state.session.selected_stop_id = patch.selected_stop_id; return true},
+    openMapEdit:section=>opened.push(section)});
+  for (const id of ["fixed","old","unknown"]) await edit(plan,id);
+  assert.equal(selections,0);
+  const superseded = edit(plan,"visit");
+  current = {...plan,content_hash:"v2"};
+  await superseded;
+  assert.deepEqual(opened,[]);
+  current = plan;
+  await edit(plan,"visit");
+  assert.deepEqual(opened,["time"]);
+  assert.equal(selections,2);
+  state.mapInteraction.selectedStopPlanId = "active";
+  await edit(plan,"visit");
+  assert.equal(selections,2, "reopening the confirmed stop avoids another selection request");
+  assert.deepEqual(opened,["time","time"]);
+  state.workspaceConflict = true;
+  await edit(plan,"visit");
+  assert.deepEqual(opened,["time","time"]);
+  state.workspaceConflict = false;
+  state.session.draft = [{type:"set_stop_day"}];
+  await edit(plan,"visit");
+  assert.deepEqual(opened,["time","time"]);
+  assert.equal(selections,2);
+});
+
+test("an empty editor after saving has no false outage, but a failed draft check stays visible", () => {
+  const state = {session:{draft:[]},typedImpact:{status:"idle",response:null}};
+  const impact = load("typedImpactSummaryHtml",{state,escapeHtml:String});
+  assert.match(impact(),/active draft is empty/);
+  assert.doesNotMatch(impact(),/unavailable|Retry/);
+  state.typedImpact.status = "failed";
+  assert.match(impact(),/Draft impact unavailable.*Retry/s);
+});
+
+test("the edit dialog exposes route preview outside more options and still gates it on current checks", () => {
+  const dialog = html.split('id="map-edit-dialog"')[1].split("</dialog>")[0];
+  assert.ok(dialog.lastIndexOf("</details>") < dialog.indexOf('id="draft-preview"'));
+  const controls = {"#draft-preview":{}, "#draft-undo":{}, "#edit-status":{}};
+  const session = {revision:2, draft:[{type:"set_stop_duration", parameters:{duration:{mode:"exact", preferred_minutes:90}}}]};
+  const response = {session_revision:1, summary:{can_run_evaluated_preview:true}};
+  const state = {session, typedImpact:{status:"ready", response}, previewRuntime:{status:"PARENT_RENDERED"}};
+  const render = load("renderEditReview", {state, $:s=>controls[s],
+    hasRouteCheckedOnlyDraft:()=>false, canRunEvaluatedPreview:load("canRunEvaluatedPreview",{state})});
+  render();
+  assert.equal(controls["#draft-preview"].disabled, true);
+  response.session_revision = 2;
+  render();
+  assert.equal(controls["#draft-preview"].disabled, false);
+  assert.match(controls["#edit-status"].textContent, /90 min visit.*Ready to preview/);
+  state.undoPending = true;
+  render();
+  assert.equal(controls["#draft-preview"].disabled, true);
+  assert.equal(controls["#draft-undo"].disabled, true);
+  state.undoPending = false;
+  session.draft = [];
+  render();
+  assert.equal(controls["#draft-preview"].disabled, true);
+  assert.equal(controls["#edit-status"].textContent, "");
+});
+
+test("a confirmed waypoint needs a complete, current impact check before route preview", () => {
+  const controls = {"#draft-preview":{}, "#draft-undo":{}, "#edit-status":{}};
+  const session = {revision:4, draft:[{type:"add_custom_waypoint"}]};
+  const response = {session_revision:4, summary:{can_run_evaluated_preview:false}};
+  const state = {session, typedImpact:{status:"ready", response}, previewRuntime:{status:"PARENT_RENDERED"}};
+  const canRunEvaluatedPreview = load("canRunEvaluatedPreview", {state});
+  const hasRouteCheckedOnlyDraft = load("hasRouteCheckedOnlyDraft", {state, canRunEvaluatedPreview,
+    MAP_DRAFT_OPERATION_TYPES:new Set(["add_custom_waypoint"])});
+  const render = load("renderEditReview", {state, $:s=>controls[s], hasRouteCheckedOnlyDraft,
+    canRunEvaluatedPreview, operationDisplayName:load("operationDisplayName", {})});
+  render();
+  assert.equal(hasRouteCheckedOnlyDraft(), true);
+  assert.equal(controls["#draft-preview"].disabled, true);
+  assert.doesNotMatch(controls["#edit-status"].textContent, /Ready to preview/);
+  state.typedImpact.status = "loading";
+  response.summary.can_run_evaluated_preview = true;
+  render();
+  assert.equal(controls["#draft-preview"].disabled, true);
+  state.typedImpact.status = "ready";
+  render();
+  assert.equal(controls["#draft-preview"].disabled, false);
+  session.revision++;
+  render();
+  assert.equal(controls["#draft-preview"].disabled, true);
+});
+
 test("Trip checks attributes an evening wait only to the day of the visit", () => {
   const js = readFileSync(new URL("../../src/itinerary_system/product_app/static/js/trip-forecast.js", import.meta.url), "utf8");
   const timeCheck = new Function(js.slice(js.indexOf("function timeCheck"), js.indexOf("export function createForecast"))
@@ -67,6 +168,52 @@ test("Trip checks attributes an evening wait only to the day of the visit", () =
   assert.doesNotMatch(next, /evening|18:00/i);
   assert.match(timeCheck({base:{...base, timed_id:"church", day_time_limit:null},
     timing:{active:577,drive:54}}), /Day 1 .*577 min.*evening waits/);
+});
+
+test("a direct edit uses its own checked days in review, itinerary and Trip checks", async (t) => {
+  const plan = {plan_id:"child", content_hash:"hash"};
+  const budget = {base:{day_time_limit:420, overnight_ids:["a","b","c"]}, checked_days:[
+    {day:2, drive:80, active:170, evening:false, extra:5}, {day:3, drive:292, active:413, evening:false},
+  ]};
+  const assessment = {plan_id:"child", plan_content_hash:"hash", certificate:{eligible:true}, day_budget:budget};
+  const proposal = {state:"eligible", child_plan_id:"child", child_plan_content_hash:"hash",
+    parent_plan_id:"parent", parent_plan_content_hash:"old", repair:{plan_assessment:assessment}};
+  const session = {session_id:"s", proposal, accepted_plan_id:"parent", selected_day:3, draft:[]};
+  const workspace = {accepted_plan_pointer:{accepted_plan_id:"parent", accepted_plan_content_hash:"old"},
+    draft_capabilities:{operations:{replan_trip:{accepted_profile:{end_city:"Los Angeles"}}}}};
+  const state = {session, workspace, previewRuntime:{status:"READY"}, route:"/app/itinerary"};
+  const summary = {}, time = {};
+  const evidence = {dataset:{evidencePlanId:"child"}, querySelector:()=>summary, querySelectorAll:()=>[]};
+  const rail = {dataset:{},clientHeight:460,scrollHeight:800,scrollTop:0,getBoundingClientRect:()=>({top:70,bottom:530})};
+  const card = {dataset:{day:"3"}, querySelector:s=>s===".day-budget" ? time : null,
+    closest:()=>rail,getBoundingClientRect:()=>({top:520,bottom:650})};
+  const element = {close(){}, classList:{toggle(){}}};
+  const forecast = createForecast({state, getPlan:()=>plan, escapeHtml:String,
+    api:async()=>({plan_id:"child", departure_date:null, status:"undated", edited:true}),
+    $:s=>s.startsWith(".route-view") ? evidence : element, $$:s=>s===".day-card" ? [card] : []});
+  t.after(() => {
+    state.workspaceSyncPending = true;
+    return forecast.update();
+  });
+  await forecast.update();
+  const checked = /Day 2 .*170 of 420 min.*5 min.*outside.*Day 3 .*413 of 420 min.*7 min left.*overnight stops fixed/s;
+  assert.match(forecast.timingForPreview(), checked);
+  assert.match(summary.innerHTML, checked);
+  assert.match(time.textContent, /^7 min left/);
+  assert.equal(rail.scrollTop,128);
+  rail.scrollTop=0;
+  await forecast.update(true);
+  assert.equal(rail.scrollTop,0,"A weather refresh should not move a list the traveler has scrolled");
+  proposal.child_plan_content_hash = "stale";
+  assert.equal(forecast.timingForPreview(), "");
+  proposal.child_plan_content_hash = "hash";
+  session.accepted_plan_id = "child";
+  session.proposal = null;
+  workspace.plan_assessments = {child:assessment};
+  summary.innerHTML = "";
+  await forecast.update();
+  assert.equal(forecast.timingForPreview(), "");
+  assert.match(summary.innerHTML, checked);
 });
 
 test("save and Trip checks show only the matching day budget before a forecast resolves", async () => {

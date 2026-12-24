@@ -37,10 +37,12 @@ function harness({uncertain = false, rejection = null, locks = {}} = {}) {
     assert.ok(match, id);
     return new Function("state", "draftCount", "return `" + match[0] + "`;")(state, state.session.draft.length);
   };
-  const modalStatement = source.match(/\$\("#draft-undo"\)\.disabled = [^;]+;/)[0];
+  // Exercise the whole edit footer so Undo shares the same busy state as Preview.
+  const review = new Function("state", "$", "hasRouteCheckedOnlyDraft", "canRunEvaluatedPreview", "operationDisplayName",
+    section("function renderEditReview()", "function refreshCandidateAdditionAvailability()") + ";return renderEditReview;")(
+    state, key => controls[key] ||= {}, () => false, () => true, String);
   const refreshMapEditDialog = () => {
-    controls["#draft-undo"] ||= {};
-    new Function("state", "$", modalStatement)(state, key => controls[key]);
+    review();
     if (journal?.blocked) controls["#draft-undo"].disabled = true;
   };
   const renderAll = () => {
@@ -98,6 +100,7 @@ for (const impact of ["success", "failed", "superseded"]) {
     assert.equal(h.state.session.draft.length, 1);
     assert.equal(h.journal.blocked, false, "The actual valid keyed receipt has cleared the real journal");
     assert.equal(h.state.undoPending, true);
+    assert.equal(h.controls["#draft-preview"].disabled, true);
     for (const id of ["#inline-undo", "#context-undo", "#draft-undo"]) {
       assert.equal(h.controls[id].disabled, true, `${id} must not advertise a click the handler would discard`);
     }
