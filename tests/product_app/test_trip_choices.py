@@ -223,6 +223,45 @@ def test_suggested_venues_obey_closed_days_and_driving_caps():
     assert solve({}, 30) == [["pin"], ["neutral"]]
 
 
+@pytest.mark.parametrize("index", [0, 1])
+def test_timed_preview_opens_on_the_checked_day_in_one_revision(tmp_path, index):
+    from itinerary_system.product_app.workspace import WorkspaceError, WorkspaceStore
+
+    store = WorkspaceStore(tmp_path)
+    active, token = store.create_session("run", "parent", 1)
+    params = offer().alternatives[index].parameters
+    target = params.focus_id
+    record = params.model_dump()
+    record["visit_days"] = {"griffith_observatory": 1, target: 2}
+    store.add_operation(
+        active,
+        dict(type="replan_trip", parameters=record, target="trip", source="map", expected_revision=active.revision),
+        valid_stop_ids={"a"},
+        day_count=2,
+    )
+    revision = active.revision
+    focus = {"stop_id": target, "day": 1}
+    preview = {
+        "state": "eligible",
+        "child_plan_id": "child",
+        "geography_plan": {
+            "plan_id": "child",
+            "stops": {
+                "features": [{"properties": {"stop_id": "griffith_observatory", "day": 1}}, {"properties": focus}]
+            },
+        },
+    }
+    with pytest.raises(WorkspaceError, match="trip_planning_request_requirements_mismatch"):
+        store.set_proposal(active, preview, revision)
+    unchanged = WorkspaceStore(tmp_path).authenticate(active.session_id, token)
+    assert unchanged.revision == revision and unchanged.proposal is None
+    focus["day"] = 2
+    store.set_proposal(active, preview, revision)
+    restored = WorkspaceStore(tmp_path).authenticate(active.session_id, token)
+    assert restored.revision == revision + 1
+    assert (restored.selected_day, restored.selected_stop_id, restored.accepted_plan_id) == (2, target, "parent")
+
+
 def test_same_menu_preview_tap_save_restart_undo_and_redo(tmp_path):
     repo, owner, options, answer = setup_offer(tmp_path)
 

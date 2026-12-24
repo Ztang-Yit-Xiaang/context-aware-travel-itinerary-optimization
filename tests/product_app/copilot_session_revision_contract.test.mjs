@@ -372,7 +372,7 @@ test("the three-way comparison preserves ranking, picked and preview states, and
   h.controller.previewStateChanged();
   assert.equal(h.modal(), modal, "map redraw must not dismiss a comparison");
   h.find("Preview · Option 2 · Zoo").click();
-  assert.deepEqual(h.calls, [[rows[1].parameters, "replace-this", {place_id:"Zoo", day:1}]]);
+  assert.deepEqual(h.calls, [[rows[1].parameters, "replace-this", {place_id:"Zoo", day:1, label:"Day 1 · Zoo"}]]);
   assert.equal(h.modal(), undefined);
 });
 

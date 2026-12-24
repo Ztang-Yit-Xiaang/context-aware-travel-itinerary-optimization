@@ -9,6 +9,7 @@ import time
 from collections import Counter
 from copy import copy
 from datetime import date, datetime, timedelta
+from itertools import islice
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from zoneinfo import ZoneInfo
@@ -25,6 +26,7 @@ from .choice_learning import (
     choice_topic,
     comparable_topics,
     comparison_menu,
+    early_contrast,
     sourced_topic,
     topic_uncertainty,
 )
@@ -39,6 +41,7 @@ from .trip_planning import (
     IndoorTripParameters,
     PersonalTripParameters,
     indoor_closed,
+    validate_trip_parameters,
 )
 from .trip_replanner import IndoorTimeConflict, check_indoor_time, discovery_places, elapsed_day_minutes
 from .workspace import WorkspaceError
@@ -614,6 +617,23 @@ def indoor_timing(bundle, params, day=None):
     return dict(drive=math.floor(drive + 0.5), active=math.ceil(active - 1e-6))
 
 
+def checked_day_budget(bundle, plan):
+    """Carry the checked time with the exact route, independent of the weather request."""
+    if not bundle or not ({"indoor_id", "timed_id"} & bundle["parameters"].keys()):
+        return None
+    # Subsequent map edits may inherit the original bundle, but not its driving time.
+    if any(not plan.get(k) or bundle["plan"].get(k) != plan[k] for k in ("plan_id", "content_hash")):
+        return None
+    params = validate_trip_parameters(bundle["parameters"])
+    base = params.model_dump(
+        include={"timed_id", "indoor_id", "visit_days", "day_drive_limit", "day_time_limit", "overnight_ids"}
+    )
+    base["web_visits"] = [
+        {"worship": {"day": v.worship.day, "evening": v.worship.evening}} for v in params.web_visits if v.worship
+    ]
+    return {"base": base, "timing": indoor_timing(bundle, params)}
+
+
 def _summary(bundle, item, params, changed=None):
     names = {row["entity_id"]: row["name"] for row in bundle["place_sources"]}
     days = [" → ".join(names[k] for k in [*row["stop_ids"], row["end_anchor_id"]]) for row in bundle["days"]]
@@ -721,7 +741,7 @@ def _candidates(bundle, old, request, pool, stamp, readings):
     limits = dict(**_limits(bundle, old, request), overnight_ids=_nights(bundle) if request.keep_hotels else [])
     if request.mode == "flexible" and not request.replace_id and not request.add_quote and not request.visit_minutes:
         yield from _reschedule(bundle, old, request, stamp, limits, readings)
-    for item in pool[:6]:
+    for item in islice(pool, 6):
         key = item["place_id"]
         add = bool(request.add_quote)
         base = weather._change(
@@ -756,8 +776,8 @@ def _open_comparison(request, profile, pool, web_only):
 
 
 def _probes(pool, old):
-    # Keep the usual three candidates first, with the usual fallback for
-    # unavailable roads. Spend at most two extra checks on *local* peers.
+    # The first three define the normal ranking. Spend at most two extra
+    # checks on local peers. Verification order can differ from ranking.
     elsewhere = Counter({choice_topic(p["theme"]): p["other_days"] for p in pool if "other_days" in p})
     if not elsewhere:
         local = {item["place_id"] for item in pool if item["km"] <= LOCAL_KM}
@@ -785,7 +805,7 @@ def routing_paused(error: WorkspaceError) -> bool:
     return error.status_code == 429 or error.code in {"routing_cache_busy", "routing_forbidden_or_quota_exceeded"}
 
 
-def _compare(compiler, bundle, old, request, pool, stamp, readings, explore=False):
+def _compare(compiler, bundle, old, request, pool, stamp, readings, explore=False, peer=None):
     # A probe cannot write a draft. Each shorter version runs the same compiler
     # again, including the independent whole-trip check, before it earns a card.
     with TemporaryDirectory(prefix="trip-choices-") as scratch:
@@ -799,9 +819,30 @@ def _compare(compiler, bundle, old, request, pool, stamp, readings, explore=Fals
         conflicts = []
         start = time.monotonic()
         extra = 0
-        for item, params, trim, changed in _candidates(bundle, old, request, pool, stamp, readings):
+
+        def check_order():
+            # Only explore early after both leading stops fit at full length.
+            # A tight day needs the normal third option more than a new contrast.
+            yield from pool[:2]
+            if (
+                peer
+                and len(options) == 2
+                and all(
+                    card.parameters.focus_id == item["place_id"]
+                    and card.changed_minutes is None
+                    and card.moved_to is None
+                    for (_, card), item in zip(options, pool[:2], strict=True)
+                )
+            ):
+                yield dict(peer, early_probe=True)
+                yield from (item for item in pool[2:] if item is not peer)
+            else:
+                yield from pool[2:]
+
+        for item, params, trim, changed in _candidates(bundle, old, request, check_order(), stamp, readings):
             elapsed = time.monotonic() - start
             if elapsed > 42:
+                reason = reason or "routing_comparison_time_limit"
                 break
             if len(options) >= 3 and (
                 not explore
@@ -810,6 +851,8 @@ def _compare(compiler, bundle, old, request, pool, stamp, readings, explore=Fals
                 or elapsed > 20
                 or any(c.changed_minutes is not None or c.moved_to is not None for _, c in options)
             ):
+                if explore and elapsed > 20 and extra < 2 and item.get("km", math.inf) <= LOCAL_KM:
+                    reason = reason or "routing_comparison_time_limit"
                 break
             if item.get("fallback") and nearby >= 2:
                 break
@@ -820,7 +863,10 @@ def _compare(compiler, bundle, old, request, pool, stamp, readings, explore=Fals
                 try:
                     result = _evaluate(probe, params)
                 except IndoorTimeConflict as gap:
-                    shorter = _fit_visit(params, gap, trim) if trim and not exploring else None
+                    # An exploratory check must not shorten a visit or crowd out a
+                    # full-length alternative just because it ran earlier.
+                    shorten = trim and not exploring and not item.get("early_probe")
+                    shorter = _fit_visit(params, gap, trim) if shorten else None
                     if shorter is None:
                         conflicts.append(gap)
                         continue
@@ -1081,9 +1127,18 @@ def indoor_choices(compiler, session, profile, request, forecast, event, zh, dis
                 f"第 {day} 天原安排已经符合要求，开车 {original_drive} 分钟，含参观、休息{'和晚间等候' if evening else ''}共 {original_active} 分钟。所有景点和住宿都保留。",
             )
     explore = _open_comparison(request, profile, pool, web_only)
+    peer = None
     if explore:
         pool, elsewhere = _probes(pool, old)
-    choices, reason, conflicts = _compare(compiler, bundle, old, request, pool, stamp, readings, explore)
+        covariance = topic_uncertainty(profile.choices, request.weather)
+        # An optional fourth road check often misses the shared deadline or
+        # provider window. Prioritize one reusable contrast on an open request.
+        # Keep the lead, shelter and coast slots. Only consider local peers.
+        # replace_id identifies the outgoing visit. "Change Day 3" can name
+        # that visit or rely on _target resolving the same unique stop.
+        if not request.add_quote and all(p["km"] <= LOCAL_KM for p in pool[:3]):
+            peer = early_contrast([p for p in pool[:5] if p["km"] <= LOCAL_KM], covariance, elsewhere)
+    choices, reason, conflicts = _compare(compiler, bundle, old, request, pool, stamp, readings, explore, peer)
     if not choices:
         if notice := unavailable_checks(reason or "", zh):
             return notice, event
@@ -1131,12 +1186,21 @@ def indoor_choices(compiler, session, profile, request, forecast, event, zh, dis
         )
     drive_penalty = profile.drive_penalty(request.weather)
     choices = [(score - card.drive * drive_penalty, card) for score, card in choices]
-    # Optional probes cannot take over the original comparison or its lead.
-    choices[:3] = sorted(choices[:3], key=lambda p: p[0], reverse=True)
+    # Verification order must not change the normal lead or the shorter-drive
+    # protection. A partial menu can include the checked peer in third place.
+    lead = 3
+    if peer:
+        order = {item["place_id"]: i for i, item in enumerate(pool)}
+        choices.sort(key=lambda row: order.get(row[1].parameters.focus_id, -1))
+        if [card.parameters.focus_id for _, card in choices] == [
+            pool[0]["place_id"],
+            pool[1]["place_id"],
+            peer["place_id"],
+        ]:
+            lead = 2
+    choices[:lead] = sorted(choices[:lead], key=lambda p: p[0], reverse=True)
     if explore and len(choices) > 3:
-        choices = comparison_menu(
-            choices, topic_uncertainty(profile.choices, request.weather), request.weather, elsewhere
-        )
+        choices = comparison_menu(choices, covariance, request.weather, elsewhere)
     original = next(row["name"] for row in bundle["place_sources"] if row["entity_id"] == old)
     offer = IndoorOptions(
         parent_id=session.accepted_plan_id,
@@ -1224,5 +1288,10 @@ def indoor_choices(compiler, session, profile, request, forecast, event, zh, dis
         headline += say(
             " For the Academy of Sciences, directions end at the south entrance to Music Concourse Garage. Allow extra time to park and walk.",
             " 加州科学院的驾车终点是 Music Concourse 车库南入口。请另留停车和步行时间。",
+        )
+    if reason and reason.startswith(("routing_", "official_source_")):
+        headline += say(
+            " I could only check part of the shortlist. Each option shown passed the trip checks.",
+            " 这次只核对了部分候选地点。列出的方案都通过了行程检查。",
         )
     return headline, update

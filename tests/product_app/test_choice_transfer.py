@@ -23,6 +23,7 @@ from itinerary_system.product_app.choice_learning import (
     TripChoice,
     comparable_topics,
     comparison_menu,
+    early_contrast,
     sourced_topic,
     topic_uncertainty,
 )
@@ -669,3 +670,152 @@ def test_an_open_request_uses_the_saved_cap_and_rechecks_each_extra_option(monke
         compiler, workspace, TravelProfile(), grounded.model_copy(update={"temporary": True}), None, None, True
     )
     assert event.indoor.temporary and attempts == ids[:3]
+
+
+SB_HISTORY = "interest_poi_b53e3ac3f32496d4"
+
+
+def _local_peers():
+    return [
+        dict(
+            km=1,
+            theme=theme,
+            place_id=key,
+            name=key,
+            source=None,
+            score=0.55 - i * 0.002,
+            fit=False,
+            feedback=None,
+            matched_interests=[],
+            weather=None,
+            fallback=False,
+            other_days=reach,
+            place_categories=["indoor"] if theme != "culture" else [],
+        )
+        for i, (theme, key, reach) in enumerate(
+            [("art", SBMA, 2), ("culture", "santa_barbara", 0), ("history", SB_HISTORY, 0), ("science", MOXI, 2)]
+        )
+    ]
+
+
+def test_early_comparison_tracks_uncertainty_and_future_use_not_a_place_name():
+    peers = _local_peers()
+    cov = np.eye(len(TOPICS))
+    reach = Counter({p["theme"]: p["other_days"] for p in peers})
+    assert early_contrast(peers, cov, reach) is peers[3]
+    cov[TOPICS.index("science"), TOPICS.index("science")] = 0.01
+    assert early_contrast(peers, cov, reach) is None
+    peers[3].update(theme="maritime", place_id="another_local_peer")
+    assert early_contrast(peers, cov, Counter(maritime=1)) is peers[3]
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"fallback": True},
+        {"feedback": -1},
+        {"source": object()},
+        {"other_days": 0},
+        {"score": 0.01},
+        {"place_categories": ["outdoor"]},
+        {"weather": {"issues": ["Precipitation"]}},
+    ],
+)
+def test_do_not_prioritize_a_distant_or_unmatched_comparison(change):
+    peers = _local_peers()
+    peers[-1].update(change)
+    assert early_contrast(peers, np.eye(len(TOPICS)), Counter(science=2)) is None
+
+
+@pytest.mark.parametrize("limited", [True, False])
+@pytest.mark.parametrize("target", [None, "golden_gate_bridge"])
+def test_same_reusable_comparison_before_and_after_route_limit(monkeypatch, limited, target):
+    compiler, workspace, req, _ = _indoor_context()
+    bundle = compiler._planning_baseline_bundle
+    bundle["parameters"]["departure_date"] = None
+    bundle["parameters"]["excluded_place_ids"] = []
+    req = req.model_copy(
+        update={"day": 1, "replace_id": target, "mode": "flexible", "drive_minutes": None, "total_minutes": 300}
+    )
+    peers = _local_peers()
+    attempts = []
+
+    def evaluate(_, params):
+        assert params.day_time_limit == 300 and params.overnight_ids == ["monterey"]
+        attempts.append(params.focus_id)
+        if limited and len(attempts) > 3:
+            raise indoor.WorkspaceError("routing_minute_budget_exceeded", 429)
+        return SimpleNamespace(state="eligible", runtime_execution={"planning_bundle": bundle})
+
+    def summary(_, it, p, change):
+        drive = {"art": 66, "culture": 64, "history": 66, "science": 62}[it["theme"]]
+        return (
+            offer()
+            .alternatives[0]
+            .model_copy(
+                update={"parameters": p, "name": it["name"], "theme": it["theme"], "drive": drive, "active": 60 + drive}
+            )
+        )
+
+    monkeypatch.setattr(indoor, "_ranked", lambda *_: (peers, None))
+    monkeypatch.setattr(indoor, "_evaluate", evaluate)
+    monkeypatch.setattr(indoor, "_summary", summary)
+    profile = TravelProfile()
+    text, event = indoor.indoor_choices(compiler, workspace, profile, req, None, None, False)
+    assert attempts == [SBMA, "santa_barbara", MOXI, SB_HISTORY]
+    assert [v.theme for v in event.indoor.alternatives] == ["culture", "art", "science"]
+    assert ("part of the shortlist" in text) == limited
+    assert not workspace.draft and not profile.choices
+    chosen = learn(profile, event.indoor, 2)
+    assert [v.topic for v in chosen.arms] == ["culture", "art", "science"]
+    assert chosen.pick == 2
+
+    attempts.clear()
+    req = req.model_copy(update={"temporary": True})
+    _, temporary = indoor.indoor_choices(compiler, workspace, TravelProfile(), req, None, None, False)
+    assert attempts == [SBMA, "santa_barbara", SB_HISTORY] and temporary.indoor.temporary
+
+
+@pytest.mark.parametrize("shortenable", [True, False])
+def test_a_time_conflict_keeps_the_normal_third_choice_ahead_of_exploration(monkeypatch, shortenable):
+    compiler, workspace, req, _ = _indoor_context()
+    bundle = compiler._planning_baseline_bundle
+    bundle["parameters"].update(departure_date=None, excluded_place_ids=[])
+    req = req.model_copy(
+        update={
+            "day": 1,
+            "mode": "flexible",
+            "drive_minutes": None,
+            "visit_minutes": None,
+            "total_minutes": 300,
+            "replace_id": "golden_gate_bridge",
+        }
+    )
+    attempts = []
+
+    def evaluate(_, params):
+        key = params.focus_id
+        attempts.append((key, params.visit_minutes[key]))
+        if key == SBMA and params.visit_minutes[key] == 60:
+            raise indoor.IndoorTimeConflict(1, 230, 310 if shortenable else 335)
+        return SimpleNamespace(state="eligible", runtime_execution={"planning_bundle": bundle})
+
+    def summary(_, item, params, change):
+        return (
+            offer()
+            .alternatives[0]
+            .model_copy(update={"parameters": params, "name": item["name"], "theme": item["theme"], **(change or {})})
+        )
+
+    monkeypatch.setattr(indoor, "_ranked", lambda *_: (_local_peers(), None))
+    monkeypatch.setattr(indoor, "_evaluate", evaluate)
+    monkeypatch.setattr(indoor, "_summary", summary)
+    _, event = indoor.indoor_choices(compiler, workspace, TravelProfile(), req, None, None, False)
+    names = [card.name for card in event.indoor.alternatives]
+    assert SB_HISTORY in names
+    if shortenable:
+        assert attempts == [(SBMA, 60), (SBMA, 50), ("santa_barbara", 60), (SB_HISTORY, 60)]
+        assert MOXI not in names
+    else:
+        assert attempts == [(SBMA, 60), ("santa_barbara", 60), (SB_HISTORY, 60), (MOXI, 60)]
+        assert SBMA not in names and MOXI in names

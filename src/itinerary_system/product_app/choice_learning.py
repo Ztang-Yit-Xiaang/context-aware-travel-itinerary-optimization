@@ -519,6 +519,54 @@ def comparable_topics(cards, weather):
             yield i, j, a.topic, b.topic
 
 
+def _topic_gain(a, b, covariance, reuse):
+    # Expected reduction of topic variances from one ridge observation
+    # (Sherman-Morrison). Weight future uses without letting one city dominate.
+    x, y = TOPICS.index(a), TOPICS.index(b)
+    v = covariance[:, x] - covariance[:, y]
+    return np.dot(v * v, reuse) / (1 / WEIGHTS["chat"] + v[x] - v[y])
+
+
+def _reuse_weights(transferable):
+    return np.array([2 - 1 / (1 + transferable[t]) for t in TOPICS])
+
+
+def early_contrast(pool, covariance, transferable):
+    """Pick one close peer to check earlier, without predicting road feasibility."""
+    if len(pool) <= 3 or covariance is None or any(p.get("source") or p.get("fallback") for p in pool[:3]):
+        return None
+    anchors = {choice_topic(item["theme"]) for item in pool[:2]}
+    reuse = _reuse_weights(transferable)
+
+    def gain(item):
+        topic = choice_topic(item["theme"])
+        if topic in anchors or topic not in TOPIC_LABELS:
+            return 0.0
+        return sum(_topic_gain(a, topic, covariance, reuse) for a in sorted(anchors) if a in TOPIC_LABELS)
+
+    third = pool[2]
+    if third["theme"] == "coast":
+        return None
+    best = gain(third)
+    selected = None
+    for item in pool[3:5]:
+        if (
+            not item.get("other_days")
+            or item.get("fallback")
+            or item.get("fit")
+            or item.get("feedback")
+            or item.get("source")
+            or ("indoor" in item.get("place_categories", ())) != ("indoor" in third.get("place_categories", ()))
+            or (item.get("weather") or {}).get("issues") != (third.get("weather") or {}).get("issues")
+            or bool(item.get("weather")) != bool(third.get("weather"))
+            or item["score"] < third["score"] - TIME_MARGIN / 540
+        ):
+            continue
+        if (value := gain(item)) > best + 1e-9:
+            best, selected = value, item
+    return selected
+
+
 def comparison_menu(ranked, covariance, weather, transferable):
     """Keep the best route. Use closely matched, checked peers to resolve uncertainty."""
     if covariance is None or len(ranked) <= 3:
@@ -533,16 +581,9 @@ def comparison_menu(ranked, covariance, weather, transferable):
             if matches:
                 fixed.add(matches[0])
     gains = {}
-    # Bounded weight in [1, 2). Numerous venues cannot drown out a new topic.
-    reuse = np.array([2 - 1 / (1 + transferable[t]) for t in TOPICS])
+    reuse = _reuse_weights(transferable)
     for i, j, a, b in comparable_topics(cards, weather):
-        # Expected reduction of marginal topic variances from one ridge
-        # observation (Sherman-Morrison). A topic at other destinations has
-        # more opportunities for reuse. Keep a positive weight for rare ones.
-        x, y = TOPICS.index(a), TOPICS.index(b)
-        v = covariance[:, x] - covariance[:, y]
-        gain = np.dot(v * v, reuse)
-        gains[i, j] = (frozenset((a, b)), gain / (1 / WEIGHTS["chat"] + v[x] - v[y]))
+        gains[i, j] = (frozenset((a, b)), _topic_gain(a, b, covariance, reuse))
 
     def value(group):
         # Repeating one contrast on two cards adds no new question.

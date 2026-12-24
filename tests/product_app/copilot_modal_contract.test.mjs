@@ -231,6 +231,17 @@ test("desktop open and hidden dock resize do not make the background modal", () 
   assert.ok(h.background.every(node => !node.inert));
 });
 
+test("the privacy notice opens the full disclosure with focus away from deletion", () => {
+  const h = harness(true);
+  h.open();
+  const notice = h.element("copilot-disclosure");
+  h.click(notice);
+  assert.equal(h.element("transcript-settings-dialog").open, true);
+  assert.equal(document.activeElement, h.element("close-transcript-settings"));
+  h.click(h.element("close-transcript-settings"));
+  assert.equal(document.activeElement, notice);
+});
+
 test("native transcript settings keeps focus during mobile resize and owns its Escape", () => {
   const h = harness(false);
   h.open();
@@ -405,5 +416,7 @@ test("Copilot discloses the actual message destination before sending", () => {
     assert.match(note, /trip server/);
     assert.doesNotMatch(note, /this computer|saved locally/i);
     assert.match(copilotDisclosure("openai", browser), /sent to OpenAI.*trip server/);
+    assert.match(copilotDisclosure("openai", browser, true), /OpenAI.*message.*recent chat.*trip.*preferences/);
+    assert.match(copilotDisclosure("deterministic", browser, true), /trip server/);
   }
 });

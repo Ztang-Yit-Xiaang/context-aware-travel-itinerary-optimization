@@ -30,6 +30,7 @@ from .copilot_steps import StepJournal
 from .draft_compiler import CANONICAL_OPERATIONS, FrozenDraftCompiler
 from .evaluated_stop_edits import build_role_constraint_evidence
 from .geography_v2 import build_geographic_workspace_v2
+from .indoor_options import checked_day_budget
 from .interaction_contracts import (
     ATOMIC_DIRECT_EDIT_OPERATIONS,
     DRAFT_ONLY_TYPED_EDIT_OPERATIONS,
@@ -497,7 +498,11 @@ class ProductService(PlacesServiceMixin, CopilotServiceMixin):
             }
             reference = self.acceptance.plan_repository.load(diff["parent_plan_id"]).to_record()
             view.setdefault("plan_assessments", {})[session.accepted_plan_id] = build_plan_assessment(
-                reference, snapshot["plan"], diff, certificate
+                reference,
+                snapshot["plan"],
+                diff,
+                certificate,
+                day_budget=checked_day_budget(snapshot.get("planning_bundle"), snapshot["plan"]),
             )
         view["accepted_plan_pointer"] = {
             "schema_version": pointer["schema_version"],
@@ -1705,7 +1710,14 @@ class ProductService(PlacesServiceMixin, CopilotServiceMixin):
                 metrics={} if compiled.runtime_execution else compiled.source_bundle.metrics,
             )
             repair = build_product_dashboard_view_model(runtime_bundle)["repair"]
-            repair["plan_assessment"] = build_plan_assessment(compiler.parent_plan, child, diff, certificate)
+            bundle = (compiled.runtime_execution or {}).get("planning_bundle")
+            repair["plan_assessment"] = build_plan_assessment(
+                compiler.parent_plan,
+                child,
+                diff,
+                certificate,
+                day_budget=checked_day_budget(bundle, child) if eligible else None,
+            )
             geography_plan = next(
                 (
                     deepcopy(plan)

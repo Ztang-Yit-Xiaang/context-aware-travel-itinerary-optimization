@@ -18,7 +18,7 @@ const invalidation = section(mapSource, "export function invalidateMapReadiness(
 const invalidate = extract(invalidation, "invalidateMapReadiness", {});
 const controllerCode = section(mapSource, "export function createGeographicMapController(", "/** Link two pane-owned controllers");
 
-function harness(onStatus = () => {}) {
+function harness(onStatus = () => {}, paneId = "map") {
   const statuses = [], maps = [], frames = new Map(), collectedStopPlans = [];
   const box = { width: 640, height: 600, left: 0, top: 0, right: 640, bottom: 600 };
   const container = { dataset: {}, isConnected: true, clientWidth: 640, clientHeight: 600, getBoundingClientRect: () => box };
@@ -80,7 +80,7 @@ function harness(onStatus = () => {}) {
     addRouteLayers: noop, addDraftRouteLayers: noop, addPointLayers: noop, addPoiCandidateLayers: noop,
     addDraftWaypointMarkers: () => [],
   });
-  const controller = create({ container, mapConfig: {}, onStatus: status => { statuses.push(status); onStatus(status); } });
+  const controller = create({ paneId, container, mapConfig: {}, onStatus: status => { statuses.push(status); onStatus(status); } });
   const render = async id => {
     const result = await controller.render({ geography: {}, activePlanId: id });
     assert.ok(result, JSON.stringify(statuses)); result.emit("load"); result.emit("idle"); return result;
@@ -140,6 +140,28 @@ test("pointer capture is restricted to primary mouse canvas/marker elements", as
     pointerdown({ pointerId: 18, ...event });
     if (event.target.captures) assert.deepEqual(event.target.captures, []);
   }
+});
+
+test("workspace tile gaps revoke readiness immediately but only persistent gaps report failure", async () => {
+  const h = harness(undefined, "workspace-map");
+  const map = await h.render("child");
+  assert.equal(h.container.dataset.mapReady, "true");
+  h.setCoverage(0.94);
+  map.emit("idle");
+  assertWithdrawn(h.container);
+  assert.equal(h.statuses.at(-1).state, "loading");
+  h.setCoverage(0.95);
+  map.emit("idle");
+  assert.equal(h.container.dataset.mapReady, "true");
+  assert.equal(h.statuses.some(s => s.state === "failed"), false);
+  h.setCoverage(0.8);
+  map.emit("idle");
+  assertWithdrawn(h.container);
+  await new Promise(resolve => setTimeout(resolve, 720));
+  assert.equal(h.statuses.at(-1).code, "map_tile_coverage_incomplete");
+  assert.equal(h.statuses.at(-1).textual_fallback, true);
+  assertWithdrawn(h.container);
+  h.controller.dispose();
 });
 
 test("WebGL loss withdraws identity and idle cannot republish before restoration", async () => {

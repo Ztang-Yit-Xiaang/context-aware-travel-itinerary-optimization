@@ -27,6 +27,7 @@
     <div id="app-shell" class="app-shell" hidden>
       <header class="topbar">
         <div class="brand">
+          <div id="decision-status" role="status" aria-live="polite"></div>
           <span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19c3-1 4-5 8-5s5 4 8 5"/><circle cx="12" cy="8" r="3"/></svg></span>
           <div>
             <strong>Itinerary Repair Copilot</strong>
@@ -111,7 +112,7 @@
           </div>
         </header>
         <div id="context-chips" class="context-chips" aria-label="Visible Copilot context"></div>
-        <p id="copilot-disclosure" class="copilot-disclosure" tabindex="0"></p>
+        <button type="button" id="copilot-disclosure" class="copilot-disclosure" aria-haspopup="dialog" aria-controls="transcript-settings-dialog"></button>
         <div>
           <div class="chat-tools">
             <details id="saved-tastes">
@@ -137,7 +138,7 @@
         </div>
         <form id="copilot-form" class="composer">
           <label class="sr-only" for="copilot-input">Ask about the trip</label>
-          <textarea id="copilot-input" rows="2" maxlength="2000" aria-describedby="copilot-disclosure copilot-lifecycle" placeholder="Ask a question, explore an idea or change a stop…"></textarea>
+          <textarea id="copilot-input" rows="2" maxlength="2000" aria-describedby="copilot-disclosure copilot-lifecycle" placeholder="Ask or change your trip…"></textarea>
           <button class="send-button" id="copilot-submit" type="submit" data-mode="send" aria-label="Send message"></button>
         </form>
       </aside>

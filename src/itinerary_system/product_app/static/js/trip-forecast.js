@@ -35,7 +35,11 @@ export function createForecast({ $, $$, api, escapeHtml: esc, state, getPlan, pr
         ? proposal.runtime_execution?.planning_bundle?.parameters || accepted : null;
     if (!info?.end_city || !plan?.plan_id || state.workspaceSyncPending
         || state.previewRuntime.status === "PREVIEW_RUNNING") return null;
-    return { id: plan.plan_id, date: info.departure_date || null, saved,
+    const assessment = saved ? state.workspace?.plan_assessments?.[plan.plan_id] : proposal.repair?.plan_assessment;
+    const timing = assessment?.certificate?.eligible === true && assessment.plan_id === plan.plan_id
+      && plan.content_hash && assessment.plan_content_hash === plan.content_hash
+      && (saved || proposal.child_plan_content_hash === plan.content_hash) ? timeCheck(assessment.day_budget) : "";
+    return { id: plan.plan_id, date: info.departure_date || null, saved, timing,
       key: [state.session.session_id, plan.plan_id, plan.content_hash, info.departure_date].join("/") };
   }
 
@@ -95,7 +99,8 @@ export function createForecast({ $, $$, api, escapeHtml: esc, state, getPlan, pr
     map.textContent = stop ? when(stop.date) + " · " + stop.name + " · " + conditions(stop.weather) + nudge + " ›" : label + " ›";
     const evidence = $(".route-view[data-evidence-plan-id]");
     const sources = data?.sources || data?.base?.web_visits || [];
-    if ((current.date || data?.timing || sources.length) && evidence?.dataset.evidencePlanId === current.id) {
+    const timing = current.timing || timeCheck(data);
+    if ((current.date || timing || sources.length) && evidence?.dataset.evidencePlanId === current.id) {
       let box = evidence.querySelector(".visitor-forecast");
       if (!box) {
         box = document.createElement("section");
@@ -104,7 +109,6 @@ export function createForecast({ $, $$, api, escapeHtml: esc, state, getPlan, pr
       }
       const model = [...evidence.querySelectorAll("dt")].find(term => term.textContent === "Weather exposure");
       if (model) model.textContent = "Saved weather model";
-      const timing = timeCheck(data);
       const venues = sources.map(v => {
         const url = new URL(v.source);
         if (url.protocol !== "https:" || url.username || url.password) return "";
@@ -191,7 +195,8 @@ export function createForecast({ $, $$, api, escapeHtml: esc, state, getPlan, pr
   }
   function timingForPreview() {
     const current = context();
-    return current && !current.saved && entry?.key === current.key ? timeCheck(entry.data) : "";
+    if (!current || current.saved) return "";
+    return current.timing || (entry?.key === current.key ? timeCheck(entry.data) : "");
   }
   return { update, choose, reschedule, timingForPreview };
 }

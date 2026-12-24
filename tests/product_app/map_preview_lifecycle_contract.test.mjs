@@ -188,6 +188,19 @@ test("a child without a map acknowledgement can be reviewed and retried", () => 
   assert.match(h.panelClaim.textContent, /shown on the map\. Save to update your trip\./);
 });
 
+test("the mobile save button names the pending decision and cannot be clicked twice", () => {
+  const h = lifecycleHarness();
+  h.ready();
+  h.state.decisionProgress = "Saving trip…";
+  h.setSelectionPending(null);
+  assert.equal(h.inlineAccept.disabled, true);
+  assert.equal(h.inlineAccept.textContent, "Saving trip…");
+  h.state.decisionProgress = "";
+  h.setSelectionPending(null);
+  assert.equal(h.inlineAccept.disabled, false);
+  assert.equal(h.inlineAccept.textContent, "Review & save…");
+});
+
 test("an earlier map cannot advance a solver request that is still in flight", () => {
   const h = lifecycleHarness();
   h.state.previewRuntime.status = "PREVIEW_RUNNING";
@@ -404,12 +417,14 @@ function acceptanceHarness(extra = {}) {
   };
   const message = { textContent: "" };
   const confirm = { textContent: "" };
+  const progress = { textContent: "" };
   const requests = [];
   const toasts = [];
   let deliver;
   const submit = loadFunction(sourceSection(appSource, "async function submitAcceptance(", "\nfunction renderRepair("), "submitAcceptance", {
     state, pendingSelection: null,
-    $: selector => ({ "#acceptance-dialog": dialog, "#acceptance-message": message, "#acceptance-confirm": confirm })[selector],
+    $: selector => ({ "#acceptance-dialog": dialog, "#acceptance-message": message, "#acceptance-confirm": confirm, "#decision-status": progress })[selector],
+    updateAcceptanceControl() {},
     previewCanBeAccepted: () => state.previewRuntime.status === "PREVIEW_RENDERED"
       && state.session.proposal?.acceptance_eligible === true
       && state.acknowledgedPreviewPlanId === state.session.proposal.child_plan_id,
@@ -430,7 +445,7 @@ function acceptanceHarness(extra = {}) {
   };
   const completedSession = structuredClone(state.session);
   const succeed = () => deliver.resolve({ session: { ...completedSession, revision: 5, accepted_plan_id: "child", draft: [], proposal: null }, workspace: {} });
-  return { state, dialog, message, confirm, requests, toasts, start, succeed, fail: error => deliver.reject(error) };
+  return { state, dialog, message, confirm, progress, requests, toasts, start, succeed, fail: error => deliver.reject(error) };
 }
 
 test("decision waits for an in-page confirmation; Cancel and dismissal send nothing", async () => {
@@ -456,11 +471,14 @@ test("explicit confirmation sends one revision-bound decision and updates the ac
   await Promise.resolve();
   assert.equal(h.requests.length, 1);
   assert.equal(h.requests[0].url, "/api/sessions/session/accept");
+  assert.equal(h.progress.textContent, "Saving trip…");
   assert.deepEqual(h.requests[0].request.body, {
     expected_revision: 4, confirmation: "accept_evaluated_repair", idempotency_key: "accept:test-request",
   });
   h.succeed();
   await action;
+  assert.equal(h.progress.textContent, "");
+  assert.equal(h.state.decisionProgress, "");
   assert.equal(h.state.session.accepted_plan_id, "child");
   assert.equal(h.dialog.dataset.submitting, undefined);
 });
@@ -564,8 +582,11 @@ test("Keep original uses the same explicit confirmation boundary", async () => {
   await Promise.resolve();
   assert.equal(h.requests[0].url, "/api/sessions/session/keep-original");
   assert.equal(h.requests[0].request.body.confirmation, "keep_original_plan");
+  assert.equal(h.progress.textContent, "Restoring…");
   h.fail(new Error("controlled_server_failure"));
   await action;
+  assert.equal(h.progress.textContent, "");
+  assert.equal(h.state.decisionProgress, "");
   assert.equal(h.state.session.accepted_plan_id, "parent");
   assert.equal(h.dialog.dataset.submitting, undefined);
   const retry = h.start("keep_original");
@@ -732,6 +753,38 @@ test("opening Trip checks while staging a timed card waits for the new preview",
   assert.equal(state.route,"/app/evidence");
   assert.equal(state.session.proposal.child_plan_id,"new");
   assert.equal(ui.previewCanBeAccepted(),false);
+});
+
+test("a checked option shows its name in flight and reuses server focus without a second write", async () => {
+  const focus = {place_id:"museum", day:3, label:"Day 3 · City Museum"};
+  const parameters = {indoor_id:"museum", visit_days:{museum:3}};
+  const session = {session_id:"mine", draft:[], selected_day:3, selected_stop_id:"museum"};
+  const state = {session, previewRuntime:{status:"IDLE"}, route:"/app/itinerary"};
+  const selections = [], messages = [];
+  const preview = loadFunction(sourceSection(appSource, "async function previewMapPlan(", "async function confirmMapWaypoint("), "previewMapPlan", {
+    state, updateAcceptanceControl(){}, toast: text => messages.push(text),
+    async addDraft(_, p) {
+      assert.equal(state.planningVisit.label, focus.label);
+      assert.deepEqual(p, parameters);
+      session.draft = [{parameters:p}];
+      return true;
+    },
+    sameJson:(a,b) => a === b, setMapInteractionMode(){},
+    async previewDraft() {
+      session.proposal = {state:"eligible", child_plan_id:"new",
+        runtime_execution:{planning_bundle:{plan:{day_assignments:{museum:3}}}}};
+      return true;
+    },
+    activeRenderPlan:()=>({plan_id:"new"}), selectMapStop: stop=>selections.push(stop),
+    window:{matchMedia:()=>({matches:false})}
+  });
+  assert.equal(await preview(parameters, undefined, focus), true);
+  assert.deepEqual(messages, ["Checking Day 3 · City Museum…"]);
+  assert.equal(state.planningVisit, null);
+  assert.deepEqual(selections, []);
+  session.selected_day = 1;
+  assert.equal(await preview(parameters, undefined, focus), true);
+  assert.deepEqual(selections, [{plan_id:"new", selected_day:3, selected_stop_id:"museum", focusDay:true}]);
 });
 
 test("only an intentional tap on the current card's stop carries choice evidence", () => {
