@@ -164,6 +164,15 @@ _DURATION = re.compile(
 )
 
 
+# Only used inside a parsed comparison with live cards. The model sometimes
+# puts the request for a new set in alternatives_quote alone, especially
+# after a question about one of the cards.
+_OTHER_OPTIONS = re.compile(
+    r"\b(?:(?:other|more|different|new) (?:ideas|choices|suggestions|options|alternatives)|"
+    r"(?:another|different|new) (?:batch|set|round)|what else)\b|"
+    r"[换換]一?[批組组]|(?:[别別]的|其他|其它|更多)(?:的)?(?:[选選][择擇]|方案|[选選][项項]|建[议議])",
+    re.I,
+)
 _TIME_COMPONENTS = re.compile(
     r"\b(?:includ(?:e[sd]?|ing)|counting)\s+(?:driv(?:ing|e)|travel)(?:\s+time)?,?\s+"
     r"(?:visits?|stops?|sightseeing)(?:\s+time)?,?\s+(?:and|&)\s+breaks?\b"
@@ -174,6 +183,10 @@ _TIME_COMPONENTS = re.compile(
 class IndoorRequest(_StrictModel):
     weather: Weather | None = None
     temporary: bool = False
+    more_quote: str | None = Field(
+        default=None,
+        description="Exact words from THIS message asking for a different set from the offered cards. Null for another day, a new comparison, more detail about a card, or repeating a request to replace the original stop.",
+    )
     alternatives_quote: str | None = Field(
         default=None,
         description="Exact words from this message asking for alternative stops on an existing day, even without a budget. Null for mere advice or asking about current options.",
@@ -213,7 +226,9 @@ class IndoorRequest(_StrictModel):
     daily_scope_quote: str | None = Field(
         description="Exact user words applying a time limit to ALL days, e.g. 每天, 每日, 三天都, per day, every day, daily. Otherwise null, even when no day number is specified."
     )
-    theme: Literal["art", "history", "science", "nature", "maritime", "animation"] | None
+    theme: Literal["art", "history", "science", "nature", "maritime", "animation"] | None = Field(
+        description="Only a type of venue the traveler asks for in this comparison. Never copy past preferences or assume the type from a displayed stop."
+    )
     other_requirement: (
         Literal["deadline", "price", "multiple_days", "accessibility", "specific_venue", "other"] | None
     ) = Field(
@@ -224,7 +239,7 @@ class IndoorRequest(_StrictModel):
     def every_day(self):
         return bool(self.daily_scope_quote)
 
-    def grounded(self, message, history):
+    def grounded(self, message, history, *, has_options=False):
         # A selected pin is context, not an instruction to replace it.
         from .copilot_fidelity import _days, _numbers_as_digits
 
@@ -233,10 +248,18 @@ class IndoorRequest(_StrictModel):
         addition = (self.add_quote or "").strip().casefold()
         daily = (self.daily_scope_quote or "").strip().casefold()
         changes = {}
-        for field in ("shorten_quote", "move_quote", "keep_visits_quote", "alternatives_quote"):
+        for field in ("shorten_quote", "move_quote", "keep_visits_quote", "alternatives_quote", "more_quote"):
             quote = (getattr(self, field) or "").strip()
             if not quote or quote.casefold() not in message.casefold():
                 changes[field] = None
+        if has_options and not changes.get("more_quote", self.more_quote):
+            other = _OTHER_OPTIONS.search(message)
+            if other and not re.search(r"\b(?:no|not|never|don['’]t)\b|不要|不用|[别別]再", sources[0]):
+                changes["more_quote"] = other[0]
+        if changes.get("more_quote", self.more_quote) and not _DURATION.search(message):
+            # Inherit actual checked limits later. Displayed durations or time
+            # left on a card must never become new limits on the next set.
+            changes.update(total_minutes=None, drive_minutes=None, visit_minutes=None)
         # A literal quote can still be the wrong evidence. A swap or
         # budget alone cannot unlock a scheduled visit duration or day.
         swap = r"\b(?:swap\w*|replac\w*|substitut\w*|switch\w*)\b|[换換替]"
@@ -335,6 +358,7 @@ class IndoorRequest(_StrictModel):
 
 _COMPARISON_REQUEST = (
     "Null for questions about why existing options were suggested or how their times compare. "
+    "For different options from current_options on the same day fill more_quote, even after a question about a card. "
     "Fill this for alternative places on an existing day, a time budget or indoor comparison, including a reply to an offer to try a different limit. "
     "When no options fit and the user gives a new limit (e.g. 'make that five hours' or '那就五小时'), "
     "rerun the comparison. Inherit the day and type of limit from the previous request. "
@@ -418,10 +442,17 @@ Do not repeat old corrections. The current trip data overrides earlier chat. An 
 
 # Comparing actual trip options
 When trip_facts includes current_options, these numbered cards are the only current alternatives.
+For a NEW SET of options instead of these cards ("other ideas for the same day", "leave
+those places out", "換一批看看"), use discuss + indoor, copy the request in more_quote
+and leave option_reply null. The app will exclude the shown places and retain the source
+day, visit, limits and overnight stops. Only fill in changes the traveler actually asked for.
+Keep flexible comparisons flexible. A new set alone needs no public_search or tastes.
+Use null for more_quote when discussing a card, asking for more details, showing the same
+options again, or simply repeating the original trip question. Never treat browsing as rejection.
 For practical questions like parking at "that one", use selected_in_comparison if present.
 To see a card on the map, tell the traveler to open its Preview trip button below. Never
 claim that a chat message has started a preview. The route still needs a road check.
-For a follow-up about these options set action discuss, indoor null and option_reply with an exact
+For a follow-up ABOUT these options set action discuss, indoor null and option_reply with an exact
 quote of the whole relevant clause. Use choose only for a clear decision to take ONE identifiable
 option, e.g. "let's go with the third one", "就选第二个吧". Return its 1-based number, keeping
 the displayed order. Resolve "the last one" or "最后一个" against the actual number of
@@ -506,8 +537,8 @@ Never invent a motive from an option number, a single available stop or a hotel 
   For a named venue, specialized activity or explicit web search set public_search
   to just the public venue or activity and city. These are supported, not an other_requirement.
   If a broad supported theme describes the request, use theme alone. For "a museum about
-  local history" use theme history, public_search null, other_requirement null. The app
-  combines known places and checked online finds. Always preserve separate constraints
+  local history" use mode indoor, theme history, public_search null, other_requirement null.
+  The app checks nearby matches before expanding online. Always preserve separate constraints
   like a ticket price, accessibility, or an arrival deadline in other_requirement.
   For general indoor alternatives leave public_search null. The app can expand the search
   automatically. Never use indoor for advice alone, refusal of a change, or an unrelated question.
@@ -1934,7 +1965,10 @@ async def resolve_venue_intent(adapter, facts, history, message, reading):
     ):
         return reading
     if reading.indoor:
-        request = reading.indoor.grounded(message, history)
+        request = reading.indoor.grounded(message, history, has_options=bool(facts.get("current_options")))
+        if facts.get("current_options") and request.more_quote and reading.action == "discuss":
+            # The previous comparison already identifies the outgoing visit.
+            return reading
         # An unnamed swap with a budget is a comparison, even if the
         # top-level action suggests a map edit. Retain the whole request,
         # including any constraints the route checker needs to reject.

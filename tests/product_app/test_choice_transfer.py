@@ -31,7 +31,7 @@ from itinerary_system.product_app.choice_prediction import predict_offer
 from itinerary_system.product_app.conversations import ConversationRepository
 from itinerary_system.product_app.indoor_options import comparison_reply, numbered_pick
 from itinerary_system.product_app.interest_regions import load_exploration_catalog
-from itinerary_system.product_app.travel_preferences import PreferenceEvent, TravelProfile
+from itinerary_system.product_app.travel_preferences import ComparisonScope, PreferenceEvent, TravelProfile
 from itinerary_system.product_app.trip_brief import _local_brief, plan_from_text
 from itinerary_system.product_app.trip_planning import INDOOR_VISITS, indoor_closed
 from scripts.compare_choice_models import comparisons, summarize
@@ -819,3 +819,237 @@ def test_a_time_conflict_keeps_the_normal_third_choice_ahead_of_exploration(monk
     else:
         assert attempts == [(SBMA, 60), ("santa_barbara", 60), (SB_HISTORY, 60), (MOXI, 60)]
         assert SBMA not in names and MOXI in names
+
+
+def test_browse_more_checks_new_places_only_and_does_not_train_on_browsing(monkeypatch):
+    compiler, workspace, req, _ = _indoor_context()
+    bundle = compiler._planning_baseline_bundle
+    bundle["parameters"].update(departure_date=None, excluded_place_ids=[])
+    req = req.model_copy(update={"day": 1, "mode": "flexible"})
+    attempts = []
+
+    def evaluate(_, params):
+        assert params.day_time_limit == 300 and params.day_drive_limit == 240
+        assert params.overnight_ids == ["monterey"] and params.visit_days[params.focus_id] == 1
+        attempts.append(params.focus_id)
+        return SimpleNamespace(state="eligible", runtime_execution={"planning_bundle": bundle})
+
+    def summary(_, item, params, change):
+        return (
+            offer().alternatives[0].model_copy(update=dict(parameters=params, name=item["name"], theme=item["theme"]))
+        )
+
+    monkeypatch.setattr(indoor, "_evaluate", evaluate)
+    monkeypatch.setattr(indoor, "_summary", summary)
+    profile = TravelProfile()
+    events = []
+    seen = set()
+
+    def browse(request):
+        attempts.clear()
+        text, event = asyncio.run(
+            indoor.suggest_indoor(None, compiler, workspace, profile, request, None, None, False, None)
+        )
+        assert event and event.indoor, text
+        assert seen.isdisjoint(attempts)
+        seen.update(c.parameters.focus_id for c in event.indoor.alternatives)
+        events.append(message(event))
+        profile.observe(events[-1])
+        assert seen == set(profile.shown_places) and not profile.choices
+        return [c.name for c in event.indoor.alternatives]
+
+    original = browse(req)
+    workspace.selected_day = 2
+    follow = req.model_copy(update=dict(day=None, keep_hotels=False, drive_minutes=101, total_minutes=123))
+    browse(follow.model_copy(update={"more_quote": "換一批"}).grounded("換一批看看", (), has_options=True))
+    events.append(message(PreferenceEvent(comparison_ref=profile.comparison[0])))
+    profile.observe(events[-1])
+    # After a question about a card, the model sometimes sets only the general
+    # comparison field. A reference to other ideas still means unseen places.
+    text = (
+        "Could you show me a few other ideas for the same day? Please keep the previous time limit and the same hotels."
+    )
+    next_set = follow.model_copy(update={"alternatives_quote": "other ideas"}).grounded(text, (), has_options=True)
+    browse(next_set)
+    assert profile.version is None
+    replay = TravelProfile(version=events[0].turn_id)
+    saved = replay.snapshot("2026-08-05T12:00:09+00:00")
+    for turn in events:
+        replay.observe(turn, learn=False)
+    assert replay.shown_places == profile.shown_places
+    assert not replay.choices and not workspace.draft
+    assert replay.snapshot(saved.updated_at) == saved
+    profile = TravelProfile()
+    seen.clear()
+    assert browse(req) == original
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Tell me more about the second choice",
+        "Show those options again",
+        "No other ideas, thanks",
+        "第一個多花幾分鐘？",
+    ],
+)
+def test_card_discussion_is_not_a_new_set(text):
+    req = _indoor_context()[2].model_copy(update={"more_quote": "other ideas please"})
+    assert not req.grounded(text, (), has_options=True).more_quote
+    assert not req.grounded("Other ideas?", ()).more_quote
+
+
+def test_more_retains_the_request_and_never_revives_an_old_preview():
+    compiler, workspace, req, _ = _indoor_context()
+    scope = ComparisonScope(
+        day=1,
+        anchor_id="golden_gate_bridge",
+        theme="art",
+        scenario="rain",
+        visit_minutes=45,
+        add_quote="add a stop",
+        daily_scope_quote="every day",
+        continued=False,
+    )
+    previous = offer().model_copy(
+        update=dict(
+            scope=scope,
+            parent_id=workspace.accepted_plan_id,
+            plan_id=workspace.accepted_plan_id,
+            temporary=True,
+            flexible=False,
+        )
+    )
+    profile = TravelProfile.replay([message(PreferenceEvent(indoor=previous))])
+    follow = req.model_copy(
+        update=dict(
+            more_quote="換一批",
+            keep_hotels=False,
+            total_minutes=300,
+            drive_minutes=None,
+            visit_minutes=None,
+            mode="flexible",
+        )
+    )
+    new = indoor._next_request(workspace, profile, follow.grounded("換一批，改為5小時", ()), True)
+    assert new.total_minutes == 300 and new.mode == "indoor" and new.weather == "rain" and new.theme == "art"
+    assert new.day == 1 and new.every_day and new.keep_hotels and new.visit_minutes == 45 and new.temporary
+    assert new.add_quote and new.replace_id is None
+    other = indoor._next_request(workspace, profile, follow.model_copy(update={"day": 2}), True)
+    assert other.day == 2 and not other.more_quote and not other.add_quote
+    workspace.draft = [action(2, previous)]
+    workspace.proposal = dict(child_plan_id="preview", state="eligible")
+    active = indoor._next_request(workspace, profile, follow, True)
+    assert active.replace_id == SCIENCE and not active.add_quote
+    workspace.proposal["state"] = "ineligible"
+    assert not indoor.current_options(workspace, profile)
+    workspace.draft.clear()
+    workspace.accepted_plan_id = "a_new_trip"
+    note, event = asyncio.run(
+        indoor.suggest_indoor(None, compiler, workspace, profile, follow, None, None, False, None)
+    )
+    assert "Which day" in note and not event
+
+
+def test_no_unseen_alternatives_keeps_the_previous_comparison(monkeypatch):
+    compiler, workspace, req, _ = _indoor_context()
+    scope = ComparisonScope(
+        day=1,
+        anchor_id="golden_gate_bridge",
+        theme=None,
+        scenario=None,
+        visit_minutes=None,
+        add_quote=None,
+        daily_scope_quote=None,
+        continued=False,
+    )
+    previous = offer().model_copy(
+        update=dict(scope=scope, parent_id=workspace.accepted_plan_id, plan_id=workspace.accepted_plan_id)
+    )
+    raw = message(PreferenceEvent(indoor=previous)).as_dict()
+    # A missing optional field in one turn must not make an entire account
+    # fail validation at startup. Earlier turns have no browsing scope at all.
+    raw["preference_event"]["indoor"]["scope"].pop("flexible_addition")
+    profile = TravelProfile.replay([ConversationRepository._validate_turn(raw)])
+    assert profile.comparison[1].allows_outdoors
+    raw["preference_event"]["indoor"].pop("scope")
+    legacy = TravelProfile.replay([ConversationRepository._validate_turn(raw)])
+    assert indoor.current_options(workspace, legacy) and not legacy.comparison[1].scope
+    prior = profile.comparison
+    follow = req.model_copy(update={"mode": "flexible", "more_quote": "different options"}).grounded(
+        "different options", (), has_options=True
+    )
+    monkeypatch.setattr(indoor, "_ranked", lambda *_: ([], None))
+    note, event = asyncio.run(
+        indoor.suggest_indoor(None, compiler, workspace, profile, follow, None, None, False, None)
+    )
+    assert "earlier options" in note and event.comparison_ref == prior[0]
+    profile.observe(message(event))
+    assert profile.comparison == prior and not profile.choices
+    shorter = follow.model_copy(update={"total_minutes": 180})
+    note, event = asyncio.run(
+        indoor.suggest_indoor(None, compiler, workspace, profile, shorter, None, None, False, None)
+    )
+    assert "earlier options" not in note and not event
+    assert not workspace.draft and not profile.choices
+
+
+def test_active_preview_does_not_reoffer_the_saved_stop_or_a_web_alias():
+    compiler, _, req, _ = _indoor_context()
+    bundle = compiler._planning_baseline_bundle
+    bundle["parameters"].update(departure_date=None, excluded_place_ids=[])
+    req = req.model_copy(update={"mode": "flexible", "more_quote": "other ideas"})
+    profile = TravelProfile()
+    old = "golden_gate_bridge"
+    alias = _discovery().model_copy(update=dict(latitude=37.786, longitude=-122.402))
+    args = compiler.repository_root, bundle, old, None, profile, req, [alias]
+    pool, _ = indoor._ranked(*args)
+    indoor_id = next(item["place_id"] for item in pool if item["place_id"] != alias.place_id)
+    assert alias.place_id in {item["place_id"] for item in pool}
+    saved = dict(plan=dict(sequence=[indoor_id]), place_sources=[dict(entity_id=indoor_id, name="Saved stop")])
+    profile.shown_places["different-source"] = "The " + alias.name
+    remaining, _ = indoor._ranked(*args, saved=saved)
+    assert remaining
+    assert {indoor_id, alias.place_id}.isdisjoint(item["place_id"] for item in remaining)
+
+
+@pytest.mark.parametrize("mode", ["indoor", "flexible"])
+@pytest.mark.parametrize("search", ["local", "missing", "named"])
+def test_themed_comparison_uses_matching_local_places_then_public_sources(monkeypatch, mode, search):
+    compiler, workspace, request, _ = _indoor_context()
+    bundle = compiler._planning_baseline_bundle
+    bundle["parameters"].update(departure_date=None, excluded_place_ids=[])
+    bundle["place_sources"][0].update(latitude=34.424, longitude=-119.703)
+    request = request.model_copy(update=dict(day=1, mode=mode, theme="history"))
+    if search == "missing":
+        bundle["excluded_stop_ids"].append(SB_HISTORY)
+    found = _discovery("A History Museum", "history").model_copy(update=dict(latitude=34.41, longitude=-119.69))
+    brief = found.name if search == "named" else None
+    queries = []
+    checks = []
+
+    async def lookup(adapter, query, area, stamp, zh):
+        queries.append(query)
+        return [found]
+
+    def evaluate(_, params):
+        assert params.overnight_ids == ["monterey"] and params.day_time_limit == 300
+        checks.append(params.focus_id)
+        return SimpleNamespace(state="eligible", runtime_execution={"planning_bundle": bundle})
+
+    def summary(_, item, params, change):
+        return (
+            offer()
+            .alternatives[0]
+            .model_copy(update={"parameters": params, "theme": item["theme"], "name": item["name"]})
+        )
+
+    monkeypatch.setattr(indoor, "search_indoor", lookup)
+    monkeypatch.setattr(indoor, "_evaluate", evaluate)
+    monkeypatch.setattr(indoor, "_summary", summary)
+    profile = TravelProfile()
+    _, event = asyncio.run(indoor.suggest_indoor(None, compiler, workspace, profile, request, None, None, False, brief))
+    assert queries == ([] if search == "local" else [brief or "Indoor history attractions"])
+    assert checks == [SB_HISTORY if search == "local" else found.place_id]
+    assert [c.theme for c in event.indoor.alternatives] == ["history"]
+    assert not profile.choices and not workspace.draft
