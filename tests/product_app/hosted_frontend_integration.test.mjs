@@ -83,8 +83,11 @@ test("save and Trip checks show only the matching day budget before a forecast r
   const box = {};
   const evidence = {dataset:{evidencePlanId:"trip"}, querySelector:()=>box, querySelectorAll:()=>[]};
   const element = {close(){}, classList:{toggle(){}}};
-  const api = async (_url, {signal}) => new Promise((_resolve, reject) =>
-    signal.addEventListener("abort", () => reject(new Error("aborted"))));
+  const requests = [];
+  const api = async (_url, {signal}) => new Promise((_resolve, reject) => {
+    requests.push(signal);
+    signal.addEventListener("abort", () => reject(new Error("aborted")));
+  });
   const forecast = createForecast({state, api, getPlan:()=>plan, escapeHtml:String,
     $:s=>s.startsWith(".route-view") ? evidence : element, $$:()=>[]});
   const expected = /Day 3 · 296 min driving · 386 of 420 min.*34 min left.*overnight stops fixed/;
@@ -97,6 +100,9 @@ test("save and Trip checks show only the matching day budget before a forecast r
   assessment.certificate.eligible = true;
   const pending = forecast.update();
   assert.match(box.innerHTML, expected);
+  await forecast.preferencesChanged();
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].aborted, false);
   session.accepted_plan_id = "trip";
   session.proposal = null;
   workspace.plan_assessments = {trip:assessment};
@@ -104,9 +110,15 @@ test("save and Trip checks show only the matching day budget before a forecast r
   await forecast.update();
   assert.equal(forecast.timingForPreview(), "");
   assert.match(box.innerHTML, expected);
+  base.departure_date = "2027-01-02";
+  const dated = forecast.update();
+  assert.equal(requests.length, 2);
+  const reranked = forecast.preferencesChanged();
+  assert.equal(requests.length, 3);
+  assert.equal(requests[1].aborted, true);
   session.accepted_plan_id = "old";
   await forecast.update();
-  await pending;
+  await Promise.all([pending, dated, reranked]);
   assert.equal(forecast.timingForPreview(), "");
 });
 

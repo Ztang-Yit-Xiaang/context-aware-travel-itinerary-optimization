@@ -7,6 +7,7 @@ import re
 from typing import Any
 
 from fastapi import HTTPException, Request
+from starlette.requests import ClientDisconnect
 from starlette.responses import Response
 
 from .config import ProductRuntimeConfig
@@ -76,10 +77,14 @@ class ProductSecurityBoundary:
             except ValueError as exc:
                 raise HTTPException(status_code=400, detail="invalid_content_length") from exc
         body = bytearray()
-        async for chunk in request.stream():
-            if len(body) + len(chunk) > limit:
-                raise HTTPException(status_code=413, detail="request_too_large")
-            body.extend(chunk)
+        try:
+            async for chunk in request.stream():
+                if len(body) + len(chunk) > limit:
+                    raise HTTPException(status_code=413, detail="request_too_large")
+                body.extend(chunk)
+        except ClientDisconnect as exc:
+            # No handler has begun work. Never parse even a valid-looking prefix.
+            raise HTTPException(status_code=499, detail="request_body_disconnected") from exc
         try:
             payload = json.loads(bytes(body).decode("utf-8"))
         except (UnicodeDecodeError, json.JSONDecodeError) as exc:

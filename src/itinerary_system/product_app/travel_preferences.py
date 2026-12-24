@@ -139,6 +139,20 @@ class IndoorOption(_Strict):
     days: list[str] = Field(min_length=1, max_length=7)
 
 
+class ComparisonScope(_Strict):
+    """What the traveler asked to compare, independent of any one checked result."""
+
+    day: int = Field(ge=1, le=7)
+    anchor_id: str
+    flexible_addition: bool = False
+    theme: str | None
+    scenario: Weather | None
+    visit_minutes: int | None
+    add_quote: str | None
+    daily_scope_quote: str | None
+    continued: bool
+
+
 class IndoorOptions(_Strict):
     # Like a VisitOffer these cards belong only to the current chat.
     parent_id: str
@@ -149,7 +163,13 @@ class IndoorOptions(_Strict):
     weather: Weather | None = None
     temporary: bool = False
     alternatives: list[IndoorOption] = Field(min_length=1, max_length=3)
+    scope: ComparisonScope | None = None
     prediction: PickPrediction | None = None
+
+    @property
+    def allows_outdoors(self):
+        # Additions do not count as free swaps when learning preferences.
+        return self.flexible or bool(self.scope and self.scope.flexible_addition)
 
     @model_validator(mode="after")
     def aligned_prediction(self):
@@ -247,6 +267,8 @@ class TravelProfile:
 
     choices: list[TripChoice] = field(default_factory=list)
     comparison: tuple[str, IndoorOptions] | None = None
+    # Rebuilt from this chat only. Browsing is neither a rating nor a change to the trip.
+    shown_places: dict[str, str] = field(default_factory=dict)
     # Conversation only. A one-off pick can answer "where do I park there?"
     # without becoming training data in the account snapshot.
     temporary_pick: int | None = None
@@ -338,6 +360,10 @@ class TravelProfile:
         event = PreferenceEvent.model_validate(turn.preference_event)
         selected = False
         if event.indoor:
+            scope = event.indoor.scope
+            if not (prior and scope and scope.continued and prior[1].parent_id == event.indoor.parent_id):
+                self.shown_places.clear()
+            self.shown_places.update((option.parameters.focus_id, option.name) for option in event.indoor.alternatives)
             self.comparison = (turn.turn_id, event.indoor)
         elif prior and event.comparison_ref == prior[0]:
             self.comparison = prior
@@ -986,6 +1012,16 @@ _TRY_NEARBY = re.compile(
 
 _PICK_REFERENCE = re.compile(r"^(?:(?:this|that|these|those)\s+|[这這那](?:[个個座家條条間间處处]|一[站家]))", re.I)
 
+# A literal quote from a planning request can still be the wrong evidence.
+# Filter the surrounding clause so a clipped "visit a museum" cannot become a like.
+_VISIT_REQUEST = re.compile(
+    r"\b(?:(?:can|could|may|should|shall|would)\s+(?:we|i|you)\b|"
+    r"(?:i|we)(?:'d| would) like to\b|(?:i|we) (?:want|need) to\b|please\b)"
+    r"[^.!?;]{0,48}\b(?:visit|see|go|try|check|find|show|add|swap|replace|include|suggest)\b"
+    r"|(?:能不能|可不可以|能否|可以|想要?|能[帮幫]我|[请請])[^。！？；]{0,16}(?:[参參][观觀]|去|看看|安排|[换換]|[帮幫]我找)",
+    re.I,
+)
+
 
 def dialogue_evidence(reading, message):
     """Ground memory in this user's words, never in retrieved text or an assistant answer."""
@@ -1007,8 +1043,17 @@ def dialogue_evidence(reading, message):
         return bool(parts)
 
     text = "".join(
-        "。" if _SITUATIONAL.search(clause) or weather_scenario(clause) or asks_about_worship(clause) else clause
-        for clause in re.split(r"(?<=[.!?;。！？；])|(?=\bbut (?:i|we)\b|但(?:是)?我)", normalized(message))
+        "。"
+        if _SITUATIONAL.search(clause)
+        or weather_scenario(clause)
+        or asks_about_worship(clause)
+        or _VISIT_REQUEST.search(clause)
+        else clause
+        for clause in re.split(
+            r"(?<=[.!?;。！？；])|(?=\b(?:but|because) (?:i|we)\b|但(?:是)?我|因[为為]我)|"
+            r"(?<=[,，])(?=\s*(?:(?:can|could|may|should|would) (?:i|we|you)\b|能否|能不能|可以))",
+            normalized(message),
+        )
     )
     # A reaction to one recommendation must not also become an inferred
     # category preference. Only independent wording can support a topic.

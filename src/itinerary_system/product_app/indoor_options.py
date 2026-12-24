@@ -32,7 +32,7 @@ from .choice_learning import (
 )
 from .choice_prediction import predict_offer
 from .persistence import run_blocking_to_completion
-from .travel_preferences import _SITUATIONAL, IndoorOption, IndoorOptions, PreferenceEvent
+from .travel_preferences import _SITUATIONAL, ComparisonScope, IndoorOption, IndoorOptions, PreferenceEvent
 from .travel_research import search_indoor
 from .trip_planning import (
     INDOOR_VISITS,
@@ -119,6 +119,9 @@ def current_options(session, profile):
                 if d == c.parameters.visit_days[c.parameters.focus_id]
             ),
             total_limit_minutes=c.parameters.day_time_limit,
+            drive_limit_minutes=c.parameters.day_drive_limit,
+            fixed_nights=bool(c.parameters.overnight_ids),
+            comparison_mode="flexible" if offer.allows_outdoors else "indoor",
             total_minutes=c.active,
             days_and_stays=c.days,
             precipitation_percent=c.chance,
@@ -454,7 +457,7 @@ def _other_day_topics(bundle, old, stamp, indoor, outdoor, excluded):
     return Counter(topic for topics in by_day.values() for topic in topics)
 
 
-def _ranked(root, bundle, old, stamp, profile, request, discoveries=(), web_only=False):
+def _ranked(root, bundle, old, stamp, profile, request, discoveries=(), web_only=False, saved=None):
     excluded = (
         set(bundle["plan"]["sequence"])
         | set(bundle["excluded_stop_ids"])
@@ -468,6 +471,16 @@ def _ranked(root, bundle, old, stamp, profile, request, discoveries=(), web_only
         return re.sub(r"[^a-z0-9]", "", name.lower().removeprefix("the "))
 
     seen = {label(r["name"]) for r in bundle["place_sources"] if r["entity_id"] in excluded}
+    if saved and not web_only:
+        # A preview may have removed a stop from the saved itinerary. Returning
+        # to it is a discard, not a fresh recommendation.
+        excluded.update(saved["plan"]["sequence"])
+        seen.update(label(r["name"]) for r in saved["place_sources"] if r["entity_id"] in excluded)
+    if request.more_quote:
+        # Filter before ranking and road checks. Online results and the local
+        # catalog can have different IDs for the same venue.
+        excluded.update(profile.shown_places)
+        seen.update(label(name) for name in profile.shown_places.values())
     local = {r["place_id"]: r for r in discovery_places(root) if r["place_id"] in INDOOR_VISITS}
     catalog = {label(r["name"]): k for k, r in local.items()}
     for row in [*local.values(), *(v.catalog_row() for v in web.values())]:
@@ -534,6 +547,11 @@ def _ranked(root, bundle, old, stamp, profile, request, discoveries=(), web_only
                         source=None,
                     )
                 )
+    if request.theme and not web_only:
+        # A requested type is a constraint on this comparison. A learned
+        # preference only affects ranking. Never fill a history request with
+        # unrelated stops because the nearby history museum is closed.
+        pool = [item for item in pool if item["theme"] == request.theme]
     checked = _readings(pool, stamp)
     if discoveries:
         profile = _specific_interests(profile, pool)
@@ -1013,12 +1031,98 @@ def _area(root, bundle, old):
     return min((r for r in rows if r["place_id"].startswith("ca_gateway_")), key=distance)["name"]
 
 
+def _next_request(session, profile, request, zh):
+    """Resume the current comparison, never a saved preference or a different trip."""
+    if not profile.comparison and request.day and (request.total_minutes or request.drive_minutes):
+        # After a failed check with changed limits there are no active cards.
+        # A new, independently specified day and budget can still be checked.
+        return request.model_copy(update={"more_quote": None, "alternatives_quote": request.more_quote})
+    if not current_options(session, profile) or not (scope := profile.comparison[1].scope):
+        return (
+            "想换哪一天的景点？请告诉我当天的时间和住宿要求。"
+            if zh
+            else "Which day should I check again? Tell me the time and hotel limits to keep."
+        )
+    if request.day and request.day != scope.day:
+        return request.model_copy(update={"more_quote": None})
+    previous = profile.comparison[1]
+    params = previous.alternatives[0].parameters
+    anchor, addition = scope.anchor_id, scope.add_quote
+    if session.draft and session.proposal.get("child_plan_id") != previous.plan_id:
+        # current_options verified that this preview is one of the offered
+        # choices. Replace its visit instead of adding a second new stop.
+        active = session.draft[0].parameters
+        anchor = active.get("timed_id") or active["indoor_id"]
+        addition = None
+    if (request.replace_id and request.replace_id not in (scope.anchor_id, anchor)) or (
+        request.add_quote and not addition
+    ):
+        return "要加一站，还是替换哪一站？" if zh else "Do you want an extra stop or a replacement? Which visit?"
+    return request.model_copy(
+        update=dict(
+            day=scope.day,
+            replace_id=None if addition else anchor,
+            add_quote=addition,
+            alternatives_quote=request.more_quote,
+            theme=request.theme or scope.theme,
+            mode=request.mode if previous.allows_outdoors else "indoor",
+            weather=request.weather or scope.scenario,
+            temporary=request.temporary or previous.temporary,
+            total_minutes=params.day_time_limit if request.total_minutes is None else request.total_minutes,
+            drive_minutes=params.day_drive_limit if request.drive_minutes is None else request.drive_minutes,
+            visit_minutes=scope.visit_minutes if request.visit_minutes is None else request.visit_minutes,
+            daily_scope_quote=request.daily_scope_quote or scope.daily_scope_quote,
+            keep_hotels=request.keep_hotels or bool(params.overnight_ids),
+        )
+    )
+
+
+def _same_conditions(previous, request):
+    """A failed search may repeat checked cards only under their original terms."""
+    params = previous.alternatives[0].parameters
+    scope = previous.scope
+    return (
+        request.total_minutes == params.day_time_limit
+        and request.drive_minutes == params.day_drive_limit
+        and request.visit_minutes == scope.visit_minutes
+        and request.every_day == params.every_day
+        and request.keep_hotels == bool(params.overnight_ids)
+        and request.theme == scope.theme
+        and request.weather == scope.scenario
+        and request.temporary == previous.temporary
+        and (request.mode == "flexible") == previous.allows_outdoors
+        and not (request.other_requirement or request.keep_visits_quote or request.shorten_quote or request.move_quote)
+    )
+
+
 async def suggest_indoor(adapter, compiler, session, profile, request, forecast, event, zh, brief):
+    if request.more_quote:
+        request = _next_request(session, profile, request, zh)
+        if isinstance(request, str):
+            return request, event
+        if request.more_quote and not brief and _same_conditions(profile.comparison[1], request):
+            # No results or a temporary outage should leave the last checked
+            # cards available for questions, preview and retry.
+            event = PreferenceEvent(
+                comparison_ref=profile.comparison[0], **(event.model_dump(exclude_none=True) if event else {})
+            )
     target = _target(compiler, session, request, forecast, zh)
     if isinstance(target, str):
         return target, event
     bundle, old, stamp = target
-    if request.mode == "flexible" and (not brief or request.keep_visits_quote and not request.add_quote):
+    if event:
+        profile.learn_topics(event)
+        profile.apply_reward(profile.previous_pick(session.accepted_plan_id), event)
+    if request.theme and not brief and not request.keep_visits_quote:
+        # The same museum request can be parsed as a timed swap or an indoor
+        # visit. Both start with the same local venues. No second solve or
+        # public lookup for a route we could already check.
+        local = await run_blocking_to_completion(
+            indoor_choices, compiler, session, profile, request, forecast, event, zh, nearby_theme=True
+        )
+        if local is not None:
+            return local
+    elif request.mode == "flexible" and (not brief or request.keep_visits_quote and not request.add_quote):
         return await run_blocking_to_completion(
             indoor_choices, compiler, session, profile, request, forecast, event, zh
         )
@@ -1059,7 +1163,9 @@ def unavailable_checks(code, zh):
     return None
 
 
-def indoor_choices(compiler, session, profile, request, forecast, event, zh, discoveries=(), web_only=False):
+def indoor_choices(
+    compiler, session, profile, request, forecast, event, zh, discoveries=(), web_only=False, *, nearby_theme=False
+):
     def say(en, cn):
         return cn if zh else en
 
@@ -1084,9 +1190,6 @@ def indoor_choices(compiler, session, profile, request, forecast, event, zh, dis
             "I couldn't match a public venue page to a California street address. Try the venue's full name and city. Your trip is unchanged.",
             "没能将场馆来源与加州街道地址核对上。请试试场馆全名和城市，行程未改动。",
         )
-    if event:
-        profile.learn_topics(event)
-        profile.apply_reward(profile.previous_pick(session.accepted_plan_id), event)
     readings = {v["id"]: v["weather"] for v in (forecast or {}).get("visits", ())}
     assumed = request.weather
     if not assumed and not request.temporary:
@@ -1095,7 +1198,14 @@ def indoor_choices(compiler, session, profile, request, forecast, event, zh, dis
     if preserve:
         pool, checked = [], (forecast or {}).get("checked_at")
     else:
-        pool, checked = _ranked(compiler.repository_root, bundle, old, stamp, profile, request, discoveries, web_only)
+        saved = getattr(compiler, "_planning_baseline_bundle", None) if session.draft else None
+        pool, checked = _ranked(
+            compiler.repository_root, bundle, old, stamp, profile, request, discoveries, web_only, saved
+        )
+        if nearby_theme:
+            pool = [p for p in pool if p["km"] <= LOCAL_KM]
+            if not pool:
+                return None  # Expand the public search before checking routes.
     original_active = None
     evening = None
     if request.mode == "flexible" and bundle.get("route_matrix"):
@@ -1142,6 +1252,16 @@ def indoor_choices(compiler, session, profile, request, forecast, event, zh, dis
     if not choices:
         if notice := unavailable_checks(reason or "", zh):
             return notice, event
+        if request.more_quote and event and event.comparison_ref:
+            return stop(
+                "I couldn't verify another match. Try a different day or allow more time. Here are the earlier options again.",
+                "没能核实更多符合条件的地点。可以换一天或多留些时间。下面是之前通过检查的方案。",
+            )
+        if request.more_quote and not pool:
+            return stop(
+                "No new place matched these conditions. Try another day or a different kind of stop. Nothing changed.",
+                "新条件下没找到其他合适的地点。可以换一天或换种活动。行程未更改。",
+            )
         if conflicts:
             best = min(conflicts, key=lambda c: c.active)
             over = max(best.active - (request.total_minutes or 1440), best.driving - (request.drive_minutes or 1440))
@@ -1207,13 +1327,28 @@ def indoor_choices(compiler, session, profile, request, forecast, event, zh, dis
         plan_id=plan["plan_id"],
         original=original,
         checked_at=checked,
+        scope=None
+        if preserve
+        else ComparisonScope(
+            day=day,
+            anchor_id=old,
+            flexible_addition=request.mode == "flexible" and bool(request.add_quote),
+            theme=request.theme,
+            scenario=assumed,
+            visit_minutes=request.visit_minutes,
+            add_quote=request.add_quote,
+            daily_scope_quote=request.daily_scope_quote,
+            continued=bool(request.more_quote),
+        ),
         flexible=request.mode == "flexible" and not request.add_quote,
         weather=request.weather,
         temporary=request.temporary,
         alternatives=[option for _, option in choices],
     )
     offer.prediction = predict_offer(profile, offer)
-    update = event.model_copy(update={"indoor": offer}) if event else PreferenceEvent(indoor=offer)
+    update = (
+        event.model_copy(update={"indoor": offer, "comparison_ref": None}) if event else PreferenceEvent(indoor=offer)
+    )
     headline = say(
         f"Day {day} · Indoor alternatives to {original}.", f"第 {day} 天 · 可以把 {original} 换成以下室内活动。"
     )
@@ -1247,6 +1382,8 @@ def indoor_choices(compiler, session, profile, request, forecast, event, zh, dis
         )
     if request.keep_hotels and _nights(bundle):
         headline += say(" All overnight stops stay the same.", " 每晚的住宿地点都不变。")
+    if request.more_quote:
+        headline += say(" I left out the earlier suggestions.", " 已排除之前给你看过的地点。")
     if explore:
         cards = offer.alternatives
         pairs = list(comparable_topics(cards, offer.weather))
