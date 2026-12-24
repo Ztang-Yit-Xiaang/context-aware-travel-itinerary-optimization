@@ -395,6 +395,7 @@ export function createCopilotController({
   toast,
   renderAll,
   syncPreviewRuntime,
+  holdPreviewLayout,
   onIdle = () => {},
   onPreferenceChange = () => {},
   messageMemory = null,
@@ -1821,6 +1822,7 @@ export function createCopilotController({
     setLifecycle("preview_running", initial.alreadyStaged
       ? "Checking the route again…"
       : "Preparing a copy of your trip…");
+    let releaseLayout;
     try {
       if (!initial.alreadyStaged) {
         const added = await addDraft(intent, replaceIds);
@@ -1849,6 +1851,11 @@ export function createCopilotController({
         return;
       }
       const completed = getState();
+      const opensMap = () => intent?.parameters?.end_city || window.matchMedia?.("(max-width: 820px)")?.matches;
+      if (completed.session.proposal?.state === "eligible" && !$("#copilot-dock").hidden
+          && completed.navigationRevision === navigationRevision && opensMap()) {
+        releaseLayout = holdPreviewLayout?.();
+      }
       const handoff = {
         epoch: completed.previewRuntime?.epoch,
         revision: completed.session.revision,
@@ -1856,11 +1863,12 @@ export function createCopilotController({
         contentHash: completed.session.proposal?.child_plan_content_hash,
         draft: canonicalParameters({ draft: completed.session.draft }),
       };
-      const restored = await restore({ announce: false });
+      // A slow chat refresh must never leave the verified route waiting
+      // indefinitely. This deadline covers only the read after preview.
+      const restored = await restore({ announce: false, signal: AbortSignal.timeout(15000) });
       if (!originIsCurrent(origin)) return;
       syncPreviewLifecycle();
-      if (restored && !$("#copilot-dock").hidden && getState().navigationRevision === navigationRevision
-          && (intent?.parameters?.end_city || window.matchMedia?.("(max-width: 820px)")?.matches)) {
+      if (restored && !$("#copilot-dock").hidden && getState().navigationRevision === navigationRevision && opensMap()) {
         const state = getState();
         const proposal = state.session.proposal;
         const preview = getPreviewState?.();
@@ -1880,6 +1888,7 @@ export function createCopilotController({
         }
       }
     } finally {
+      releaseLayout?.();
       if (origin.epoch === conversationEpoch) {
         previewActionActive = false;
         setSubmitting(requestActive);
@@ -1940,20 +1949,20 @@ export function createCopilotController({
     }));
   }
 
-  async function restoreConversation({ announce = true } = {}) {
+  async function restoreConversation({ announce = true, signal } = {}) {
     const origin = conversationOrigin();
     const epoch = ++restoreEpoch;
     updateProviderPresentation();
     let received = false;
     try {
-      const payload = await api(`/api/sessions/${encodeURIComponent(origin.sessionId)}/conversation`);
+      const payload = await api(`/api/sessions/${encodeURIComponent(origin.sessionId)}/conversation`, { signal });
       if (epoch !== restoreEpoch || !originIsCurrent(origin)) return { status: "superseded" };
       received = true;
       if (!validConversation(payload)) throw new Error("The conversation response did not match its session owner.");
       let projection = null;
       if (payload.session.accepted_plan_id !== getState().session.accepted_plan_id) {
         const beforeRead = { ...getState().session };
-        projection = await api(`/api/sessions/${encodeURIComponent(origin.sessionId)}`);
+        projection = await api(`/api/sessions/${encodeURIComponent(origin.sessionId)}`, { signal });
         if (epoch !== restoreEpoch || !originIsCurrent(origin)
             || getState().session.revision !== beforeRead.revision
             || getState().session.conversation_id !== beforeRead.conversation_id) return { status: "superseded" };
@@ -1972,7 +1981,7 @@ export function createCopilotController({
       if (epoch !== restoreEpoch || !originIsCurrent(origin)) return { status: "superseded" };
       if (!lastConversation) renderConversation(null);
       if (announce) setLifecycle("failed", "Conversation could not be restored");
-      toast(error.message, true);
+      toast(signal?.aborted ? "Chat took too long to refresh. Check the current route before saving." : error.message, true);
       return { status: received || Number.isInteger(error.status) || error.name === "SyntaxError" ? "invalid" : "failed" };
     }
   }

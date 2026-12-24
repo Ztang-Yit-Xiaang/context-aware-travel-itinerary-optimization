@@ -20,6 +20,22 @@ function loadFunction(source, name, dependencies) {
   return new Function(...Object.keys(dependencies), `${source}\nreturn ${name};`)(...Object.values(dependencies));
 }
 
+test("a hotel keeps its sourced label through preview and save, never borrowing another plan's label", () => {
+  const id = "portola_hotel_monterey";
+  const name = "Portola Hotel & Spa at Monterey Bay";
+  const state = {
+    workspace: {trip_place_labels: {[id]: name}, accepted_plan_pointer: {accepted_plan_id: "saved", accepted_plan_content_hash: "first"}},
+    session: {proposal: {state: "eligible", child_plan_id: "preview", child_plan_content_hash: "second",
+      runtime_execution: {planning_bundle: {place_sources: [{entity_id: id, name: "Preview hotel"}]}}}},
+  };
+  const label = loadFunction(sourceSection(appSource, "function readableRouteAnchor(", "function proposalCertificate("),
+    "readableRouteAnchor", {state});
+  assert.equal(label(id, {plan_id: "preview", content_hash: "second"}), "Preview hotel");
+  assert.equal(label(id, {plan_id: "saved", content_hash: "first"}), name);
+  assert.equal(label(id, {plan_id: "preview", content_hash: "stale"}), "Portola Hotel Monterey");
+  assert.equal(label(id, {plan_id: "saved", content_hash: "stale"}), "Portola Hotel Monterey");
+});
+
 test("mobile preview summary uses the current evaluated diff and never a stale or ineligible child", () => {
   const summarize = loadFunction(sourceSection(appSource, "function mapPreviewSummaryHtml(", "function renderMap()"), "mapPreviewSummaryHtml", {
     diffChangedDays: () => [5],
@@ -150,8 +166,10 @@ function lifecycleHarness(parent = false) {
   const source = "let pendingSelection = null;\n" + sourceSection(appSource, "function updateGeographicMapStatus(", "\nfunction timeWindowLabel(")
     + sourceSection(appSource, "function previewCanBeAccepted()", "\nasync function submitAcceptance(")
     + sourceSection(appSource, "function copilotPreviewState()", "\nfunction activeGeography()");
-  const functions = loadFunction(source + "\nconst exports = { updateGeographicMapStatus, previewCanBeAccepted, copilotPreviewState, setSelectionPending(value) { pendingSelection = value; updateAcceptanceControl(); } };", "exports", {
+  const frames = [];
+  const functions = loadFunction(source + "\nconst exports = { updateGeographicMapStatus, previewCanBeAccepted, holdPreviewLayout, copilotPreviewState, setSelectionPending(value) { pendingSelection = value; updateAcceptanceControl(); } };", "exports", {
     state,
+    requestAnimationFrame: callback => frames.push(callback),
     $: selector => selector === "#accept-repair" ? acceptControl : selector === "#inline-accept" ? inlineAccept
       : selector === "[data-preview-claim]" ? previewClaim : selector === "[data-panel-preview-claim]" ? panelClaim : element,
     activeRenderPlan: () => plan,
@@ -161,7 +179,7 @@ function lifecycleHarness(parent = false) {
     renderContextPanel() { observed.contexts += 1; },
   });
   const ready = () => functions.updateGeographicMapStatus({ state: "ready", activePlanId: plan.plan_id, activePlanContentHash: plan.content_hash, activeGeometryHash: "a".repeat(64), activeMarkerIds: ["pfeiffer"], visiblePlanCount: 2, gapCount: 0 });
-  return { ...functions, state, stage, ready, element, observed, acceptControl, inlineAccept, previewClaim, panelClaim, textRoute, recovery };
+  return { ...functions, state, stage, ready, element, observed, acceptControl, inlineAccept, previewClaim, panelClaim, textRoute, recovery, frame: () => frames.shift()() };
 }
 
 test("a child without a map acknowledgement can be reviewed and retried", () => {
@@ -297,6 +315,41 @@ test("map-status notifications: matched acknowledgement still announces a newly 
   assert.equal(h.observed.contexts, 0);
   assert.equal(h.acceptControl.disabled, false);
   assert.equal(h.stage.dataset.renderedMapPlanId, "child");
+});
+
+test("an early map acknowledgement does not enable a moving Save target", () => {
+  const h = lifecycleHarness();
+  const release = h.holdPreviewLayout();
+  h.ready();
+  assert.equal(h.previewCanBeAccepted(), false);
+  assert.equal(h.inlineAccept.disabled, true);
+  assert.equal(h.acceptControl.disabled, true);
+  assert.doesNotMatch(h.previewClaim.textContent, /Save to update/);
+  release();
+  h.frame();
+  assert.equal(h.previewCanBeAccepted(), false, "Let the resize callback run first");
+  h.updateGeographicMapStatus({ state: "loading", code: "map_resize_revalidation_pending" });
+  h.frame();
+  assert.equal(h.previewCanBeAccepted(), false, "Closing the dock is not an acknowledgement");
+  h.ready();
+  assert.equal(h.previewCanBeAccepted(), true);
+  assert.equal(h.inlineAccept.disabled, false);
+});
+
+test("the end of an older layout change cannot release a newer preview", () => {
+  const h = lifecycleHarness();
+  const first = h.holdPreviewLayout();
+  first();
+  h.state.previewRuntime = {...h.state.previewRuntime, epoch: 2};
+  const second = h.holdPreviewLayout();
+  h.ready();
+  h.frame();
+  h.frame();
+  assert.equal(h.previewCanBeAccepted(), false);
+  second();
+  h.frame();
+  h.frame();
+  assert.equal(h.previewCanBeAccepted(), true, "A matching map that did not resize keeps its real acknowledgement");
 });
 
 test("map-status notifications: child loading failure and recovery notify only on transitions", () => {
@@ -447,6 +500,31 @@ function acceptanceHarness(extra = {}) {
   const succeed = () => deliver.resolve({ session: { ...completedSession, revision: 5, accepted_plan_id: "child", draft: [], proposal: null }, workspace: {} });
   return { state, dialog, message, confirm, progress, requests, toasts, start, succeed, fail: error => deliver.reject(error) };
 }
+
+test("a reopened review starts at Day 1 and keeps weather outside the scrollable summary", async () => {
+  const summary = {scrollTop: 180}, caution = {};
+  const h = acceptanceHarness({
+    $: selector => ({
+      "#acceptance-dialog": h.dialog, "#acceptance-summary": summary, "#acceptance-caution": caution,
+      "#acceptance-message": h.message, "#acceptance-confirm": h.confirm, "#decision-status": h.progress,
+    })[selector],
+    previewCaution: () => "Weather is incomplete.",
+  });
+  h.state.session.draft = [];
+  h.state.session.proposal.repair = {result: "Day 1 · Golden Gate Bridge"};
+  const review = h.start();
+  assert.equal(summary.scrollTop, 0);
+  assert.equal(summary.textContent, "Day 1 · Golden Gate Bridge");
+  assert.equal(caution.textContent, "Weather is incomplete.");
+  assert.equal(caution.hidden, false);
+  h.dialog.close("cancel");
+  await review;
+  const reset = h.start("keep_original");
+  assert.ok(summary.hidden && caution.hidden, "Do not carry review details into another decision");
+  h.dialog.close("cancel");
+  await reset;
+  assert.equal(h.requests.length, 0);
+});
 
 test("decision waits for an in-page confirmation; Cancel and dismissal send nothing", async () => {
   const h = acceptanceHarness();

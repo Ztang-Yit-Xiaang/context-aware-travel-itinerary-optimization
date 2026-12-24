@@ -373,6 +373,11 @@ class ProductService(PlacesServiceMixin, CopilotServiceMixin):
                 for key, aliases in PLACES.items()
                 if key in INDOOR_VISITS or key in CITY_VISITS
             }
+            scenario = compiler._base_bundle.run_manifest["scenario"]
+            nights = {day["end_anchor_id"] for day in scenario["days"][:-1]}
+            view["trip_place_labels"].update(
+                {row["entity_id"]: row["name"] for row in scenario["place_sources"] if row["entity_id"] in nights}
+            )
         view["map_edit_capabilities"] = {
             "schema_version": "map-edit-capabilities-v1",
             "operations": {
