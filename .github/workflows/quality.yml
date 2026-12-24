@@ -78,6 +78,7 @@ jobs:
             tests/product_app/test_worship.py \
             tests/product_app/test_geography_v2.py \
             tests/product_app/test_geography_v2_api.py \
+            tests/product_app/test_build_coherence.py \
             tests/routing/test_route_matrix.py \
             tests/product_app/test_product_route_delta.py::test_frozen_delta_tampering_blocks_loading \
             tests/product_app/test_evaluated_time_window_frontend_contract.py \

@@ -185,6 +185,36 @@ def test_map_profile_roundtrip_and_unmodified_saved_evidence(tmp_path: Path) -> 
         ]
 
 
+def test_trip_preview_keeps_independent_map_and_hash_bound_matrix_points():
+    from itinerary_system.product_app.map_transport import pack_map_lines
+
+    points = [[-122.1, 37.2], [-122.100001, 37.2], [-122.100002, 37.2], [-122.1, 37.2]]
+    precise = [[179.999999, 89.9], [-179.999999, -89.9], [0, 0]]
+    other = [points[0], [-122.100001, 37.20000001], *points[2:]]
+    legs = [{"geometry": {"type": "LineString", "coordinates": p}} for p in (points, precise)]
+    cells = [{"geometry": [[lat, lon] for lon, lat in p]} for p in (points, precise, other, [])]
+    proposal = {
+        "geography_plan": {"validated_legs": {"features": legs}},
+        "runtime_execution": {"planning_bundle": {"route_matrix": {"cells": cells}}},
+    }
+    payload = {"proposal": proposal, "session": {"proposal": proposal}}
+    before = json.dumps(payload)
+    packed = pack_map_lines(payload)
+    assert json.dumps(payload) == before
+    assert len(packed["map_lines_v1"]) == 3
+    assert packed["map_lines_v1"][1]["lonlat6"]
+    assert packed["map_lines_v1"][0]["lonlat6"]
+    assert packed["map_lines_v1"][2]["coordinates"] == other
+    result = subprocess.run(
+        ["node", str(Path(__file__).with_name("map_transport.mjs")), "trip"],
+        cwd=ROOT,
+        input=json.dumps([packed, payload]).encode(),
+        capture_output=True,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stderr[:2000]
+
+
 def test_map_profile_compares_coordinates_and_preserves_precision_and_gaps():
     from itinerary_system.product_app.map_transport import pack_map_lines
 

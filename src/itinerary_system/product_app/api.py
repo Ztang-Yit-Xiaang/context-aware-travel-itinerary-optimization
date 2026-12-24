@@ -267,7 +267,10 @@ def create_product_app(
         requested_run = payload.get("run_id")
         run_id = validate_identifier(requested_run) if requested_run is not None else service.registry.default.run_id
         assert run_id is not None
-        session, mutation_token, workspace = service.create_session(run_id, read_only_geography=True)
+        if request.headers.get("accept") == MAP_PROFILE:
+            session, mutation_token, workspace = service.create_session(run_id, read_only_geography=True)
+        else:
+            session, mutation_token, workspace = service.create_session(run_id)
         return map_response(
             request,
             {
