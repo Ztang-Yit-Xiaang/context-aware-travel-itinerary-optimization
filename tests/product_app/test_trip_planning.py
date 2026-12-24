@@ -584,6 +584,7 @@ def test_copilot_trip_card_labels_match_the_checked_venue_catalog(tmp_path):
 
     service = ProductService(ProductRunRegistry(ROOT, ROOT / "configs/product_app_registry.json"), tmp_path)
     _, _, workspace = service.create_session(service.registry.default.run_id)
+    assert workspace["trip_place_labels"]["portola_hotel_monterey"] == "Portola Hotel & Spa at Monterey Bay"
     catalog = {row["place_id"]: row["name"] for row in load_exploration_catalog(ROOT)[0]}
     expected = {key: catalog[key] for key in INDOOR_VISITS}
     expected.update(

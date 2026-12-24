@@ -134,6 +134,42 @@ def test_personal_planning_weather_matches_only_known_locations_and_local_dates(
     assert wx.suggestion_contexts(root, today.isoformat(), [1], keys) == {}
 
 
+def test_undated_forecast_does_not_open_chat_but_dated_rain_uses_the_profile(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from itinerary_system.product_app.api import create_product_app
+
+    app = create_product_app(state_root=tmp_path, additional_allowed_authorities=("testserver",))
+    bundle = _bundle()
+    departure = bundle["parameters"].pop("departure_date")
+    forecast = wx.trip_forecast
+    monkeypatch.setattr(wx, "_fetch", _rain)
+    monkeypatch.setattr(wx, "trip_forecast", lambda b, profile: forecast(b, profile, today=TODAY))
+    with TestClient(app) as client:
+        created = client.post("/api/sessions", json={}).json()
+        path = "/api/sessions/" + created["session"]["session_id"] + "/forecast"
+        client.headers["X-Session-Token"] = created["mutation_token"]
+        plan_id = created["session"]["accepted_plan_id"]
+        bundle["plan"]["plan_id"] = plan_id
+        service = app.state.product_runtime.require_service()
+        monkeypatch.setattr(
+            service, "compiler_for_session", lambda _: SimpleNamespace(_planning_baseline_bundle=bundle)
+        )
+        reads = []
+        read = service.read_conversation
+        monkeypatch.setattr(service, "read_conversation", lambda s: reads.append(s.session_id) or read(s))
+        monkeypatch.setattr(
+            service.conversations, "travel_profile", lambda *_: TravelProfile(chat_scores={"culture": 3})
+        )
+        result = client.get(path, params={"plan_id": plan_id}).json()
+        assert result["status"] == "undated" and result["base"]["visit_days"] == bundle["plan"]["day_assignments"]
+        assert not reads
+        bundle["parameters"]["departure_date"] = departure
+        rainy = client.get(path, params={"plan_id": plan_id}).json()
+        assert reads == [created["session"]["session_id"]]
+        assert rainy["options"][0]["name"] == "Santa Barbara County Courthouse"
+
+
 def test_forecast_reranks_same_weather_without_dropping_the_other_visits(monkeypatch):
     monkeypatch.setattr(wx, "_fetch", _rain)
     bundle = _bundle()

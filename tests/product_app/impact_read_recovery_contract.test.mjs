@@ -74,6 +74,22 @@ function harness() {
     undoCalls:()=>undoCalls, copilotUpdates:()=>copilotUpdates, dialogUpdates:()=>dialogUpdates};
 }
 
+test("a late impact read keeps the verified trip review mounted, but updates Changes", async () => {
+  for (const route of ["/app/map", "/app/itinerary", "/app/repairs"]) {
+    const h = harness();
+    h.state.route = route;
+    h.state.workspace.draft_capabilities.operations.replan_trip = {enabled:true, preview_executable:true};
+    h.state.session.draft = [{operation_id:"op_trip", type:"replan_trip", target:"trip", parameters:{}}];
+    h.state.session.proposal = {state:"eligible", acceptance_eligible:true};
+    const payload = h.payload();
+    payload.operations[0].changed_attributes = [];
+    h.queue.push(()=>h.response(payload));
+    await h.functions.loadDraftImpactPreview();
+    assert.equal(h.functions.canRunEvaluatedPreview(),true);
+    assert.equal(h.presentations.length, route === "/app/repairs" ? 1 : 0, route);
+  }
+});
+
 for (const boundary of ["headers", "body"]) {
   test(`${boundary}: unresolved read finishes at its deadline without retry or draft mutation`, async () => {
     const h=harness(), held=deferred();

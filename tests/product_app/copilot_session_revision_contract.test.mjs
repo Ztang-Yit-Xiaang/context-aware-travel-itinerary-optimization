@@ -87,6 +87,44 @@ for (const revision of [24, 25]) {
   });
 }
 
+for (const action of ["send", "undo", "other action", "typing during selection", "selection failed"]) {
+  test(`only the submitted composer text is consumed and persisted before sign-out · ${action}`, async () => {
+    const selection = deferred();
+    const sent = [];
+    const text = action === "undo" ? "撤销" : "  Can we change Day 3?  ";
+    // The input event already saved this text. Signing out closes account storage before pagehide.
+    let draft = text, undos = 0;
+    const h = harness(async state => ({ session: state.session, conversation: conversation("response") }),
+      async (_path, { body }) => {
+        sent.push(body.message);
+        return { session: session(), turn: { client_message_id: body.client_message_id,
+          user_message: body.message, assistant_message: "Done", state: "completed" } };
+      }, {
+        getSelectedStop: () => null,
+        getPreviewState: () => ({ status: "idle" }),
+        settleSelection: () => selection.promise,
+        undoLastChange: async () => { undos++; return "Undone"; },
+        onComposerChange: () => { draft = h.element("#copilot-input").value; },
+      });
+    h.state.registry = { label: "checked route" };
+    h.controller.bind();
+    const input = h.element("#copilot-input");
+    input.value = text;
+    const pending = action === "other action" ? h.controller.startMessage("Plan my trip")
+      : h.element("#copilot-form").listeners.submit({ preventDefault() {} });
+    if (action === "typing during selection") draft = input.value = "Keep this next question";
+    selection.resolve(action !== "selection failed");
+    await pending;
+    assert.deepEqual(sent, action === "undo" || action === "selection failed" ? []
+      : [action === "other action" ? "Plan my trip" : text.trim()]);
+    assert.equal(undos, Number(action === "undo"));
+    const expected = action === "typing during selection" ? "Keep this next question"
+      : action === "other action" || action === "selection failed" ? text : "";
+    assert.equal(input.value, expected, "visible text");
+    assert.equal(draft, expected, "text restored at next login");
+  });
+}
+
 test("late completed chat response does not roll back a newer visible draft mutation", async () => {
   const reply = deferred(); let envelope, calls = 0;
   const h = harness(async state => ({ session: state.session, conversation: conversation("completed response") }),

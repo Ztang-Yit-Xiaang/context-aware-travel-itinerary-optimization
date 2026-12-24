@@ -148,6 +148,8 @@ const copilot = createCopilotController({
   toast,
   renderAll,
   syncPreviewRuntime: syncPreviewRuntimeFromSession,
+  holdPreviewLayout,
+  onComposerChange: savePendingMutationInput,
   onIdle: flushQueuedWorkspaceRefresh,
   messageMemory: {
     read: () => JSON.parse(workspaceStorage.getItem(PENDING_MESSAGE_KEY) || "null"),
@@ -5081,7 +5083,7 @@ function renderTrip() {
     const night = day.day < timeline.length && lastLeg?.properties?.destination_id;
     return `<button type="button" class="day-card ${selected ? "is-selected" : ""} ${affected ? "is-affected" : ""}" data-day="${day.day}" data-stop="${escapeHtml(day.stops[0]?.id || "")}" title="${escapeHtml(names)}" aria-pressed="${selected}">
       <span class="day-number"><small>Day</small> ${day.day}</span>
-      <span class="day-copy"><span class="day-forecast"></span><strong>${escapeHtml(names)}</strong><span>${escapeHtml(driveLabel)}${weatherConflict ? " · Weather" : affected ? " · Disruption" : !dated && day.stops.some(s => s.missingWeather) ? " · Weather incomplete" : changed ? " · Changed" : ""}</span>${night ? `<span>Stay · ${escapeHtml(readableRouteAnchor(night))}</span>` : ""}</span>
+      <span class="day-copy"><span class="day-forecast"></span><strong>${escapeHtml(names)}</strong><span>${escapeHtml(driveLabel)}${weatherConflict ? " · Weather" : affected ? " · Disruption" : !dated && day.stops.some(s => s.missingWeather) ? " · Weather incomplete" : changed ? " · Changed" : ""}</span>${night ? `<span>Stay · ${escapeHtml(readableRouteAnchor(night, renderedPlan))}</span>` : ""}</span>
       <span class="day-state" aria-label="${changed ? "Changed from accepted itinerary" : affected ? "Original disruption day" : "Recorded day"}">${changed ? "↻" : affected ? "!" : "›"}</span>
     </button>`;
   }).join("");
@@ -5129,7 +5131,20 @@ function routeGapFeatures(plan) {
   return plan?.gaps?.features || plan?.route_gaps?.features || [];
 }
 
-function readableRouteAnchor(value) {
+function readableRouteAnchor(value, plan = null) {
+  if (plan?.plan_id && plan.content_hash) {
+    const preview = state.session?.proposal;
+    const saved = state.workspace?.accepted_plan_pointer;
+    if (preview?.state === "eligible" && preview.child_plan_id === plan.plan_id
+        && preview.child_plan_content_hash === plan.content_hash) {
+      const name = preview.runtime_execution?.planning_bundle?.place_sources?.find(row => row.entity_id === value)?.name;
+      if (name) return name;
+    }
+    if (saved?.accepted_plan_id === plan.plan_id && saved.accepted_plan_content_hash === plan.content_hash) {
+      const name = state.workspace.trip_place_labels?.[value];
+      if (typeof name === "string" && name) return name;
+    }
+  }
   return String(value || "Unknown anchor").split("_").map((word) => (
     word.toLowerCase() === "la"
       ? "LA"
@@ -7491,12 +7506,26 @@ function normalizeAcceptanceAction(value, expectedDecisionType) {
 }
 
 function previewCanBeAccepted() {
-  if (state.planningVisit || state.decisionProgress) return false;
+  if (state.planningVisit || state.decisionProgress || state.previewRuntime.layoutPending) return false;
   const proposal = state.session?.proposal;
   if (state.visitEdit && state.visitEdit.operation === state.session?.draft?.[0]?.operation_id) return false;
   return !pendingSelection && !state.workspaceSyncPending && !state.workspaceConflict && proposal?.state === "eligible" && proposal.acceptance_eligible === true
     && state.previewRuntime.status === "PREVIEW_RENDERED"
     && state.acknowledgedPreviewPlanId === proposal.child_plan_id;
+}
+
+// Copilot restores the conversation before opening the full-width map. A
+// narrow map can finish first. Let ResizeObserver invalidate that layout
+// before checking readiness again, without manufacturing an acknowledgement.
+function holdPreviewLayout() {
+  const preview = state.previewRuntime;
+  preview.layoutPending = true;
+  updateAcceptanceControl();
+  return () => requestAnimationFrame(() => requestAnimationFrame(() => {
+    if (state.previewRuntime !== preview) return;
+    delete preview.layoutPending;
+    updateAcceptanceControl();
+  }));
 }
 
 // The draft bar says the change is on the map only after the map confirmed
@@ -7506,6 +7535,7 @@ function previewClaimText() {
   const proposal = state.session?.proposal;
   const status = state.previewRuntime.status;
   if (status === "PREVIEW_RENDERED" && state.acknowledgedPreviewPlanId === proposal?.child_plan_id) {
+    if (state.previewRuntime.layoutPending) return "Preparing the map for review…";
     if (proposal?.runtime_execution?.planning_bundle?.parameters?.end_city) return "Your trip is on the map. Review the stops and stays before saving.";
     if (proposal?.runtime_execution?.planning_bundle?.parameters?.map_visits?.length) {
       return "Route shown on the map. Check which stops and overnight stays changed before saving.";
@@ -7650,20 +7680,32 @@ async function submitAcceptance(decisionType, { targetDecisionId = null, undo = 
     if (mapTrip) {
       const proposal = state.session.proposal;
       const impact = mapVisitImpact(proposal, proposal.geography_plan, acceptedPlan(state.workspace.geography));
-      const places = bundle.parameters.end_city
-        ? personalDays(bundle).map(({visits, end}, i) => `Day ${i+1} · ${visits}\n${end}`)
-        : plannedVisits(proposal).map(stop =>
-        `Day ${stop.day} · ${stop.attraction_name} · ${durationLabel(stop.visit_duration_minutes)}`);
+      const days = bundle.parameters.end_city
+        ? personalDays(bundle).map(({visits, end}, i) => ({day: i + 1, visits, end}))
+        : plannedVisits(proposal).map(stop => ({
+          day: stop.day, visits: `${stop.attraction_name} · ${durationLabel(stop.visit_duration_minutes)}`,
+        }));
       const kept = forecast.timingForPreview() || (bundle.parameters.overnight_ids?.length
         ? "This option keeps the overnight stops from your planning request." : "");
-      description.textContent = [...places, kept, impact.driving, impact.longest, impact.limited, impact.removed,
-        impact.lodging, ...impact.changedNights, impact.kept]
-        .filter(Boolean).join("\n");
+      description.replaceChildren();
+      for (const { day, visits, end } of days) {
+        const row = document.createElement("div");
+        row.className = "review-day";
+        const title = document.createElement("strong");
+        title.textContent = `Day ${day} · ${visits}`;
+        row.append(title);
+        if (end) row.append(end);
+        description.append(row);
+      }
+      const changes = document.createElement("div");
+      changes.className = "review-impact";
+      changes.textContent = [kept, impact.driving, impact.longest, impact.limited, impact.removed,
+        impact.lodging, ...impact.changedNights, impact.kept].filter(Boolean).join("\n");
+      description.append(changes);
     }
-    if (acceptRepair && !addedPin) {
-      const caution = previewCaution(state.session.proposal);
-      if (caution) description.textContent += " " + caution;
-    }
+    const caution = $("#acceptance-caution");
+    caution.textContent = acceptRepair && !addedPin ? previewCaution(state.session.proposal) : "";
+    caution.hidden = !caution.textContent;
     description.hidden = !description.textContent;
   }
   $("#acceptance-message").textContent = mapTrip ? "Save this preview as your trip?" : acceptRepair
@@ -7680,6 +7722,7 @@ async function submitAcceptance(decisionType, { targetDecisionId = null, undo = 
     const confirmed = await new Promise((resolve) => {
       dialog.addEventListener("close", () => resolve(dialog.returnValue === "confirm"), { once: true });
       dialog.showModal();
+      if (description) description.scrollTop = 0;
     });
     if (!confirmed) return;
     // Dismissing the dialog can resize the canvas. Acknowledge this exact
@@ -8517,7 +8560,7 @@ function visitChecksHtml(plan) {
     return `<tr><th scope="row">Day ${stop.day} · ${escapeHtml(stop.name)}</th>
       <td>${Number.isFinite(stop.visit_duration_minutes) ? `${stop.visit_duration_minutes} min` : "Unspecified"}</td>
       <td>${status}</td>
-      <td>${escapeHtml(readableRouteAnchor(end))}</td></tr>`;
+      <td>${escapeHtml(readableRouteAnchor(end, plan))}</td></tr>`;
   }).join("");
   return `<article class="evidence-card"><h3>Visit times, weather and overnight stops</h3>
     <p>Day ends show the planned hotel or final destination. New map visits have no saved weather check. Hotel reservations are unchanged. ${escapeHtml(drivingAccessNote(legs))}</p>
@@ -9315,7 +9358,13 @@ async function loadDraftImpactPreview({ render = true, included = null } = {}) {
     if (!normalized) throw new Error("invalid_draft_impact_preview");
     state.typedImpact.status = "ready";
     state.typedImpact.response = normalized;
-    if (render) renderAll();
+    // The impact belongs to the draft editor. A successful read changes
+    // nothing in a checked trip review and must not replace a pressed button.
+    const reviewingTrip = ["/app/itinerary", "/app/map"].includes(state.route)
+      && state.mapInteraction.mode !== "edit" && state.session.draft[0]?.type === "replan_trip"
+      && state.session.proposal?.state === "eligible" && state.session.proposal.acceptance_eligible
+      && normalized.summary.can_run_evaluated_preview && $("#inline-accept");
+    if (render && !reviewingTrip) renderAll();
     return normalized;
   } catch (error) {
     if (!draftImpactRequestIsCurrent(request)) return null;

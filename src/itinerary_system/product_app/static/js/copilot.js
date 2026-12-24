@@ -395,6 +395,8 @@ export function createCopilotController({
   toast,
   renderAll,
   syncPreviewRuntime,
+  holdPreviewLayout,
+  onComposerChange = () => {},
   onIdle = () => {},
   onPreferenceChange = () => {},
   messageMemory = null,
@@ -1821,6 +1823,7 @@ export function createCopilotController({
     setLifecycle("preview_running", initial.alreadyStaged
       ? "Checking the route again…"
       : "Preparing a copy of your trip…");
+    let releaseLayout;
     try {
       if (!initial.alreadyStaged) {
         const added = await addDraft(intent, replaceIds);
@@ -1849,6 +1852,11 @@ export function createCopilotController({
         return;
       }
       const completed = getState();
+      const opensMap = () => intent?.parameters?.end_city || window.matchMedia?.("(max-width: 820px)")?.matches;
+      if (completed.session.proposal?.state === "eligible" && !$("#copilot-dock").hidden
+          && completed.navigationRevision === navigationRevision && opensMap()) {
+        releaseLayout = holdPreviewLayout?.();
+      }
       const handoff = {
         epoch: completed.previewRuntime?.epoch,
         revision: completed.session.revision,
@@ -1856,11 +1864,12 @@ export function createCopilotController({
         contentHash: completed.session.proposal?.child_plan_content_hash,
         draft: canonicalParameters({ draft: completed.session.draft }),
       };
-      const restored = await restore({ announce: false });
+      // A slow chat refresh must never leave the verified route waiting
+      // indefinitely. This deadline covers only the read after preview.
+      const restored = await restore({ announce: false, signal: AbortSignal.timeout(15000) });
       if (!originIsCurrent(origin)) return;
       syncPreviewLifecycle();
-      if (restored && !$("#copilot-dock").hidden && getState().navigationRevision === navigationRevision
-          && (intent?.parameters?.end_city || window.matchMedia?.("(max-width: 820px)")?.matches)) {
+      if (restored && !$("#copilot-dock").hidden && getState().navigationRevision === navigationRevision && opensMap()) {
         const state = getState();
         const proposal = state.session.proposal;
         const preview = getPreviewState?.();
@@ -1880,6 +1889,7 @@ export function createCopilotController({
         }
       }
     } finally {
+      releaseLayout?.();
       if (origin.epoch === conversationEpoch) {
         previewActionActive = false;
         setSubmitting(requestActive);
@@ -1892,7 +1902,10 @@ export function createCopilotController({
     const input = $("#copilot-input");
     input.value = message;
     resizeInput();
-    input.focus();
+    // Assigning .value skips the input listener. Sign-out closes access
+    // to this account's draft before the pagehide fallback runs.
+    onComposerChange();
+    if (message) input.focus();
   }
 
   function updateProviderPresentation() {
@@ -1940,20 +1953,20 @@ export function createCopilotController({
     }));
   }
 
-  async function restoreConversation({ announce = true } = {}) {
+  async function restoreConversation({ announce = true, signal } = {}) {
     const origin = conversationOrigin();
     const epoch = ++restoreEpoch;
     updateProviderPresentation();
     let received = false;
     try {
-      const payload = await api(`/api/sessions/${encodeURIComponent(origin.sessionId)}/conversation`);
+      const payload = await api(`/api/sessions/${encodeURIComponent(origin.sessionId)}/conversation`, { signal });
       if (epoch !== restoreEpoch || !originIsCurrent(origin)) return { status: "superseded" };
       received = true;
       if (!validConversation(payload)) throw new Error("The conversation response did not match its session owner.");
       let projection = null;
       if (payload.session.accepted_plan_id !== getState().session.accepted_plan_id) {
         const beforeRead = { ...getState().session };
-        projection = await api(`/api/sessions/${encodeURIComponent(origin.sessionId)}`);
+        projection = await api(`/api/sessions/${encodeURIComponent(origin.sessionId)}`, { signal });
         if (epoch !== restoreEpoch || !originIsCurrent(origin)
             || getState().session.revision !== beforeRead.revision
             || getState().session.conversation_id !== beforeRead.conversation_id) return { status: "superseded" };
@@ -1972,7 +1985,7 @@ export function createCopilotController({
       if (epoch !== restoreEpoch || !originIsCurrent(origin)) return { status: "superseded" };
       if (!lastConversation) renderConversation(null);
       if (announce) setLifecycle("failed", "Conversation could not be restored");
-      toast(error.message, true);
+      toast(signal?.aborted ? "Chat took too long to refresh. Check the current route before saving." : error.message, true);
       return { status: received || Number.isInteger(error.status) || error.name === "SyntaxError" ? "invalid" : "failed" };
     }
   }
@@ -2029,9 +2042,6 @@ export function createCopilotController({
 
   // Chat "undo that" runs on this page and is kept only in this tab.
   async function runLocalUndo(message) {
-    const input = $("#copilot-input");
-    input.value = "";
-    resizeInput();
     const note = {
       conversationId: lastConversation?.conversation_id ?? null,
       afterTurns: (lastConversation?.turns || []).length,
@@ -2056,14 +2066,19 @@ export function createCopilotController({
     }
   }
 
-  async function startMessage(rawMessage, { clientMessageId = null, retryOf = null, retryGeneration = null } = {}) {
+  async function startMessage(rawMessage, {
+    clientMessageId = null, retryOf = null, retryGeneration = null, fromComposer = false,
+  } = {}) {
     const origin = conversationOrigin();
     if (previewActionActive || (getState().undoPending || getState().mutationRecovery?.blocked || getState().workspaceConflict || getState().workspaceSyncPending)) return toast("Wait for the draft action to finish. Your message has not been sent.", true);
     if (pendingConversationReset) return toast("Wait for this conversation to finish resetting. Your message has not been sent.", true);
     if (requestActive || !available()) return;
     const message = rawMessage.trim();
     if (!message) return;
-    if (!clientMessageId && undoLastChange && isUndoRequest(message)) return runLocalUndo(message);
+    if (!clientMessageId && undoLastChange && isUndoRequest(message)) {
+      if (fromComposer) editMessage("");
+      return runLocalUndo(message);
+    }
     // A map/day click may still be saving; its revision must land first, or the
     // message is sent at a stale revision and rejected.
     if (settleSelection) {
@@ -2099,8 +2114,9 @@ export function createCopilotController({
       state: "sending",
     };
     const input = $("#copilot-input");
-    input.value = "";
-    resizeInput();
+    // Retries, trip briefs and map actions have their own message. A map
+    // selection may also have settled after the traveler started typing again.
+    if (fromComposer && input.value === rawMessage) editMessage("");
     setSubmitting(true);
     setLifecycle("sending");
     renderConversation(lastConversation);
@@ -2224,7 +2240,7 @@ export function createCopilotController({
       return;
     }
     const input = $("#copilot-input");
-    await startMessage(input.value);
+    await startMessage(input.value, { fromComposer: true });
   }
 
   // Read updated preferences without applying an older session or touching
@@ -2441,9 +2457,7 @@ export function createCopilotController({
       $("#copilot-form").requestSubmit();
     });
     $$(".quick-prompts button").forEach((control) => control.addEventListener("click", () => {
-      $("#copilot-input").value = control.dataset.prompt;
-      resizeInput();
-      $("#copilot-input").focus();
+      editMessage(control.dataset.prompt);
     }));
     $("#transcript-settings-button").addEventListener("click", (event) => openSettings(event.currentTarget));
     $("#copilot-disclosure").addEventListener("click", (event) => openSettings(event.currentTarget));

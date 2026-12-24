@@ -99,12 +99,14 @@ assert.equal(sent.length, 1);
 
 // The confirmed retry continues the same operation. When it completes, the record is dropped.
 reply = "completed";
+page.element("#copilot-input").value = "My next question";
 page.buttonNamed("Retry unfinished steps").listeners.click();
 await new Promise(resolve => setTimeout(resolve, 0));
 await new Promise(resolve => setTimeout(resolve, 0));
 assert.equal(sent.length, 2);
 assert.equal(sent[1].retry_of, lost);
 assert.notEqual(sent[1].client_message_id, lost);
+assert.equal(page.element("#copilot-input").value, "My next question");
 assert.equal(messageMemory.read(), null);
 page = loadPage();
 await page.controller.restore();

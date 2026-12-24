@@ -600,11 +600,18 @@ async function previewHandoff({ status = "PREVIEW_DATA_READY", mobile = true, ch
   const held = new Promise((resolve, fail) => { release = resolve; reject = fail; });
   const evaluating = new Promise(resolve => { finishPreview = resolve; });
   const routes = [];
+  let heldLayout = false;
   let preview = { status: "PARENT_RENDERED" };
   const controller = createCopilotController({ getState: () => state, getPreviewState: () => preview,
-    api: async url => {
+    holdPreviewLayout: () => {
+      assert.equal(heldLayout, false);
+      heldLayout = true;
+      return () => { heldLayout = false; };
+    },
+    api: async (url, options) => {
       assert.ok(url.endsWith("/conversation"), "Handoff must not add a selection or mutation request");
       reads++;
+      if (reads === 2) assert.ok(options?.signal instanceof AbortSignal, "A slow read cannot hold the Save control indefinitely");
       return reads === 1 ? { session: structuredClone(state.session), conversation } : held;
     },
     addDraft: async () => { throw new Error("The exact draft is already staged"); },
@@ -644,6 +651,9 @@ async function previewHandoff({ status = "PREVIEW_DATA_READY", mobile = true, ch
   assert.equal(dock.hidden, change === "evidence_while_evaluating");
   if (change !== "preview_failed") {
     assert.equal(reads, 2);
+    if (mobile && status === "PREVIEW_RENDERED") {
+      assert.equal(heldLayout, true, "Do not offer Save before the automatic dock resize");
+    }
     if (change === "epoch") state.previewRuntime.epoch++;
     if (change === "draft") { state.session.draft = []; state.session.revision++; }
     if (change === "owner") { state.session.session_id = "new_session"; state.session.conversation_id = "new_conversation"; }
@@ -659,6 +669,7 @@ async function previewHandoff({ status = "PREVIEW_DATA_READY", mobile = true, ch
   }
   const expectedSession = structuredClone(state.session);
   await pending;
+  assert.equal(heldLayout, false, "Release on success, failed restore, or a superseding session");
   if (change === "reopen" || change === "reopen_stale") {
     const controls = descendants(element("#conversation"));
     const review = controls.find(node => node.textContent === "Review route on map");

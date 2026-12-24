@@ -247,10 +247,11 @@
       </form>
     </dialog>
 
-    <dialog id="acceptance-dialog" aria-labelledby="acceptance-title" aria-describedby="acceptance-summary acceptance-message">
+    <dialog id="acceptance-dialog" aria-labelledby="acceptance-title" aria-describedby="acceptance-summary acceptance-caution acceptance-message">
       <form method="dialog" class="dialog-card">
         <header><h2 id="acceptance-title">Confirm trip decision</h2></header>
-        <p id="acceptance-summary" hidden></p>
+        <div id="acceptance-summary" tabindex="0" role="region" aria-label="Itinerary changes" hidden></div>
+        <p id="acceptance-caution" hidden></p>
         <p id="acceptance-message"></p>
         <footer>
           <button value="cancel" autofocus>Cancel</button>
