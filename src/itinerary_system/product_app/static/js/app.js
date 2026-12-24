@@ -10475,15 +10475,15 @@ function renderEditReview() {
   const draft = state.session.draft;
   const checking = state.typedImpact.status === "loading";
   const pending = state.undoPending || state.previewRuntime.status === "PREVIEW_RUNNING";
-  const ready = draft.length && !checking && !hasRouteCheckedOnlyDraft() && canRunEvaluatedPreview();
+  const blocked = state.session.draft.length === 0 || hasRouteCheckedOnlyDraft() || checking || !canRunEvaluatedPreview();
   $("#draft-undo").disabled = pending || !draft.length;
-  $("#draft-preview").disabled = pending || !ready;
-  $("#draft-preview").title = draft.length && !checking && !ready ? "Review the changes that need attention." : "";
+  $("#draft-preview").disabled = pending || blocked;
+  $("#draft-preview").title = draft.length && !checking && blocked ? "Review the changes that need attention." : "";
   const duration = draft.length === 1 && draft[0].type === "set_stop_duration" && draft[0].parameters?.duration;
   const change = duration?.mode === "exact" ? duration.preferred_minutes + " min visit"
     : draft.length === 1 ? operationDisplayName(draft[0].type) : draft.length + " changes";
   $("#edit-status").textContent = !draft.length ? "" : checking ? "Checking changes…"
-    : ready ? change + " · Ready to preview" : change + " · Check draft details";
+    : blocked ? change + " · Check draft details" : change + " · Ready to preview";
 }
 
 function refreshCandidateAdditionAvailability() {

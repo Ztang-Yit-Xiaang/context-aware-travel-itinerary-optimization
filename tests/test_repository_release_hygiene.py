@@ -134,6 +134,7 @@ def test_quality_ci_separates_quick_reviews_from_complete_release_checks():
         "test_geography_v2_api.py",
         "test_frozen_delta_tampering_blocks_loading",
         "test_evaluated_role_frontend_contract.py",
+        "test_confirmed_waypoint_frontend_contract.py",
         "test_copilot_memory.py",
     ):
         assert suite in fast["run"]

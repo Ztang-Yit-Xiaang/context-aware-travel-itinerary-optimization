@@ -130,6 +130,32 @@ test("the edit dialog exposes route preview outside more options and still gates
   assert.equal(controls["#edit-status"].textContent, "");
 });
 
+test("a confirmed waypoint needs a complete, current impact check before route preview", () => {
+  const controls = {"#draft-preview":{}, "#draft-undo":{}, "#edit-status":{}};
+  const session = {revision:4, draft:[{type:"add_custom_waypoint"}]};
+  const response = {session_revision:4, summary:{can_run_evaluated_preview:false}};
+  const state = {session, typedImpact:{status:"ready", response}, previewRuntime:{status:"PARENT_RENDERED"}};
+  const canRunEvaluatedPreview = load("canRunEvaluatedPreview", {state});
+  const hasRouteCheckedOnlyDraft = load("hasRouteCheckedOnlyDraft", {state, canRunEvaluatedPreview,
+    MAP_DRAFT_OPERATION_TYPES:new Set(["add_custom_waypoint"])});
+  const render = load("renderEditReview", {state, $:s=>controls[s], hasRouteCheckedOnlyDraft,
+    canRunEvaluatedPreview, operationDisplayName:load("operationDisplayName", {})});
+  render();
+  assert.equal(hasRouteCheckedOnlyDraft(), true);
+  assert.equal(controls["#draft-preview"].disabled, true);
+  assert.doesNotMatch(controls["#edit-status"].textContent, /Ready to preview/);
+  state.typedImpact.status = "loading";
+  response.summary.can_run_evaluated_preview = true;
+  render();
+  assert.equal(controls["#draft-preview"].disabled, true);
+  state.typedImpact.status = "ready";
+  render();
+  assert.equal(controls["#draft-preview"].disabled, false);
+  session.revision++;
+  render();
+  assert.equal(controls["#draft-preview"].disabled, true);
+});
+
 test("Trip checks attributes an evening wait only to the day of the visit", () => {
   const js = readFileSync(new URL("../../src/itinerary_system/product_app/static/js/trip-forecast.js", import.meta.url), "utf8");
   const timeCheck = new Function(js.slice(js.indexOf("function timeCheck"), js.indexOf("export function createForecast"))
