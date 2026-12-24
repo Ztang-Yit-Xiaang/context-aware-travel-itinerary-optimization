@@ -2,13 +2,16 @@ import { showTripOptionComparison } from "./trip-option-comparison.js";
 
 const TYPED_EDIT_INTENT_TYPES = new Set(["set_stop_duration", "set_stop_order", "set_stop_time_window", "set_stop_role"]);
 
-export function copilotDisclosure(provider, browser) {
+export function copilotDisclosure(provider, browser, brief = false) {
   const local = browser?.PRODUCT_DEPLOYMENT == null
     && ["localhost", "127.0.0.1", "[::1]"].includes(browser?.location?.hostname);
   const storage = local ? "Chats saved here" : "Chats saved on the trip server";
   const destination = provider === "openai"
     ? "Before you send, visible trip context, your message, and a bounded recent conversation window are sent to OpenAI."
     : local ? "Demo chat requests stay on this computer." : "Demo chat goes to the trip server. No external language model is used.";
+  if (brief) return provider === "openai"
+    ? "OpenAI gets your message, recent chat, trip and relevant preferences."
+    : destination;
   return destination + " " + storage + " expire after 30 days without a new turn."
     + (provider === "openai" ? " Previews and picks help rank routes. We check how well past choices and driving times predict picks. Saving counts most. Undo removes that choice. Review or clear Travel preferences. Relevant saved preferences may also be sent. Public place searches can use web search and the US Census address service." : "");
 }
@@ -1896,9 +1899,9 @@ export function createCopilotController({
     $("#copilot-title").textContent = provider;
     const disclosure = $("#copilot-disclosure");
     disclosure.hidden = false;
-    disclosure.textContent = copilotDisclosure(interaction().provider, globalThis.window);
+    disclosure.textContent = copilotDisclosure(interaction().provider, globalThis.window, true);
     const details = $("#transcript-storage");
-    if (details) details.textContent = disclosure.textContent;
+    if (details) details.textContent = copilotDisclosure(interaction().provider, globalThis.window);
   }
 
   function renderContext() {
@@ -2335,7 +2338,7 @@ export function createCopilotController({
   function openSettings(opener) {
     settingsOpener = opener;
     $("#transcript-settings-dialog").showModal();
-    $("#delete-current-conversation").focus();
+    $(opener === $("#copilot-disclosure") ? "#close-transcript-settings" : "#delete-current-conversation").focus();
   }
 
   function closeSettings() {
@@ -2441,6 +2444,7 @@ export function createCopilotController({
       $("#copilot-input").focus();
     }));
     $("#transcript-settings-button").addEventListener("click", (event) => openSettings(event.currentTarget));
+    $("#copilot-disclosure").addEventListener("click", (event) => openSettings(event.currentTarget));
     $("#close-transcript-settings").addEventListener("click", closeSettings);
     $("#new-chat")?.addEventListener("click", newChat);
     $("#forget-tastes")?.addEventListener("click", () => {

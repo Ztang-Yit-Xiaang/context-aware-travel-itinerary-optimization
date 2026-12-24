@@ -112,7 +112,7 @@
           </div>
         </header>
         <div id="context-chips" class="context-chips" aria-label="Visible Copilot context"></div>
-        <p id="copilot-disclosure" class="copilot-disclosure" tabindex="0"></p>
+        <button type="button" id="copilot-disclosure" class="copilot-disclosure" aria-haspopup="dialog" aria-controls="transcript-settings-dialog"></button>
         <div>
           <div class="chat-tools">
             <details id="saved-tastes">
@@ -138,7 +138,7 @@
         </div>
         <form id="copilot-form" class="composer">
           <label class="sr-only" for="copilot-input">Ask about the trip</label>
-          <textarea id="copilot-input" rows="2" maxlength="2000" aria-describedby="copilot-disclosure copilot-lifecycle" placeholder="Ask a question, explore an idea or change a stop…"></textarea>
+          <textarea id="copilot-input" rows="2" maxlength="2000" aria-describedby="copilot-disclosure copilot-lifecycle" placeholder="Ask or change your trip…"></textarea>
           <button class="send-button" id="copilot-submit" type="submit" data-mode="send" aria-label="Send message"></button>
         </form>
       </aside>

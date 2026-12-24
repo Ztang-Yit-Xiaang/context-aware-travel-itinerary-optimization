@@ -188,6 +188,19 @@ test("a child without a map acknowledgement can be reviewed and retried", () => 
   assert.match(h.panelClaim.textContent, /shown on the map\. Save to update your trip\./);
 });
 
+test("the mobile save button names the pending decision and cannot be clicked twice", () => {
+  const h = lifecycleHarness();
+  h.ready();
+  h.state.decisionProgress = "Saving trip…";
+  h.setSelectionPending(null);
+  assert.equal(h.inlineAccept.disabled, true);
+  assert.equal(h.inlineAccept.textContent, "Saving trip…");
+  h.state.decisionProgress = "";
+  h.setSelectionPending(null);
+  assert.equal(h.inlineAccept.disabled, false);
+  assert.equal(h.inlineAccept.textContent, "Review & save…");
+});
+
 test("an earlier map cannot advance a solver request that is still in flight", () => {
   const h = lifecycleHarness();
   h.state.previewRuntime.status = "PREVIEW_RUNNING";

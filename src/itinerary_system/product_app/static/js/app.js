@@ -7592,6 +7592,7 @@ function syncInlineAccept() {
   const inlineAccept = $("#inline-accept");
   if (!inlineAccept) return;
   inlineAccept.disabled = !previewCanBeAccepted();
+  inlineAccept.textContent = state.decisionProgress || "Review & save…";
   const discard = $("#inline-undo");
   if (discard && !state.mutationRecovery?.blocked) discard.disabled = Boolean(state.decisionProgress || state.undoPending);
   inlineAccept.title = state.decisionProgress || (!inlineAccept.disabled ? "" : state.visitEdit && state.visitEdit.operation === state.session?.draft?.[0]?.operation_id
