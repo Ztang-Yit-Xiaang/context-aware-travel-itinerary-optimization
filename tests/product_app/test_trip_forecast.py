@@ -399,6 +399,63 @@ def test_indoor_choices_decline_stale_drafts_unknown_limits_and_ineligible_roads
     assert "Plan my own" in ask()
 
 
+def test_edited_budget_follows_moved_stop_and_checks_each_night_against_the_new_plan():
+    bundle = _indoor_context()[0]._planning_baseline_bundle
+    bundle["parameters"] = {**_indoor_params(bundle).model_dump(), "day_time_limit": 620}
+    bundle["plan"]["content_hash"] = "before"
+    plan = dict(
+        plan_id="edited",
+        content_hash="after",
+        lodging_assignments={"1": "monterey"},
+        day_assignments={ART: 1},
+        ordered_days=[{"day": 1}, {"day": 2}],
+    )
+    metrics = {
+        "day_1_travel_minutes": 30.2,
+        "day_1_visit_minutes": 60,
+        "day_1_break_minutes": 0,
+        "day_1_waiting_minutes": 525,
+        "day_2_travel_minutes": 220,
+        "day_2_visit_minutes": 45,
+        "day_2_waiting_minutes": 0,
+    }
+    cert = dict(
+        plan_id="edited",
+        plan_content_hash="after",
+        comparison_eligibility="eligible",
+        evaluation_status="PASSED",
+        metrics=metrics,
+    )
+    before = deepcopy(bundle)
+    budget = indoor.checked_day_budget(bundle, plan, cert)
+    assert budget["checked_days"] == [
+        dict(day=1, drive=30, active=616, evening=True),
+        dict(day=2, drive=220, active=280, evening=False),
+    ]
+    assert budget["base"]["overnight_ids"] == ["monterey"]
+    plan["lodging_assignments"]["1"] = "another_hotel"
+    plan["day_assignments"].clear()
+    removed = indoor.checked_day_budget(bundle, plan, cert)
+    assert removed["base"]["overnight_ids"] == []
+    assert removed["checked_days"] == budget["checked_days"][1:]
+    all_days = {**bundle, "effective_parameters": {**bundle["parameters"], "every_day": True}}
+    with_wait = {**metrics, "day_2_waiting_minutes": 4.2, "day_2_access_transfer_minutes": 8}
+    expanded = indoor.checked_day_budget(all_days, plan, {**cert, "metrics": with_wait})
+    assert expanded["checked_days"] == [budget["checked_days"][0], {**budget["checked_days"][1], "extra": 13}]
+    assert bundle == before
+    for invalid in (
+        dict(plan_id="different"),
+        dict(plan_content_hash="different"),
+        dict(comparison_eligibility="ineligible"),
+        dict(evaluation_status="FAILED"),
+        dict(metrics={}),
+        dict(metrics={**metrics, "day_2_travel_minutes": float("nan")}),
+        dict(metrics={**metrics, "day_2_visit_minutes": 400}),
+        dict(metrics={**metrics, "day_2_travel_minutes": 241}),
+    ):
+        assert indoor.checked_day_budget(bundle, plan, {**cert, **invalid}) is None
+
+
 def test_saved_indoor_budget_survives_new_chat_and_forecast_outage(monkeypatch):
     compiler, _, request, _ = _indoor_context()
     bundle = compiler._planning_baseline_bundle

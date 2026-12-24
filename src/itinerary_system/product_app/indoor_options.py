@@ -635,13 +635,61 @@ def indoor_timing(bundle, params, day=None):
     return dict(drive=math.floor(drive + 0.5), active=math.ceil(active - 1e-6))
 
 
-def checked_day_budget(bundle, plan):
+def _edited_day_budget(params, plan, certificate):
+    """The request supplies limits only. Use the edited plan's own checked schedule."""
+    if (
+        not certificate
+        or certificate.get("comparison_eligibility") != "eligible"
+        or certificate.get("evaluation_status") not in {"PASSED", "PASSED_WITH_WARNINGS"}
+        or certificate.get("plan_id") != plan["plan_id"]
+        or certificate.get("plan_content_hash") != plan["content_hash"]
+    ):
+        return None
+    metrics = certificate.get("metrics") or {}
+    original = params.visit_days[params.focus_id]
+    current = plan["day_assignments"].get(params.focus_id)
+    checked = []
+    for row in plan["ordered_days"]:
+        day = row["day"]
+        if not params.every_day and day not in (original, current):
+            continue
+        prefix = f"day_{day}_"
+        drive = metrics.get(prefix + "travel_minutes")
+        visits = metrics.get(prefix + "visit_minutes")
+        waits = metrics.get(prefix + "waiting_minutes")
+        transfers = metrics.get(prefix + "access_transfer_minutes", 0)
+        if not all(type(n) in (float, int) and math.isfinite(n) and n >= 0 for n in (drive, visits, waits, transfers)):
+            return None
+        # The evaluator records a separate break field on evening schedules,
+        # including when there are zero breaks. Only those waits count toward the cap.
+        evening = prefix + "break_minutes" in metrics
+        active = elapsed_day_minutes(drive, params.pace, visits) + (waits if evening else 0)
+        if (params.day_drive_limit and drive > params.day_drive_limit + 1e-6) or (
+            params.day_time_limit and active > params.day_time_limit + 1e-6
+        ):
+            return None
+        timing = dict(day=day, drive=math.floor(drive + 0.5), active=math.ceil(active - 1e-6), evening=evening)
+        extra = math.ceil(transfers + (0 if evening else waits) - 1e-6)
+        if extra:
+            timing["extra"] = extra
+        checked.append(timing)
+    if not checked:
+        return None
+    base = params.model_dump(include={"day_drive_limit", "day_time_limit", "overnight_ids"})
+    if any(plan["lodging_assignments"].get(str(i)) != key for i, key in enumerate(params.overnight_ids, 1)):
+        base["overnight_ids"] = []
+    return {"base": base, "checked_days": checked}
+
+
+def checked_day_budget(bundle, plan, certificate=None):
     """Carry the checked time with the exact route, independent of the weather request."""
     if not bundle or not ({"indoor_id", "timed_id"} & bundle["parameters"].keys()):
         return None
-    # Subsequent map edits may inherit the original bundle, but not its driving time.
-    if any(not plan.get(k) or bundle["plan"].get(k) != plan[k] for k in ("plan_id", "content_hash")):
+    if not plan.get("plan_id") or not plan.get("content_hash"):
         return None
+    if any(bundle["plan"].get(k) != plan[k] for k in ("plan_id", "content_hash")):
+        params = validate_trip_parameters(bundle.get("effective_parameters") or bundle["parameters"])
+        return _edited_day_budget(params, plan, certificate)
     params = validate_trip_parameters(bundle["parameters"])
     base = params.model_dump(
         include={"timed_id", "indoor_id", "visit_days", "day_drive_limit", "day_time_limit", "overnight_ids"}

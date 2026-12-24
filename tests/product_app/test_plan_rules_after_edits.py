@@ -533,12 +533,19 @@ def test_a_stay_that_fits_the_four_hour_day_is_saved_and_the_limit_stays(four_ho
     trip = four_hour_day
     fits = trip.preview(stay(GOLDEN_GATE, 200))
     assert fits["state"] == "eligible"
+    budget = fits["repair"]["plan_assessment"]["day_budget"]
+    assert budget["base"]["day_time_limit"] == 240
+    # The original 45-minute visit used 66 minutes. The same drive is just over 20 minutes.
+    assert budget["checked_days"] == [dict(day=1, drive=20, active=221, evening=False)]
     trip.accept()
     assert _visit_minutes(trip, GOLDEN_GATE) == 200
+    view = trip.service.workspace_view_for_session(trip._refresh())
+    assert view["plan_assessments"][trip.plan["plan_id"]]["day_budget"] == budget
     # The saved plan still carries the limit: the next longer stay is checked against it.
     again = trip.preview(stay(GOLDEN_GATE, 230))
     assert again["state"] == "ineligible"
     assert failure_codes(again) == {"traveler_day_time_limit_exceeded"}
+    assert "day_budget" not in again["repair"]["plan_assessment"]
     trip.service.workspace.clear_draft(trip._refresh())
 
 
