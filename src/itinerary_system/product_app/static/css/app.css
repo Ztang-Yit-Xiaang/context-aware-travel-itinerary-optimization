@@ -542,6 +542,17 @@ button::before,
 .message p { margin: 3px 0 0; }
 .message-pending > div { outline: 1px solid rgba(29, 111, 103, .2); }
 .message-pending.message-assistant > div { background: #f7faf8; color: var(--muted); }
+.copilot-lifecycle:is([data-state="sending"], [data-state="interpreting"], [data-state="preview_running"], [data-state="preview_rendering"]) {
+  background: var(--teal-soft); color: var(--teal-dark);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .copilot-lifecycle:is([data-state="sending"], [data-state="interpreting"], [data-state="preview_running"], [data-state="preview_rendering"]) {
+    background-image: linear-gradient(100deg, transparent 30%, #fff9, transparent 70%);
+    background-size: 250% 100%;
+    animation: copilot-wait 2s linear infinite;
+  }
+  @keyframes copilot-wait { from { background-position: 100% 0; } to { background-position: 0 0; } }
+}
 .avatar { display: grid; place-items: center; flex: 0 0 28px; height: 28px; border-radius: 50%; background: var(--ink); color: white; font-size: 12px; }
 .copilot-proposal-list { display: grid; gap: 8px; margin-top: 10px; }
 .copilot-proposal-card { padding: 10px 11px 11px; border-left: 3px solid var(--teal); border-radius: 4px 10px 10px 4px; background: white; color: var(--ink); }
@@ -1202,6 +1213,11 @@ body { background: var(--wash); }
 .destination-details.is-collapsed .destination-tabs, .destination-details.is-collapsed .destination-content, .destination-details.is-collapsed #expand-destination-details { display: none; }
 .destination-details.is-collapsed .destination-heading { padding-bottom: 12px; }
 .destination-details.is-collapsed .destination-heading-actions { flex-direction: row; }
+@media (min-width: 821px) {
+  .destination-details.is-collapsed .destination-heading { padding: 9px 10px; align-items: center; gap: 8px; }
+  .destination-details.is-collapsed .destination-heading h3 { margin: 2px 0; font-size: 14px; }
+  .destination-details.is-collapsed .destination-heading .status-pill { padding: 0; }
+}
 
 /* Numbered first-visit steps in the How this works dialog. */
 .info-steps { margin: 8px 0 12px; padding-left: 20px; line-height: 1.45; }
@@ -1569,6 +1585,18 @@ body { background: var(--wash); }
 /* The itinerary starts with the journey. Detailed checks stay open during review. */
 :root { --ink: #15343c; --muted: #526970; --teal: #086d65; --teal-dark: #095b55; }
 .brand-mark { flex: none; background: var(--teal-dark); box-shadow: none; }
+#decision-status:empty, .brand:has(#decision-status:not(:empty)) > :not(#decision-status) { display: none; }
+#decision-status { display: flex; align-items: center; gap: 8px; font-weight: 700; color: var(--teal-dark); font-size: 14px; }
+#decision-status::before, .app-shell:has(#decision-status:not(:empty)) :is(#inline-accept, #accept-repair)::before {
+  content: ""; display: inline-block; flex: none; width: 14px; height: 14px;
+  border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%;
+}
+@media (prefers-reduced-motion: no-preference) {
+  #decision-status::before, .app-shell:has(#decision-status:not(:empty)) :is(#inline-accept, #accept-repair)::before {
+    animation: spin .85s linear infinite;
+  }
+}
+.toast.sr-only { padding: 0; }
 .experiment-badge { color: #456566; background: #f0f5f4; border-color: #dbe8e5; }
 .runtime-banner { justify-content: center; align-items: center; gap: 12px; font-size: 13px; }
 .runtime-banner button { background: transparent; border-color: #cfae92; }

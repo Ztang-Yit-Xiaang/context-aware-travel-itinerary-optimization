@@ -314,8 +314,8 @@ export function isUndoRequest(message) {
 }
 
 const LIFECYCLE_COPY = {
-  sending: "Sending",
-  interpreting: "Interpreting",
+  sending: "Working on your request",
+  interpreting: "Reading your trip",
   cancelling: "Stopping",
   cancelled: "Stopped",
   blocked: "Message blocked",
@@ -677,7 +677,7 @@ export function createCopilotController({
         setSubmitting(false);
         close();
         try {
-          await previewWithMapVisits(p, now.revise, { place_id: key, day });
+          await previewWithMapVisits(p, now.revise, { place_id: key, day, label: dayLabel(day) + " · " + item.name });
         } finally {
           previewActionActive = false;
           setSubmitting(false);
@@ -1413,7 +1413,7 @@ export function createCopilotController({
     const interpretation = turn.interpretation;
     const origin = conversationOrigin();
     const current = () => originIsCurrent(origin) && copilotTurnIsCurrent(turn, getState().session);
-    const staleReason = "This suggestion belongs to an older workspace state. Send a new message for the current itinerary; existing drafts can still be reviewed in Repairs.";
+    const staleReason = "This suggestion belongs to an older workspace state. Ask again for the current route or open Changes to review unsaved edits.";
     const guarded = (action) => (event) => current() ? action(event) : toast(staleReason, true);
     const actions = document.createElement("div");
     actions.className = "copilot-proposal-actions";
@@ -1701,9 +1701,14 @@ export function createCopilotController({
     const latest = lastConversation?.turns?.at(-1)?.interpretation;
     if (!requestActive && !previewActionActive && latest?.state === "proposal_ready"
         && latest.intents?.some(intent => intent.type === "replan_trip" && !intentAlreadyDrafted(intent))) {
+      const current = copilotTurnIsCurrent(lastConversation.turns.at(-1), getState().session);
+      if (!current && !getState().session?.draft?.length) {
+        setLifecycle("idle", "This suggestion belongs to an earlier trip. Ask again for the current route.");
+        return;
+      }
       setLifecycle("proposal_ready", getState().session?.draft?.length
-        ? "This trip proposal has not been previewed. The map still shows the previous plan. Review the existing draft before previewing this proposal."
-        : "This trip proposal has not been previewed. Choose Preview this repair to solve and check the itinerary and map.");
+        ? "This trip proposal has not been previewed. Review your unsaved changes first."
+        : "This trip proposal has not been previewed. Preview it to see the route and stays.");
       return;
     }
     const region = $("#copilot-lifecycle");
@@ -1723,9 +1728,9 @@ export function createCopilotController({
           ? "Draft changed. Run Preview repair to update the itinerary and map."
           : "Showing the accepted itinerary. No evaluated preview is active.");
     } else if (preview.status === "PREVIEW_RUNNING") {
-      setLifecycle("preview_running", "Generating and independently evaluating the child itinerary");
+      setLifecycle("preview_running", "Checking roads, stops and travel times…");
     } else if (preview.status === "PREVIEW_DATA_READY") {
-      setLifecycle("preview_rendering", "The evaluated itinerary is available while the map loads");
+      setLifecycle("preview_rendering", "Route checked. Drawing it on the map…");
     } else if (preview.status === "PREVIEW_RENDERED" && preview.planId === preview.mapPlanId) {
       setLifecycle("preview_rendered", "Review the route before accepting");
     } else if (preview.status === "PREVIEW_INELIGIBLE") {
@@ -1809,8 +1814,8 @@ export function createCopilotController({
       if (buttonControl.dataset.copilotAction !== "evidence") buttonControl.disabled = true;
     });
     setLifecycle("preview_running", initial.alreadyStaged
-      ? "Running the exact staged suggestion"
-      : "Staging this suggestion before evaluation");
+      ? "Checking the route again…"
+      : "Preparing a copy of your trip…");
     try {
       if (!initial.alreadyStaged) {
         const added = await addDraft(intent, replaceIds);
@@ -2006,7 +2011,7 @@ export function createCopilotController({
   function handleStreamEvent(event, epoch) {
     if (!requestIsCurrent(epoch) || !ephemeralTurn) return;
     if (event.type === "message.accepted") {
-      ephemeralTurn.assistant_message = "Request accepted. Reading the current itinerary…";
+      ephemeralTurn.assistant_message = "Reading the current itinerary…";
       ephemeralTurn.state = "sending";
       setLifecycle("sending", "Request accepted");
     } else if (event.type === "assistant.status") {
@@ -2084,8 +2089,8 @@ export function createCopilotController({
       client_message_id: envelope.client_message_id,
       user_message: message,
       assistant_message: /[一-鿿]/.test(message)
-        ? "正在读取当前行程。比较多条路线时，要逐一核对道路和住宿，可能需要几十秒。"
-        : "Reading your trip… Comparing routes can take a little longer while roads and stays are checked.",
+        ? "正在读取行程和你的要求…"
+        : "Reading your trip and your request…",
       state: "sending",
     };
     const input = $("#copilot-input");
@@ -2098,9 +2103,10 @@ export function createCopilotController({
     let progress;
     try {
       progress = setTimeout(() => {
-        if (!requestIsCurrent(epoch) || !ephemeralTurn || !/indoor|rain|inside|museum|aquarium|search|worship|church|temple|synagogue|mosque|室内|室內|下雨|博物|搜|查找|教[会會堂]|[寺廟庙]|宗教/i.test(message)) return;
-        ephemeralTurn.assistant_message = /[一-鿿]/.test(message) ? "正在核对需求。查找场馆、比较路线和住宿可能需要几十秒，原行程会保留。"
-          : "Checking your request. Looking up places and comparing routes and stays can take a little longer. Your saved trip stays in place.";
+        if (!requestIsCurrent(epoch) || !["sending", "interpreting"].includes(ephemeralTurn?.state)) return;
+        ephemeralTurn.assistant_message = /[一-鿿]/.test(message)
+          ? "还在处理。比较不同方案时需要逐条核对路线和时间。你已保存的行程不会改变。"
+          : "Still working on it. Comparing alternatives can take a little longer because each route needs a time and road check. Your saved trip stays in place.";
         renderConversation(lastConversation);
       }, 8000);
       const payload = await streamMessage(
@@ -2136,7 +2142,8 @@ export function createCopilotController({
       }
       const lifecycle = payload.turn.interpretation?.state || payload.turn.state;
       setLifecycle(lifecycle, lifecycle === "answered"
-        ? (payload.turn.preference_event?.research ? "Web sources attached · Trip unchanged" : "From your current plan; nothing was changed")
+        ? (payload.turn.preference_event?.indoor ? "Preview an option to see it on your trip"
+          : payload.turn.preference_event?.research ? "Web sources attached · Trip unchanged" : "Your trip is unchanged")
         : payload.turn.assistant_message);
       renderAll();
       // Only a turn confirmed by a fresh transcript may start an evaluated preview.
