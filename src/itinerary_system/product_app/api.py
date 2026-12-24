@@ -330,7 +330,11 @@ def create_product_app(
             )
         if not bundle["parameters"].get("end_city"):
             raise WorkspaceError("dated_trip_required", 409)
-        profile = service.conversations.travel_profile(session_id, service.read_conversation(session))
+        # Only live alternatives use preferences. Opening a conversation also
+        # binds its owner and writes the session, including the full preview.
+        profile = None
+        if bundle["parameters"].get("departure_date"):
+            profile = service.conversations.travel_profile(session_id, service.read_conversation(session))
         return trip_forecast(bundle, profile)
 
     @app.post("/api/sessions/{session_id}/selection")
