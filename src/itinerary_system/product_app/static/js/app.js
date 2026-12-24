@@ -8606,15 +8606,16 @@ function visitChecksHtml(plan) {
     const status = weather === false ? "Conflict" : weather === true ? "Passed"
       : Number.isFinite(risk) ? `Saved score ${risk}` : "Not checked";
     const end = legs.findLast(f => f.properties.day === stop.day)?.properties.destination_id;
-    return `<tr><th scope="row">Day ${stop.day} · ${escapeHtml(stop.name)}</th>
+    return `<tr role="row"><th scope="row">Day ${stop.day} · ${escapeHtml(stop.name)}</th>
       <td>${Number.isFinite(stop.visit_duration_minutes) ? `${stop.visit_duration_minutes} min` : "Unspecified"}</td>
       <td>${status}</td>
       <td>${escapeHtml(readableRouteAnchor(end, plan))}</td></tr>`;
   }).join("");
   return `<article class="evidence-card"><h3>Visit times, weather and overnight stops</h3>
     <p>Day ends show the planned hotel or final destination. New map visits have no saved weather check. Hotel reservations are unchanged. ${escapeHtml(drivingAccessNote(legs))}</p>
-    <div style="overflow:auto"><table class="comparison-table weather-stops"><thead><tr><th>Visit</th><th>Time</th><th>Weather</th><th>Day ends at</th></tr></thead>
-    <tbody>${rows}</tbody></table></div></article>`;
+    <div class="visit-schedule-scroll"><table class="comparison-table visit-checks" role="table" aria-label="Visits, weather and overnight stops">
+      <thead role="rowgroup"><tr role="row"><th scope="col">Visit</th><th scope="col">Time</th><th scope="col">Weather</th><th scope="col">Day ends at</th></tr></thead>
+      <tbody role="rowgroup">${rows}</tbody></table></div></article>`;
 }
 
 function renderEvidence() {

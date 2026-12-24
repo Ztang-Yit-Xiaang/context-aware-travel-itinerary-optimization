@@ -191,6 +191,45 @@ def test_copilot_proposal_actions_fit_and_receive_input(layout_browser, width, h
         context.close()
 
 
+def test_map_visit_checks_keep_weather_and_overnight_readable(layout_browser):
+    """Exercise the actual checks markup with a saved pin, without a routing provider."""
+    source = (STATIC / "js/app.js").read_text(encoding="utf-8")
+    render = source[source.index("function visitChecksHtml(") : source.index("function renderEvidence(")]
+    page = layout_browser.new_page(offline=True, viewport={"width": 320, "height": 568})
+    try:
+        page.set_content('<meta name="viewport" content="width=device-width"><main class="route-view"></main>')
+        page.add_style_tag(path=STATIC / "css/app.css")
+        page.add_script_tag(content=render)
+        page.evaluate("""() => {
+            window.escapeHtml = String;
+            window.readableRouteAnchor = () => "Hotel Zephyr San Francisco";
+            window.drivingAccessNote = () => "";
+            const stops = [
+                {day: 1, stop_id: "bridge", name: "Golden Gate Bridge", visit_duration_minutes: 45,
+                    inspector_metadata: {weather_feasible: true}},
+                {day: 1, stop_id: "waypoint_walk", name: "Richmond walk", visit_duration_minutes: 60}
+            ];
+            document.querySelector("main").innerHTML =
+                visitChecksHtml({stops: {features: stops.map(properties => ({properties}))}});
+        }""")
+        table = page.get_by_role("table")
+        assert table.get_by_role("columnheader").count() == 4
+        row = table.get_by_role("row").filter(has_text="Richmond walk")
+        assert row.get_by_role("cell").all_text_contents() == ["60 min", "Not checked", "Hotel Zephyr San Francisco"]
+        for width in (320, 390, 768, 1280):
+            page.set_viewport_size({"width": width, "height": 640})
+            assert page.evaluate("document.documentElement.scrollWidth === innerWidth")
+            assert table.evaluate("el => el.scrollWidth <= el.parentElement.clientWidth")
+            name, time, weather, stay = (cell.bounding_box() for cell in row.locator("th, td").all())
+            if width <= 390:
+                assert name["y"] < time["y"] == weather["y"] < stay["y"]
+                assert stay["width"] >= 200 and weather["width"] >= 100
+            else:
+                assert name["y"] == time["y"] == weather["y"] == stay["y"]
+    finally:
+        page.close()
+
+
 def test_offline_phone_review_keeps_text_route_and_draft_actions_reachable(layout_browser, tmp_path, monkeypatch):
     """Exercise the real local app and a failed map without a server or external requests."""
     from fastapi.testclient import TestClient
