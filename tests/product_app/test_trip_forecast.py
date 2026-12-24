@@ -379,12 +379,28 @@ def test_saved_indoor_budget_survives_new_chat_and_forecast_outage(monkeypatch):
         cells=[dict(origin_id=a, destination_id=b, duration_s=6600) for a, b in [("monterey", ART), (ART, "lax")]]
     )
 
+    plan = bundle["plan"]
+    plan["content_hash"] = "checked-plan"
+    before = deepcopy(bundle)
+    budget = indoor.checked_day_budget(bundle, plan)
+    assert bundle == before
+    assert indoor.checked_day_budget(bundle, dict(plan, content_hash="different")) is None
+    assert indoor.checked_day_budget(bundle, dict(plan, plan_id="edit-with-inherited-bundle")) is None
+    assert indoor.checked_day_budget(_bundle(), plan) is None
+    assert indoor.checked_day_budget(None, plan) is None
+
     def offline(*args):
         raise requests.Timeout
 
     monkeypatch.setattr(wx, "_fetch", offline)
     check = wx.trip_forecast(bundle, TravelProfile(), today=TODAY)
     assert check["status"] == "unavailable" and check["timing"] == dict(drive=220, active=295)
+    assert budget["timing"] == check["timing"]
+    assert budget["base"]["indoor_id"] == ART
+    assert budget["base"]["visit_days"][ART] == 2
+    assert budget["base"]["day_time_limit"] == 300
+    assert budget["base"]["overnight_ids"] == ["monterey"]
+    assert "route_matrix" not in budget and "place_sources" not in budget
     assert check["base"]["overnight_ids"] == ["monterey"]
     fresh = request.model_copy(update={"total_minutes": None, "drive_minutes": None})
     assert indoor._limits(bundle, ART, fresh) == dict(day_drive_limit=240, day_time_limit=300, every_day=False)

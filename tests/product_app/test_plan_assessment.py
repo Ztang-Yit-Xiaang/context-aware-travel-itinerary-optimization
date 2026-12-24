@@ -127,6 +127,20 @@ def _assert_identity(assessment, parent, plan, diff, certificate):
     )
 
 
+def test_checked_day_is_bound_to_the_assessment_without_changing_the_certificate():
+    parent = _plan()
+    inputs = _inputs(parent, _plan("child", parent_id=parent.plan_id))
+    before = deepcopy(inputs)
+    baseline = build_plan_assessment(*inputs)
+    budget = {"timing": {"drive": 220, "active": 295}, "base": {"day_time_limit": 300}}
+    assessed = build_plan_assessment(*inputs, day_budget=budget)
+    assert assessed["day_budget"] == budget and "day_budget" not in baseline
+    assert assessed["content_hash"] != baseline["content_hash"]
+    _assert_identity(assessed, *inputs)
+    assert inputs == before
+    assert assessed["certificate"] == baseline["certificate"]
+
+
 def test_complete_weather_uses_raw_scores_without_changing_legacy_metrics_or_inputs():
     parent = _plan()
     child = _plan("child", risks=(0.2, 0.4, 0.6, 0.8), parent_id=parent.plan_id)

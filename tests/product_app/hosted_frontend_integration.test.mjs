@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
 import {test} from "node:test";
 import {createDeploymentClient} from "../../src/itinerary_system/product_app/static/js/deployment-client.js";
+import {createForecast} from "../../src/itinerary_system/product_app/static/js/trip-forecast.js";
 
 const source = readFileSync(new URL("../../src/itinerary_system/product_app/static/js/app.js", import.meta.url), "utf8").replace(/\r\n/g, "\n");
 const html = readFileSync(new URL("../../src/itinerary_system/product_app/static/index.html", import.meta.url), "utf8");
@@ -66,6 +67,47 @@ test("Trip checks attributes an evening wait only to the day of the visit", () =
   assert.doesNotMatch(next, /evening|18:00/i);
   assert.match(timeCheck({base:{...base, timed_id:"church", day_time_limit:null},
     timing:{active:577,drive:54}}), /Day 1 .*577 min.*evening waits/);
+});
+
+test("save and Trip checks show only the matching day budget before a forecast resolves", async () => {
+  const plan = {plan_id:"trip", content_hash:"new"};
+  const base = {timed_id:"museum", visit_days:{museum:3}, overnight_ids:["a","b","c"],
+    end_city:"Los Angeles", day_time_limit:420};
+  const assessment = {plan_id:"trip", plan_content_hash:"new", certificate:{eligible:true},
+    day_budget:{base, timing:{drive:296, active:386}}};
+  const proposal = {state:"eligible", child_plan_id:"trip", child_plan_content_hash:"new",
+    runtime_execution:{planning_bundle:{parameters:base}}, repair:{plan_assessment:assessment}};
+  const session = {session_id:"s", accepted_plan_id:"old", proposal, draft:[]};
+  const workspace = {draft_capabilities:{operations:{replan_trip:{accepted_profile:base}}}};
+  const state = {session, workspace, previewRuntime:{status:"READY"}};
+  const box = {};
+  const evidence = {dataset:{evidencePlanId:"trip"}, querySelector:()=>box, querySelectorAll:()=>[]};
+  const element = {close(){}, classList:{toggle(){}}};
+  const api = async (_url, {signal}) => new Promise((_resolve, reject) =>
+    signal.addEventListener("abort", () => reject(new Error("aborted"))));
+  const forecast = createForecast({state, api, getPlan:()=>plan, escapeHtml:String,
+    $:s=>s.startsWith(".route-view") ? evidence : element, $$:()=>[]});
+  const expected = /Day 3 · 296 min driving · 386 of 420 min.*34 min left.*overnight stops fixed/;
+  assert.match(forecast.timingForPreview(), expected);
+  assessment.plan_content_hash = "other";
+  assert.equal(forecast.timingForPreview(), "");
+  assessment.plan_content_hash = "new";
+  assessment.certificate.eligible = false;
+  assert.equal(forecast.timingForPreview(), "");
+  assessment.certificate.eligible = true;
+  const pending = forecast.update();
+  assert.match(box.innerHTML, expected);
+  session.accepted_plan_id = "trip";
+  session.proposal = null;
+  workspace.plan_assessments = {trip:assessment};
+  box.innerHTML = "";
+  await forecast.update();
+  assert.equal(forecast.timingForPreview(), "");
+  assert.match(box.innerHTML, expected);
+  session.accepted_plan_id = "old";
+  await forecast.update();
+  await pending;
+  assert.equal(forecast.timingForPreview(), "");
 });
 
 for (const hosted of [false, true]) {

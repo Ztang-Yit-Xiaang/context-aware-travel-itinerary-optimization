@@ -41,6 +41,7 @@ from .trip_planning import (
     IndoorTripParameters,
     PersonalTripParameters,
     indoor_closed,
+    validate_trip_parameters,
 )
 from .trip_replanner import IndoorTimeConflict, check_indoor_time, discovery_places, elapsed_day_minutes
 from .workspace import WorkspaceError
@@ -614,6 +615,23 @@ def indoor_timing(bundle, params, day=None):
     drive = _drive(bundle, day)
     active = check_indoor_time(params, bundle["days"][day - 1], drive, final_leg=_drive(bundle, day, final_only=True))
     return dict(drive=math.floor(drive + 0.5), active=math.ceil(active - 1e-6))
+
+
+def checked_day_budget(bundle, plan):
+    """Carry the checked time with the exact route, independent of the weather request."""
+    if not bundle or not ({"indoor_id", "timed_id"} & bundle["parameters"].keys()):
+        return None
+    # Subsequent map edits may inherit the original bundle, but not its driving time.
+    if any(not plan.get(k) or bundle["plan"].get(k) != plan[k] for k in ("plan_id", "content_hash")):
+        return None
+    params = validate_trip_parameters(bundle["parameters"])
+    base = params.model_dump(
+        include={"timed_id", "indoor_id", "visit_days", "day_drive_limit", "day_time_limit", "overnight_ids"}
+    )
+    base["web_visits"] = [
+        {"worship": {"day": v.worship.day, "evening": v.worship.evening}} for v in params.web_visits if v.worship
+    ]
+    return {"base": base, "timing": indoor_timing(bundle, params)}
 
 
 def _summary(bundle, item, params, changed=None):

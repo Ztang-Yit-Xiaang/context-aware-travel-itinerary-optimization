@@ -30,6 +30,8 @@ def build_plan_assessment(
     plan: dict[str, Any],
     diff: dict[str, Any],
     certificate: dict[str, Any],
+    *,
+    day_budget: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Explain one exact plan using its source scores, canonical diff and evaluation."""
 
@@ -140,6 +142,8 @@ def build_plan_assessment(
             "components": components,
         },
     }
+    if day_budget is not None:
+        payload["day_budget"] = deepcopy(day_budget)
     assert_finite_json(payload)
     return {**payload, "content_hash": stable_content_hash(payload)}
 
