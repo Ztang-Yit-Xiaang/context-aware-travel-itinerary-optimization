@@ -179,6 +179,14 @@ def test_copilot_proposal_actions_fit_and_receive_input(layout_browser, width, h
             textarea.press("End")
             textarea.press("Shift+Enter")
             assert textarea.input_value() == "Keep the lodging\n"
+            page.evaluate("""() => {
+                document.querySelector('#copilot-dock').hidden = true;
+                document.querySelector('#hosted-sign-out').hidden = false;
+            }""")
+            logo = page.locator(".brand-mark").bounding_box()
+            ask = page.locator("#open-copilot").bounding_box()
+            assert logo["x"] + logo["width"] + 4 <= ask["x"]
+            assert page.locator("#hosted-sign-out").bounding_box()["height"] >= 44
     finally:
         context.close()
 

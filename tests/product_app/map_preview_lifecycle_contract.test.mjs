@@ -4,6 +4,7 @@ import test from "node:test";
 import { recordedJson } from "./recorded-runtime-fixture.mjs";
 import { invalidateMapReadiness } from "../../src/itinerary_system/product_app/static/js/map-controller-v2.js";
 import { loadTripHealth } from "../../src/itinerary_system/product_app/static/js/deployment-client.js";
+import { checkedDayBudget } from "../../src/itinerary_system/product_app/static/js/trip-forecast.js";
 import { restoreInterestPreferences } from "../../src/itinerary_system/product_app/static/js/workspace-storage.js";
 
 const appSource = readFileSync(process.argv[2] || new URL("../../src/itinerary_system/product_app/static/js/app.js", import.meta.url), "utf8");
@@ -36,9 +37,37 @@ test("a hotel keeps its sourced label through preview and save, never borrowing 
   assert.equal(label(id, {plan_id: "saved", content_hash: "stale"}), "Portola Hotel Monterey");
 });
 
+test("only a direct edit of this trip keeps its title, date and sourced hotel names", () => {
+  const id = "portola_hotel_monterey", name = "Portola Hotel & Spa at Monterey Bay";
+  const profile = {end_city:"Los Angeles", departure_date:"2027-02-01"};
+  const workspace = {trip_place_labels:{[id]:name},
+    accepted_plan_pointer:{accepted_plan_id:"saved", accepted_plan_content_hash:"first"},
+    draft_capabilities:{operations:{replan_trip:{accepted_profile:profile}}}};
+  const proposal = {state:"eligible", parent_plan_id:"saved", parent_plan_content_hash:"first",
+    child_plan_id:"preview", child_plan_content_hash:"second"};
+  const state = {workspace, session:{proposal, accepted_plan_id:"saved", draft:[{type:"set_stop_duration"}]}};
+  const plan = {plan_id:"preview", content_hash:"second"};
+  const section = sourceSection(appSource, "function readableRouteAnchor(", "function proposalCertificate(");
+  const label = loadFunction(section, "readableRouteAnchor", {state});
+  assert.equal(label(id, plan), name);
+  const tripProfile = loadFunction(section, "tripProfileForPlan", {state});
+  assert.equal(tripProfile(plan), profile);
+  for (const change of [{parent_plan_content_hash:"other"}, {parent_plan_id:"other"}, {state:"ineligible"},
+    {child_plan_content_hash:"other"}, {child_plan_id:"other"}]) {
+    state.session.proposal = {...proposal, ...change};
+    assert.equal(label(id, plan), "Portola Hotel Monterey");
+    assert.equal(tripProfile(plan), null);
+  }
+  const parameters = {end_city:"San Francisco"};
+  state.session.proposal = {...proposal, runtime_execution:{planning_bundle:{parameters}}};
+  assert.equal(label(id, plan), "Portola Hotel Monterey");
+  assert.equal(tripProfile(plan), parameters);
+});
+
 test("mobile preview summary uses the current evaluated diff and never a stale or ineligible child", () => {
   const summarize = loadFunction(sourceSection(appSource, "function mapPreviewSummaryHtml(", "function renderMap()"), "mapPreviewSummaryHtml", {
     diffChangedDays: () => [5],
+    checkedDayBudget,
     escapeHtml: value => String(value).replaceAll("<", "&lt;"),
     stopNameForId: (id, plan) => plan.names[id],
   });
@@ -53,6 +82,16 @@ test("mobile preview summary uses the current evaluated diff and never a stale o
   assert.match(summary, /Day 5/);
   assert.match(summary, /Old &lt;stop> → New stop/);
   assert.match(summary, /data-plan-id="child" data-plan-content-hash="child-hash"/);
+  const duration = {day:5, stop_id:"next", from_minutes:60, to_minutes:90};
+  const assessment = {plan_id:"child", plan_content_hash:"child-hash", certificate:{eligible:true},
+    day_budget:{base:{day_time_limit:420}, checked_days:[{day:4, active:400}, {day:5, active:413}]}};
+  const timed = {...proposal, plan_diff:{...proposal.plan_diff, duration_changes:[duration]},
+    repair:{plan_assessment:assessment}};
+  assert.match(summarize(timed, child, parent), /Visit 60 → 90 min · 7 min left/);
+  assessment.plan_content_hash = "stale";
+  assert.doesNotMatch(summarize(timed, child, parent), /min left/);
+  duration.from_minutes = null;
+  assert.match(summarize(timed, child, parent), /Visit duration changed/);
   for (const invalid of [
     { ...proposal, state: "ineligible" },
     { ...proposal, child_plan_id: "stale" },
@@ -455,6 +494,7 @@ test("acceptance requires a rendered matching eligible child, including handler 
 
 function acceptanceHarness(extra = {}) {
   const state = {
+    mapInteraction: {selectionKind:"stop", selectedStopPlanId:"parent"},
     session: { session_id: "session", revision: 4, accepted_plan_id: "parent", proposal: {
       state: "eligible", acceptance_eligible: true, child_plan_id: "child", child_plan_content_hash: "child-hash",
     } },
@@ -474,7 +514,10 @@ function acceptanceHarness(extra = {}) {
   const requests = [];
   const toasts = [];
   let deliver;
-  const submit = loadFunction(sourceSection(appSource, "async function submitAcceptance(", "\nfunction renderRepair("), "submitAcceptance", {
+  const submit = loadFunction(
+    sourceSection(appSource, "function acceptedPlan(geography)", "function selectedAcceptedStopFeature(")
+    + sourceSection(appSource, "function installDraftMutationSession(", "async function addDraft(")
+    + sourceSection(appSource, "async function submitAcceptance(", "\nfunction renderRepair("), "submitAcceptance", {
     state, pendingSelection: null,
     $: selector => ({ "#acceptance-dialog": dialog, "#acceptance-message": message, "#acceptance-confirm": confirm, "#decision-status": progress })[selector],
     updateAcceptanceControl() {},
@@ -491,13 +534,15 @@ function acceptanceHarness(extra = {}) {
     syncPreviewRuntimeFromSession() {}, renderAll() {},
     ...extra,
   });
-  const start = (type = "accept_repair") => {
-    const action = submit(type);
+  const start = (type = "accept_repair", options) => {
+    const action = submit(type, options);
     action.catch(() => {}); // Preserve a clean assertion failure against the old native-dialog implementation.
     return action;
   };
   const completedSession = structuredClone(state.session);
-  const succeed = () => deliver.resolve({ session: { ...completedSession, revision: 5, accepted_plan_id: "child", draft: [], proposal: null }, workspace: {} });
+  const succeed = (session = {}, workspace = {}) => deliver.resolve({ session: {
+    ...completedSession, revision: 5, accepted_plan_id: "child", draft: [], proposal: null, ...session,
+  }, workspace });
   return { state, dialog, message, confirm, progress, requests, toasts, start, succeed, fail: error => deliver.reject(error) };
 }
 
@@ -509,6 +554,7 @@ test("a reopened review starts at Day 1 and keeps weather outside the scrollable
       "#acceptance-message": h.message, "#acceptance-confirm": h.confirm, "#decision-status": h.progress,
     })[selector],
     previewCaution: () => "Weather is incomplete.",
+    forecast: {timingForPreview: () => "413 of 420 min. 7 min left."},
   });
   h.state.session.draft = [];
   h.state.session.proposal.repair = {result: "Day 1 · Golden Gate Bridge"};
@@ -519,6 +565,11 @@ test("a reopened review starts at Day 1 and keeps weather outside the scrollable
   assert.equal(caution.hidden, false);
   h.dialog.close("cancel");
   await review;
+  h.state.session.proposal.repair.plan_assessment = {day_budget: {base:{day_time_limit:420}}};
+  const timed = h.start();
+  assert.equal(summary.textContent, "Day 1 · Golden Gate Bridge\n413 of 420 min. 7 min left.");
+  h.dialog.close("cancel");
+  await timed;
   const reset = h.start("keep_original");
   assert.ok(summary.hidden && caution.hidden, "Do not carry review details into another decision");
   h.dialog.close("cancel");
@@ -559,6 +610,25 @@ test("explicit confirmation sends one revision-bound decision and updates the ac
   assert.equal(h.state.decisionProgress, "");
   assert.equal(h.state.session.accepted_plan_id, "child");
   assert.equal(h.dialog.dataset.submitting, undefined);
+});
+
+test("undo reopens the saved stop with its restored duration, never the abandoned version", async () => {
+  const h = acceptanceHarness({copilot:{refreshChoices(){}}});
+  h.state.session.selected_stop_id = "moxi";
+  h.state.session.proposal = null;
+  const action = h.start("rollback_to_eligible_plan", {targetDecisionId: "decision_" + "a".repeat(32)});
+  h.dialog.close("confirm");
+  await Promise.resolve();
+  const plan = (id, minutes) => ({plan_id:id, stops:{features:[{properties:{stop_id:"moxi",visit_duration_minutes:minutes}}]}});
+  const geography = {plans:[plan("parent",90), plan("restored",60)]};
+  h.succeed({accepted_plan_id:"restored",selected_stop_id:"moxi"}, {geography});
+  assert.equal(await action, true);
+  const feature = loadFunction(sourceSection(appSource,"function acceptedPlan(geography)", "function insertionSlotLabel("),
+    "selectedAcceptedStopFeature", {state:h.state});
+  assert.equal(h.state.mapInteraction.selectedStopPlanId, "restored");
+  assert.equal(feature(geography).properties.visit_duration_minutes, 60);
+  h.state.mapInteraction.selectedStopPlanId = "other-preview";
+  assert.equal(feature(geography), null);
 });
 
 test("repeated actions cannot open duplicate dialogs or dispatch while a decision is pending", async () => {

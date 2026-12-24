@@ -313,13 +313,14 @@ def test_all_current_literal_dynamic_and_responsive_bindings_have_exact_explicit
     registry = json.loads((gates.ROOT / "configs/e2e1_interaction_coverage.json").read_text())
     rows = gates.source_controls()
     mapped, unmatched, stale = gates.binding_inventory(registry, rows)
-    assert len(rows) == len(mapped) == 167 and unmatched == stale == []
+    assert len(rows) == len(mapped) == 168 and unmatched == stale == []
     added = {
         row["binding_id"]: row["required_execution_selectors"]
         for row in mapped
         if row["binding_id"]
         in {
             "hosted_sign_out",
+            "day_edit_time",
             "hosted_sign_in",
             "copilot_data_details",
             "interest_places_refresh",
@@ -331,6 +332,7 @@ def test_all_current_literal_dynamic_and_responsive_bindings_have_exact_explicit
     }
     assert added == {
         "hosted_sign_out": ["#hosted-sign-out"],
+        "day_edit_time": ["[data-day-edit-time]"],
         "hosted_sign_in": ["form.hosted-login"],
         "copilot_data_details": ["#copilot-disclosure"],
         "interest_places_refresh": ["#refresh-interest-place-data"],
