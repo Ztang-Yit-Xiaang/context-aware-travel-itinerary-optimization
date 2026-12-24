@@ -51,8 +51,14 @@ jobs:
 
       - name: Fast release, browser contract, planning and API checks
         if: github.event_name == 'push' || github.event_name == 'pull_request'
+        # Independent workers share public artifacts within each process. Bound
+        # both worker count and solver threads on the hosted runner.
+        env:
+          OPENBLAS_NUM_THREADS: "1"
+          OMP_NUM_THREADS: "1"
         run: |
-          python -m pytest -q --basetemp=tmp/p \
+          python -m pip install pytest-xdist==3.8.0
+          python -m pytest -q -n 3 --dist=worksteal --max-worker-restart=0 --durations=20 --basetemp=tmp/p \
             tests/test_repository_release_hygiene.py \
             tests/product_app/test_pages_export.py \
             tests/product_app/test_hosted_packaging.py \
@@ -71,6 +77,9 @@ jobs:
             tests/product_app/test_choice_transfer.py \
             tests/product_app/test_worship.py \
             tests/product_app/test_geography_v2.py \
+            tests/product_app/test_geography_v2_api.py \
+            tests/routing/test_route_matrix.py \
+            tests/product_app/test_product_route_delta.py::test_frozen_delta_tampering_blocks_loading \
             tests/product_app/test_evaluated_time_window_frontend_contract.py \
             tests/product_app/test_evaluated_role_frontend_contract.py \
             tests/product_app/test_provider_spend.py \

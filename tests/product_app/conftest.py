@@ -14,21 +14,22 @@ from itinerary_system.product_app.runtime import ProductRuntime
 def fastapi_dependency_cache_cleanup() -> Iterator[Callable[[], None]]:
     """Release closed test apps without changing any running app's artifacts."""
 
+    names = ("_is_gen_callable_cached", "_is_async_gen_callable_cached", "_is_coroutine_callable_cached")
+    caches = [getattr(dependency_models, name, None) for name in names]
+
     def clear() -> None:
         # FastAPI's classification keys retain handler closures.
         # These are derived booleans, not app state; live handlers recompute them.
-        for name in (
-            "_is_gen_callable_cached",
-            "_is_async_gen_callable_cached",
-            "_is_coroutine_callable_cached",
-        ):
-            cache_clear = getattr(getattr(dependency_models, name, None), "cache_clear", None)
-            if callable(cache_clear):
-                cache_clear()
+        for cache in caches:
+            if callable(getattr(cache, "cache_clear", None)):
+                cache.cache_clear()
         gc.collect()
 
     yield clear
-    clear()
+    # Pure parser and contract tests never register FastAPI handlers. Avoid
+    # traversing the entire Python heap after each of their parameter cases.
+    if any(not hasattr(cache, "cache_info") or cache.cache_info().currsize for cache in caches):
+        clear()
 
 
 @pytest.fixture(autouse=True)
