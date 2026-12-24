@@ -155,7 +155,7 @@ const copilot = createCopilotController({
       : workspaceStorage.removeItem(PENDING_MESSAGE_KEY),
   },
   onPreferenceChange() {
-    if (state.session && state.workspace) void forecast.update(true);
+    if (state.session && state.workspace) void forecast.preferencesChanged();
     if (!state.interestRegions.enabled) return;
     if (state.route === "/app/map" && interestRefreshRunning) {
       void fetchInterestRegions();

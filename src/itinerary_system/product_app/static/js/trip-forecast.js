@@ -198,5 +198,10 @@ export function createForecast({ $, $$, api, escapeHtml: esc, state, getPlan, pr
     if (!current || current.saved) return "";
     return current.timing || (entry?.key === current.key ? timeCheck(entry.data) : "");
   }
-  return { update, choose, reschedule, timingForPreview };
+  // Only dated forecasts use preferences to rank alternatives. Reuse an
+  // undated plan's timing, including a matching request still in flight.
+  function preferencesChanged() {
+    return update(Boolean(context()?.date));
+  }
+  return { update, choose, reschedule, timingForPreview, preferencesChanged };
 }
