@@ -581,6 +581,45 @@ def test_dialogue_requires_both_subject_and_reaction_in_the_current_message():
     assert dialogue_evidence(reading, evidence.quote) is None
 
 
+@pytest.mark.parametrize(
+    "message,quote,subject,reaction",
+    [
+        (
+            "Day 3 needs a different stop. Could we visit a museum about local history?",
+            "visit a museum",
+            "museum",
+            "visit",
+        ),
+        ("I'd like to see a museum on Day 2.", "like to see a museum", "museum", "like"),
+        ("第三天可以去博物馆吗？", "去博物馆", "博物馆", "去"),
+        ("想參觀歷史博物館。", "參觀歷史博物館", "歷史博物館", "參觀"),
+    ],
+)
+def test_a_venue_request_is_not_a_standing_taste_even_when_the_model_reports_one(message, quote, subject, reaction):
+    from itinerary_system.product_app.copilot_answers import TasteEvidence
+    from itinerary_system.product_app.travel_preferences import dialogue_evidence
+
+    request = TasteEvidence(
+        topic="culture",
+        source="stated",
+        sentiment="like",
+        subject=subject,
+        quote=quote,
+        reaction=reaction,
+    )
+    taste = TasteEvidence(
+        topic="coast",
+        source="stated",
+        sentiment="like",
+        subject="coast",
+        quote="I love the coast",
+        reaction="love",
+    )
+    assert dialogue_evidence(SimpleNamespace(tastes=[request]), message) is None
+    event = dialogue_evidence(SimpleNamespace(tastes=[request, taste]), message + " I love the coast.")
+    assert event.signals == {"coast": 1} and not event.interests
+
+
 def test_clipped_quotes_cannot_turn_temporary_or_companion_tastes_into_account_memory():
     from itinerary_system.product_app.copilot_answers import TasteEvidence
     from itinerary_system.product_app.travel_preferences import dialogue_evidence

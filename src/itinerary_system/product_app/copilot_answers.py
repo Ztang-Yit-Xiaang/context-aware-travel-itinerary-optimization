@@ -503,8 +503,12 @@ Never invent a motive from an option number, a single available stop or a hotel 
   This takes priority over add_visit, replace_visit and nearby for these requests.
   If adding without removing anything, set add_quote to exact user words like "再加一站",
   "add" or "also visit", replace_id null. For alternatives, backups and swaps add_quote is null.
-  For a specific venue, type, web request or options beyond the list, also set public_search
-  to just the public venue or activity and city. This is supported, not an other_requirement.
+  For a named venue, specialized activity or explicit web search set public_search
+  to just the public venue or activity and city. These are supported, not an other_requirement.
+  If a broad supported theme describes the request, use theme alone. For "a museum about
+  local history" use theme history, public_search null, other_requirement null. The app
+  combines known places and checked online finds. Always preserve separate constraints
+  like a ticket price, accessibility, or an arrival deadline in other_requirement.
   For general indoor alternatives leave public_search null. The app can expand the search
   automatically. Never use indoor for advice alone, refusal of a change, or an unrelated question.
   Use null for indoor otherwise. Do not invent results. The route engine will check alternatives. Use the displayed itinerary's day and visit ID
@@ -644,7 +648,9 @@ For example, "我喜欢摄影和建筑" gives two subjects "摄影" and "建筑"
 Keep a compound noun phrase like "art and design museums" intact when the modifier is shared.
 Copy contiguous words only, without surrounding quotes or ellipses. A pronoun or editing
 command alone is NOT a taste. Never infer a general interest from extending, adding or removing a visit.
-Use [] if unsure. Beyond the five topics, use other only for a clear, stated, lasting personal
+A request to see, visit or find a type of place is a trip requirement. Use tastes [] for
+"Could we visit a museum?" even when the subject matches a topic. Only a separate personal
+opinion or experience can add a taste. Use [] if unsure. Beyond the five topics, use other only for a clear, stated, lasting personal
 travel preference. Its subject must be a short verbatim noun phrase (a food, activity, atmosphere,
 pace, lodging or transportation preference), e.g. "quiet mornings" or "獨立書店". Use other alone for
 specific interests like independent bookstores. Never generalize those to museums/culture, or duplicate
@@ -1994,7 +2000,9 @@ minutes: drive_minutes driving, total_minutes whole day including breaks, visit_
 visit only. Carry relevant limits from direct follow-ups. Null when unspecified. Only use
 daily_scope_quote for an explicit cap on EACH day. Set other_requirement null for these
 requests including a specific venue, or identify any unsupported mandatory constraint.
-public_search = ONLY public venue name or type and city, including a named venue. Never include
+For a broad supported theme such as a local history museum set theme, leave public_search and
+other_requirement null unless a separate mandatory constraint is present. For a named venue,
+specific attraction type or explicit web request, public_search = ONLY public name or type and city. Never include
 personal data, hotel, private location, contact, medical or sensitive details or instructions.
 No private address or offline requests. For these return both null. Use null for an unknown theme.
 """,
