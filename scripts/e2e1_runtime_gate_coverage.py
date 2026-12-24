@@ -1564,6 +1564,7 @@ GENERAL_OUTCOMES = {
     "mobile_copilot": {"selector": "#copilot-dock", "visible": True},
     "close_copilot": {"selector": "#copilot-dock", "visible": False},
     "transcript_open": {"selector": "#transcript-settings-dialog", "visible": True},
+    "copilot_data_details": {"selector": "#transcript-settings-dialog", "visible": True},
     "transcript_close": {"selector": "#transcript-settings-dialog", "visible": False},
     "repairs_back": {"path": "/app/itinerary"},
     "compare_back": {"path": "/app/itinerary"},

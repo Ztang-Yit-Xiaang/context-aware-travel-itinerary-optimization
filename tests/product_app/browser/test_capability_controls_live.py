@@ -1624,6 +1624,19 @@ def test_real_control_variants_preserve_draft_only_and_disabled_semantics(tmp_pa
             )
             general_action("open_copilot", "#open-copilot", {"selector": "#copilot-dock", "visible": True})
             general_action(
+                "copilot_data_details",
+                "#copilot-disclosure",
+                {"selector": "#transcript-settings-dialog", "visible": True},
+            )
+            expect(page.locator("#transcript-storage")).to_contain_text("expire after 30 days without a new turn")
+            expect(page.locator("#close-transcript-settings")).to_be_focused()
+            general_action(
+                "transcript_close",
+                "#close-transcript-settings",
+                {"selector": "#transcript-settings-dialog", "visible": False},
+            )
+            expect(page.locator("#copilot-disclosure")).to_be_focused()
+            general_action(
                 "transcript_open",
                 "#transcript-settings-button",
                 {"selector": "#transcript-settings-dialog", "visible": True},
