@@ -1,5 +1,45 @@
 import { createGeographicMapController } from "./map-controller-v2.js?v=20260817-e2e3";
 
+// Expand this response's road table before selection, comparison or export.
+// Never share mutable GeoJSON between the original, accepted and preview plans.
+export function restoreMapLines(payload) {
+  const invalid = () => { throw new Error("The route could not be read. Refresh to try again."); };
+  if (!Array.isArray(payload.map_lines_v1)) invalid();
+  const lines = payload.map_lines_v1.map(line => {
+    let points = line?.coordinates;
+    if (line?.deltas !== undefined) {
+      const values = line.deltas;
+      if (points !== undefined || !Array.isArray(values) || values.length % 2 || !values.every(Number.isSafeInteger)) invalid();
+      points = [];
+      let lon = 0, lat = 0;
+      for (let i = 0; i < values.length; i += 2) {
+        lon += values[i];
+        lat += values[i + 1];
+        points.push([lon / 1e6, lat / 1e6]);
+      }
+    }
+    if (!Array.isArray(points) || points.length < 2 || !points.every(p => Array.isArray(p) && p.length === 2
+        && p.every(Number.isFinite) && Math.abs(p[0]) <= 180 && Math.abs(p[1]) <= 90)) invalid();
+    return points;
+  });
+  const plans = [
+    ...((payload.workspace || payload).geography?.plans || []),
+    payload.proposal?.geography_plan,
+    payload.session?.proposal?.geography_plan,
+  ];
+  for (const plan of plans) {
+    for (const leg of plan?.validated_legs?.features || []) {
+      const geometry = leg.geometry;
+      if (geometry?.line_index === undefined) continue;
+      const index = geometry.line_index;
+      if (geometry.type !== "LineString" || geometry.coordinates !== undefined
+          || !Number.isSafeInteger(index) || index < 0 || index >= lines.length) invalid();
+      leg.geometry = { type: "LineString", coordinates: lines[index].map(p => p.slice()) };
+    }
+  }
+  delete payload.map_lines_v1;
+}
+
 let activeController = null;
 let activeHost = null;
 let activeConfig = null;

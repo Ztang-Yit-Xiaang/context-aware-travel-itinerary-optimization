@@ -789,7 +789,7 @@ class ProductService(PlacesServiceMixin, CopilotServiceMixin):
             if self.isolate_session_trips:
                 self._discard_departed_visitor_trips()
 
-    def create_session(self, run_id: str) -> tuple[Any, str, dict[str, Any]]:
+    def create_session(self, run_id: str, *, read_only_geography: bool = False) -> tuple[Any, str, dict[str, Any]]:
         bundle, view = self.load(run_id)
         record = self.registry.get(run_id)
         trip_id = record.trip_id
@@ -806,7 +806,11 @@ class ProductService(PlacesServiceMixin, CopilotServiceMixin):
             trip_id=trip_id,
         )
         self._conversation_for(session)
-        return session, mutation_token, self.workspace_view_for_session(session)
+        return (
+            session,
+            mutation_token,
+            self.workspace_view_for_session(session, read_only_geography=read_only_geography),
+        )
 
     def accept_evaluated(
         self,

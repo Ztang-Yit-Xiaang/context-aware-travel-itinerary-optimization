@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -114,3 +115,95 @@ def test_created_session_returns_the_same_v2_workspace_contract(tmp_path: Path) 
     geography = response.json()["workspace"]["geography"]
     assert geography["schema_version"] == "product-geography-v2"
     assert geography["coverage"]["gap_count"] == 0
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="Node.js is not installed")
+def test_map_profile_roundtrip_and_unmodified_saved_evidence(tmp_path: Path) -> None:
+    from itinerary_system.product_app.map_transport import MAP_PROFILE
+
+    app = create_product_app(repository_root=ROOT, state_root=tmp_path, additional_allowed_authorities=("testserver",))
+    profile = {"Accept": MAP_PROFILE}
+    with TestClient(app) as client:
+        created = client.post("/api/sessions", json={}, headers=profile)
+        data = created.json()
+        assert len(created.content) < 500_000
+        assert len(data["map_lines_v1"]) < sum(
+            len(p["validated_legs"]["features"]) for p in data["workspace"]["geography"]["plans"]
+        )
+        path = "/api/sessions/" + data["session"]["session_id"]
+        client.headers["X-Session-Token"] = data.pop("mutation_token")
+        assert (
+            client.post(
+                path + "/draft/operations",
+                json={
+                    "expected_revision": 0,
+                    "type": "replace_nearby",
+                    "target": "bixby_creek_bridge_viewpoint",
+                    "parameters": {"candidate_id": "pfeiffer_big_sur_state_park"},
+                },
+            ).status_code
+            == 200
+        )
+        preview = client.post(path + "/preview", json={"expected_revision": 1}, headers=profile)
+        assert len(preview.content) < 400_000
+        offer = preview.json()
+        assert offer["proposal"] == offer["session"]["proposal"]
+        assert offer["proposal"]["state"] == "eligible"
+        restored = client.get(path, headers=profile).json()
+        exact = client.get(path).json()
+        assert "map_lines_v1" not in exact
+        assert (
+            restored["session"]["proposal"]["certificate_content_hash"] == offer["proposal"]["certificate_content_hash"]
+        )
+        # Exercise the real decoder and directions generator on the HTTP payloads.
+        result = subprocess.run(
+            ["node", str(Path(__file__).with_name("map_transport.mjs"))],
+            cwd=ROOT,
+            input=json.dumps([data, offer, restored, exact]).encode(),
+            capture_output=True,
+            timeout=45,
+        )
+        assert result.returncode == 0, result.stderr[:2500]
+
+        accepted = client.post(
+            path + "/accept",
+            headers=profile,
+            json={
+                "expected_revision": 2,
+                "confirmation": "accept_evaluated_repair",
+                "idempotency_key": "test_map_profile_accept",
+            },
+        )
+        assert accepted.status_code == 200 and accepted.json()["map_lines_v1"]
+        saved = client.get(path).json()
+        assert saved["session"]["accepted_plan_id"] == offer["proposal"]["child_plan_id"]
+        plan = next(
+            p for p in saved["workspace"]["geography"]["plans"] if p["plan_id"] == saved["session"]["accepted_plan_id"]
+        )
+        assert [f["geometry"] for f in plan["validated_legs"]["features"]] == [
+            f["geometry"] for f in exact["session"]["proposal"]["geography_plan"]["validated_legs"]["features"]
+        ]
+
+
+def test_map_profile_compares_coordinates_and_preserves_precision_and_gaps():
+    from itinerary_system.product_app.map_transport import pack_map_lines
+
+    def road(points):
+        return {"properties": {"route_leg_id": "same"}, "geometry": {"type": "LineString", "coordinates": points}}
+
+    points = [[-122.111111111, 34.1], [-122, 34.11]]
+    features = [road(points), road(points), road(list(reversed(points))), road([[1, 2], [1, 2]])]
+    plan = {
+        "validated_legs": {"features": features},
+        "gaps": {"features": [{"geometry": None}]},
+        "marine_routes": {"features": [road(points)]},
+    }
+    data = {"geography": {"plans": [plan]}}
+    before = json.dumps(data)
+    packed = pack_map_lines(data)
+    assert json.dumps(data) == before
+    after = packed["geography"]["plans"][0]
+    assert after["gaps"] == plan["gaps"] and after["marine_routes"] == plan["marine_routes"]
+    assert [f["geometry"]["line_index"] for f in after["validated_legs"]["features"]] == [0, 0, 1, 2]
+    assert packed["map_lines_v1"][0]["coordinates"] == points
+    assert packed["map_lines_v1"][2]["deltas"] == [1_000_000, 2_000_000, 0, 0]

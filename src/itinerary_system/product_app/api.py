@@ -36,6 +36,7 @@ from .config import ProductRuntimeConfig
 from .conversations import ConversationError
 from .copilot import CopilotAdapter
 from .map_interactions import MapInteractionError, MapInteractionService
+from .map_transport import MAP_PROFILE, pack_map_lines
 from .preview_diagnostics import (
     PreviewDiagnostic,
     is_preview_request,
@@ -249,10 +250,15 @@ def create_product_app(
         service = runtime.require_service()
         return {"runs": [record.as_dict() for record in service.registry.all()]}
 
+    def map_response(request: Request, payload: dict[str, Any]) -> dict[str, Any]:
+        if request.headers.get("accept") == MAP_PROFILE:
+            return pack_map_lines(payload)
+        return payload
+
     @app.get("/api/runs/{run_id}/workspace")
-    def run_workspace(run_id: str) -> dict[str, Any]:
+    def run_workspace(run_id: str, request: Request) -> dict[str, Any]:
         validate_identifier(run_id)
-        return runtime.require_service().workspace_view(run_id)
+        return map_response(request, runtime.require_service().workspace_view(run_id, read_only_geography=True))
 
     @app.post("/api/sessions")
     async def create_session(request: Request) -> dict[str, Any]:
@@ -261,17 +267,21 @@ def create_product_app(
         requested_run = payload.get("run_id")
         run_id = validate_identifier(requested_run) if requested_run is not None else service.registry.default.run_id
         assert run_id is not None
-        session, mutation_token, workspace = service.create_session(run_id)
-        return {
-            "session": session.public_dict(),
-            "mutation_token": mutation_token,
-            "workspace": workspace,
-            "registry": service.registry.get(run_id).as_dict(),
-        }
+        session, mutation_token, workspace = service.create_session(run_id, read_only_geography=True)
+        return map_response(
+            request,
+            {
+                "session": session.public_dict(),
+                "mutation_token": mutation_token,
+                "workspace": workspace,
+                "registry": service.registry.get(run_id).as_dict(),
+            },
+        )
 
     @app.get("/api/sessions/{session_id}")
     def restore_session(
         session_id: str,
+        request: Request,
         x_session_token: str | None = Header(default=None),
     ) -> dict[str, Any]:
         _validate_session_id(session_id)
@@ -283,11 +293,14 @@ def create_product_app(
         service.validate_session_draft(session)
         service.validate_cached_role_proposal(session, x_session_token)
         session = service.workspace.authenticate(session_id, x_session_token)
-        return {
-            "session": session.public_dict(),
-            "workspace": service.workspace_view_for_session(session),
-            "registry": service.registry.get(session.run_id).as_dict(),
-        }
+        return map_response(
+            request,
+            {
+                "session": session.public_dict(),
+                "workspace": service.workspace_view_for_session(session, read_only_geography=True),
+                "registry": service.registry.get(session.run_id).as_dict(),
+            },
+        )
 
     @app.get("/api/sessions/{session_id}/forecast")
     def visitor_forecast(session_id: str, plan_id: str, x_session_token: str | None = Header(default=None)):
@@ -336,7 +349,7 @@ def create_product_app(
         session = service.workspace.authenticate_readonly(session_id, x_session_token)
         replay = service.workspace.replay_mutation(session, "selection", payload) if "mutation_id" in payload else None
         if replay:
-            return _mutation_response(service, session, replay, x_session_token)
+            return map_response(request, _mutation_response(service, session, replay, x_session_token))
         day = payload.get("selected_day")
         if day is not None and day not in service.parent_order_by_day(session.run_id, trip_id=session.trip_id):
             proposal = session.proposal or {}
@@ -386,7 +399,9 @@ def create_product_app(
                 raise WorkspaceError("invalid_selected_stop")
         candidate_id = payload.get("selected_candidate_id")
         if candidate_id:
-            capabilities = service.workspace_view(session.run_id, trip_id=session.trip_id)["draft_capabilities"]
+            capabilities = service.workspace_view(session.run_id, trip_id=session.trip_id, read_only_geography=True)[
+                "draft_capabilities"
+            ]
             valid_candidates = {
                 str(row.get("candidate_id") or "")
                 for row in capabilities.get("candidate_choices") or ()
@@ -456,10 +471,11 @@ def create_product_app(
         if focus:
             service.conversations.record_choice(session, "map", op)
         if "mutation_id" in payload:
-            return _mutation_response(
+            response = _mutation_response(
                 service, session, service.workspace.replay_mutation(session, "selection", payload), x_session_token
             )
-        return {"session": session.public_dict()}
+            return map_response(request, response)
+        return map_response(request, {"session": session.public_dict()})
 
     @app.post("/api/sessions/{session_id}/map/snap-preview")
     async def snap_preview(
@@ -915,7 +931,7 @@ def create_product_app(
             raise
         diagnostic.stage = "publish"
         diagnostic.evaluated(proposal)
-        return response
+        return await asyncio.to_thread(map_response, request, response)
 
     @app.get("/api/sessions/{session_id}/copilot/messages/{client_message_id}/status")
     async def copilot_message_status(
@@ -1058,13 +1074,14 @@ def create_product_app(
     @app.get("/api/sessions/{session_id}/conversation")
     def conversation(
         session_id: str,
+        request: Request,
         x_session_token: str | None = Header(default=None),
     ) -> dict[str, Any]:
         service = runtime.require_service()
         _validate_session_id(session_id)
         session = service.workspace.authenticate(session_id, x_session_token)
         record = service.read_conversation(session)
-        return service.conversation_payload(session, record)
+        return map_response(request, service.conversation_payload(session, record))
 
     @app.post("/api/sessions/{session_id}/conversation/new")
     async def new_chat(
@@ -1077,7 +1094,8 @@ def create_product_app(
         _validate_session_id(session_id)
         service = runtime.require_service()
         session = service.workspace.authenticate(session_id, x_session_token)
-        return await service.new_chat(session, payload["expected_revision"], payload["conversation_id"])
+        response = await service.new_chat(session, payload["expected_revision"], payload["conversation_id"])
+        return map_response(request, response)
 
     @app.delete("/api/sessions/{session_id}/conversation")
     async def delete_conversation(
@@ -1200,13 +1218,14 @@ def create_product_app(
         service = runtime.require_service()
         _validate_session_id(session_id)
         session = service.workspace.authenticate(session_id, x_session_token)
-        return service.accept_evaluated(
+        response = service.accept_evaluated(
             session,
             expected_revision=payload["expected_revision"],
             confirmation=payload["confirmation"],
             idempotency_key=payload["idempotency_key"],
             mutation_token=x_session_token,
         )
+        return map_response(request, response)
 
     @app.post("/api/sessions/{session_id}/keep-original")
     async def keep_original(
@@ -1218,12 +1237,13 @@ def create_product_app(
         service = runtime.require_service()
         _validate_session_id(session_id)
         session = service.workspace.authenticate(session_id, x_session_token)
-        return service.keep_original_plan(
+        response = service.keep_original_plan(
             session,
             expected_revision=payload["expected_revision"],
             confirmation=payload["confirmation"],
             idempotency_key=payload["idempotency_key"],
         )
+        return map_response(request, response)
 
     @app.get("/api/sessions/{session_id}/acceptance-decisions")
     def acceptance_decisions(
@@ -1248,13 +1268,14 @@ def create_product_app(
         if re.fullmatch(r"decision_[0-9a-f]{32}", decision_id) is None:
             raise HTTPException(status_code=422, detail="request_validation_failed")
         session = service.workspace.authenticate(session_id, x_session_token)
-        return service.rollback_acceptance(
+        response = service.rollback_acceptance(
             session,
             target_decision_id=decision_id,
             expected_revision=payload["expected_revision"],
             confirmation=payload["confirmation"],
             idempotency_key=payload["idempotency_key"],
         )
+        return map_response(request, response)
 
     @app.get("/api/runs/{run_id}/evidence-bundle")
     def evidence_bundle(run_id: str, plan_id: str | None = None) -> StreamingResponse:
