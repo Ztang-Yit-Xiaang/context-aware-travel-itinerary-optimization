@@ -800,8 +800,56 @@ def test_handler_failure_after_local_mutation_cannot_commit_poisoned_runtime(hos
         assert bundle.client.get("/api/runs", headers=owner_headers(bundle)).status_code == 503
 
 
+@pytest.mark.parametrize("path", ["/api/sessions", "/api/sessions/closed/draft/impact-preview"])
+def test_disconnect_before_request_body_finishes_keeps_hosted_workspace(hosted_factory, path):
+    with hosted_factory() as bundle:
+        messages = []
+        # A complete JSON prefix is not permission to act until the final frame.
+        body = iter([{"type": "http.request", "body": b"{}", "more_body": True}])
+
+        async def receive():
+            return next(body, {"type": "http.disconnect"})
+
+        async def send(message):
+            messages.append(message)
+
+        headers = owner_headers(bundle, **{"Host": API.split("//")[1]})
+        scope = dict(
+            type="http",
+            method="POST",
+            scheme="https",
+            path=path,
+            query_string=b"",
+            headers=[(k.lower().encode(), v.encode()) for k, v in headers.items()],
+        )
+        before = bundle.store.durable.copy()
+        bundle.client.portal.call(bundle.app, scope, receive, send)
+        assert messages[0]["status"] == 499
+        assert not bundle.store.poisoned and not bundle.owner_poison_reports
+        assert bundle.store.durable == before
+        assert bundle.client.get("/api/runs", headers=owner_headers(bundle)).status_code == 200
+
+
+@pytest.mark.parametrize("action", ["register", "login"])
+def test_disconnect_before_credentials_finish_never_enters_login_queue(monkeypatch, action):
+    from fastapi import Request
+
+    from itinerary_system.product_app.hosted_accounts import TravelerAccounts
+
+    accounts = TravelerAccounts(None, {FRONTEND})
+    monkeypatch.setattr(accounts, "_authenticate", lambda *_: pytest.fail("incomplete body"))
+    headers = [(b"origin", FRONTEND.encode()), (b"content-type", b"application/json")]
+
+    async def receive():
+        return {"type": "http.disconnect"}
+
+    request = Request({"type": "http", "method": "POST", "headers": headers}, receive)
+    response = asyncio.run(accounts.handle(action, request))
+    assert response.status_code == 499
+
+
 def test_client_disconnected_refusal_commits_without_poisoning(hosted_factory):
-    # The core raises 499 only after its worker finished and before it publishes, so a closed
+    # This 499 occurs after the worker finished and before it publishes, so a closed
     # tab is a handled refusal like a 409: it must not take the service down for everyone.
     def configure(bundle):
         @bundle.core.post("/api/hosted-test-disconnected")

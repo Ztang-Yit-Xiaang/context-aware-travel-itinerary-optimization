@@ -539,8 +539,8 @@ class HostedBoundary:
         # Only a timed-out preview can leave a worker still writing its cache. A Copilot timeout
         # (also 504) cancels the model call and leaves no writer, so it must not take the service
         # down: anyone could otherwise send a non-streaming chat request that times out.
-        # A 499 is a handled refusal: the core raises it only after its worker has finished and
-        # before it publishes, like a 409, so the state on disk is complete and commits normally.
+        # A 499 is a handled refusal before the request body is complete or after a preview
+        # worker finishes but before publication. Neither leaves a writer behind.
         # A cancelled request (CancelledError) still poisons inside the store transaction.
         # An unexpected exception poisons whatever the transport: a stream turns it into an
         # error event inside HTTP 200, so the core flags the request state instead (see body).

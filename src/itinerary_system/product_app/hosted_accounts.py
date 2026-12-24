@@ -13,6 +13,7 @@ from uuid import uuid4
 
 from fastapi import Request
 from fastapi.responses import JSONResponse
+from starlette.requests import ClientDisconnect
 
 from .persistence import run_blocking_to_completion
 
@@ -94,10 +95,13 @@ class TravelerAccounts:
         if action not in {"register", "login"} or request.headers.get("content-type") != "application/json":
             return JSONResponse({"detail": "invalid_request"}, 400)
         body = bytearray()
-        async for chunk in request.stream():
-            if len(body) + len(chunk) > 2048:
-                return JSONResponse({"detail": "invalid_request"}, 413)
-            body.extend(chunk)
+        try:
+            async for chunk in request.stream():
+                if len(body) + len(chunk) > 2048:
+                    return JSONResponse({"detail": "invalid_request"}, 413)
+                body.extend(chunk)
+        except ClientDisconnect:
+            return JSONResponse({"detail": "request_body_disconnected"}, 499)
         try:
             data = json.loads(body.decode("utf-8"))
             if not isinstance(data, dict) or set(data) != {"username", "password"}:
