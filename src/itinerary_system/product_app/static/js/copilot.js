@@ -1510,8 +1510,10 @@ export function createCopilotController({
       const {session, workspace, undoPending, workspaceSyncPending, workspaceConflict, mutationRecovery} = getState();
       const proposal = session.proposal;
       if (!editIntents.length || undoPending || workspaceSyncPending || workspaceConflict || mutationRecovery?.blocked
-          || proposal?.state !== "eligible" || !proposal.acceptance_eligible) return null;
+          || !proposal) return null;
       const preview = getPreviewState();
+      if (!(proposal.state === "eligible" && proposal.acceptance_eligible)
+          && !(preview?.editReview && preview.editReview.content_hash === proposal.edit_review?.content_hash)) return null;
       if (preview?.status !== "PREVIEW_RENDERED" || !preview.planId || !preview.contentHash
           || preview.mapPlanId !== preview.planId || preview.planId !== proposal.child_plan_id
           || preview.contentHash !== proposal.child_plan_content_hash) return null;
@@ -1730,8 +1732,8 @@ export function createCopilotController({
       title.textContent = "Route calculated";
       description.textContent = "You can review the itinerary while the new route appears on the map.";
     } else if (preview.status === "PREVIEW_RENDERED" && preview.planId === preview.mapPlanId) {
-      title.textContent = "Preview ready";
-      description.textContent = "Review the new route on the map. Your saved trip stays the same until you accept.";
+      title.textContent = preview.editReview ? "Changes ready · weather alert remains" : "Preview ready";
+      description.textContent = preview.editReview ? preview.message : "Review the new route on the map. Your saved trip stays the same until you accept.";
     } else if (preview.status === "PREVIEW_INELIGIBLE") {
       title.textContent = preview.fixLabel ? "Check the weather change" : "This route needs another change";
       description.textContent = preview.message || "This route didn’t pass the trip checks. Your saved trip is unchanged.";
@@ -1807,7 +1809,7 @@ export function createCopilotController({
     } else if (preview.status === "PREVIEW_DATA_READY") {
       setLifecycle("preview_rendering", "Route checked. Drawing it on the map…");
     } else if (preview.status === "PREVIEW_RENDERED" && preview.planId === preview.mapPlanId) {
-      setLifecycle("preview_rendered", "Review the route before accepting");
+      setLifecycle("preview_rendered", preview.editReview ? "Review changes · weather alert remains" : "Review the route before accepting");
     } else if (preview.status === "PREVIEW_INELIGIBLE") {
       setLifecycle("preview_ineligible", preview.fixLabel ? "Review the weather conflict" : preview.message || "Your saved trip is unchanged");
     } else if (["PREVIEW_BLOCKED", "PREVIEW_NOT_EVALUATED"].includes(preview.status)) {
@@ -1921,7 +1923,7 @@ export function createCopilotController({
       }
       const completed = getState();
       const opensMap = () => intent?.parameters?.end_city || window.matchMedia?.("(max-width: 820px)")?.matches;
-      if (completed.session.proposal?.state === "eligible" && !$("#copilot-dock").hidden
+      if ((completed.session.proposal?.state === "eligible" || getPreviewState()?.editReview) && !$("#copilot-dock").hidden
           && completed.navigationRevision === navigationRevision && opensMap()) {
         releaseLayout = holdPreviewLayout?.();
       }
@@ -1941,7 +1943,7 @@ export function createCopilotController({
         const state = getState();
         const proposal = state.session.proposal;
         const preview = getPreviewState?.();
-        if (proposal?.schema_version === "draft-preview-v1" && proposal.state === "eligible"
+        if (proposal?.schema_version === "draft-preview-v1" && (proposal.state === "eligible" || preview?.editReview)
             && handoff.childPlanId && handoff.contentHash
             && Number.isSafeInteger(handoff.epoch) && state.previewRuntime?.epoch === handoff.epoch
             && state.session.revision === handoff.revision

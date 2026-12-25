@@ -28,6 +28,7 @@ from .copilot import (
 )
 from .copilot_steps import StepJournal
 from .draft_compiler import CANONICAL_OPERATIONS, FrozenDraftCompiler
+from .draft_types import CompiledDraftPreview
 from .evaluated_stop_edits import build_role_constraint_evidence
 from .geography_v2 import build_geographic_workspace_v2
 from .indoor_options import checked_day_budget
@@ -106,7 +107,7 @@ from .service_support import (  # noqa: F401  (re-exported: callers import these
 )
 from .trip_brief import PLACES
 from .trip_planning import CITY_VISITS, INDOOR_VISITS
-from .workspace import WorkspaceError, WorkspaceStore
+from .workspace import WorkspaceError, WorkspaceStore, preview_is_selectable
 
 if TYPE_CHECKING:
     from .config import ProductRuntimeConfig
@@ -519,6 +520,12 @@ class ProductService(PlacesServiceMixin, CopilotServiceMixin):
         }
         original_id = pointer["original_plan_id"]
         compiler = self._draft_compilers.get(session.run_id)
+        if snapshot and snapshot.get("edit_review") and compiler and compiler._coherent_product:
+            # Recompute the next swap from the saved child. A registered
+            # alternative's route and times describe the original itinerary.
+            view["remaining_weather_fixes"] = _unsafe_stop_fixes(
+                snapshot["certificate"], snapshot["plan"], compiler._candidates, ()
+            )
         if session.accepted_plan_id != original_id and (compiler is None or not compiler._coherent_product):
             blocker = "accepted_plan_requires_new_repair_baseline"
             for name in ("draft_capabilities", "map_edit_capabilities", "typed_edit_capabilities"):
@@ -1263,6 +1270,32 @@ class ProductService(PlacesServiceMixin, CopilotServiceMixin):
                 feature["properties"]["role"] = "accepted"
         return plan
 
+    def preview_for_selection(self, session: ProductSession) -> CompiledDraftPreview | None:
+        """Resolve child-only map features against the exact preview being inspected."""
+        proposal = session.proposal or {}
+        if (
+            not preview_is_selectable(proposal)
+            or proposal.get("session_revision") != session.revision
+            or proposal.get("parent_plan_id") != session.accepted_plan_id
+            or proposal.get("draft_content_hash") != _draft_content_hash(session.draft)
+        ):
+            return None
+        compiler = self.compiler_for_session(session)
+        if not compiler or proposal.get("parent_plan_content_hash") != compiler.parent_plan.get("content_hash"):
+            return None
+        compiled = compiler.compile(session.draft, accepted_plan_id=session.accepted_plan_id, read_only=True)
+        child = compiled.child_plan
+        if (
+            compiled.state != proposal["state"]
+            or not child
+            or child.get("plan_id") != proposal.get("child_plan_id")
+            or child.get("content_hash") != proposal.get("child_plan_content_hash")
+            or not compiled.diff
+            or stable_content_hash(compiled.diff) != proposal.get("diff_content_hash")
+        ):
+            return None
+        return compiled
+
     def valid_stops(self, run_id: str, trip_id: str | None = None) -> set[str]:
         bundle, view = self.load(run_id)
         pointer, parent, _ = self._current_baseline(run_id, trip_id)
@@ -1493,7 +1526,7 @@ class ProductService(PlacesServiceMixin, CopilotServiceMixin):
         proposal = session.proposal or {}
         if (proposal.get("role_impact") or {}).get("schema_version") != "evaluated-role-impact-v1":
             if (
-                proposal.get("state") == "eligible"
+                preview_is_selectable(proposal)
                 and proposal.get("parent_plan_id") == session.accepted_plan_id
                 and proposal.get("draft_content_hash") == _draft_content_hash(session.draft)
             ):

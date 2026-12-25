@@ -1861,6 +1861,21 @@ body { background: var(--wash); }
 @media (min-width: 1401px) {
   .draft-bar:has(#inline-accept:enabled) { grid-template-columns: auto minmax(120px,1fr) auto auto; }
 }
+.draft-bar:has(.edit-alert):has(#inline-accept) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.draft-bar:has(.edit-alert) #inline-undo { grid-column: 1; grid-row: 2; }
+.draft-bar:has(.edit-alert) #inline-accept { grid-column: 2; grid-row: 2; }
+.draft-bar .edit-alert {
+  grid-column: 1 / -1; grid-row: 1; display: flex; align-items: center; justify-content: space-between;
+  gap: 8px; color: #ffe1ad; font-size: 13px; line-height: 1.25;
+}
+.draft-bar .edit-alert button {
+  min-height: 32px; flex: none; padding: 3px 8px; color: white;
+  border: 0; text-decoration: underline; text-underline-offset: 3px;
+}
+.remaining-weather { padding: 14px; background: #fff3e6; border-radius: 12px; color: #703612; margin-bottom: 14px; }
+.remaining-weather h3 { font-size: 16px; margin: 6px 0; }
+.remaining-weather p { font-size: 14px; line-height: 1.45; margin: 8px 0 12px; }
+.remaining-weather button { width: 100%; }
 
 /* Dated trips keep changing forecasts separate from recorded road checks. */
 #brief-date { width: 100%; min-height: 44px; font: inherit; padding: 8px; border: 1px solid #95b7b4; border-radius: 8px; }
