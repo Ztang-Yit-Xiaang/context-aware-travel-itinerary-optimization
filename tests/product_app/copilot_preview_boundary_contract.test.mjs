@@ -15,7 +15,7 @@ const operation = {type:"set_stop_duration",target:"griffith_observatory",parame
 }}};
 const extra = {...structuredClone(operation),target:"stearns_wharf"};
 
-async function exercise({after,options,mutateOptions,selection=true,unscoped=false,sessionPatch={},responseStage=null}) {
+async function exercise({after,options,mutateOptions,selection=true,unscoped=false,sessionPatch={},responseStage=null,dockOpen=false}) {
   if (!unscoped && options === undefined) options={expectedCopilotOperation:structuredClone(operation)};
   let release;
   const pendingSelection = new Promise(resolve => { release = resolve; });
@@ -40,7 +40,8 @@ async function exercise({after,options,mutateOptions,selection=true,unscoped=fal
         "X-Preview-Stage":responseStage,"X-Preview-Code":"independent_evaluation_failed"})});
       return normalized;
     },
-    sameCopilotDraftOperation,options,()=>true,async payload=>payload,()=>"PREVIEW_INELIGIBLE",async()=>{},()=>({close(){}}));
+    sameCopilotDraftOperation,options,()=>true,async payload=>payload,()=>"PREVIEW_INELIGIBLE",async()=>{},
+    selector => selector === "#copilot-dock" ? {hidden:!dockOpen} : {close(){}});
   state.session={...state.session,...sessionPatch,revision:2,draft:structuredClone(after)};
   mutateOptions?.(options);
   release(selection);
@@ -78,6 +79,12 @@ assert.equal(exact.state.previewRuntime.status,"PREVIEW_FAILED");
 assert.equal(exact.state.previewRuntime.message,"Preview could not finish. Review your draft and try again.",
   "Unexpected exceptions use safe copy retained after the toast disappears");
 const evaluated = await exercise({after:[operation],responseStage:"evaluation"});
+assert.deepEqual(evaluated.messages,["Weather limit"]);
+const inline = await exercise({after:[operation],responseStage:"evaluation",dockOpen:true});
+assert.deepEqual(inline.messages,[],"Do not cover chat with its own inline warning");
+assert.equal(inline.state.previewRuntime.status,"PREVIEW_INELIGIBLE");
+assert.deepEqual((await exercise({after:[operation],responseStage:"evaluation",dockOpen:true,unscoped:true})).messages,
+  ["Weather limit"],"A non-chat preview retains its own notice");
 assert.deepEqual(evaluated.state.previewRuntime.diagnostic,{id:"a".repeat(32),stage:"evaluation",
   code:"independent_evaluation_failed",certificateId:"evaluated-certificate",revision:3});
 const otherStage = await exercise({after:[operation],responseStage:"publish"});

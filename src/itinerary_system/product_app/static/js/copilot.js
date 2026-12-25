@@ -1471,10 +1471,13 @@ export function createCopilotController({
     let replaceIds = null;
     if (!target && session?.draft?.length && session.draft.every(row => row.source === "copilot" && row.operation_id)) {
       target = autoPreviewTarget(turn, { ...session, draft: [] });
-      // Never replace an unrelated edit just because the follow-up can run alone.
-      const edits = Array.isArray(target) ? target : [target];
-      if (edits.some(edit => ["remove_stop", "keep_stop"].includes(edit?.type))
-          && session.draft.some(row => !edits.some(edit => edit?.target_stop_id === row.target))) return;
+      if (!target) return;
+      // Auto-revision replaces the whole draft. Account for every existing
+      // change, including different edits to the same stop, before using it.
+      const updates = (Array.isArray(target) ? target : [target]).map(intent =>
+        copilotOperationForIntent(intent, session.selected_stop_id, session.selected_day));
+      if (!session.draft.every(row => updates.some(update =>
+        update?.type === row.type && update.target === row.target))) return;
       replaceIds = session.draft.map(row => row.operation_id);
     }
     if (!target) return;
@@ -1549,6 +1552,22 @@ export function createCopilotController({
         actions.replaceChildren(result);
         return actions;
       }
+    }
+    // A manual Add can make this exact suggestion one part of a larger
+    // draft. Acknowledge it without authorizing a partial preview or replay.
+    const total = getState().session.draft.length;
+    if (!ready && editIntents.length && total > editIntents.length && editIntents.every(({intent, actionability}) =>
+      intent.target_stop_id && actionability.allowed && intentAlreadyDrafted(intent))) {
+      const note = document.createElement("p");
+      note.className = "copilot-proposal-note";
+      note.textContent = `Included in your ${total} changes. Review them together before saving.`;
+      const changes = button("compare", "Review all changes", () => {
+        if (!originIsCurrent(origin)) return toast(staleReason, true);
+        close();
+        navigate("/app/repairs");
+      });
+      actions.append(note, changes, evidence);
+      return actions;
     }
     if (ready) {
       const review = button("map", "Review route on map", () => {
@@ -1665,7 +1684,10 @@ export function createCopilotController({
         if (!previewEligibility.allowed) {
           const note = document.createElement("p");
           note.className = "copilot-proposal-note";
-          note.textContent = previewEligibility.reason;
+          note.textContent = !alreadyAdded && intent.target_stop_id && total
+              && getState().session.draft.every(op => op.target !== intent.target_stop_id)
+            ? "Your other changes are still in the draft. Add this one to preview them together."
+            : previewEligibility.reason;
           row.append(note);
         } else if (alreadyAdded) {
           const note = document.createElement("p");

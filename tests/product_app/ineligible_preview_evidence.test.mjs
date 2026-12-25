@@ -18,6 +18,33 @@ const functions = mapOperations + "\n" + [
   return source.slice(start, end + 2);
 }).join("\n");
 
+test("Changes offers the existing confirmation flow for a saved edit only when no preview is pending", () => {
+  const selection = source.slice(source.indexOf("function renderRepairHistory()"), source.indexOf("function optionsHtml("));
+  const calls = [];
+  const state = {session: {draft: [], proposal: null}};
+  const content = {};
+  const action = {addEventListener(_event, callback) { this.click = callback; }};
+  const nodes = {"#workspace-content":content, "#repairs-action":action, "#repairs-back":{addEventListener(){}},
+    "#open-copilot":{click:() => calls.push("open")}};
+  let saved = false;
+  const render = new Function("state", "$", "escapeHtml", "currentUnsafeStopFixes", "navigate",
+    "acceptedChangeCanBeUndone", "undoLastAcceptedChange", selection + "\nreturn renderRepairHistory;")(
+    state, key => nodes[key], String, () => [], route => calls.push(route), () => saved, () => calls.push("confirm"));
+  render();
+  assert.doesNotMatch(content.innerHTML, /Undo last accepted change/);
+  action.click();
+  saved = true;
+  render();
+  assert.match(content.innerHTML, /Undo last accepted change/);
+  assert.deepEqual(calls, ["open"]);
+  action.click();
+  state.session.proposal = {message:"Check this change"};
+  render();
+  assert.doesNotMatch(content.innerHTML, /Undo last accepted change/);
+  action.click();
+  assert.deepEqual(calls, ["open", "confirm", "/app/itinerary"]);
+});
+
 function setup() {
   const stop = "stearns_wharf";
   const failure = "stop_time_window_latest_departure_exceeded";

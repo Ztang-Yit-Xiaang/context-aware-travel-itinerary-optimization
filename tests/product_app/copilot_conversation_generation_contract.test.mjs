@@ -292,6 +292,34 @@ for (const field of ["trip_id", "run_id"]) {
   });
 }
 
+test("revising a visit may update its own minutes but must not drop a different staged change", async () => {
+  const duration = {mode:"exact", preferred_minutes:60, minimum_minutes:60, maximum_minutes:60};
+  const visit = {type:"set_stop_duration", target:"griffith", parameters:{duration}};
+  const swap = {type:"replace_nearby",target:"bixby",parameters:{candidate_id:"pfeiffer"}};
+  for (const rows of [[swap], [visit,swap], [{...visit,type:"move_day",parameters:{day:2}}], [visit]]) {
+    const h = harness(async () => reply(h.state.session, [turn]));
+    h.state.session.draft = rows.map((row,i) => ({...row, source:"copilot", operation_id:"draft-"+i}));
+    h.state.workspace.draft_capabilities.parent_targets.push("griffith");
+    h.state.workspace.typed_edit_capabilities = {operations:{set_stop_duration:{
+      enabled:true, preview_executable:true, supported_evaluated_modes:["exact"]}}};
+    const sending = h.submit("Make Griffith 90 minutes");
+    const turn = canonicalTurn(h.streamOptions.body);
+    turn.interpretation.intents = [{type:"set_stop_duration",target_stop_id:"griffith",parameters:{
+      duration:{mode:"exact",preferred_minutes:90,minimum_minutes:90,maximum_minutes:90}}}];
+    const original = structuredClone(h.state.session);
+    h.stream.resolve({session:original,conversation_revision:1,turn});
+    await sending;
+    await tick();
+    if (rows.length === 1 && rows[0] === visit) {
+      assert.equal(h.addCalls,1,"The same edit can still be revised");
+    } else {
+      assert.equal(h.addCalls,0,"Unrelated edits must survive");
+      assert.deepEqual(h.state.session.draft,original.draft);
+      assert.ok(h.buttons().some(button => button.textContent === "Add to draft" && !button.disabled));
+    }
+  }
+});
+
 test("a mixed reply shows the answer with both changes and keeps the full edit text available", async () => {
   const turn = canonicalTurn({client_message_id:"mixed", message:"Which day? Make both changes", expected_revision:24},
     "Saved trip · Day 4 has the most driving.\n\nTwo proposed changes.");
@@ -318,6 +346,24 @@ function visitPair(turn, minutes) {
     type, target, source:"copilot", operation_id:"op"+i, parameters:visit(480)}));
   return h;
 }
+
+test("an exact part of a bigger draft is included, never stale or previewable on its own", async () => {
+  for (const count of [1,2]) {
+    const turn = canonicalTurn({client_message_id:"subset", message:"Change visits", expected_revision:23});
+    const h = visitPair(turn,[480,480]);
+    turn.interpretation.intents.length = count;
+    h.state.session.draft.push({type:"remove_stop",target:"other",parameters:{}});
+    await h.controller.restore({announce:false});
+    assert.match(h.text(),/Included in your 3 changes/);
+    assert.doesNotMatch(h.text(),/Cannot add to draft|older workspace state|Preview this repair|Preview combined repair/);
+    assert.equal(h.addCalls,0);
+    assert.equal(h.previewCalls,undefined);
+    h.state.session.draft[0].parameters.duration.preferred_minutes = 90;
+    await h.controller.restore({announce:false});
+    assert.doesNotMatch(h.text(),/Included in your 3 changes/);
+    assert.match(h.text(),/older workspace state/);
+  }
+});
 
 test("blocked visit times can be revised without repeating a failed preview or overwriting a new message", async () => {
   const turn = canonicalTurn({client_message_id:"long", message:"Set both visits to eight hours", expected_revision:23});

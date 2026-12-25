@@ -181,7 +181,8 @@ def test_accepted_required_point_is_rendered_and_selectable_without_response_inj
         page.on("response", record)
         page.on("pageerror", lambda error: errors.append(str(error)))
         page.goto(base + "/app/map", wait_until="domcontentloaded")
-        page.locator("[data-day]").first.wait_for(timeout=30000)
+        day = page.get_by_role("combobox", name="Map day")
+        day.wait_for(timeout=30000)
         accepted = next(
             plan
             for plan in created["workspace"]["geography"]["plans"]
@@ -194,11 +195,18 @@ def test_accepted_required_point_is_rendered_and_selectable_without_response_inj
         )
 
         def open_region():
-            page.locator(f'[data-day="{route["day"]}"]').first.click()
+            if day.input_value() != str(route["day"]):
+                day.select_option(label=f"Day {route['day']}")
+            expect(day).to_have_value(str(route["day"]))
+            expect(page.get_by_text(f"Selected Day {route['day']}", exact=True)).to_be_visible(timeout=30000)
+            explore = page.get_by_role("button", name="Explore", exact=True)
+            if explore.get_attribute("aria-pressed") == "true":
+                explore.click()
+                expect(explore).to_have_attribute("aria-pressed", "false")
             page.locator("#map-edit-button").click()
             page.get_by_text("Text route description", exact=True).click()
             page.locator(f'[data-geo-route-leg="{route["route_leg_id"]}"]').click()
-            page.locator("#explore-interest-regions").click()
+            page.get_by_role("button", name="Explore interest region", exact=True).click()
             page.locator("#interest-place-selector").wait_for(timeout=30000)
             wait_map(page)
 
@@ -214,18 +222,40 @@ def test_accepted_required_point_is_rendered_and_selectable_without_response_inj
             "source:map.getStyle().sources['interest-required'].data};}"
         )
         assert drawn["color"] == "#082f49" and drawn["rendered"] >= 1
-        page.locator("#geographic-map").scroll_into_view_if_needed()
-        pixel = point_pixels(page, required["coordinate"])
-        page.mouse.click(pixel["x"], pixel["y"])
-        expect(page.locator(".interest-place-detail h3")).to_have_text("Must-go: Stearns Wharf")
-        wait_map(page)
+
+        def select_required():
+            page.locator("#geographic-map").scroll_into_view_if_needed()
+            pixel = point_pixels(page, required["coordinate"])
+            page.mouse.click(pixel["x"], pixel["y"])
+            expect(page.locator(".interest-place-detail h3")).to_have_text("Must-go: Stearns Wharf", timeout=15000)
+            expect(page.locator(".edit-stop h3")).to_have_text("Stearns Wharf")
+            wait_map(page)
+
+        select_required()
         page.screenshot(path=str(evidence / "accepted_required_actual_map.png"), full_page=True)
         page.locator(".interest-region-panel").scroll_into_view_if_needed()
         page.screenshot(path=str(evidence / "accepted_required_actual_details.png"), full_page=True)
+        before_reload = len(predictions)
         page.reload()
-        page.locator("[data-day]").first.wait_for(timeout=30000)
+        day.wait_for(timeout=30000)
         open_region()
+        assert len(predictions) > before_reload
         assert predictions[-1]["required_points"] == [required]
+        page.set_viewport_size({"width": 390, "height": 844})
+        wait_map(page)
+        select_required()
+        # Check after nearby results arrive. An early scroll can be undone by
+        # the list expanding above the mobile editor.
+        edit_time = page.get_by_role("button", name="Edit visit time")
+        expect(edit_time).to_be_in_viewport(ratio=1)
+        assert edit_time.evaluate("""button => {
+            const box = button.getBoundingClientRect();
+            return button.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2));
+        }""")
+        page.screenshot(path=str(evidence / "accepted_required_mobile_editor.png"))
+        edit_time.click()
+        expect(page.get_by_role("dialog").get_by_role("heading", name="Stearns Wharf")).to_be_visible()
+        page.get_by_role("button", name="Close map edit").click()
         assert not errors, errors
         (evidence / "accepted_required_browser.json").write_text(
             json.dumps(

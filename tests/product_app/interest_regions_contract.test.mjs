@@ -322,6 +322,37 @@ test("reopening uses the saved route without a selection write or revision loop"
 });
 
 
+test("a selected visit only restores its own confirmed must-go detail from the refreshed map", async () => {
+  const app = readFileSync(new URL("../../src/itinerary_system/product_app/static/js/app.js", import.meta.url), "utf8");
+  const body = app.slice(app.indexOf("async function fetchInterestRegions("), app.indexOf("function prepareReplacementDiscovery("));
+  const state = {
+    session: {session_id: "session_test", revision: 2, accepted_plan_id: "plan_test", selected_day: 1, selected_stop_id: "stop1"},
+    mapInteraction: {selectionKind: "stop", selectedStopPlanId: "plan_test"},
+    interestRegions: {naturePreference: 0, generation: 0}, poiDiscovery: {replacementTargetId: null, maxDetourMinutes: 60},
+  };
+  const plan = {plan_id: "plan_test", content_hash: "abc", stops: {features: [{properties: {stop_id: "stop1", day: 1}}]},
+    validated_legs: {features: [{properties: {route_leg_id: "leg_test", day: 1, destination_id: "stop1"}}]}};
+  const data = example();
+  const point = data.required_points[0];
+  const explore = new Function("state", "pendingSelection", "activeGeography", "acceptedPlan", "activeRenderPlan",
+    "toast", "renderMap", "api", "normalizeInterestResponse",
+    "let interestRefreshRunning=false, interestRefreshTimer=null; const scheduleInterestRefresh=()=>{}, saveInterestPreferences=()=>{};" + body + ";return fetchInterestRegions;")(
+    state, null, () => ({}), () => plan, () => plan, assert.fail, () => {}, async () => data, normalizeInterestResponse);
+  for (const [id, status, planId, selected] of [
+    ["stop1", "satisfied", "plan_test", "stop1"],
+    ["stop1", "required_stop_missing", "plan_test", null],
+    ["other", "satisfied", "plan_test", null],
+    ["stop1", "satisfied", "old", null],
+  ]) {
+    point.place_id = id;
+    point.conflict_status = status;
+    state.mapInteraction.selectedStopPlanId = planId;
+    assert.equal(await explore(), true, state.interestRegions.error);
+    assert.equal(state.interestRegions.selectedId, selected);
+    assert.equal(state.session.revision, 2);
+  }
+});
+
 test("place source shows live, cached and offline freshness without pretending access is verified",()=>{
   const app=readFileSync(new URL("../../src/itinerary_system/product_app/static/js/app.js",import.meta.url),"utf8");
   const body=app.slice(app.indexOf("function interestPlaceDataHtml("),app.indexOf("function interestMapSummaryHtml("));

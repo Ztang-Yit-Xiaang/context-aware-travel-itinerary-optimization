@@ -1519,6 +1519,8 @@ body { background: var(--wash); }
   font-size: 13px; max-height: 24dvh; overflow: auto;
 }
 .draft-bar:has(.draft-blocker) > span { display: none; }
+/* A revised request is being checked. The previous warning describes the old draft. */
+.app-shell:has(#copilot-dock:not([hidden]) #copilot-lifecycle[data-state="preview_running"]) .draft-bar .draft-blocker { display: none; }
 .draft-bar:has(.draft-blocker) { grid-template-columns: minmax(0, 1fr) auto auto; }
 .draft-bar:has(.draft-blocker) > :is(strong,button) { grid-row: auto; }
 @container map-workspace (max-width: 860px) {
