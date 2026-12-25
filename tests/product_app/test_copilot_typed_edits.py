@@ -595,11 +595,14 @@ def test_edit_review_keeps_the_failed_trip_check_and_requires_its_own_confirmati
         }
         answer = client.post(url + "/copilot/messages", headers=headers, json=request)
         assert answer.status_code == 200
-        assert "Day 4 has the most driving: 5 h 59 min" in answer.json()["turn"]["assistant_message"]
-        assert (
-            "Next: Day 5 5 h 26 min, Day 6 4 h 55 min, Day 2 4 h 31 min" in answer.json()["turn"]["assistant_message"]
-        )
-        assert answer.json()["session"]["accepted_plan_id"] == child
+        payload = answer.json()
+        message = payload["turn"]["assistant_message"]
+        assert "Day 4 has the most driving: 5 h 59 min" in message
+        assert "Next: Day 5 5 h 26 min, Day 6 4 h 55 min, Day 2 4 h 31 min" in message
+        assert payload["session"]["accepted_plan_id"] == child
+        request.update(client_message_id="client_message_" + uuid4().hex, message="Where do we sleep on Day 4?")
+        stay = client.post(url + "/copilot/messages", headers=headers, json=request).json()
+        assert "Comfort Inn & Suites Sequoia Kings Canyon" in stay["turn"]["assistant_message"]
 
 
 @pytest.mark.parametrize("touch_alert", [True, False])

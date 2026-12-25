@@ -1261,15 +1261,23 @@ class CopilotServiceMixin:
     ) -> Any:
         proposal = session.proposal or {}
         compiler = self.compiler_for_session(session)
+        # Nights come from the accepted plan, not the baseline timeline.
+        nights = compiler.accepted_lodging_by_day() if compiler is not None else None
         facts = build_trip_facts(
             view,
             context,
             repository_root=self.registry.repository_root,
             # A rest day holds no fixed stop: the same rule the planner applies.
             fixed_stop_ids=compiler.rest_day_fixed_stop_ids() if compiler is not None else (),
-            # Nights come from the accepted plan, not the baseline timeline.
-            lodging_by_day=compiler.accepted_lodging_by_day() if compiler is not None else None,
+            lodging_by_day=nights,
         )
+        if nights and (recorded_only or self.copilot.provider_name != "openai"):
+            # Use the itinerary's display names for local replies only. Do not
+            # relabel route anchors or send the presentation catalog to the model.
+            labels = view.get("trip_place_labels") or {}
+            for day in facts["days"]:
+                if day["lodging"]:
+                    day["lodging"] = labels.get(nights.get(day["day"])) or day["lodging"]
         if recorded_only:
             return facts
         facts.update(draft_facts(context, proposal, facts["trip"]))

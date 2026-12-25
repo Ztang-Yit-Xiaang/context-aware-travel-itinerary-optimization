@@ -1466,9 +1466,9 @@ def recorded_question(context, message: str) -> bool:
     text = _question_text(message)
     # After a save, "now" can refer to a day in the updated itinerary. With
     # an open preview its scope is ambiguous. Never strip it for live queries.
-    driving = text
-    if not context.draft_operations and not context.evaluated_proposal:
-        driving = re.sub(r"^(?:now,? |(?:[现現]在|目前)[，,]?\s*)| now$", "", text)
+    driving = re.sub(r"^(?:now,? |(?:[现現]在|目前)[，,]?\s*)| now$", "", text)
+    if driving != text and (context.draft_operations or context.evaluated_proposal):
+        return False
     return bool(
         re.fullmatch(
             r"(?:which|what) day (?:has|is) (?:the )?(?:(?:most|least) driving|(?:longest|shortest) driv(?:e|ing)(?: time)?)"
