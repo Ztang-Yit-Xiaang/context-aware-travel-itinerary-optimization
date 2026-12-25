@@ -1829,7 +1829,7 @@ def replacement_focus(context, history):
 
 
 def demo_visit_turn(context, history, message):
-    """Translate a single demo substitution into the same typed map request as live chat."""
+    """Bind one complete substitution to this trip or leave it for map review."""
     focus = replacement_focus(context, history)
     text = " ".join(message.strip().rstrip("。.!！").split())
     parts = re.split(r"\s*[,，。;；]\s*", text, maxsplit=1)
@@ -1860,7 +1860,12 @@ def demo_visit_turn(context, history, message):
                 trailing_instead = True
         if not focus and (trailing_instead or re.match(r"^(?:改去|[换換]成)", text)):
             focus = _visit_target(context, "this stop")
-        swap = re.fullmatch(r"(?:please )?(?:replace|swap|change) (.+?) (?:with|for|to) (.+)", text, re.I)
+        swap = re.fullmatch(
+            r"(?:(?:can|could|would) (?:you|we) |(?:i|we) (?:want|would like) to )?"
+            r"(?:please )?(?:replace|swap|change) (.+?) (?:with|for|to) (.+?)\??",
+            text,
+            re.I,
+        )
         swap = swap or re.fullmatch(r"(?:请|請)?(?:把|將|将)?(.+?)\s*(?:[换換]成|改成|改[為为])\s*(.+)", text)
         instead = re.fullmatch(r"(.+?) instead of (.+)", text, re.I)
         if swap and focus and swap[1].strip() in {"我想", "我", "那就", "想", "那", "it", "that"}:
@@ -1904,16 +1909,15 @@ def demo_visit_turn(context, history, message):
         # An exact registered alternative already has route evidence for this stop.
         # A different target or a custom duration still requires map review.
         if minutes is None:
+            from .copilot_place_translation import registered_aliases
+
             candidates = {
                 row["candidate_id"]
                 for row in context.capabilities.get("candidate_replacements", ())
                 if row["replaces_stop_id"] == target
             }
-            matches = [
-                place["place_id"]
-                for place in context.known_places
-                if place["place_id"] in candidates and place["name"].casefold() == query.casefold()
-            ]
+            aliases = registered_aliases(context)
+            matches = [pid for pid in candidates if query.casefold() in aliases.get(pid, ())]
             if len(matches) == 1:
                 action, query = "replace_registered", matches[0]
     return TravelTurn(

@@ -78,6 +78,56 @@ def _sse_events(response) -> list[dict]:
     return events
 
 
+def test_named_swap_prefers_the_matching_registered_route_over_a_model_web_search(api, monkeypatch):
+    from types import SimpleNamespace
+
+    from copilot_fixture import travel_turn
+
+    from itinerary_system.product_app import travel_research
+    from itinerary_system.product_app.openai_copilot import OpenAICopilotAdapter
+
+    client, service = api
+    target = "bixby_creek_bridge_viewpoint"
+    calls, searches = [], []
+    reading = travel_turn("discuss").model_copy(
+        update=dict(
+            action="replace_visit", target_stop_id=target, place_name="Point Lobos", public_search="Point Lobos"
+        )
+    )
+
+    async def parse(**kwargs):
+        calls.append(kwargs["text_format"].__name__)
+        return SimpleNamespace(output_parsed=reading)
+
+    async def record_search(*args):
+        searches.append(args[1])
+
+    monkeypatch.setattr(travel_research, "discover", record_search)
+    service.copilot = OpenAICopilotAdapter(
+        model="test", api_key="unused", client=SimpleNamespace(responses=SimpleNamespace(parse=parse))
+    )
+    session, headers = _session(client)
+    for message in (
+        "Please replace Bixby with Point Lobos.",
+        "Could we please swap Bixby for Point Lobos?",
+        "I want to replace Bixby with Point Lobos.",
+        "Change Bixby to Point Lobos",
+        "請把比克斯比大橋換成羅伯斯角。",
+    ):
+        calls.clear()
+        result = _message(client, session, headers, text=message).json()
+        turn = result["turn"]["interpretation"]
+        assert calls == ["TravelTurn"] and not searches
+        assert result["session"] == session
+        assert turn["state"] == "proposal_ready" and len(turn["intents"]) == 1
+        op = turn["intents"][0]
+        assert (op["type"], op["target_stop_id"], op["candidate_id"]) == (
+            "replace_nearby",
+            target,
+            "point_lobos_state_natural_reserve",
+        )
+
+
 def test_openai_compound_edits_are_grounded_in_one_typed_turn(api) -> None:
     from types import SimpleNamespace
 
