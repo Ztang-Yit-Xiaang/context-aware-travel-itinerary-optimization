@@ -48,11 +48,11 @@ _TYPE_TRIGGERS: dict[str, re.Pattern[str]] = {
     ),
     "remove_stop": re.compile(
         r"\b(?:remove|delete|drop|skip|cut|nix|ditch|scrap|take\s+\w+(?:\s+\w+)?\s+(?:out|off)|get\s+rid\s+of)\b"
-        r"|删除|刪除|去掉|不去",
+        r"|删除|刪除|去掉|移除|取消|不去",
         re.IGNORECASE,
     ),
     "replace_nearby": re.compile(
-        r"\b(?:replace|swap|switch|instead|use|choose|pick|substitute|for)\b|换成|換成|替换|替換", re.IGNORECASE
+        r"\b(?:replace|swap|switch|change|instead|use|choose|pick|substitute|for)\b|换成|換成|替换|替換", re.IGNORECASE
     ),
     "set_stop_duration": re.compile(
         r"\b(?:minutes?|mins?|hours?|hrs?|duration|spend|give|shorten|extend|longer|shorter|stay|visit|make|reduce)\b"
@@ -128,7 +128,7 @@ _TIME_SPAN = re.compile(
 def _numbers_as_digits(text: str) -> str:
     text = text.lower()
     text = re.sub(r"\b(?:an|one)\s+hour\s+and\s+a\s+half\b", "90 minutes", text)
-    text = re.sub(r"\b(?:half\s+an|a\s+half)\s+hour\b", "30 minutes", text)
+    text = re.sub(r"\bhalf(?:\s+an?)?\s+hour\b", "30 minutes", text)
     text = re.sub(r"\ba\s+quarter\s+(?:of\s+an\s+)?hour\b", "15 minutes", text)
     text = re.sub(r"\b(?:a\s+full|an|one\s+full)\s+hour\b", "1 hour", text)
     text = re.sub(
@@ -184,6 +184,7 @@ def _cjk_numbers_as_digits(text: str) -> str:
 
 def _durations(text: str) -> list[float]:
     found: list[float] = []
+    text = re.sub(r"(\d+)\s+(?:more|extra|additional|fewer|less)\s+(?=min|hour|hr)", r"\1 ", text)
 
     def take(match: re.Match[str]) -> str:
         hours = float(match.group(1)) if match.group(1) else 0.0
@@ -268,8 +269,6 @@ def named_places(context: Any, message: str) -> set[str]:
 
 def _minutes_used(intent: dict[str, Any]) -> list[float]:
     duration = ((intent.get("parameters") or {}).get("duration")) or {}
-    if duration.get("mode") == "exact":
-        return [float(duration.get("preferred_minutes"))]
     return sorted(
         {float(duration[k]) for k in ("minimum_minutes", "preferred_minutes", "maximum_minutes") if duration.get(k)}
     )
@@ -282,7 +281,8 @@ _CLAUSE_BREAK = re.compile(
 _ACTION_VERB = re.compile(
     r"\b(?:move|shift|put|swap|switch|bring|push|reschedule|lock|keep|protect|pin|fix|remove|delete|drop|skip|nix|ditch|"
     r"cut|take|replace|substitute|use|choose|pick|give|set|make|spend|shorten|extend|reduce|change|schedule|"
-    r"leave|visit|stays?|start|end|limit|allow)\b|移|挪|放到|排在|换|換|替|锁|鎖|保留|固定|删|刪|去掉|改|设|設|安排|停留",
+    r"leave|visit|stays?|start|end|limit|allow|add|trim)\b|移|挪|放到|排在|换|換|替|锁|鎖|保留|固定|删|刪|去掉|取消|改|设|設|安排|停留"
+    r"|[多少](?:玩|待|逛|停留)|延[长長]|增加|[缩縮]短|[减減]少",
     re.IGNORECASE,
 )
 _KEEP_VERB = re.compile(r"\b(?:leave|leaving|keep|stays?)\b|保留", re.IGNORECASE)
@@ -335,9 +335,26 @@ def _clauses(text: str, places: dict[str, dict[str, Any]]) -> list[tuple[str, se
     return rows
 
 
+def named_edit_batch(context: Any, message: str) -> bool:
+    """Select the multi-intent reader, never authorize an edit or infer an unnamed stop."""
+    if not _CLAUSE_BREAK.search(message.lower()):
+        return False
+    text = _numbers_as_digits(message)
+    places = _editable_places(context)
+    named = [
+        subjects
+        for part, subjects, _ in _clauses(text, places)
+        if subjects and _ACTION_VERB.search(part) and any(_mentions(part, places[pid]) for pid in subjects)
+    ]
+    return len(named) >= 2 and len(set.union(*named)) >= 2
+
+
 def _bound_to_clauses(context: Any, text: str, edits: list[dict[str, Any]], places: dict[str, dict[str, Any]]) -> bool:
     """Every value and verb the provider uses for a stop comes from a clause about that stop."""
+    from .copilot_relative_duration import relative_total
+
     rows = _clauses(text, places)
+    accounted_minutes: list[float] = []
     positions = {p["stop_id"]: p for p in (getattr(context, "capabilities", None) or {}).get("stop_positions") or ()}
     last_day = max((p["day"] for p in positions.values()), default=1)
     seen: set[tuple[str, Any]] = set()
@@ -350,13 +367,37 @@ def _bound_to_clauses(context: Any, text: str, edits: list[dict[str, Any]], plac
         ids = {intent.get("target_stop_id"), intent.get("candidate_id")} - {None}
         own = " ".join(part for part, subjects, _ in rows if subjects & ids)
         if not own and ids:
-            continue  # A selected stop named by pronoun only; the global checks cover it.
-        verbs = " ".join(verb for _, subjects, verb in rows if subjects & ids)
+            # Only the selected stop can be referenced solely by pronoun.
+            if target != getattr(context, "selected_stop_id", None) or not _PRONOUN.search(text):
+                return False
+            own = text
+        verbs = " ".join(verb for _, subjects, verb in rows if subjects & ids) or own
         trigger = _TYPE_TRIGGERS.get(intent["type"])
-        if trigger is not None and not trigger.search(verbs):
+        if trigger is None or (intent["type"] != "set_stop_duration" and not trigger.search(verbs)):
             return False
-        if intent["type"] == "set_stop_duration" and not set(_minutes_used(intent)) <= set(_durations(own)):
-            return False
+        if intent["type"] == "replace_nearby":
+            # Both ends must belong to a replacement clause. A candidate
+            # mentioned as the outgoing stop cannot authorize the inverse.
+            pairs = [part for part, subjects, verb in rows if ids <= subjects and trigger.search(verb)]
+            if len(ids) != 2 or not pairs:
+                return False
+            for part in pairs:
+                left = _mentions(part, places[target])
+                right = _mentions(part, places[intent["candidate_id"]])
+                if (
+                    left
+                    and right
+                    and min(right) < min(left)
+                    and re.search(r"\b(?:to|with)\b|[换換]成|改[成為为]", part[min(right) : min(left)])
+                ):
+                    return False
+        if intent["type"] == "set_stop_duration":
+            stated = _durations(own)
+            relative = relative_total(context, target, own, stated)
+            expected = sorted(stated) if relative is None else relative
+            if not expected or _minutes_used(intent) != expected:
+                return False
+            accounted_minutes.extend(stated)
         day = intent.get("destination_day") or (intent.get("parameters") or {}).get("day")
         current = positions.get(intent.get("target_stop_id") or "", {}).get("day")
         if day is not None and day != current and float(day) not in _days(own, last_day):
@@ -373,6 +414,10 @@ def _bound_to_clauses(context: Any, text: str, edits: list[dict[str, Any]], plac
                 return False
             if _FIRST.search(own) and not re.search(r"\b(?:before|after)\b", own) and index != 0:
                 return False
+    # Compare the amounts the traveler actually said, before translating any
+    # per-stop increments to totals. No quantity may be dropped or used twice.
+    if sorted(accounted_minutes) != sorted(_durations(text)) or any(not m.is_integer() for m in accounted_minutes):
+        return False
     # A clause that asks for an action on no known stop was dropped, not resolved.
     for part, subjects, _ in rows:
         if _ACTION_VERB.search(part) and not subjects and not _KEEP_VERB.search(part) and not _PRONOUN.search(part):
@@ -380,12 +425,16 @@ def _bound_to_clauses(context: Any, text: str, edits: list[dict[str, Any]], plac
     # The reverse direction: a clause that asks for a known kind of edit got one. "Lock A and give it
     # 90 minutes" answered with the duration alone drops the lock. A clause whose only verbs mean
     # "keep as is" may get no edit, and a verb no edit type names (set, change, 改) is not judged here.
-    for part, _, _ in rows:
+    for part, subjects, _ in rows:
         verbs = [match.group(0) for match in _ACTION_VERB.finditer(part)]
         known = [verb for verb in verbs if any(trigger.search(verb) for trigger in _TYPE_TRIGGERS.values())]
         if not known or all(_KEEP_VERB.fullmatch(verb) for verb in known):
             continue
-        if not any(_TYPE_TRIGGERS[intent["type"]].search(part) for intent in edits if intent["type"] in _TYPE_TRIGGERS):
+        if not any(
+            (not subjects or (intent.get("target_stop_id") or intent.get("candidate_id")) in subjects)
+            and _TYPE_TRIGGERS[intent["type"]].search(part)
+            for intent in edits
+        ):
             return False
     return True
 
@@ -396,11 +445,7 @@ def faithful_to_message(context: Any, message: str, intents: list[dict[str, Any]
     if _ALTERNATIVE.search(_TIME_SPAN.sub(" ", text)):
         return False
     positions = {p["stop_id"]: p for p in (getattr(context, "capabilities", None) or {}).get("stop_positions") or ()}
-    places = {
-        p["place_id"]: p
-        for p in context.known_places
-        if p.get("route_status") in {"accepted_stop", "registered_route_candidate"}
-    }
+    places = _editable_places(context)
     edits = [i for i in intents if i.get("type") not in {"answer_question", "request_clarification"}]
     if not edits:
         return False
@@ -413,15 +458,6 @@ def faithful_to_message(context: Any, message: str, intents: list[dict[str, Any]
     for pid, starts in named.items():
         if starts and pid not in used_ids and not any(_relation_anchor(text, start) for start in starts):
             return False
-    for intent in edits:
-        trigger = _TYPE_TRIGGERS.get(intent["type"])
-        if trigger is None or not trigger.search(message):
-            return False
-    # Durations: the provider's minutes are exactly the message's stated durations.
-    stated = sorted(_durations(text))
-    used = sorted(m for i in edits if i["type"] == "set_stop_duration" for m in _minutes_used(i))
-    if stated != used or any(m != int(m) for m in stated):
-        return False
     # Times: every stated clock time is used, and none is invented.
     windows = [(i.get("parameters") or {}) for i in edits if i["type"] == "set_stop_time_window"]
     used_times = {t for w in windows for t in (w.get("earliest_arrival"), w.get("latest_departure")) if t}

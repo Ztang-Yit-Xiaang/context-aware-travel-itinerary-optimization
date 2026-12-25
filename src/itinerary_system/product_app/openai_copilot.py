@@ -61,7 +61,7 @@ from .copilot import (
     validate_copilot_interpretation,
 )
 from .copilot_copy import clarification_examples, describe_proposal
-from .copilot_fidelity import faithful_to_message, named_places
+from .copilot_fidelity import faithful_to_message, named_edit_batch, named_places
 from .copilot_place_translation import CJK as CJK_TEXT
 from .copilot_place_translation import INSTRUCTIONS as PLACE_TRANSLATION_INSTRUCTIONS
 from .copilot_place_translation import (
@@ -69,6 +69,7 @@ from .copilot_place_translation import (
     apply_place_mentions,
     has_unnamed_chinese,
     needs_place_translation,
+    resolve_registered_names,
 )
 from .copilot_place_translation import translation_input as place_translation_input
 from .copilot_prompt import PromptBudgetError, build
@@ -356,6 +357,12 @@ class OpenAICopilotAdapter:
             and is_dated_big_sur_request(message)
         )
         resumed = resume_compound_clarification(context, history, message)
+        if isinstance(context, CopilotContextV2) and not resumed and not dated_request and CJK_TEXT.search(message):
+            # Only a multi-stop request needs aliases bound across clauses.
+            # Leave single or ambiguous mentions to the checked translation path.
+            bound = resolve_registered_names(context, message)
+            if named_edit_batch(context, bound):
+                message = bound
         guarded = resumed or request_semantic_guard(context, message, provider_dated_trip=dated_request)
         # Places named in Chinese: the provider says which span names which listed place, and the
         # English names replace those spans before any local check reads the message. A message that
@@ -404,7 +411,12 @@ class OpenAICopilotAdapter:
             dated_replan_parameters = _dated_trip_parameters(context, dates[0])
         from .copilot_memory import guard_contextual_output, interpret_context_request, is_local_choice
 
-        contextual = interpret_context_request(context, message) if combined is None and not dated_request else None
+        batch = isinstance(context, CopilotContextV2) and not dated_request and named_edit_batch(context, message)
+        contextual = (
+            interpret_context_request(context, message)
+            if combined is None and not dated_request and not batch
+            else None
+        )
         if is_parser_gap(contextual, message, context):
             wording_gap = wording_gap or contextual
             contextual = None
@@ -436,7 +448,7 @@ class OpenAICopilotAdapter:
         # A wording gap is already headed to the provider; one named stop must not answer for the whole request.
         inclusion = (
             _accepted_stop_inclusion(context, message)
-            if combined is None and contextual is None and wording_gap is None and not dated_request
+            if combined is None and contextual is None and wording_gap is None and not dated_request and not batch
             else None
         )
         if inclusion is not None:
@@ -521,11 +533,22 @@ class OpenAICopilotAdapter:
         # The traveler asked for an edit the parser could not read. Any proposal, a review-only one
         # included, must restate that edit; otherwise the request was dropped or changed.
         if (
-            wording_gap is not None
+            (wording_gap is not None or (batch and combined is None))
             and interpretation.state == "proposal_ready"
             and not faithful_to_message(context, message, [intent.as_dict() for intent in interpretation.intents])
         ):
-            return validate_copilot_interpretation(context=context, interpretation=wording_gap)
+            if wording_gap is not None and not batch:
+                return validate_copilot_interpretation(context=context, interpretation=wording_gap)
+            question = (
+                "我還不能把每項修改和對應的景點核對清楚。能再確認每站的地點、時間或替代景點嗎？行程尚未更改。"
+                if CJK_TEXT.search(message)
+                else "I couldn't match every change to the right stop. Could you confirm the stops and the change for each? Your trip is unchanged."
+            )
+            return CopilotInterpretationV1(
+                state="clarification_required",
+                assistant_message=question,
+                intents=(CopilotIntentV1(type="request_clarification", clarification_question=question),),
+            )
         if resolved_stop_edits and interpretation.state == "unsupported":
             return validate_copilot_interpretation(
                 context=context,
@@ -946,7 +969,7 @@ def _canonicalize_provider_copy(
         for intent in interpretation.intents
     )
     described = (
-        describe_proposal(context, intents)
+        describe_proposal(context, intents, chinese=bool(CJK_TEXT.search(message)))
         if interpretation.state == "proposal_ready"
         else clarification_examples(context)
         if interpretation.state == "clarification_required"

@@ -18,6 +18,7 @@ from .copilot import (
     CopilotContractError,
     DeterministicCopilotAdapter,
     explicit_visit_change,
+    forged_request,
     keep_original_request,
     matched_known_place,
     validate_copilot_interpretation,
@@ -34,7 +35,9 @@ from .copilot_answers import (
     read_travel_turn,
     replacement_question,
 )
+from .copilot_fidelity import named_edit_batch
 from .copilot_memory import bound_records, context_binding, derive_memory, empty_memory, project_capabilities
+from .copilot_place_translation import resolve_registered_names
 from .copilot_prompt import PROMPT_VERSION, prompt_sha256
 from .copilot_relative_duration import planned_visit_minutes, relative_duration_mismatch, resolve_relative_duration
 from .copilot_steps import StepOperation, StepOutcomeUnknown, StepRecordUnavailable, StepScope, running_operation
@@ -413,7 +416,9 @@ class CopilotServiceMixin:
                 brief = personal_brief(message)
                 from .worship import asks_about_worship, worship_reply
 
-                if brief is not None and asks_about_worship(brief) and self.copilot.provider_name == "openai":
+                if refused := forged_request(message):
+                    interpretation, preference_event = refused, None
+                elif brief is not None and asks_about_worship(brief) and self.copilot.provider_name == "openai":
                     interpretation, preference_event = await worship_reply(
                         self, session, context, brief, new_trip_profile=profile
                     )
@@ -550,6 +555,22 @@ class CopilotServiceMixin:
             if keep:
                 return keep, None
 
+        # TravelTurn has one target, so use the typed reader directly for
+        # explicit multi-stop edits. Keep questions and feedback in dialogue.
+        batch = False
+        if isinstance(context, CopilotContextV2) and clarification is None:
+            named_request = resolve_registered_names(context, message)
+            batch = named_edit_batch(context, named_request)
+            if not looks_like_plan_question(message):
+                if batch:
+                    request = re.sub(r"^\s*(?:I want to |I'd like to |请帮我|請幫我)", "", message, flags=re.I)
+                    if not personal_statement(request):
+                        return await self.copilot.interpret(context=context, history=history, message=message), None
+                else:
+                    relative = await resolve_relative_duration(context, history, named_request)
+                    if relative is not None:
+                        return relative, None
+
         facts = await run_blocking_to_completion(self._copilot_trip_facts, session, view, context, profile)
         from .indoor_options import comparison_reply, current_options, numbered_pick
 
@@ -609,6 +630,8 @@ class CopilotServiceMixin:
                 else "I couldn't read the full answer. Please try again.",
             ), None
         action = reading.action
+        if batch and action in ("set_minutes", "adjust_minutes", "move", "remove", "replace_registered"):
+            action = "edit_request"
         zh = bool(re.search(r"[\u3400-\u9fff]", message))
         if action == "outside_plan":
             return answered(
@@ -771,7 +794,11 @@ class CopilotServiceMixin:
             and not re.search(r"[?？]", message)
         ):
             return result, event
-        if reading.answer.strip() and result.state != "permission_required":
+        if (
+            reading.answer.strip()
+            and result.state != "permission_required"
+            and (reading.separate_question or result.state == "answered")
+        ):
             copy = reply.assistant_message + "\n\n" + result.assistant_message
             if len(copy) <= 4000:
                 result = replace(result, assistant_message=copy)

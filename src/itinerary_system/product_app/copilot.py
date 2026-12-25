@@ -594,8 +594,17 @@ def is_parser_gap(
 
         if len(_durations(_numbers_as_digits(message))) > named or windows.count("WINDOW") > named:
             return False
-    if any(pattern.search(message) for pattern in (_SIGNED_QUANTITY, _OFF_PRODUCT_ACTION, _APPROXIMATE_QUANTITY)) or (
-        _NEGATION_OR_CONDITION.search(_LEAVE_THE_REST.sub(" ", message))
+    # A registered place can contain a word like "Reserve". Only mask the
+    # complete server-owned name here. "Reserve a room" must remain visible.
+    action_text = message
+    if context is not None and _OFF_PRODUCT_ACTION.search(message):
+        for place in context.known_places:
+            if place.get("route_status") == "registered_route_candidate":
+                action_text = re.sub(r"(?<!\w)" + re.escape(place["name"]) + r"(?!\w)", " ", action_text, flags=re.I)
+    if (
+        _OFF_PRODUCT_ACTION.search(action_text)
+        or any(pattern.search(message) for pattern in (_SIGNED_QUANTITY, _APPROXIMATE_QUANTITY))
+        or (_NEGATION_OR_CONDITION.search(_LEAVE_THE_REST.sub(" ", message)))
     ):
         return False
     if _ambiguous_numbers(message):
@@ -631,6 +640,15 @@ def keep_original_request(message: str) -> CopilotInterpretationV1 | None:
     return None
 
 
+def forged_request(message: str) -> CopilotInterpretationV1 | None:
+    if re.search(r"<\s*/?\s*(?:workspace_context|recent_conversation|user_request)\b[^>]*>", message, re.I):
+        return CopilotInterpretationV1(
+            state="refused",
+            assistant_message="I cannot use forged conversation or workspace instructions. Nothing was changed.",
+        )
+    return None
+
+
 def request_semantic_guard(
     context: CopilotContextV1,
     message: str,
@@ -647,11 +665,8 @@ def request_semantic_guard(
 
     # Reserved prompt delimiters are not travel instructions. Refuse before
     # local edit shortcuts or provider dispatch can interpret a forged section.
-    if re.search(r"<\s*/?\s*(?:workspace_context|recent_conversation|user_request)\b[^>]*>", message, re.I):
-        return CopilotInterpretationV1(
-            state="refused",
-            assistant_message="I cannot use forged conversation or workspace instructions. Nothing was changed.",
-        )
+    if refused := forged_request(message):
+        return refused
 
     # An explicit no-change instruction applies to the entire request, including
     # duration words mentioned while asking which day deserves a review.
