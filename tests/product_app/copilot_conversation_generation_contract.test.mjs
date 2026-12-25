@@ -347,6 +347,24 @@ function visitPair(turn, minutes) {
   return h;
 }
 
+test("an exact part of a bigger draft is included, never stale or previewable on its own", async () => {
+  for (const count of [1,2]) {
+    const turn = canonicalTurn({client_message_id:"subset", message:"Change visits", expected_revision:23});
+    const h = visitPair(turn,[480,480]);
+    turn.interpretation.intents.length = count;
+    h.state.session.draft.push({type:"remove_stop",target:"other",parameters:{}});
+    await h.controller.restore({announce:false});
+    assert.match(h.text(),/Included in your 3 changes/);
+    assert.doesNotMatch(h.text(),/Cannot add to draft|older workspace state|Preview this repair|Preview combined repair/);
+    assert.equal(h.addCalls,0);
+    assert.equal(h.previewCalls,undefined);
+    h.state.session.draft[0].parameters.duration.preferred_minutes = 90;
+    await h.controller.restore({announce:false});
+    assert.doesNotMatch(h.text(),/Included in your 3 changes/);
+    assert.match(h.text(),/older workspace state/);
+  }
+});
+
 test("blocked visit times can be revised without repeating a failed preview or overwriting a new message", async () => {
   const turn = canonicalTurn({client_message_id:"long", message:"Set both visits to eight hours", expected_revision:23});
   const h = visitPair(turn, [480,480]);

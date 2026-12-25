@@ -1553,6 +1553,22 @@ export function createCopilotController({
         return actions;
       }
     }
+    // A manual Add can make this exact suggestion one part of a larger
+    // draft. Acknowledge it without authorizing a partial preview or replay.
+    const total = getState().session.draft.length;
+    if (!ready && editIntents.length && total > editIntents.length && editIntents.every(({intent, actionability}) =>
+      intent.target_stop_id && actionability.allowed && intentAlreadyDrafted(intent))) {
+      const note = document.createElement("p");
+      note.className = "copilot-proposal-note";
+      note.textContent = `Included in your ${total} changes. Review them together before saving.`;
+      const changes = button("compare", "Review all changes", () => {
+        if (!originIsCurrent(origin)) return toast(staleReason, true);
+        close();
+        navigate("/app/repairs");
+      });
+      actions.append(note, changes, evidence);
+      return actions;
+    }
     if (ready) {
       const review = button("map", "Review route on map", () => {
         const latest = originIsCurrent(origin) && reviewableRoute();
@@ -1668,7 +1684,10 @@ export function createCopilotController({
         if (!previewEligibility.allowed) {
           const note = document.createElement("p");
           note.className = "copilot-proposal-note";
-          note.textContent = previewEligibility.reason;
+          note.textContent = !alreadyAdded && intent.target_stop_id && total
+              && getState().session.draft.every(op => op.target !== intent.target_stop_id)
+            ? "Your other changes are still in the draft. Add this one to preview them together."
+            : previewEligibility.reason;
           row.append(note);
         } else if (alreadyAdded) {
           const note = document.createElement("p");
