@@ -293,21 +293,17 @@ class PlacesServiceMixin:
             return parent, geography, compiler._base_bundle.route_matrix or {}, "accepted"
         proposal = session.proposal or {}
         if (
-            proposal.get("state") != "eligible"
-            or proposal.get("child_plan_id") != plan_id
+            proposal.get("child_plan_id") != plan_id
             or proposal.get("parent_plan_id") != parent["plan_id"]
             or proposal.get("parent_plan_content_hash") != parent["content_hash"]
             or proposal.get("draft_content_hash") != _draft_content_hash(session.draft)
         ):
             raise WorkspaceError("interest_preview_unavailable", 409)
-        compiled = compiler.compile(session.draft, accepted_plan_id=session.accepted_plan_id, read_only=True)
+        compiled = self.preview_for_selection(session, compiler=compiler)
+        if compiled is None:
+            raise WorkspaceError("interest_preview_unavailable", 409)
         child, certificate = compiled.child_plan or {}, compiled.certificate or {}
-        if (
-            compiled.state != "eligible"
-            or certificate.get("comparison_eligibility") != "eligible"
-            or child.get("plan_id") != plan_id
-            or child.get("content_hash") != proposal.get("child_plan_content_hash")
-        ):
+        if compiled.state == "eligible" and certificate.get("comparison_eligibility") != "eligible":
             raise WorkspaceError("interest_preview_unavailable", 409)
         geography = self._accepted_geography_plan(
             session.run_id,

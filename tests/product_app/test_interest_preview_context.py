@@ -16,6 +16,17 @@ ROOT = Path(__file__).resolve().parents[2]
 
 @pytest.fixture(scope="module")
 def evaluated_preview(tmp_path_factory):
+    yield from _new_preview(tmp_path_factory)
+
+
+@pytest.fixture
+def preview_to_accept(tmp_path_factory):
+    # Accepting changes the pointer for every session in this workspace.
+    # Keep the shared read-only fixture intact even when tests run out of order.
+    yield from _new_preview(tmp_path_factory)
+
+
+def _new_preview(tmp_path_factory):
     app = create_product_app(
         repository_root=ROOT,
         state_root=tmp_path_factory.mktemp("interest-preview"),
@@ -159,8 +170,8 @@ def test_selection_consults_current_accepted_snapshot_routes(evaluated_preview, 
     assert response.json()["session"]["selected_segment_id"] == "snapshot_only_leg"
 
 
-def test_preview_can_still_be_accepted_after_interest_route_selection(evaluated_preview):
-    client, _, payload, path, headers = evaluated_preview
+def test_preview_can_still_be_accepted_after_interest_route_selection(preview_to_accept):
+    client, _, payload, path, headers = preview_to_accept
     geography = payload["proposal"]["geography_plan"]
     leg = next(f["properties"] for f in geography["validated_legs"]["features"] if f["properties"]["day"] == 5)
     selected = client.post(

@@ -99,6 +99,7 @@ function harness(action, { stop = "shared", segment = null, proposal = "eligible
     + section("function selectedAcceptedRouteFeature(", "function ")
     + section("function findRouteLeg(", "function mapEditCapability(")
     + section("function findSelectedStop()", "function metricCell(") + helper
+    + section("function resetInterestRegions(", "async function fetchInterestRegions(")
     + section("function draftImpactRequestIsCurrent(", "async function loadDraftImpactPreview(")
     + section("async function addDraft(", "async function addCopilotDraft(")
     + section("async function undoDraft()", "async function previewDraft(");
@@ -116,6 +117,16 @@ function harness(action, { stop = "shared", segment = null, proposal = "eligible
       return result;
     } };
 }
+
+test("saving after a failed Explore request lets the newly saved route load its own places", () => {
+  const {state, functions, next} = harness("undoDraft");
+  state.interestRegions = { enabled: true, status: "failed", error: "obsolete", generation: 3 };
+  functions.installDraftMutationSession({...next, accepted_plan_id: "child", proposal: null});
+  assert.equal(state.interestRegions.enabled, true);
+  assert.equal(state.interestRegions.status, "idle");
+  assert.equal(state.interestRegions.error, null);
+  assert.equal(state.interestRegions.generation, 4);
+});
 
 for (const stop of ["shared", "child-only"]) {
   test(`confirmed waypoint withdrawal and later Undo preserve the corrected ${stop} hint`, async () => {
