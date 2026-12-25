@@ -304,6 +304,73 @@ def test_openai_answers_complete_trip_facts_without_sending_or_learning(api) -> 
         assert "whole question" in result["turn"]["assistant_message"]
 
 
+def test_openai_trip_length_is_not_a_destination_or_a_new_brief(api):
+    from types import SimpleNamespace
+
+    from copilot_fixture import travel_turn
+
+    from itinerary_system.product_app.openai_copilot import OpenAICopilotAdapter
+    from itinerary_system.product_app.trip_brief import _local_brief
+
+    client, service = api
+    sent = []
+    reply = travel_turn("discuss", "Let's look at the whole question.")
+
+    async def parse(**kwargs):
+        sent.append(kwargs["text_format"].__name__)
+        return SimpleNamespace(output_parsed=reply)
+
+    service.copilot = OpenAICopilotAdapter(
+        model="test", api_key="unused", client=SimpleNamespace(responses=SimpleNamespace(parse=parse))
+    )
+
+    def ask(text):
+        sent.clear()
+        session, headers = _session(client)
+        response = _message(client, session, headers, text=text)
+        assert response.status_code == 200, response.text[:200]
+        assert response.json()["session"] == session
+        return response.json()["turn"]
+
+    for message, days in (
+        ("Plan a one-day trip", 1),
+        ("Plan a fourteen day itinerary", 14),
+        ("Plan a two week trip.", 14),
+        ("Plan a two-week itinerary", 14),
+        ("Please plan a 10-day road trip", 10),
+        ("Plan a twelve-day trip", 12),
+        ("把行程改成十天。", 10),
+        ("請把行程改為兩週", 14),
+    ):
+        result = ask(message)
+        assert not sent
+        assert result["interpretation"]["state"] == "proposal_ready"
+        (intent,) = result["interpretation"]["intents"]
+        assert intent["type"] == "replan_trip" and intent["parameters"]["total_days"] == days
+        if days == 1:
+            assert "fit a 1-day California trip" in result["assistant_message"]
+            assert "only if you confirm" in result["assistant_message"]
+        assert not result.get("preference_event")
+
+    for text in ("Should we plan a two week trip?", "Plan a 10-day trip if the roads are open.", "把行程改成三四天"):
+        assert "whole question" in ask(text)["assistant_message"]
+        assert sent == ["TravelTurn"]
+    reply = reply.model_copy(update={"action": "outside_plan", "place_name": "日本"})
+    assert "還沒有實作" in ask("去日本玩14天")["assistant_message"]
+    assert sent == ["TravelTurn"]
+
+    for text in (
+        "Plan a 14-day California road trip from San Francisco to Los Angeles. Include Monterey.",
+        "Plan my California trip\n14天从旧金山到洛杉矶",
+    ):
+        reply = _local_brief(text)
+        turn = ask(text)
+        assert sent == ["_Brief"]
+        assert turn["interpretation"]["state"] == "clarification_required"
+        assert "1–7" in turn["assistant_message"] and "14" in turn["assistant_message"]
+        assert "How many days" not in turn["assistant_message"]
+
+
 def test_conversation_auth_empty_record_and_deterministic_send_are_separate_from_plan_state(api) -> None:
     client, service = api
     session, headers = _session(client)
