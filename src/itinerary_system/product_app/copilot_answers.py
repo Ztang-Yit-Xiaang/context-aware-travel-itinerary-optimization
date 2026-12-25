@@ -1428,10 +1428,18 @@ _DAY = r"(?:day\s*\d{1,2}|(?:the )?(?:current|selected|this) day)"
 _ZH_DAY = r"(?:第\s*(?:\d{1,2}|[一二兩两三四五六七八九十]{1,3})\s*天|[这這]一天|[这這当當]天)"
 _ZH_DRIVE_RANK = r"哪一?天(?:的)?(?:[开開][车車]|[车車]程|[驾駕][驶駛])(?:[时時][间間])?最[长長久短多少]"
 _ZH_COST = r"(?:[这這]趟(?:旅行|行程)|[这這]次旅行)(?:大概|[预預][计計])?(?:要|花|要花)?多少[钱錢]"
+_OVERNIGHT = (
+    rf"(?:where (?:(?:do|will) we (?:stay|sleep)|are we staying)|(?:which|what) hotel are we staying at) on {_DAY}"
+    rf"|{_ZH_DAY}\s*(?:晚上)?(?:我[们們]?)?住在?哪(?:[里裡儿兒]|[个個家](?:酒店|旅[馆館]|[饭飯]店))?"
+)
+_ZH_VISIT_TOTAL = rf"{_ZH_DAY}的?景[点點](?:一共|[總总]共|各|合[計计])?停留(?:多久|多少分[钟鐘])"
 
 
 def _question_text(message: str) -> str:
     text = " ".join(message.casefold().split()).rstrip(" ?？.。!")
+    # Share the planner's number vocabulary. Only normalize a day reference,
+    # leaving names and any additional clauses intact for the whole-question check.
+    text = re.sub(r"\bday ([a-z-]+)(?=$| take\b)", lambda m: f"day {_trip_number(m[1]) or m[1]}", text)
     return re.sub(r"^(?:(?:can|could) you (?:please )?tell me |[请請][问問]\s*)", "", text)
 
 
@@ -1450,14 +1458,15 @@ def recorded_question(context, message: str) -> bool:
     return bool(
         re.fullmatch(
             r"(?:which|what) day (?:has|is) (?:the )?(?:(?:most|least) driving|(?:longest|shortest) driv(?:e|ing)(?: time)?)"
-            r"|how (?:much driving (?:is there|do we have)|long (?:do we drive|is the drive))"
+            r"|how (?:much driving (?:is there|do we have)|long (?:do we drive|are we driving|is the drive))"
             rf"(?: (?:in total|on (?:this trip|{_DAY})))?"
             r"|what(?: is|'s) (?:the |our )?total driving(?: time)?"
             r"|(?:roughly )?how much (?:will|does) (?:this|the|our|my) trip cost(?: roughly)?"
             r"|what(?: is|'s) (?:the |our |my )?(?:trip )?budget(?: estimate)?"
             r"|(?:which days are|do we have any) rest days"
             r"|what should i know about the stops on the selected day"
-            rf"|(?:tell me about|summari[sz]e|what(?: is|'s) on|where (?:do|will) we (?:stay|sleep) on) {_DAY}"
+            rf"|(?:tell me about|summari[sz]e|what(?: is|'s) on) {_DAY}"
+            rf"|{_OVERNIGHT}|{_ZH_VISIT_TOTAL}"
             rf"|how long do the (?:stops|visits) on {_DAY} take(?: in total)?"
             r"|which stop has the highest (?:recorded |saved )?weather risk"
             rf"|{_ZH_DRIVE_RANK}|{_ZH_COST}"
@@ -1493,7 +1502,7 @@ def local_answer(context: CopilotContextV1, facts: dict[str, Any], message: str)
                         day_ids=[row["day"]],
                     )
         return None
-    recorded = _weather_answer(context, facts, message) or _visit_time_answer(context, facts, message)
+    recorded = _weather_answer(context, facts, message) or _visit_time_answer(context, facts, text)
     if recorded is not None:
         return recorded
     if re.search(_ZH_COST, text):
@@ -1584,6 +1593,13 @@ def local_answer(context: CopilotContextV1, facts: dict[str, Any], message: str)
         return answered(context, f"Rest days: {listed}. {REST_DAY_RULE}", day_ids=list(light))
     if day in context.allowed_days:
         row = next(item for item in days if item["day"] == day)
+        if re.fullmatch(_OVERNIGHT, text):
+            night = row["lodging"]
+            if re.search(r"[\u3400-\u9fff]", text):
+                reply = f"第 {day} 天預計住在 {night}。" if night else f"第 {day} 天沒有記錄過夜住宿。"
+            else:
+                reply = f"Day {day} · Overnight at {night}." if night else f"Day {day} · No overnight stay is recorded."
+            return answered(context, reply, day_ids=[day])
         if re.search(r"開車|开车|駕駛|驾驶|車程|车程", text):
             minutes, miles = row["drive_minutes"], row["drive_miles"]
             if minutes is None:
@@ -1601,8 +1617,6 @@ def local_answer(context: CopilotContextV1, facts: dict[str, Any], message: str)
             or "no stops"
         )
         lodging = f" Overnight: {row['lodging']}." if row["lodging"] else ""
-        if not lodging and re.search(r"\b(?:stay|sleep) on\b", text):
-            lodging = " No overnight stay is recorded for this day."
         alerts = [s["name"] for s in row["stops"] if s.get("weather_feasible") is False]
         weather = f" Saved weather alert: {', '.join(alerts)}." if alerts else ""
         return answered(

@@ -285,6 +285,16 @@ def test_openai_answers_complete_trip_facts_without_sending_or_learning(api) -> 
         ("Could you tell me which day has the least driving?", "48 min", [1]),
         ("How much driving is there on this trip?", "32 h 32 min", []),
         ("Where do we sleep on Day 3?", "Yosemite Southgate", [3]),
+        ("Where are we staying on day 3?", "Yosemite Southgate", [3]),
+        ("Which hotel are we staying at on day three?", "Yosemite Southgate", [3]),
+        ("第三天住在哪里？", "Yosemite Southgate", [3]),
+        ("請問第三天晚上我們住哪裡？", "Yosemite Southgate", [3]),
+        ("第七天住哪家酒店？", "沒有", [7]),
+        ("Where are we staying on Day 7?", "No overnight stay", [7]),
+        ("How long are we driving on day four?", "10 h 04 min", [4]),
+        ("How long are we driving on Day 4?", "10 h 04 min", [4]),
+        ("第四天景点一共停留多久？", "90 分鐘", [4]),
+        ("第四天的景點各停留多久？", "90 分鐘", [4]),
         ("How long do the stops on Day 6 take in total?", "45 min", [6]),
         ("How long do I have at Yosemite?", "45 min", [3]),
         ("請問在優勝美地停留多久？", "45 分鐘", [3]),
@@ -298,6 +308,14 @@ def test_openai_answers_complete_trip_facts_without_sending_or_learning(api) -> 
         turn = result["turn"]
         assert turn["interpretation"]["state"] == "answered" and expected in turn["assistant_message"]
         assert turn["interpretation"]["highlights"]["day_ids"] == days
+        if "停留多久" in text and days == [4]:
+            assert "Sequoia National Park · 45 分鐘" in turn["assistant_message"]
+            assert "Kings Canyon National Park · 45 分鐘" in turn["assistant_message"]
+            assert "Yosemite" not in turn["assistant_message"]
+            assert turn["interpretation"]["highlights"]["stop_ids"] == [
+                "sequoia_national_park",
+                "kings_canyon_national_park",
+            ]
         assert not turn.get("preference_event")
         assert result["session"] == session
         replay = _message(client, session, headers, text=text, client_message_id=identifier).json()
@@ -310,6 +328,9 @@ def test_openai_answers_complete_trip_facts_without_sending_or_learning(api) -> 
         "How much time should I spend at Yosemite?",
         "How long do I have at Yosemite and Sequoia?",
         "第三天開車要多久？可以少開一點嗎？",
+        "第三天住哪里？如果下雨，能推荐一家便宜点的酒店吗？",
+        "Where are we staying on day 3, and can you change the hotel?",
+        "第四天景点一共停留多久？把红杉国家公园换掉好吗？",
         "Which day has the most driving in the preview?",
         "How much will this trip cost if we stay another night?",
         "I avoid long drives. Which day has the most driving?",
@@ -318,6 +339,17 @@ def test_openai_answers_complete_trip_facts_without_sending_or_learning(api) -> 
         result = _message(client, session, headers, text=text).json()
         assert sent == ["TravelTurn"], text
         assert "whole question" in result["turn"]["assistant_message"]
+
+    # A conditional removal needs a new road check. Never quote the current
+    # driving time as an answer about a hypothetical route.
+    sent.clear()
+    hypothetical = _message(
+        client, session, headers, text="How long are we driving on Day 4 if we skip Sequoia?"
+    ).json()
+    assert hypothetical["turn"]["interpretation"]["state"] == "clarification_required"
+    assert "preview skipping" in hypothetical["turn"]["assistant_message"]
+    assert "10 h 04 min" not in hypothetical["turn"]["assistant_message"]
+    assert hypothetical["session"] == session and not sent
 
 
 def test_conversation_auth_empty_record_and_deterministic_send_are_separate_from_plan_state(api) -> None:
