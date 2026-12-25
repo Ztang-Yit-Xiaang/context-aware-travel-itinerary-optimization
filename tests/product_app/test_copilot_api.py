@@ -280,6 +280,24 @@ def test_openai_compound_edits_are_grounded_in_one_typed_turn(api) -> None:
         assert answer["state"] == "clarification_required" and reason in answer["assistant_message"]
         assert [row["type"] for row in answer["intents"]] == ["request_clarification"]
 
+    # "It" refers to the complete factual question's sole named visit, not
+    # the selected map stop or a second stop in the remaining instruction.
+    proposed = [visit(yosemite, 120), skip]
+    for text in (
+        "How long do I have at Yosemite? Make it two hours and skip Sequoia.",
+        "How long do I have at Yosemite? Could you make it two hours and skip Sequoia.",
+        "我在 Yosemite 停留多久？把它改成两小时，然后跳过红杉国家公园。",
+    ):
+        calls.clear()
+        response = _message(client, session, headers, text=text).json()
+        assert calls == ["OpenAIInterpretationSchemaV2"] and response["session"] == session
+        assert response["turn"]["user_message"] == text
+        interpretation = response["turn"]["interpretation"]
+        assert interpretation["state"] == "proposal_ready" and "45" in interpretation["assistant_message"]
+        assert [{k: v for k, v in i.items() if v is not None} for i in interpretation["intents"]] == proposed
+        assert "Yosemite National Park" in requests[-1]
+        assert "?" not in requests[-1] and "？" not in requests[-1]
+
     # The live reader sometimes tags a replacement as a stop as well as
     # (or instead of) a candidate. Neither variant changes the typed edit.
     proposed = [swap, visit(yosemite, 75)]
@@ -480,6 +498,7 @@ def test_openai_answers_complete_trip_facts_without_sending_or_learning(api) -> 
 
     for text in (
         "Which day has the most driving, and could you shorten it?",
+        "How long do the stops on Day 4 take? Make it two hours and skip Sequoia.",
         "Which day has the most driving? Also make Yosemite 2 hours.",
         "哪天开车最久？顺便把优胜美地改成两小时。",
         "How much time should I spend at Yosemite?",

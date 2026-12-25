@@ -1452,6 +1452,29 @@ def _visit_question_target(context, text):
     return _visit_target(context, match[1] or match[2]) if match else None
 
 
+def following_visit_request(context, question, request):
+    """Bind a leading 'it' only to the visit asked about in this very message."""
+    from .copilot_fidelity import _PRONOUN
+
+    reference = re.match(
+        r"^(?:(?:(?:can|could|would) (?:you|we) )?(?:(?:please|also|then)[, ]+)*"
+        r"(?:make|set|change|extend|shorten|skip|remove|move|replace)\s+"
+        r"(?P<en>it|this visit|this stop|that stop)\b|(?:[请請]|[顺順]便|再)?(?:把|[将將])?(?P<zh>它|[这這]一站))",
+        request,
+        re.I,
+    )
+    if not reference:
+        # Leave unresolved references in the full dialogue, including the
+        # preceding question, rather than making the remaining names the focus.
+        return None if _PRONOUN.search(request) else request
+    target = _visit_question_target(context, _question_text(question))
+    if target is None:
+        return None  # A day total or a hotel does not identify one visit.
+    start, end = reference.span("en" if reference["en"] else "zh")
+    name = next((p["name"] for p in context.known_places if p["place_id"] == target), None)
+    return request[:start] + name + request[end:] if name else None
+
+
 def recorded_question(context, message: str) -> bool:
     """Route only entire questions answered by saved records. Any extra clause needs dialogue."""
     text = _question_text(message)

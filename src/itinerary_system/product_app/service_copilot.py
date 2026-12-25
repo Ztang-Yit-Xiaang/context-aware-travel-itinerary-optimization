@@ -30,6 +30,7 @@ from .copilot_answers import (
     demo_visit_turn,
     dialogue_edit,
     draft_facts,
+    following_visit_request,
     local_answer,
     looks_like_plan_question,
     read_travel_turn,
@@ -567,10 +568,10 @@ class CopilotServiceMixin:
         # complete, answerable fact from a self-contained edit request. The
         # full turn already passed the forged-request guard and stays in chat.
         parts = re.split(r"(?<=[?？])\s*", message.strip(), maxsplit=1)
-        question = None
+        question, request = None, message
         if clarification is None and len(parts) == 2 and parts[1] and recorded_question(context, parts[0]):
-            question = parts[0]
-        request = parts[1] if question else message
+            if bound := following_visit_request(context, parts[0], parts[1]):
+                question, request = parts[0], bound
         # TravelTurn has one target, so use the typed reader directly for
         # explicit multi-stop edits. Keep questions and feedback in dialogue.
         batch = False
