@@ -208,7 +208,8 @@ def test_retry_reads_the_status_and_one_confirmation_sends_only_the_unfinished_s
         page.goto(url + "/app", wait_until="domcontentloaded")
         open_chat()
         box = page.locator("#copilot-input")
-        box.fill("Lock Golden Gate Bridge" if mode == "edit" else "Which day has the most driving?")
+        # A plain driving total no longer calls the provider. Exercise a real advice turn.
+        box.fill("Lock Golden Gate Bridge" if mode == "edit" else "What could make our longest drive more enjoyable?")
         box.press("Enter")
         retry_button().wait_for()
         first = (1, 0) if mode == "single" else (1, 1)

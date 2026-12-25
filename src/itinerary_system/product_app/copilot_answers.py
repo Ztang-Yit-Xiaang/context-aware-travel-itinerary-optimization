@@ -1424,15 +1424,86 @@ def _weather_answer(context, facts, message):
     )
 
 
-def local_answer(context: CopilotContextV1, facts: dict[str, Any], message: str) -> CopilotInterpretationV1 | None:
-    """Deterministic answers used when no language model is configured."""
+_DAY = r"(?:day\s*\d{1,2}|(?:the )?(?:current|selected|this) day)"
+_ZH_DAY = r"(?:第\s*(?:\d{1,2}|[一二兩两三四五六七八九十]{1,3})\s*天|[这這]一天|[这這当當]天)"
+_ZH_DRIVE_RANK = r"哪一?天(?:的)?(?:[开開][车車]|[车車]程|[驾駕][驶駛])(?:[时時][间間])?最[长長久短多少]"
+_ZH_COST = r"(?:[这這]趟(?:旅行|行程)|[这這]次旅行)(?:大概|[预預][计計])?(?:要|花|要花)?多少[钱錢]"
 
-    text = message.lower()
+
+def _question_text(message: str) -> str:
+    text = " ".join(message.casefold().split()).rstrip(" ?？.。!")
+    return re.sub(r"^(?:(?:can|could) you (?:please )?tell me |[请請][问問]\s*)", "", text)
+
+
+def _visit_question_target(context, text):
+    match = re.fullmatch(
+        r"how (?:long|much time) (?:do|will) (?:we|i) (?:have|spend) at (.+)"
+        r"|(?:我[们們]?)?在(.+?)停留多久",
+        text,
+    )
+    return _visit_target(context, match[1] or match[2]) if match else None
+
+
+def recorded_question(context, message: str) -> bool:
+    """Route only entire questions answered by saved records. Any extra clause needs dialogue."""
+    text = _question_text(message)
+    return bool(
+        re.fullmatch(
+            r"(?:which|what) day (?:has|is) (?:the )?(?:(?:most|least) driving|(?:longest|shortest) driv(?:e|ing)(?: time)?)"
+            r"|how (?:much driving (?:is there|do we have)|long (?:do we drive|is the drive))"
+            rf"(?: (?:in total|on (?:this trip|{_DAY})))?"
+            r"|what(?: is|'s) (?:the |our )?total driving(?: time)?"
+            r"|(?:roughly )?how much (?:will|does) (?:this|the|our|my) trip cost(?: roughly)?"
+            r"|what(?: is|'s) (?:the |our |my )?(?:trip )?budget(?: estimate)?"
+            r"|(?:which days are|do we have any) rest days"
+            r"|what should i know about the stops on the selected day"
+            rf"|(?:tell me about|summari[sz]e|what(?: is|'s) on|where (?:do|will) we (?:stay|sleep) on) {_DAY}"
+            rf"|how long do the (?:stops|visits) on {_DAY} take(?: in total)?"
+            r"|which stop has the highest (?:recorded |saved )?weather risk"
+            rf"|{_ZH_DRIVE_RANK}|{_ZH_COST}"
+            rf"|{_ZH_DAY}\s*(?:[开開][车車]|[车車]程|[驾駕][驶駛])(?:要|有)?(?:多久|多[长長]|多少(?:分[钟鐘]|小[时時]))",
+            text,
+        )
+        or _visit_question_target(context, text)
+    )
+
+
+def local_answer(context: CopilotContextV1, facts: dict[str, Any], message: str) -> CopilotInterpretationV1 | None:
+    """Recorded answers for complete factual questions and broader offline fallback."""
+
+    text = _question_text(message)
     days = facts["days"]
     budget = facts["budget_estimate_usd"]
+    target = _visit_question_target(context, text)
+    if target:
+        for row in days:
+            for stop in row["stops"]:
+                if stop["stop_id"] == target:
+                    zh = text.endswith("停留多久")
+                    minutes = stop["visit_minutes"]
+                    duration = (
+                        _fmt_minutes(minutes, chinese=zh) if minutes is not None else ("未記錄" if zh else NOT_RECORDED)
+                    )
+                    return answered(
+                        context,
+                        f"第 {row['day']} 天 · {stop['name']}，停留時間為 {duration}。"
+                        if zh
+                        else f"Day {row['day']} · {stop['name']}. Planned visit time: {duration}.",
+                        stop_ids=[target],
+                        day_ids=[row["day"]],
+                    )
+        return None
     recorded = _weather_answer(context, facts, message) or _visit_time_answer(context, facts, message)
     if recorded is not None:
         return recorded
+    if re.search(_ZH_COST, text):
+        return answered(
+            context,
+            f"{facts['trip']['days']} 天預估共 {budget['total']:,} 美元，預算為 {budget['user_budget']:,} 美元。\n"
+            f"住宿 {budget['lodging']:,}、餐飲 {budget['food']:,}、景點 {budget['attractions']:,}、"
+            f"油費 {budget['fuel']:,}、當地交通 {budget['local_transport']:,} 美元。"
+            "費用按每日估價和已記錄的里程計算，實際房價未確認。",
+        )
     # "spend" alone is usually time ("how long do we spend at Bixby"); money needs a money word.
     if re.search(r"\b(?:budget|cost|costs|price|expensive|money|afford|dollars?|usd)\b|\$", text) or re.search(
         r"\bhow\s+much\b(?:(?!\b(?:time|hours?|minutes?|driving|at)\b).)*\bspend\b", text
@@ -1450,8 +1521,12 @@ def local_answer(context: CopilotContextV1, facts: dict[str, Any], message: str)
         if re.search(r"[\u3400-\u9fff]", text):
             return answered(context, f"這趟行程有 {len(days)} 天，沒有第 {day} 天的記錄。")
         return answered(context, f"Day {day} is outside this {len(days)}-day trip.")
+    zh_rank = re.search(_ZH_DRIVE_RANK, text)
     if day is None and (
-        re.search(r"\b(?:most|longest|least|shortest|total|how\s+much|how\s+long)\b.*\b(?:driv|drive|road|car)", text)
+        zh_rank
+        or re.search(
+            r"\b(?:most|longest|least|shortest|total|how\s+much|how\s+long)\b.*\b(?:driv|drive|road|car)", text
+        )
         or re.search(r"\bdriv\w*\b.*\b(?:most|longest|least|shortest|total)\b", text)
     ):
         ranked = sorted(
@@ -1460,6 +1535,18 @@ def local_answer(context: CopilotContextV1, facts: dict[str, Any], message: str)
             reverse=True,
         )
         missing = [row["day"] for row in days if row["drive_minutes"] is None]
+        if zh_rank:
+            if not ranked:
+                return answered(context, "行程裡沒有完整的車程記錄。")
+            shortest = zh_rank[0][-1] in "短少"
+            row = ranked[-1] if shortest else ranked[0]
+            drive = _fmt_minutes(row["drive_minutes"], chinese=True)
+            note = f" 第 {'、'.join(map(str, missing))} 天的車程未記錄。" if missing else ""
+            return answered(
+                context,
+                f"第 {row['day']} 天的車程最{'短' if shortest else '長'}，預計開車 {drive}。{note}",
+                day_ids=[row["day"]],
+            )
         unrecorded = f" Driving is not recorded for {', '.join(f'Day {day}' for day in missing)}." if missing else ""
         if re.search(r"\btotal\b", text) or not re.search(r"\b(?:most|longest|least|shortest)\b", text):
             if facts["trip"]["total_drive_minutes"] is None:
@@ -1514,9 +1601,13 @@ def local_answer(context: CopilotContextV1, facts: dict[str, Any], message: str)
             or "no stops"
         )
         lodging = f" Overnight: {row['lodging']}." if row["lodging"] else ""
+        if not lodging and re.search(r"\b(?:stay|sleep) on\b", text):
+            lodging = " No overnight stay is recorded for this day."
+        alerts = [s["name"] for s in row["stops"] if s.get("weather_feasible") is False]
+        weather = f" Saved weather alert: {', '.join(alerts)}." if alerts else ""
         return answered(
             context,
-            f"Day {row['day']}: {names}. Driving {_fmt_drive(row)}.{lodging}",
+            f"Day {row['day']}: {names}. Driving {_fmt_drive(row)}.{lodging}{weather}",
             day_ids=[row["day"]],
             stop_ids=[stop["stop_id"] for stop in row["stops"]],
         )

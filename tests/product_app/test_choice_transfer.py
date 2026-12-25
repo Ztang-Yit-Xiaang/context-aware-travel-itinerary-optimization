@@ -294,6 +294,33 @@ def test_limit_survives_account_restore_save_and_undo_with_no_raw_itinerary(tmp_
     assert not profile.choice_summary()
 
 
+def test_recorded_fact_preserves_a_choice_menu_without_reward_or_forecast():
+    from itinerary_system.product_app.service_copilot import CopilotServiceMixin
+
+    owner = session()
+    first = message(PreferenceEvent(indoor=offer()))
+    profile = TravelProfile.replay([first])
+    context = SimpleNamespace(
+        accepted_plan_id=owner.accepted_plan_id, allowed_days=[1], allowed_stop_ids=[], draft_operations=()
+    )
+
+    def facts(session, view, context, profile, recorded_only):
+        assert recorded_only
+        return {"days": [{"day": 1, "drive_minutes": 90, "drive_miles": 42}], "budget_estimate_usd": {}}
+
+    service = SimpleNamespace(copilot=None, _copilot_trip_facts=facts)
+    answer, event = asyncio.run(
+        CopilotServiceMixin._travel_dialogue(
+            service, owner, {}, context, (), profile, "Which day has the most driving?"
+        )
+    )
+    assert "1 h 30 min" in answer.assistant_message
+    assert event == PreferenceEvent(comparison_ref=first.turn_id)
+    profile.observe(message(event, 2))
+    assert indoor.current_options(owner, profile) and not profile.choices
+    assert comparison_reply(profile, None, "2")[1].choice_index == 1
+
+
 def test_numeric_reply_can_explain_a_limit_before_saving():
     profile = TravelProfile()
     cards = offer()
