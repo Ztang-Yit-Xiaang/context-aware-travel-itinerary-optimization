@@ -287,6 +287,7 @@ def test_openai_compound_edits_are_grounded_in_one_typed_turn(api) -> None:
         "How long do I have at Yosemite? Make it two hours and skip Sequoia.",
         "How long do I have at Yosemite? Could you make it two hours and skip Sequoia.",
         "我在 Yosemite 停留多久？把它改成两小时，然后跳过红杉国家公园。",
+        "優勝美地停留多久？把它改成兩小時，然後跳過紅杉國家公園。",
     ):
         calls.clear()
         response = _message(client, session, headers, text=text).json()
@@ -624,6 +625,14 @@ def test_openai_answers_complete_trip_facts_without_sending_or_learning(api) -> 
         ("How long do the stops on Day 6 take in total?", "45 min", [6]),
         ("How long do I have at Yosemite?", "45 min", [3]),
         ("請問在優勝美地停留多久？", "45 分鐘", [3]),
+        ("優勝美地停留多久？", "45 分鐘", [3]),
+        ("Yosemite 停留多久？", "45 分鐘", [3]),
+        ("优胜美地计划停留多长时间？", "45 分鐘", [3]),
+        ("優勝美地安排了幾分鐘？", "45 分鐘", [3]),
+        ("目前紅杉國家公園預留了多久？", "45 分鐘", [4]),
+        ("在国王峡谷停多久？", "45 分鐘", [4]),
+        ("How long is our visit to Kings Canyon?", "45 min", [4]),
+        ("How much time do we have at Stanford now?", "45 min", [2]),
         ("哪天开车最久？", "10 小時 4 分鐘", [4]),
         ("第三天開車要多久？", "4 小時 10 分鐘", [3]),
         ("这趟旅行大概要多少钱？", "美元", []),
@@ -654,6 +663,11 @@ def test_openai_answers_complete_trip_facts_without_sending_or_learning(api) -> 
         "哪天开车最久？顺便把优胜美地改成两小时。",
         "How much time should I spend at Yosemite?",
         "How long do I have at Yosemite and Sequoia?",
+        "優勝美地應該停留多久？",
+        "优胜美地和红杉国家公园停留多久？",
+        "現在草稿裡優勝美地停留多久？",
+        "優勝美地停留多久，能多待一會嗎？",
+        "How long is our visit to Yosemite if we leave early?",
         "第三天開車要多久？可以少開一點嗎？",
         "第三天住哪里？如果下雨，能推荐一家便宜点的酒店吗？",
         "Where are we staying on day 3, and can you change the hotel?",
@@ -682,6 +696,95 @@ def test_openai_answers_complete_trip_facts_without_sending_or_learning(api) -> 
     assert "preview skipping" in hypothetical["turn"]["assistant_message"]
     assert "10 h 04 min" not in hypothetical["turn"]["assistant_message"]
     assert hypothetical["session"] == session and not sent
+
+
+def test_openai_review_state_follows_the_trip_even_when_undo_restores_old_chat(api):
+    from types import SimpleNamespace
+
+    from copilot_fixture import travel_turn
+
+    from itinerary_system.product_app.copilot_prompt import _read_section
+    from itinerary_system.product_app.openai_copilot import OpenAICopilotAdapter
+
+    client, service = api
+    session, headers = _session(client)
+    original = session["accepted_plan_id"]
+    url = f"/api/sessions/{session['session_id']}"
+    requests = []
+
+    async def parse(**kwargs):
+        requests.append(kwargs)
+        return SimpleNamespace(output_parsed=travel_turn("discuss", "Check the itinerary for details."))
+
+    service.copilot = OpenAICopilotAdapter(
+        model="test", api_key="unused", client=SimpleNamespace(responses=SimpleNamespace(parse=parse))
+    )
+
+    def update(action, **values):
+        nonlocal session
+        response = client.post(
+            f"{url}/{action}", headers=headers, json={"expected_revision": session["revision"], **values}
+        )
+        assert response.status_code == 200, response.text[:200]
+        session = response.json()["session"]
+
+    def ask(question, status):
+        requests.clear()
+        result = _message(client, session, headers, text=question).json()
+        assert result["session"] == session and result["turn"]["interpretation"]["state"] == "answered"
+        (request,) = requests
+        assert request["text_format"].__name__ == "TravelTurn"
+        assert status in request["instructions"]
+        assert "my earlier preview" not in request["instructions"]
+        return _read_section(request["input"], "recent_conversation")
+
+    def check_save_question(question, expected):
+        requests.clear()
+        result = _message(client, session, headers, text=question).json()
+        reply = result["turn"]["interpretation"]
+        assert result["session"] == session and not requests
+        assert reply["state"] == "answered" and expected in reply["assistant_message"]
+        assert ("Save edits only" in reply["assistant_message"]) == (expected == "Save edits only")
+
+    update("draft/operations", type="remove_stop", target="sequoia_national_park", parameters={}, source="copilot")
+    ask("What happened to my route?", "unsaved edits, but no current preview")
+    update("preview", include_edit_review=True)
+    earlier = "Is my earlier preview still waiting for confirmation?"
+    ask(earlier, "Save edits only")
+    preview = _read_section(requests[-1]["input"], "trip_facts")["current_preview"]
+    assert preview["edits_only_review"] and not preview["can_accept"]
+    assert "content_hash" not in str(preview)
+    check_save_question("這次能只儲存我的更改嗎？天氣問題先不管。", "Save edits only")
+    check_save_question("Can I still save just the edits and fix the weather later?", "Save edits only")
+    ask("Can I save my changes if I leave early?", "Save edits only")
+    update("accept", confirmation="save_edit_with_existing_alert", idempotency_key=uuid4().hex)
+    assert session["accepted_plan_id"] != original
+    ask("What's different now?", "nothing awaiting confirmation")
+    update("keep-original", confirmation="keep_original_plan", idempotency_key=uuid4().hex)
+    assert session["accepted_plan_id"] == original and not session["draft"] and not session["proposal"]
+    history = ask("我刚才说跳过红杉国家公园。现在还要我确认什么吗？", "nothing awaiting confirmation")
+    assert any(row["user"] == earlier for row in history)
+    facts = _read_section(requests[-1]["input"], "trip_facts")
+    assert facts["trip"]["restored_earlier_version"] and not facts["draft_changes"] and "current_preview" not in facts
+    assert "restored an earlier itinerary" in requests[-1]["instructions"]
+    assert "decision_id" not in str(facts)
+
+    # A different preview with the same alert may introduce a new violation.
+    minutes = dict(mode="exact", preferred_minutes=480, minimum_minutes=480, maximum_minutes=480)
+    update(
+        "draft/operations",
+        type="set_stop_duration",
+        target="sequoia_national_park",
+        parameters={"duration": minutes},
+        source="copilot",
+    )
+    update("preview", include_edit_review=True)
+    ask(earlier, "not eligible to save")
+    assert "Save edits only" not in requests[-1]["instructions"]
+    assert "edits_only_review" not in _read_section(requests[-1]["input"], "trip_facts")["current_preview"]
+    check_save_question("這次能只儲存我的更改嗎？天氣問題先不管。", "第 4 天")
+    check_save_question("Can I still save just the edits and fix the weather later?", "Day 4")
+    ask("這次能只儲存我的更改嗎？我還能去哪裡？", "not eligible to save")
 
 
 def test_openai_trip_length_is_not_a_destination_or_a_new_brief(api):

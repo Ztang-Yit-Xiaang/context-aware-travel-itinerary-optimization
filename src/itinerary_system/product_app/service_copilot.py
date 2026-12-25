@@ -33,6 +33,7 @@ from .copilot_answers import (
     following_visit_request,
     local_answer,
     looks_like_plan_question,
+    preview_save_answer,
     read_travel_turn,
     recorded_question,
     replacement_question,
@@ -463,7 +464,9 @@ class CopilotServiceMixin:
                                 self._nearby_picks, session, view, context, profile, day, radius, area
                             ),
                         )
-                    if interpretation is None and looks_like_plan_question(message):
+                    if interpretation is None and (
+                        looks_like_plan_question(message) or recorded_question(context, message)
+                    ):
                         # Questions are answered from the same view the page renders and
                         # never reach the draft pipeline; an edit phrased as a question
                         # falls through (None) to typed interpretation below.
@@ -608,6 +611,10 @@ class CopilotServiceMixin:
 
         recorded = clarification is None and recorded_question(context, message)
         facts = await run_blocking_to_completion(self._copilot_trip_facts, session, view, context, profile, recorded)
+        if clarification is None and (
+            reply := preview_save_answer(context, message, facts.get("current_preview"), session.proposal)
+        ):
+            return reply, PreferenceEvent(comparison_ref=profile.comparison[0]) if options else None
         if recorded and (reply := local_answer(context, facts, message)) is not None:
             if context.draft_operations:
                 scope = (
@@ -1310,6 +1317,29 @@ class CopilotServiceMixin:
         if recorded_only:
             return facts
         facts.update(draft_facts(context, proposal, facts["trip"]))
+        # A failed whole-trip check can coexist with a separate local review.
+        # Use the map's read-only verification. Never change can_accept or
+        # expose the review proof, decision IDs or any prior trip to the model.
+        active = facts.get("current_preview")
+        dialogue = self.copilot.provider_name == "openai"
+        if (
+            dialogue
+            and active
+            and proposal.get("edit_review")
+            and self.preview_for_selection(session, compiler=compiler)
+        ):
+            active["edits_only_review"] = True
+        pointer = view["accepted_plan_pointer"]
+        if dialogue and pointer["revision"] > 1:
+            decisions = self.acceptance.history(session.trip_id)
+            last = decisions[-1] if decisions else {}
+            if (
+                last.get("decision_id") == pointer["decision_id"]
+                and last.get("selected_plan_id") == context.accepted_plan_id
+                and last.get("previous_plan_id") not in (None, context.accepted_plan_id)
+                and last.get("decision_type") in {"keep_original", "rollback_to_eligible_plan"}
+            ):
+                facts["trip"]["restored_earlier_version"] = True
         bundle = (proposal.get("runtime_execution") or {}).get("planning_bundle")
         preview = bool(
             bundle

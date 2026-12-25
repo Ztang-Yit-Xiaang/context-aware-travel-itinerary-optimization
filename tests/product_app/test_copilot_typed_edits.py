@@ -506,6 +506,8 @@ def test_edit_review_keeps_the_failed_trip_check_and_requires_its_own_confirmati
     question = "Which day has the most driving now?"
     preview_context = service.copilot_context(service.workspace.get(session["session_id"]), view=view)
     assert not recorded_question(preview_context, question)
+    assert not recorded_question(preview_context, "目前優勝美地停留多久？")
+    assert not recorded_question(preview_context, "How long do I have at Yosemite now?")
     check_browser_edit_review(staged.json()["session"], view, response.json())
     # A traveler can inspect the changed road or the remaining alert without
     # having to stage these edits again. A new leg only belongs to its own day.
@@ -688,6 +690,13 @@ def test_local_save_then_repair_and_undo_reloads_the_actual_parent_with_the_orig
     visits = {s["poi_id"]: s["visit_duration_minutes"] for s in compiler.parent_plan["selected_stops"]}
     assert visits["yosemite_national_park"] == 120 and visits["stearns_wharf"] == 60
     assert fix["stop_id"] in visits and fix["candidate_id"] not in visits
+    # The selected stop and recent messages may be about the repair. Read
+    # this named visit from the version restored by Undo, with no pending edit.
+    for question in ("優勝美地停留多久？", "優勝美地安排了幾分鐘？"):
+        answer = post("/copilot/messages", message=question, client_message_id="client_message_" + uuid4().hex)
+        assert answer["turn"]["assistant_message"] == "第 3 天 · Yosemite National Park，停留時間為 2 小時。"
+        assert answer["turn"]["interpretation"]["highlights"]["stop_ids"] == ["yosemite_national_park"]
+        assert session["accepted_plan_id"] == before_repair and not session["draft"]
 
 
 def test_review_requires_same_alert_on_the_actual_parent_and_full_evidence_on_the_child(api):

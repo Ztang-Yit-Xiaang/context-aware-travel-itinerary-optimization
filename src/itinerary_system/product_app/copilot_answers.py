@@ -449,7 +449,9 @@ When details are missing, make reasonable assumptions explicit, answer what you 
 focused question if it matters. Avoid generic refusals and instructions to rephrase. No keyword commands needed.
 Follow recent references, including "the second one". The latest user message determines whether to act.
 Never treat an earlier idea, a quote, a condition or a question about consequences as a current edit request.
-Do not repeat old corrections. The current trip data overrides earlier chat. An old suggestion is not a saved stop.
+Use the language of the latest question. Never print internal field names. Only the current review state
+says what still needs confirmation. Describe what is active now. Never infer from earlier chat whether
+an edit was saved, discarded or undone.
 
 # Comparing actual trip options
 When trip_facts includes current_options, these numbered cards are the only current alternatives.
@@ -1479,13 +1481,83 @@ def _question_text(message: str) -> str:
     return re.sub(r"^(?:(?:can|could) you (?:please )?tell me |[请請][问問]\s*)", "", text)
 
 
-def _visit_question_target(context, text):
-    match = re.fullmatch(
-        r"how (?:long|much time) (?:do|will) (?:we|i) (?:have|spend) at (.+)"
-        r"|(?:我[们們]?)?在(.+?)停留多久",
-        text,
+def preview_save_answer(context, message, preview, proposal):
+    """Answer a question about saving this preview. Leave edits and hypotheticals in dialogue."""
+    if (
+        not preview
+        or preview.get("can_accept")
+        or not re.fullmatch(
+            r"(?:can (?:i|we) (?:still )?|how (?:can|do) (?:i|we) )(?:just )?save (?:just )?"
+            r"(?:(?:the|my|our|these) )?(?:changes|edits)(?: now| and (?:fix|handle) the weather(?: alert)? later)?"
+            r"|(?:這次|这次|現在|现在)?(?:我[們们]?)?(?:能|可以)(?:先|只)?(?:儲存|储存|保存)"
+            r"(?:我的|這些|这些)?(?:更改|改動|改动|修改|變更|变更)(?:嗎|吗)?(?:[?？,，]\s*天[气氣](?:問題|问题)?先不管)?",
+            _question_text(message),
+        )
+    ):
+        return None
+    zh = bool(re.search(r"[\u3400-\u9fff]", message))
+    if preview.get("edits_only_review"):
+        return answered(
+            context,
+            "可以。在地圖上選「Review & save」，再選「Save edits only」。這次的改動會一起保留，原有的天氣提醒仍待處理。"
+            if zh
+            else "Yes. On the map, choose Review & save, then Save edits only. This keeps the edits together "
+            "and leaves the existing weather alert open.",
+        )
+
+    # Refer only to the current child's certified day. No parsing error text
+    # or carrying forward the blockers from a previous preview in the chat.
+    certificate = (
+        (proposal.get("certificate_schedule_evidence") or {}).get("certificate_record")
+        or proposal.get("evaluation_certificate")
+        or {}
     )
-    return _visit_target(context, match[1] or match[2]) if match else None
+    if (
+        certificate.get("plan_content_hash")
+        and certificate["plan_content_hash"] == proposal.get("child_plan_content_hash")
+        and certificate.get("plan_id") == proposal.get("child_plan_id")
+    ):
+        for failure in certificate.get("failures") or ():
+            refs = failure.get("evidence_refs") or ()
+            if failure.get("code") == "day_time_exceeded" and refs and str(refs[0]) in map(str, context.allowed_days):
+                day = int(refs[0])
+                return answered(
+                    context,
+                    f"還不能儲存。第 {day} 天超過時間上限，請縮短停留時間或把景點移到別天，再重新預覽。"
+                    if zh
+                    else f"Not yet. Day {day} is over its time limit. Shorten a visit or move a stop, then preview again.",
+                    day_ids=[day],
+                )
+    return answered(
+        context,
+        "這次預覽還不能儲存。請在地圖上查看未通過的檢查，調整後再預覽。"
+        if zh
+        else "This preview can't be saved yet. Review the remaining issues on the map, adjust the plan and preview again.",
+    )
+
+
+def _saved_time_text(context, text):
+    # "Now" can mean the preview when there are unsaved edits. Normalize
+    # only for recorded drive and visit times, never for live conditions.
+    current = re.sub(r"^(?:now,? |(?:[现現]在|目前)[，,]?\s*)| now$", "", text)
+    if current != text and (context.draft_operations or context.evaluated_proposal):
+        return text
+    return current
+
+
+def _visit_question_target(context, text):
+    from .copilot_place_translation import resolve_registered_names
+
+    # Keep the whole place phrase. Advice, conditions or another stop inside
+    # it cannot match a single accepted visit and must stay in the dialogue.
+    match = re.fullmatch(
+        r"how (?:(?:long|much time) (?:do|will) (?:we|i) (?:have|spend) at"
+        r"|long is (?:our|my|the) (?:planned )?visit (?:to|at)|much time is (?:planned|scheduled) (?:at|for)) (.+)"
+        r"|(?:(?:我[们們]?)?在)?(.+?)(?:(?:[计計][划劃]|[预預][计計])?(?:停留?|待|逗留)|安排了|[预預]留了?)"
+        r"(?:多久|多[长長](?:[时時][间間])?|(?:[几幾]|多少)(?:分[钟鐘]|小[时時]))",
+        _saved_time_text(context, text),
+    )
+    return _visit_target(context, resolve_registered_names(context, match[1] or match[2])) if match else None
 
 
 def following_visit_request(context, question, request):
@@ -1514,17 +1586,12 @@ def following_visit_request(context, question, request):
 def recorded_question(context, message: str) -> bool:
     """Route only entire questions answered by saved records. Any extra clause needs dialogue."""
     text = _question_text(message)
-    # After a save, "now" can refer to a day in the updated itinerary. With
-    # an open preview its scope is ambiguous. Never strip it for live queries.
-    driving = re.sub(r"^(?:now,? |(?:[现現]在|目前)[，,]?\s*)| now$", "", text)
-    if driving != text and (context.draft_operations or context.evaluated_proposal):
-        return False
     return bool(
         re.fullmatch(
             r"(?:which|what) day (?:has|is) (?:the )?(?:(?:most|least) driving|(?:longest|shortest) driv(?:e|ing)(?: time)?)"
             r"|(?:which|what) day (?:do|will) (?:we|i) drive (?:the )?(?:most|least|longest|shortest)"
             rf"|{_DRIVE_TIME} on {_DAY}|{_ZH_DRIVE_RANK}|{_ZH_DAY_DRIVE}",
-            driving,
+            _saved_time_text(context, text),
         )
         or re.fullmatch(
             rf"{_DRIVE_TIME}(?: in total| on this trip)?"
@@ -1555,7 +1622,7 @@ def local_answer(context: CopilotContextV1, facts: dict[str, Any], message: str)
         for row in days:
             for stop in row["stops"]:
                 if stop["stop_id"] == target:
-                    zh = text.endswith("停留多久")
+                    zh = bool(re.search(r"[\u3400-\u9fff]", text))
                     minutes = stop["visit_minutes"]
                     duration = (
                         _fmt_minutes(minutes, chinese=zh) if minutes is not None else ("未記錄" if zh else NOT_RECORDED)
@@ -2364,7 +2431,29 @@ async def read_travel_turn(adapter, context, history, message, facts, profile):
     last = last_result(history, context.accepted_plan_id)
     if last:
         facts["last_web_result"] = last.name
-    reading = await _ask_trip(adapter, facts, history, message, DIALOGUE_INSTRUCTIONS, TravelTurn)
+    # Undo can restore the same plan ID and its earlier conversation. Describe
+    # the current review independently of that history. Only fixed server text
+    # belongs in the instructions. All trip and traveler data stay in JSON.
+    preview = facts.get("current_preview") or {}
+    if preview.get("edits_only_review"):
+        review = (
+            "The full trip still fails an existing weather check. The current edits CAN be saved separately. "
+            "On the verified map, choose Review & save, then Save edits only. The alert stays open."
+        )
+    elif preview and not preview.get("can_accept"):
+        review = "The preview is not eligible to save. Explain the remaining issues. Do not offer confirmation."
+    elif preview:
+        review = "An unsaved preview exists. Use its checks. The map controls which edits can be confirmed."
+    elif facts.get("draft_changes"):
+        review = "There are unsaved edits, but no current preview. Preview the changes before confirming."
+    else:
+        review = (
+            "No unsaved edits, no active preview and nothing awaiting confirmation, even if older chat suggests it."
+        )
+    if facts["trip"].get("restored_earlier_version"):
+        review += " The latest decision restored an earlier itinerary after a saved change. The saved days reflect it."
+    instructions = DIALOGUE_INSTRUCTIONS + "\n\n# Current review state (mention only when relevant)\n" + review
+    reading = await _ask_trip(adapter, facts, history, message, instructions, TravelTurn)
     if (
         reading
         and reading.visit_split
