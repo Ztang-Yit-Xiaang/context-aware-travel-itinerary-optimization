@@ -173,6 +173,66 @@ def test_openai_compound_edits_are_grounded_in_one_typed_turn(api) -> None:
     assert not calls
 
 
+def test_openai_answers_complete_trip_facts_without_sending_or_learning(api) -> None:
+    from types import SimpleNamespace
+
+    from copilot_fixture import travel_turn
+
+    from itinerary_system.product_app.openai_copilot import OpenAICopilotAdapter
+
+    client, service = api
+    sent = []
+
+    async def parse(**kwargs):
+        sent.append(kwargs["text_format"].__name__)
+        return SimpleNamespace(output_parsed=travel_turn("discuss", "Let's look at the whole question."))
+
+    service.copilot = OpenAICopilotAdapter(
+        model="test", api_key="unused", client=SimpleNamespace(responses=SimpleNamespace(parse=parse))
+    )
+    session, headers = _session(client)
+    for text, expected, days in (
+        ("Which day has the most driving?", "10 h 04 min", [4]),
+        ("Roughly how much will this trip cost?", "Estimated total", []),
+        ("What should I know about the stops on the selected day?", "Bixby", [5]),
+        ("Could you tell me which day has the least driving?", "48 min", [1]),
+        ("How much driving is there on this trip?", "32 h 32 min", []),
+        ("Where do we sleep on Day 3?", "Yosemite Southgate", [3]),
+        ("How long do the stops on Day 6 take in total?", "45 min", [6]),
+        ("How long do I have at Yosemite?", "45 min", [3]),
+        ("請問在優勝美地停留多久？", "45 分鐘", [3]),
+        ("哪天开车最久？", "10 小時 4 分鐘", [4]),
+        ("第三天開車要多久？", "4 小時 10 分鐘", [3]),
+        ("这趟旅行大概要多少钱？", "美元", []),
+    ):
+        identifier = f"client_message_{uuid4().hex}"
+        result = _message(client, session, headers, text=text, client_message_id=identifier).json()
+        assert not sent, text
+        turn = result["turn"]
+        assert turn["interpretation"]["state"] == "answered" and expected in turn["assistant_message"]
+        assert turn["interpretation"]["highlights"]["day_ids"] == days
+        assert not turn.get("preference_event")
+        assert result["session"] == session
+        replay = _message(client, session, headers, text=text, client_message_id=identifier).json()
+        assert replay["turn"] == turn and not sent
+
+    for text in (
+        "Which day has the most driving, and could you shorten it?",
+        "Which day has the most driving? Also make Yosemite 2 hours.",
+        "哪天开车最久？顺便把优胜美地改成两小时。",
+        "How much time should I spend at Yosemite?",
+        "How long do I have at Yosemite and Sequoia?",
+        "第三天開車要多久？可以少開一點嗎？",
+        "Which day has the most driving in the preview?",
+        "How much will this trip cost if we stay another night?",
+        "I avoid long drives. Which day has the most driving?",
+    ):
+        sent.clear()
+        result = _message(client, session, headers, text=text).json()
+        assert sent == ["TravelTurn"], text
+        assert "whole question" in result["turn"]["assistant_message"]
+
+
 def test_conversation_auth_empty_record_and_deterministic_send_are_separate_from_plan_state(api) -> None:
     client, service = api
     session, headers = _session(client)

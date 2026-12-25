@@ -33,6 +33,7 @@ from .copilot_answers import (
     local_answer,
     looks_like_plan_question,
     read_travel_turn,
+    recorded_question,
     replacement_question,
 )
 from .copilot_fidelity import named_edit_batch
@@ -555,6 +556,13 @@ class CopilotServiceMixin:
             if keep:
                 return keep, None
 
+        from .indoor_options import comparison_reply, current_options, numbered_pick
+
+        options = current_options(session, profile)
+        if options and numbered_pick(message):
+            note, event = comparison_reply(profile, None, message)
+            return answered(context, note), event
+
         # TravelTurn has one target, so use the typed reader directly for
         # explicit multi-stop edits. Keep questions and feedback in dialogue.
         batch = False
@@ -571,14 +579,16 @@ class CopilotServiceMixin:
                     if relative is not None:
                         return relative, None
 
-        facts = await run_blocking_to_completion(self._copilot_trip_facts, session, view, context, profile)
-        from .indoor_options import comparison_reply, current_options, numbered_pick
-
-        options = current_options(session, profile)
+        recorded = clarification is None and recorded_question(context, message)
+        facts = await run_blocking_to_completion(self._copilot_trip_facts, session, view, context, profile, recorded)
+        if recorded and (reply := local_answer(context, facts, message)) is not None:
+            if context.draft_operations:
+                scope = (
+                    "已儲存的行程（不含草稿）" if re.search(r"[一-鿿]", message) else "Saved trip (before your draft)"
+                )
+                reply = replace(reply, assistant_message=f"{scope} · {reply.assistant_message}")
+            return reply, PreferenceEvent(comparison_ref=profile.comparison[0]) if options else None
         if options:
-            if numbered_pick(message):
-                note, event = comparison_reply(profile, None, message)
-                return answered(context, note), event
             facts["current_options"] = options
         reading = await read_travel_turn(self.copilot, context, history, message, facts, profile)
         if (
@@ -1205,7 +1215,9 @@ class CopilotServiceMixin:
             profile,
         )
 
-    def _copilot_trip_facts(self, session: ProductSession, view: dict[str, Any], context: Any, profile) -> Any:
+    def _copilot_trip_facts(
+        self, session: ProductSession, view: dict[str, Any], context: Any, profile, recorded_only=False
+    ) -> Any:
         proposal = session.proposal or {}
         compiler = self.compiler_for_session(session)
         facts = build_trip_facts(
@@ -1217,6 +1229,8 @@ class CopilotServiceMixin:
             # Nights come from the accepted plan, not the baseline timeline.
             lodging_by_day=compiler.accepted_lodging_by_day() if compiler is not None else None,
         )
+        if recorded_only:
+            return facts
         facts.update(draft_facts(context, proposal, facts["trip"]))
         bundle = (proposal.get("runtime_execution") or {}).get("planning_bundle")
         preview = bool(
