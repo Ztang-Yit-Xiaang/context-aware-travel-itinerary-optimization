@@ -471,6 +471,8 @@ const expected = {...before, parent_plan_content_hash:response.proposal.parent_p
 
 @pytest.mark.parametrize("skip", [False, True])
 def test_edit_review_keeps_the_failed_trip_check_and_requires_its_own_confirmation(api, skip):
+    from itinerary_system.product_app.copilot_answers import recorded_question
+
     client, service, session, headers = api
     url = f"/api/sessions/{session['session_id']}"
     visit = _visit_change("yosemite_national_park", 120)
@@ -501,6 +503,9 @@ def test_edit_review_keeps_the_failed_trip_check_and_requires_its_own_confirmati
     assert "Day 5" in proposal["message"] and "Bixby" in proposal["message"]
     assert response.json()["session"]["accepted_plan_id"] == session["accepted_plan_id"]
     view = service.workspace_view_for_session(service.workspace.get(session["session_id"]))
+    question = "Which day has the most driving now?"
+    preview_context = service.copilot_context(service.workspace.get(session["session_id"]), view=view)
+    assert not recorded_question(preview_context, question)
     check_browser_edit_review(staged.json()["session"], view, response.json())
     # A traveler can inspect the changed road or the remaining alert without
     # having to stage these edits again. A new leg only belongs to its own day.
@@ -580,6 +585,21 @@ def test_edit_review_keeps_the_failed_trip_check_and_requires_its_own_confirmati
     stops = compiler.parent_plan["selected_stops"]
     assert next(s for s in stops if s.get("poi_id") == "yosemite_national_park")["visit_duration_minutes"] == 120
     assert any(s.get("poi_id") == "sequoia_national_park" for s in stops) is not skip
+    if skip:
+        # The accepted drive is shorter now. Re-read the ranking from this version.
+        assert recorded_question(service.copilot_context(current, view=view), question)
+        request = {
+            "expected_revision": current.revision,
+            "client_message_id": "client_message_" + uuid4().hex,
+            "message": question,
+        }
+        answer = client.post(url + "/copilot/messages", headers=headers, json=request)
+        assert answer.status_code == 200
+        assert "Day 4 has the most driving: 5 h 59 min" in answer.json()["turn"]["assistant_message"]
+        assert (
+            "Next: Day 5 5 h 26 min, Day 6 4 h 55 min, Day 2 4 h 31 min" in answer.json()["turn"]["assistant_message"]
+        )
+        assert answer.json()["session"]["accepted_plan_id"] == child
 
 
 @pytest.mark.parametrize("touch_alert", [True, False])

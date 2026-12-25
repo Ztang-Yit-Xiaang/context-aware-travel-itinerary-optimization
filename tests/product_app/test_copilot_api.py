@@ -369,6 +369,14 @@ def test_openai_answers_complete_trip_facts_without_sending_or_learning(api) -> 
     session, headers = _session(client)
     for text, expected, days in (
         ("Which day has the most driving?", "10 h 04 min", [4]),
+        ("Which day has the most driving now?", "Next: Day 5 5 h 26 min", [4]),
+        ("Now, which day do we drive the least?", "48 min", [1]),
+        ("How long is the drive on Day 4 now?", "10 h 04 min", [4]),
+        ("How long am I driving on day four now?", "10 h 04 min", [4]),
+        ("现在第四天要开多久？", "10 小時 4 分鐘", [4]),
+        ("現在第4天要開多久？", "10 小時 4 分鐘", [4]),
+        ("现在开车时间最长的是哪一天？", "10 小時 4 分鐘", [4]),
+        ("請問目前車程最短的是哪天？", "48 分鐘", [1]),
         ("Roughly how much will this trip cost?", "Estimated total", []),
         ("What should I know about the stops on the selected day?", "Bixby", [5]),
         ("Could you tell me which day has the least driving?", "48 min", [1]),
@@ -421,6 +429,11 @@ def test_openai_answers_complete_trip_facts_without_sending_or_learning(api) -> 
         "Where are we staying on day 3, and can you change the hotel?",
         "第四天景点一共停留多久？把红杉国家公园换掉好吗？",
         "Which day has the most driving in the preview?",
+        "Which day has the most driving now if we take a detour?",
+        "How long is the drive on Day 4 with traffic right now?",
+        "How long is the drive now?",
+        "现在第四天要开多久，路上堵车吗？",
+        "現在草稿裡車程最短的是哪天？",
         "How much will this trip cost if we stay another night?",
         "I avoid long drives. Which day has the most driving?",
     ):
