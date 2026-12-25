@@ -1055,11 +1055,17 @@ def resume_compound_clarification(
 def _compound_proposal(context: CopilotContextV2, clauses: tuple[str, ...]) -> CopilotInterpretationV1 | None:
     """Compose only complete, individually resolved clauses; never guess a subset."""
     from .copilot_memory import answer_clause, guard_contextual_output, interpret_context_request
+    from .copilot_relative_duration import relative_visit_edit
 
     resume = _COMPOUND_RESUME.get()
     parts = []
     for index, clause in enumerate(clauses, start=1):
-        part = request_semantic_guard(context, clause) or interpret_context_request(context, clause)
+        # "Add 30 minutes to A" refers to the accepted visit, not a new candidate.
+        part = (
+            request_semantic_guard(context, clause)
+            or relative_visit_edit(context, clause)
+            or interpret_context_request(context, clause)
+        )
         if part is not None and part.state != "proposal_ready" and resume is not None and resume[0] == index:
             part = answer_clause(context, clause, resume[1], resume[2]) or part
         if part is None:

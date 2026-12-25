@@ -200,6 +200,11 @@ async def resolve_relative_duration(
     history: tuple[CopilotTurnV1, ...],
     message: str,
 ) -> CopilotInterpretationV1 | None:
+    """Resolve the user's entire chat turn using the same rules as a clause within a batch."""
+    return relative_visit_edit(context, message)
+
+
+def relative_visit_edit(context: CopilotContextV1, message: str) -> CopilotInterpretationV1 | None:
     """Turn one relative duration request into an exact duration proposal, or ask why it cannot."""
     parsed = parse_relative_duration(context, message)
     if parsed is None:
@@ -283,7 +288,7 @@ _PLAN = (
     r"|what\s+is\s+planned|what's\s+planned)"
 )
 _GROW = re.compile(
-    r"\b(?:(?<!no\s)more(?!\s+than)|extra|additional|longer(?!\s+than)|beyond|on\s+top)\b"
+    r"\b(?:(?<!no\s)more(?!\s+than)|extra|additional|another(?=\s+\d)|longer(?!\s+than)|beyond|on\s+top)\b"
     rf"|\b(?:past|over|after)\s+{_PLAN}\b",
     re.IGNORECASE,
 )

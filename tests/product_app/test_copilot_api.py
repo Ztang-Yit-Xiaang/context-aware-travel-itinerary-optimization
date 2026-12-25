@@ -128,6 +128,22 @@ def test_openai_compound_edits_are_grounded_in_one_typed_turn(api) -> None:
     )
     for text, proposed, valid in (
         ("Make Yosemite 2 hours and remove Sequoia", [visit(yosemite, 120), skip], True),
+        ("Let's spend two hours at Yosemite and leave out Sequoia.", [visit(yosemite, 120), skip], True),
+        ("可以把優勝美地改成兩小時，然後跳過紅杉國家公園嗎？", [visit(yosemite, 120), skip], True),
+        ("把优胜美地改为两个小时，红杉国家公园就不去了。", [visit(yosemite, 120), skip], True),
+        ("把优胜美地改成两小时，然后别跳过红杉国家公园。", [visit(yosemite, 120), skip], False),
+        ("把優勝美地改成兩小時，然後不要跳過紅杉國家公園。", [visit(yosemite, 120), skip], False),
+        ("把优胜美地改成两小时，红杉国家公园不能不去。", [visit(yosemite, 120), skip], False),
+        ("请把比克斯比大桥换成罗伯斯角，优胜美地再多玩半小时。", [swap, visit(yosemite, 75)], True),
+        ("Please add half an hour to Yosemite and change Bixby to Point Lobos.", [visit(yosemite, 75), swap], True),
+        ("Swap Bixby for Point Lobos, and give us another half hour in Yosemite.", [swap, visit(yosemite, 75)], True),
+        ("Swap Bixby for Point Lobos, and give us another half hour in Yosemite.", [swap, visit(yosemite, 30)], False),
+        ("Please add half an hour to Yosemite and change Bixby to Point Lobos.", [visit(yosemite, 30), swap], False),
+        (
+            "Let's spend two hours at Yosemite and leave out Sequoia.",
+            [visit(yosemite, 120), dict(type="keep_stop", target_stop_id=sequoia)],
+            False,
+        ),
         (
             "Which day has the most driving? Make Yosemite two hours and remove Sequoia.",
             [visit(yosemite, 120), skip],

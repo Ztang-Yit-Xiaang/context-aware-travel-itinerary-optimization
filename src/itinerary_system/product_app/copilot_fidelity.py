@@ -48,7 +48,7 @@ _TYPE_TRIGGERS: dict[str, re.Pattern[str]] = {
     ),
     "remove_stop": re.compile(
         r"\b(?:remove|delete|drop|skip|cut|nix|ditch|scrap|take\s+\w+(?:\s+\w+)?\s+(?:out|off)|get\s+rid\s+of)\b"
-        r"|删除|刪除|去掉|移除|取消|不去",
+        r"|删除|刪除|去掉|移除|取消|不去|跳[过過]",
         re.IGNORECASE,
     ),
     "replace_nearby": re.compile(
@@ -276,13 +276,13 @@ def _minutes_used(intent: dict[str, Any]) -> list[float]:
 
 # Clause boundaries. A colon followed by a digit is a clock time, not a boundary.
 _CLAUSE_BREAK = re.compile(
-    r"[,;，；。、]|:(?!\d)|\b(?:and|then|also|but|plus|while)\b|然后|然後|再|并且|並且|而且|并|並|还有|還有"
+    r"[,;，；。、]|:(?!\d)|\b(?:and|then|also|but|plus|while)\b|然后|然後|再(?![多少](?:玩|待|逛|停留))|并且|並且|而且|并|並|还有|還有"
 )
 _ACTION_VERB = re.compile(
     r"\b(?:move|shift|put|swap|switch|bring|push|reschedule|lock|keep|protect|pin|fix|remove|delete|drop|skip|nix|ditch|"
     r"cut|take|replace|substitute|use|choose|pick|give|set|make|spend|shorten|extend|reduce|change|schedule|"
     r"leave|visit|stays?|start|end|limit|allow|add|trim)\b|移|挪|放到|排在|换|換|替|锁|鎖|保留|固定|删|刪|去掉|取消|改|设|設|安排|停留"
-    r"|[多少](?:玩|待|逛|停留)|延[长長]|增加|[缩縮]短|[减減]少",
+    r"|不去|跳[过過]|[多少](?:玩|待|逛|停留)|延[长長]|增加|[缩縮]短|[减減]少",
     re.IGNORECASE,
 )
 _KEEP_VERB = re.compile(r"\b(?:leave|leaving|keep|stays?)\b|保留", re.IGNORECASE)
@@ -311,6 +311,18 @@ def _clauses(text: str, places: dict[str, dict[str, Any]]) -> list[tuple[str, se
         if not part:
             continue
         own = {pid for pid, place in places.items() if _mentions(part, place)}
+        # The single-stop parser already reads "leave out" as skip. The bare
+        # "leave" would otherwise also authorize keeping a stop or setting a window.
+        part = re.sub(r"\bleave\s+out\b", "skip", part, flags=re.I)
+        # Match the whole instruction before looking for a removal verb. In
+        # particular, 别跳过 and 不能不去 mean the stop must stay on the trip.
+        part = re.sub(
+            r"\b(?:do\s+not|don['’]?t|never)\s+(?:skip|remove|delete|drop)\b|"
+            r"(?:[别別勿]|不(?:要|能|可|用)?)\s*(?:再)?\s*(?:跳[过過]|移除|[删刪]除|去掉|取消|不去)",
+            " keep ",
+            part,
+            flags=re.I,
+        )
         verb = bool(_ACTION_VERB.search(part))
         has_value = bool(_durations(part) or _days(part, 99) or _times(part) or _positions(part) or _FIRST.search(part))
         if own:
