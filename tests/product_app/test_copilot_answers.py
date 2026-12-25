@@ -560,6 +560,42 @@ def test_dialogue_separates_accepted_draft_and_preview_and_omits_private_map_dat
     assert preview["weather_mean"] == 0.1975 and preview["weather_mean_change"] == -0.085
 
 
+def test_day_visit_edits_clarify_only_when_draft_changes_that_days_stops(workspace):
+    from dataclasses import replace
+
+    from itinerary_system.product_app.copilot import explicit_visit_change
+
+    context, _ = workspace
+
+    def change(kind, target, **parameters):
+        draft = ({"type": kind, "target": target, "parameters": parameters},)
+        return explicit_visit_change(
+            replace(context, draft_operations=draft), "Set every visit on Day 4 to 60 minutes."
+        )
+
+    assert change("remove_stop", "sequoia_national_park").state == "clarification_required"
+    assert change("set_stop_day", "yosemite_national_park", day=4).state == "clarification_required"
+    assert change("remove_stop", "yosemite_national_park").state == "proposal_ready"
+
+
+def test_visit_ceiling_uses_only_the_matching_evaluated_day_before_rounding():
+    from itinerary_system.product_app.copilot_answers import _elapsed_facts
+
+    plan = {"plan_id": "day-trip", "content_hash": "this-route"}
+    check = {
+        "plan_id": plan["plan_id"],
+        "plan_content_hash": plan["content_hash"],
+        "metrics": {"day_4_total_minutes": 724.035, "day_4_visit_minutes": 120.0, "day_4_limit_minutes": 720.0},
+    }
+    assessment = {"certificate": check}
+    assert _elapsed_facts(plan, assessment, 4, []) == {"same_route_visit_ceiling_minutes": 115}
+    assert not _elapsed_facts(plan, assessment, 3, [])
+    assert not _elapsed_facts({**plan, "content_hash": "other"}, assessment, 4, [])
+    assert not _elapsed_facts({**plan, "plan_id": "other"}, assessment, 4, [])
+    check["metrics"]["day_4_limit_minutes"] = None
+    assert not _elapsed_facts(plan, assessment, 4, [])
+
+
 def test_dialogue_requires_both_subject_and_reaction_in_the_current_message():
     from types import SimpleNamespace
 

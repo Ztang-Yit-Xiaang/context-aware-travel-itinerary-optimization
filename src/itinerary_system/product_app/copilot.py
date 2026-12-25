@@ -1052,7 +1052,7 @@ def resume_compound_clarification(
 
 def _compound_proposal(context: CopilotContextV2, clauses: tuple[str, ...]) -> CopilotInterpretationV1 | None:
     """Compose only complete, individually resolved clauses; never guess a subset."""
-    from .copilot_memory import answer_clause, guard_contextual_output, interpret_context_request
+    from .copilot_memory import answer_clause, interpret_context_request
     from .copilot_relative_duration import relative_visit_edit
 
     resume = _COMPOUND_RESUME.get()
@@ -1116,6 +1116,15 @@ def _compound_proposal(context: CopilotContextV2, clauses: tuple[str, ...]) -> C
         for part in parts
         for intent in part.intents
     )
+    return _checked_proposal(context, intents)
+
+
+def _checked_proposal(
+    context: CopilotContextV2, intents: tuple[CopilotIntentV2, ...], *, chinese: bool = False
+) -> CopilotInterpretationV1:
+    """Build the same highlights, explanation and capability checks for resolved edits."""
+    from .copilot_memory import guard_contextual_output
+
     resolved_highlights = [DeterministicCopilotAdapter._operation_highlights(context, intent) for intent in intents]
     highlights = CopilotHighlightsV1(
         **{
@@ -1127,7 +1136,7 @@ def _compound_proposal(context: CopilotContextV2, clauses: tuple[str, ...]) -> C
         state="proposal_ready",
         intents=intents,
         highlights=highlights,
-        assistant_message=describe_proposal(context, intents)
+        assistant_message=describe_proposal(context, intents, chinese=chinese)
         or f"I prepared all {len(intents)} requested changes as one combined suggestion. Nothing was staged or changed.",
     )
     return guard_contextual_output(context, result)
@@ -1683,11 +1692,91 @@ def _validate_known_places(values: object) -> None:
         seen.add(place_id)
 
 
+def _day_visit_lengths(context: CopilotContextV2, text: str) -> CopilotInterpretationV1 | None:
+    """Bind a single exact per-visit instruction to the whole saved day, never a partial set."""
+    from .copilot_fidelity import _HOUR, _MINUTE, _durations, _numbers_as_digits
+    from .copilot_relative_duration import _question
+
+    if not re.search(r"\b(?:each|every|both|all)\b|每|都|各|所有", text):
+        return None
+    text = _numbers_as_digits(text)
+    # Only a complete per-stop instruction. Totals, exceptions, conditions,
+    # relative amounts and additional clauses stay in the conversation.
+    amount = rf"\d{{1,3}}\s*(?:{_HOUR}|{_MINUTE})"
+    match = re.fullmatch(
+        rf"(?:please )?(?:give|make|set|change) (?:each|every|both|all) "
+        rf"(?:day\s*(\d{{1,2}}) (?:visits?|stops?)|(?:visits?|stops?) on day\s*(\d{{1,2}})) "
+        rf"(?:to )?{amount}(?: each)?",
+        text,
+    )
+    if not match:
+        match = re.fullmatch(
+            rf"(?:[請请](?:[幫帮]我)?)?把?第\s*(\d{{1,2}})\s*天的?"
+            rf"(?:(?:每[個个]?|所有)(?:景[点點]|站)(?:的?停留[時时][间間])?都?|景[点點](?:停留[時时][间間])?[都各])"
+            rf"(?:改[為为成]|[設设][為为成]|停留)\s*{amount}",
+            text,
+        )
+    if not match:
+        return None
+    day = int(next(value for value in match.groups() if value))
+    stops = [row["stop_id"] for row in context.capabilities.get("stop_positions", ()) if row["day"] == day]
+    if any(
+        op["type"] == "replan_trip"
+        or (
+            op["type"]
+            in {
+                "remove_stop",
+                "replace_nearby",
+                "move_day",
+                "set_stop_day",
+                "add_candidate",
+                "add_custom_waypoint",
+                "relocate_custom_waypoint",
+            }
+            and (op.get("target") in stops or (op.get("parameters") or {}).get("day") == day)
+        )
+        for op in context.draft_operations
+    ):
+        return _question(
+            f"草稿已改動第 {day} 天的景點。你想調整哪幾站的停留時間？"
+            if "天" in text
+            else f"Your draft changes which stops are on Day {day}. Which visits should I adjust?"
+        )
+    if (
+        day not in context.allowed_days
+        or not 1 <= len(stops) <= MAX_INTENTS
+        or len(set(stops)) != len(stops)
+        or any(stop not in context.allowed_stop_ids for stop in stops)
+        or ("both" in text and len(stops) != 2)
+    ):
+        return _question(
+            f"第 {day} 天無法對應這組景點。請指定要調整的景點，一次最多四站。"
+            if "天" in text
+            else f"I couldn't match those visits on Day {day}. Which stops should I adjust? I can preview up to four at a time."
+        )
+    minutes = int(_durations(text)[0])
+    intents = tuple(
+        CopilotIntentV2(
+            type="set_stop_duration",
+            target_stop_id=stop,
+            parameters={
+                "duration": dict(
+                    mode="exact", preferred_minutes=minutes, minimum_minutes=minutes, maximum_minutes=minutes
+                )
+            },
+        )
+        for stop in stops
+    )
+    return _checked_proposal(context, intents, chinese="天" in text)
+
+
 def explicit_visit_change(context: CopilotContextV1, message: str) -> CopilotInterpretationV1 | None:
-    """Match a complete skip/keep request against unambiguous visits on this trip."""
+    """Match a complete visit request against unambiguous visits on this trip."""
     if not isinstance(context, CopilotContextV2):
         return None
     text = " ".join(message.strip().rstrip("。！？.!?").casefold().split())
+    if lengths := _day_visit_lengths(context, text):
+        return lengths
     zh = bool(re.search(r"[\u3400-\u9fff]", message))
     if (_REMOVAL_CONDITION.search(text) or re.search(r"如果|假如|要是|除非|若", text)) and re.search(
         r"\b(?:skip|remove|drop|exclude|not visit|not go to)\b|不想?去|跳[过過]|[删刪]除", text
