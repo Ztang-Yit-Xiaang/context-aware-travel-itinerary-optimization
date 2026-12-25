@@ -292,6 +292,18 @@ for (const field of ["trip_id", "run_id"]) {
   });
 }
 
+test("a mixed reply shows the answer with both changes and keeps the full edit text available", async () => {
+  const turn = canonicalTurn({client_message_id:"mixed", message:"Which day? Make both changes", expected_revision:24},
+    "Saved trip · Day 4 has the most driving.\n\nTwo proposed changes.");
+  turn.interpretation.intents.push({type:"remove_stop",target_stop_id:"park"});
+  const h = harness(async () => reply(h.state.session, [turn]));
+  await h.controller.restore({announce:false});
+  const nodes = descendants(h.element("#conversation"));
+  assert.equal(nodes.find(node => node.className === "copilot-change-answer")?.textContent, "Saved trip · Day 4 has the most driving.");
+  assert.equal(nodes.filter(node => node.textContent === "Two proposed changes.").length, 1);
+  assert.equal(h.addCalls, 0);
+});
+
 test("combined change cards compare the exact accepted stop, never a different plan or stale hash", async () => {
   const turn = canonicalTurn({client_message_id:"pair", message:"Two changes", expected_revision:24});
   turn.interpretation.intents.push({type:"set_stop_duration", target_stop_id:"park",

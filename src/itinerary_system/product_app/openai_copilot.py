@@ -910,6 +910,33 @@ def _canonicalize_provider_copy(
     context: CopilotContextV1,
     message: str,
 ) -> CopilotInterpretationV1:
+    # The map has different layers for saved stops and suggested places.
+    # Some responses mark a replacement on both. Reclassify only the exact
+    # registered target/candidate pair, preserving all other validation.
+    highlights = interpretation.highlights
+    if isinstance(context, CopilotContextV2) and interpretation.state == "proposal_ready" and highlights.stop_ids:
+        replacements = {
+            (row["replaces_stop_id"], row["candidate_id"])
+            for row in context.capabilities.get("candidate_replacements", ())
+        }
+        misplaced = {
+            intent.candidate_id
+            for intent in interpretation.intents
+            if intent.type == "replace_nearby"
+            and (intent.target_stop_id, intent.candidate_id) in replacements
+            and intent.candidate_id in highlights.stop_ids
+            and intent.candidate_id not in context.allowed_stop_ids
+        }
+        if misplaced:
+            interpretation = replace(
+                interpretation,
+                highlights=replace(
+                    highlights,
+                    stop_ids=tuple(stop for stop in highlights.stop_ids if stop not in misplaced),
+                    candidate_ids=highlights.candidate_ids
+                    + tuple(sorted(misplaced.difference(highlights.candidate_ids))),
+                ),
+            )
     intent_types = {intent.type for intent in interpretation.intents}
     if interpretation.state == "proposal_ready" and len(interpretation.intents) == 1:
         intent = interpretation.intents[0]

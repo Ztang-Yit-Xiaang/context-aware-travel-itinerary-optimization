@@ -85,6 +85,7 @@ Interpret the traveler's whole request in their language. Return only the struct
   take target_stop_id. Dropping a stop means removal without replacement.
   move_day adds destination_day. add_candidate needs candidate_id and destination_day.
   replace_nearby takes only target_stop_id and candidate_id from candidate_replacements.
+  Highlight a replacement in candidate_ids only, never in stop_ids.
   A replacement inherits the target stop's existing day. If the user names that
   day, put it only in highlights.day_ids. Never transfer a day to another edit.
 - The following operations take only target_stop_id and parameters.

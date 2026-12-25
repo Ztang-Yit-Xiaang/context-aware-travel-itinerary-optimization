@@ -563,18 +563,37 @@ class CopilotServiceMixin:
             note, event = comparison_reply(profile, None, message)
             return answered(context, note), event
 
+        # A typed batch cannot represent an extra answer. Split only a
+        # complete, answerable fact from a self-contained edit request. The
+        # full turn already passed the forged-request guard and stays in chat.
+        parts = re.split(r"(?<=[?？])\s*", message.strip(), maxsplit=1)
+        question = None
+        if clarification is None and len(parts) == 2 and parts[1] and recorded_question(context, parts[0]):
+            question = parts[0]
+        request = parts[1] if question else message
         # TravelTurn has one target, so use the typed reader directly for
         # explicit multi-stop edits. Keep questions and feedback in dialogue.
         batch = False
         if isinstance(context, CopilotContextV2) and clarification is None:
-            named_request = resolve_registered_names(context, message)
+            named_request = resolve_registered_names(context, request)
             batch = named_edit_batch(context, named_request)
-            if not looks_like_plan_question(message):
+            if not looks_like_plan_question(request):
                 if batch:
-                    request = re.sub(r"^\s*(?:I want to |I'd like to |请帮我|請幫我)", "", message, flags=re.I)
-                    if not personal_statement(request):
-                        return await self.copilot.interpret(context=context, history=history, message=message), None
-                else:
+                    action = re.sub(r"^\s*(?:I want to |I'd like to |请帮我|請幫我)", "", request, flags=re.I)
+                    if not personal_statement(action):
+                        answer = None
+                        if question:
+                            facts = await run_blocking_to_completion(
+                                self._copilot_trip_facts, session, view, context, profile, True
+                            )
+                            answer = local_answer(context, facts, question)
+                        result = await self.copilot.interpret(
+                            context=context, history=history, message=request if answer else message
+                        )
+                        if answer and result.state in {"proposal_ready", "clarification_required"}:
+                            result = self._with_recorded_answer(question, answer, result)
+                        return result, None
+                elif not question:
                     relative = await resolve_relative_duration(context, history, named_request)
                     if relative is not None:
                         return relative, None
@@ -794,6 +813,8 @@ class CopilotServiceMixin:
 
         if result is None:
             return reply, event
+        if question and result.state == "proposal_ready" and (answer := local_answer(context, facts, question)):
+            return self._with_recorded_answer(question, answer, result), event
         # The map card is the source of timing and eligibility. Keep the model's
         # answer to any separate travel question, regardless of its language.
         if (
@@ -813,6 +834,12 @@ class CopilotServiceMixin:
             if len(copy) <= 4000:
                 result = replace(result, assistant_message=copy)
         return result, event
+
+    @staticmethod
+    def _with_recorded_answer(question, answer, result):
+        scope = "已儲存的行程" if re.search(r"[\u3400-\u9fff]", question) else "Saved trip"
+        text = f"{scope} · {answer.assistant_message}\n\n{result.assistant_message}"
+        return replace(result, assistant_message=text) if len(text) <= 4000 else result
 
     def _refine_visit_time(self, context, history, message):
         """A length reply before map review belongs to the suggested stop, not the one it replaces."""

@@ -811,13 +811,22 @@ export function createCopilotController({
     if (interactive && turn?.interpretation?.state === "proposal_ready") {
       if (!turn.interpretation.intents?.some(intent => intent.parameters?.end_city)) {
         const summary = buildProposalSummary(turn);
-        if (summary.dataset.combined && !turn.preference_event && !text.includes("\n\n")) {
+        if (summary.dataset.combined && !turn.preference_event) {
+          const split = text.lastIndexOf("\n\n");
+          const answer = document.createElement("p");
+          if (split > 0) {
+            answer.className = "copilot-change-answer";
+            appendMessageText(answer, text.slice(0, split));
+            paragraph.replaceChildren();
+            appendMessageText(paragraph, text.slice(split + 2));
+          }
           const details = document.createElement("details");
           details.className = "copilot-change-reply";
           const label = document.createElement("summary");
           label.textContent = /[\u3400-\u9fff]/.test(turn.user_message || "") ? "查看完整回覆" : "Full reply";
           details.append(label, paragraph);
           copy.replaceChildren(strong, details);
+          if (split > 0) copy.append(answer);
         }
         copy.append(summary);
       }
@@ -1025,7 +1034,7 @@ export function createCopilotController({
     const container = $("#conversation");
     const wasNearBottom = container.scrollHeight - container.scrollTop - container.clientHeight < 80;
     const previousScrollTop = container.scrollTop;
-    const previousChanges = container.lastElementChild?.querySelector?.(".copilot-proposal-list[data-combined]");
+    const previousChanges = container.lastElementChild?.querySelector?.(".copilot-change-answer, .copilot-proposal-list[data-combined]");
     const readingChanges = previousChanges
       && Math.abs(previousChanges.getBoundingClientRect().top - container.getBoundingClientRect().top) < 16;
     container.replaceChildren();
@@ -1097,8 +1106,10 @@ export function createCopilotController({
     const message = container.lastElementChild;
     const changes = message?.querySelector?.(".copilot-proposal-list[data-combined]");
     if (changes) {
-      // Keep both stops in view, even when route checks append more controls.
-      container.scrollTop += changes.getBoundingClientRect().top - container.getBoundingClientRect().top - 4;
+      // Keep an accompanying factual answer directly above the changes
+      // when route checks append more controls below them.
+      const first = message.querySelector(".copilot-change-answer") || changes;
+      container.scrollTop += first.getBoundingClientRect().top - container.getBoundingClientRect().top - 4;
       return;
     }
     if (!message?.querySelector?.(".indoor-choices")) return;
