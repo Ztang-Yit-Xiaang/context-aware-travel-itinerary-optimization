@@ -36,7 +36,7 @@ from .copilot_answers import (
     recorded_question,
     replacement_question,
 )
-from .copilot_fidelity import named_edit_batch
+from .copilot_fidelity import faithful_to_message, named_edit_batch
 from .copilot_memory import bound_records, context_binding, derive_memory, empty_memory, project_capabilities
 from .copilot_place_translation import resolve_registered_names
 from .copilot_prompt import PROMPT_VERSION, prompt_sha256
@@ -574,6 +574,7 @@ class CopilotServiceMixin:
         # TravelTurn has one target, so use the typed reader directly for
         # explicit multi-stop edits. Keep questions and feedback in dialogue.
         batch = False
+        named_visit = None
         if isinstance(context, CopilotContextV2) and clarification is None:
             named_request = resolve_registered_names(context, request)
             batch = named_edit_batch(context, named_request)
@@ -597,6 +598,8 @@ class CopilotServiceMixin:
                     relative = await resolve_relative_duration(context, history, named_request)
                     if relative is not None:
                         return relative, None
+                elif not personal_statement(request):
+                    named_visit = matched_known_place(context, named_request, route_status="accepted_stop")
 
         recorded = clarification is None and recorded_question(context, message)
         facts = await run_blocking_to_completion(self._copilot_trip_facts, session, view, context, profile, recorded)
@@ -609,7 +612,18 @@ class CopilotServiceMixin:
             return reply, PreferenceEvent(comparison_ref=profile.comparison[0]) if options else None
         if options:
             facts["current_options"] = options
-        reading = await read_travel_turn(self.copilot, context, history, message, facts, profile)
+        # A leading saved fact has already been answered. Give both readers
+        # the same remaining instruction when it names its own stop. Keep the
+        # whole message for pronouns, follow-up questions and personal feedback.
+        instruction = message
+        lead = local_answer(context, facts, question) if question else None
+        if lead and named_visit:
+            relative = await resolve_relative_duration(context, history, named_request)
+            if relative is not None:
+                return self._with_recorded_answer(question, lead, relative), None
+            instruction = request
+            facts["answered_trip_question"] = lead.assistant_message
+        reading = await read_travel_turn(self.copilot, context, history, instruction, facts, profile)
         if (
             options
             and reading
@@ -730,6 +744,8 @@ class CopilotServiceMixin:
             # granting a reward or reviving an old plan after an edit.
             if options and not event and not reading.public_search and not reading.indoor:
                 event = PreferenceEvent(comparison_ref=profile.comparison[0])
+            if instruction != message:
+                reply = self._with_recorded_answer(question, lead, reply)
             return reply, event
 
         if action == "nearby":
@@ -816,15 +832,27 @@ class CopilotServiceMixin:
         else:
             # Multi-step requests still go through the whole-request compiler. Never
             # turn one clause of an unsupported compound request into a draft.
-            result = await resolve_relative_duration(context, history, message)
+            result = await resolve_relative_duration(context, history, instruction)
             if result is None:
-                result = await self.copilot.interpret(context=context, history=history, message=message)
-                result = relative_duration_mismatch(context, message, result) or result
+                result = await self.copilot.interpret(context=context, history=history, message=instruction)
+                result = relative_duration_mismatch(context, instruction, result) or result
 
         if result is None:
             return reply, event
-        if question and result.state == "proposal_ready" and (answer := local_answer(context, facts, question)):
-            return self._with_recorded_answer(question, answer, result), event
+        if lead and result.state in {"proposal_ready", "clarification_required"}:
+            if (
+                named_visit
+                and any(i.type == "set_stop_duration" for i in result.intents)
+                and not faithful_to_message(context, named_request, [i.as_dict() for i in result.intents])
+            ):
+                name = named_visit["name"]
+                clarify = f"想在 {name} 停留多久？" if zh else f"How long should the visit to {name} be?"
+                result = CopilotInterpretationV1(
+                    state="clarification_required",
+                    assistant_message=clarify,
+                    intents=(CopilotIntentV1(type="request_clarification", clarification_question=clarify),),
+                )
+            return self._with_recorded_answer(question, lead, result), event
         # The map card is the source of timing and eligibility. Keep the model's
         # answer to any separate travel question, regardless of its language.
         if (

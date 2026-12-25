@@ -87,9 +87,21 @@ def describe_intent(context: Any, intent: Any, *, chinese: bool = False) -> str 
             return f"在{where}{stop} 停留 {low} 至 {high} 分鐘"
         return f"set the time at {stop} to between {_minutes(low)} and {_minutes(high)}"
     if kind == "set_stop_order":
-        return f"change where {stop} sits in its day"
+        index = parameters.get("sequence_index")
+        if not isinstance(index, int):
+            return None
+        if chinese:
+            return f"把{where}{stop} 排在第 {index + 1} 站"
+        return f"put {stop} at position {index + 1}{on_day}"
     if kind == "set_stop_time_window":
-        return f"change the visiting hours for {stop}"
+        earliest, latest = parameters.get("earliest_arrival"), parameters.get("latest_departure")
+        if not (earliest or latest):
+            return None
+        if chinese:
+            limits = [f"最早 {earliest} 抵達" if earliest else "", f"最晚 {latest} 離開" if latest else ""]
+            return f"{where}{stop} " + "，".join(filter(None, limits))
+        limits = [f"arrive no earlier than {earliest}" if earliest else "", f"leave by {latest}" if latest else ""]
+        return f"schedule {stop}{on_day} so you {' and '.join(filter(None, limits))}"
     if kind == "set_stop_role":
         role = parameters.get("role")
         return f"treat {stop} as {str(role).replace('_', ' ')}" if role else f"change the role of {stop}"
@@ -130,7 +142,9 @@ def clarification_examples(context: Any) -> str | None:
 def describe_proposal(context: Any, intents: tuple, *, chinese: bool = False) -> str | None:
     """One sentence that names every change, or None when a change has no plain description."""
     chinese = chinese and all(
-        i.type in {"replace_nearby", "remove_stop", "move_day", "set_stop_duration"} for i in intents
+        i.type
+        in {"replace_nearby", "remove_stop", "move_day", "set_stop_duration", "set_stop_order", "set_stop_time_window"}
+        for i in intents
     )
     parts = [describe_intent(context, intent, chinese=chinese) for intent in intents]
     if not parts or any(part is None for part in parts):

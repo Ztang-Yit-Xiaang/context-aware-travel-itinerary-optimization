@@ -128,6 +128,21 @@ def test_proposal_copy_names_each_change():
         ),
     )
     assert "(1) move Alpha from Day 2 to Day 4; (2) add Beta on Day 3" in both
+    timed = (
+        intent(type="set_stop_order", target_stop_id="a", parameters={"day": 2, "sequence_index": 0}),
+        intent(
+            type="set_stop_time_window",
+            target_stop_id="a",
+            parameters={"earliest_arrival": "09:30", "latest_departure": "12:15"},
+        ),
+    )
+    english = describe_proposal(context, timed)
+    assert "Alpha at position 1 on Day 2" in english and "arrive no earlier than 09:30 and leave by 12:15" in english
+    chinese = describe_proposal(context, timed, chinese=True)
+    assert "第 2 天的 Alpha 排在第 1 站" in chinese and "最早 09:30 抵達，最晚 12:15 離開" in chinese
+    for field, phrase in (("earliest_arrival", "arrive no earlier than"), ("latest_departure", "leave by")):
+        single = intent(type="set_stop_time_window", target_stop_id="a", parameters={field: "11:00"})
+        assert phrase + " 11:00" in describe_proposal(context, (single,))
     assert describe_proposal(context, (intent(type="unknown_kind"),)) is None
 
 
