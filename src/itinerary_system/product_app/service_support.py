@@ -180,11 +180,17 @@ def _ineligible_message(
         for stop_id, stop in _parent_stops_by_id(parent_plan).items()
     }
     reasons = []
-    for failure in (certificate.get("failures") or ())[:3]:
-        if not isinstance(failure, dict):
-            continue
+    failures = [f for f in certificate.get("failures") or () if isinstance(f, dict)]
+    failures.sort(key=lambda f: f.get("code") == "weather_infeasible")
+    for failure in failures[:3]:
         refs = [names.get(str(ref), str(ref).replace("_", " ")) for ref in failure.get("evidence_refs") or ()]
-        if failure.get("code") == "weather_infeasible" and refs:
+        if failure.get("code") == "day_time_exceeded" and refs:
+            excess = (certificate.get("metrics") or {}).get(f"day_{refs[0]}_overrun_minutes")
+            amount = f" by {math.ceil(excess)} min" if isinstance(excess, (int, float)) and excess > 0 else ""
+            reasons.append(
+                f"Day {refs[0]} exceeds its time limit{amount}. Shorten a visit or move a stop to another day"
+            )
+        elif failure.get("code") == "weather_infeasible" and refs:
             reasons.append(f"{', '.join(refs)} is still marked unsafe for the forecast weather")
         else:
             reasons.append(str(failure.get("message") or failure.get("code") or "a required check failed").rstrip("."))
@@ -197,7 +203,7 @@ def _ineligible_message(
         + " to preview both changes together."
         if fixes
         else " Replace that stop as well (for example, ask to replace it with a registered alternative), then preview again."
-        if any(f.get("code") == "weather_infeasible" for f in certificate.get("failures") or () if isinstance(f, dict))
+        if failures and failures[0].get("code") == "weather_infeasible"
         else ""
     )
     return f"Not eligible: {'; '.join(reasons)}.{hint} The accepted itinerary remains active."

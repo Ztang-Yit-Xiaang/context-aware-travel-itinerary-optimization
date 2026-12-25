@@ -859,7 +859,16 @@ def create_product_app(
         session_id: str, request: Request, x_session_token: str | None, diagnostic: PreviewDiagnostic
     ) -> dict[str, Any]:
         diagnostic.stage = "request_validation"
-        payload = await _revision_payload(request, security)
+        # Only a client that understands both verdicts can request local edit
+        # review. Full-trip eligibility and the normal save contract stay strict.
+        payload = validate_envelope(
+            await security.read_bounded_json(request),
+            allowed=REVISION_FIELDS | {"include_edit_review"},
+            required=REVISION_FIELDS,
+        )
+        _validate_revision(payload)
+        if not isinstance(payload.get("include_edit_review", False), bool):
+            raise HTTPException(status_code=422, detail="request_validation_failed")
         _validate_session_id(session_id)
         diagnostic.stage = "workspace_check"
         service = await asyncio.to_thread(runtime.require_service)
@@ -885,6 +894,7 @@ def create_product_app(
                     payload["expected_revision"],
                     mutation_token=x_session_token,
                     publish=False,
+                    include_edit_review=payload.get("include_edit_review", False),
                 )
             except BaseException:
                 preview_slots.release()

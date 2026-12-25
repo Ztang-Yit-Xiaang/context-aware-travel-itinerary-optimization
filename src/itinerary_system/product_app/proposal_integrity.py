@@ -150,6 +150,130 @@ def _verify_role_proposal_integrity(
         raise WorkspaceError("draft_role_proposal_invalid", 409)
 
 
+def _alert_day(plan: dict[str, Any], day: int) -> tuple | None:
+    """Compare the actual visit records and both overnight anchors, not just the day number."""
+    sequence = next((row["stop_ids"] for row in plan["ordered_days"] if row["day"] == day), None)
+    stops = {}
+    for row in plan["selected_stops"]:
+        if row.get("day") != day:
+            continue
+        # The optimizer also emits stop_id when the catalog already supplies poi_id.
+        stop_id = row.get("poi_id") or row.get("stop_id")
+        if not stop_id or row.get("stop_id", stop_id) != stop_id or stop_id in stops:
+            return None
+        stops[stop_id] = {key: value for key, value in row.items() if key != "stop_id"}
+    route_id = plan["route_ids_by_day"].get(str(day))
+    if not route_id or not sequence or len(sequence) != len(stops) or set(sequence) != set(stops):
+        return None
+    hotels = plan["lodging_assignments"]
+    return sequence, stops, route_id, hotels.get(str(day - 1)), hotels.get(str(day))
+
+
+def local_edit_review(
+    original: dict[str, Any],
+    original_check: dict[str, Any],
+    parent: dict[str, Any],
+    child: dict[str, Any],
+    diff: dict[str, Any],
+    certificate: dict[str, Any],
+) -> dict[str, Any] | None:
+    """A separate, replayable decision about the edit. Never change the evaluator's verdict.
+
+    A saved trip can carry forward only weather failures from the independently
+    checked original. Compare the immediate parent too, so a resolved alert
+    cannot be reintroduced by a subsequent edit. Restrict this to local changes
+    with the same trip context, overnight anchors and evidence on each alert day.
+    """
+    days = {row["day"] for row in parent["ordered_days"]}
+    unchanged = set(diff.get("unchanged_days") or ())
+    # The original may be a supplied itinerary with no generating solver
+    # run. Its weather finding is evidence of the old alert only. The child
+    # must have its own fully grounded run and no other blocking findings.
+    if (
+        certificate.get("artifact_grounding_status") != "PASSED"
+        or certificate.get("blocking_warning_count") != certificate.get("failure_count")
+        or not unchanged < days
+        or days != {row["day"] for row in child["ordered_days"]}
+        or days != {row["day"] for row in original["ordered_days"]}
+        or diff.get("parent_plan_id") != parent["plan_id"]
+        or diff.get("child_plan_id") != child["plan_id"]
+        or child.get("parent_plan_id") != parent["plan_id"]
+        or diff.get("lodging_changes")
+        or parent["lodging_assignments"] != child["lodging_assignments"]
+        or any(
+            original.get(key) != parent.get(key) or parent.get(key) != child.get(key)
+            for key in ("catalog_snapshot_id", "context_snapshot_id")
+        )
+    ):
+        return None
+    for plan, check in ((original, original_check), (child, certificate)):
+        route = check.get("route_validation") or {}
+        if (
+            check.get("plan_id") != plan["plan_id"]
+            or check.get("plan_content_hash") != plan["content_hash"]
+            or check.get("evaluation_status") != "FAILED"
+            or check.get("hard_feasibility_status") != "FAILED"
+            or check.get("comparison_eligibility") != "ineligible"
+            or check.get("eligible") is not False
+            or check.get("reward_eligibility") is not False
+            or not check.get("failures")
+            or check.get("failure_count") != len(check["failures"])
+            or route.get("publication_ready") is not True
+            or not route.get("required_leg_count")
+            or route.get("errors")
+            or any(route.get(key) != 0 for key in ("missing_leg_count", "invalid_value_count", "fallback_leg_count"))
+            or route.get("required_leg_count") != route.get("present_leg_count")
+            or route.get("required_leg_count") != route.get("road_validated_leg_count")
+            or not route.get("source_content_sha256")
+            or route.get("context_snapshot_id") != plan["context_snapshot_id"]
+            or check.get("content_hash") != stable_content_hash({k: v for k, v in check.items() if k != "content_hash"})
+        ):
+            return None
+    alerts = []
+    for finding in certificate["failures"]:
+        refs = finding.get("evidence_refs") or ()
+        if (
+            finding.get("code") != "weather_infeasible"
+            or finding.get("category") != "hard"
+            or len(refs) != 1
+            or not any(stable_content_hash(finding) == stable_content_hash(row) for row in original_check["failures"])
+        ):
+            return None
+        stop_id = refs[0]
+        day = parent["day_assignments"].get(stop_id)
+        if day not in unchanged or any(plan["day_assignments"].get(stop_id) != day for plan in (original, child)):
+            return None
+        baseline = _alert_day(original, day)
+        prefix = f"day_{day}_"
+        # The evaluator always checks every day. Only schedule/combined
+        # certificates publish those metrics. Require the complete set there.
+        metrics = certificate.get("metrics") or {}
+        has_schedule = any(k.startswith("day_") for k in metrics)
+        schedule = {k: v for k, v in (original_check.get("metrics") or {}).items() if k.startswith(prefix)}
+        if (
+            not baseline
+            or baseline[1].get(stop_id, {}).get("weather_feasible") is not False
+            or baseline != _alert_day(parent, day)
+            or baseline != _alert_day(child, day)
+            or not schedule
+            or (has_schedule and schedule != {k: v for k, v in metrics.items() if k.startswith(prefix)})
+        ):
+            return None
+        alerts.append({"day": day, "stop_id": stop_id})
+    review = {
+        "schema_version": "local-edit-review-v1",
+        "parent_plan_id": parent["plan_id"],
+        "parent_plan_content_hash": parent["content_hash"],
+        "child_plan_id": child["plan_id"],
+        "child_plan_content_hash": child["content_hash"],
+        "certificate_content_hash": certificate["content_hash"],
+        "diff_content_hash": stable_content_hash(diff),
+        "edited_days": sorted(days - unchanged),
+        "alerts": alerts,
+    }
+    return {**review, "content_hash": stable_content_hash(review)}
+
+
 def _replay_direct_certificate_with_persisted_timestamp(
     certificate: dict[str, Any],
     proposal: dict[str, Any],
