@@ -280,6 +280,24 @@ def test_openai_compound_edits_are_grounded_in_one_typed_turn(api) -> None:
         assert answer["state"] == "clarification_required" and reason in answer["assistant_message"]
         assert [row["type"] for row in answer["intents"]] == ["request_clarification"]
 
+    # "It" refers to the complete factual question's sole named visit, not
+    # the selected map stop or a second stop in the remaining instruction.
+    proposed = [visit(yosemite, 120), skip]
+    for text in (
+        "How long do I have at Yosemite? Make it two hours and skip Sequoia.",
+        "How long do I have at Yosemite? Could you make it two hours and skip Sequoia.",
+        "我在 Yosemite 停留多久？把它改成两小时，然后跳过红杉国家公园。",
+    ):
+        calls.clear()
+        response = _message(client, session, headers, text=text).json()
+        assert calls == ["OpenAIInterpretationSchemaV2"] and response["session"] == session
+        assert response["turn"]["user_message"] == text
+        interpretation = response["turn"]["interpretation"]
+        assert interpretation["state"] == "proposal_ready" and "45" in interpretation["assistant_message"]
+        assert [{k: v for k, v in i.items() if v is not None} for i in interpretation["intents"]] == proposed
+        assert "Yosemite National Park" in requests[-1]
+        assert "?" not in requests[-1] and "？" not in requests[-1]
+
     # The live reader sometimes tags a replacement as a stop as well as
     # (or instead of) a candidate. Neither variant changes the typed edit.
     proposed = [swap, visit(yosemite, 75)]
@@ -314,18 +332,67 @@ def test_openai_compound_edits_are_grounded_in_one_typed_turn(api) -> None:
     assert not calls
 
 
+def test_a_named_edit_after_a_saved_fact_keeps_the_answer_out_of_both_edit_readers(api):
+    from types import SimpleNamespace
+
+    from copilot_fixture import travel_turn
+
+    from itinerary_system.product_app.copilot_prompt import _read_section
+    from itinerary_system.product_app.openai_copilot import OpenAICopilotAdapter, OpenAIInterpretationSchemaV2
+
+    client, service = api
+    session, headers = _session(client)
+    sent = []
+
+    async def parse(**kwargs):
+        if kwargs["text_format"] is OpenAIInterpretationSchemaV2:
+            sent.append(_read_section(kwargs["input"], "user_request"))
+            duration = dict(mode="exact", preferred_minutes=120, minimum_minutes=120, maximum_minutes=120)
+            parsed = OpenAIInterpretationSchemaV2(
+                schema_version="copilot-interpretation-v2",
+                state="proposal_ready",
+                assistant_message="The trip is now saved.",
+                intents=[
+                    dict(
+                        type="set_stop_duration",
+                        target_stop_id="yosemite_national_park",
+                        parameters={"duration": duration},
+                    )
+                ],
+            )
+        else:
+            sent.append(_read_section(kwargs["input"], "user_question"))
+            parsed = travel_turn("edit_request")
+        return SimpleNamespace(output_parsed=parsed, output=[], status="completed")
+
+    service.copilot = OpenAICopilotAdapter(
+        model="test", api_key="unused", client=SimpleNamespace(responses=SimpleNamespace(parse=parse))
+    )
+    edit = "Also make Yosemite 2 hours."
+    text = "Which day has the most driving? " + edit
+    result = _message(client, session, headers, text=text).json()
+    assert sent == [edit, edit]
+    assert result["session"] == session
+    turn = result["turn"]
+    assert turn["user_message"] == text and not turn.get("preference_event")
+    assert "10 h 04 min" in turn["assistant_message"] and "Yosemite" in turn["assistant_message"]
+    assert "now saved" not in turn["assistant_message"]
+    assert [i["type"] for i in turn["interpretation"]["intents"]] == ["set_stop_duration"]
+
+
 def test_openai_answers_the_factual_clause_even_if_the_single_edit_reader_omits_it(api):
     from types import SimpleNamespace
 
     from copilot_fixture import travel_turn
 
+    from itinerary_system.product_app.copilot_prompt import _read_section
     from itinerary_system.product_app.openai_copilot import OpenAICopilotAdapter
 
     client, service = api
     sent = []
 
     async def parse(**kwargs):
-        sent.append(kwargs["text_format"].__name__)
+        sent.append((kwargs["text_format"].__name__, _read_section(kwargs["input"], "user_question")))
         parsed = travel_turn("edit_request").model_copy(
             update={"action": "set_minutes", "target_stop_id": "yosemite_national_park", "minutes": 120}
         )
@@ -342,11 +409,30 @@ def test_openai_answers_the_factual_clause_even_if_the_single_edit_reader_omits_
         sent.clear()
         result = _message(client, session, headers, text=text).json()
         assert result["session"] == session
-        assert sent == ["TravelTurn"]
+        assert sent == [("TravelTurn", text.split("?" if "?" in text else "？", 1)[1].strip())]
         turn = result["turn"]
         assert expected in turn["assistant_message"] and "120" in turn["assistant_message"]
         assert turn["interpretation"]["state"] == "proposal_ready"
         assert [i["type"] for i in turn["interpretation"]["intents"]] == ["set_stop_duration"]
+
+    # A plausible model answer can still bind the wrong stop or use the
+    # wrong number. Keep the fact and never offer that contradictory edit.
+    for request in ("Make Yosemite 90 minutes.", "Make Sequoia 2 hours."):
+        sent.clear()
+        result = _message(client, session, headers, text="Which day has the most driving? " + request).json()
+        assert result["session"] == session and sent == [("TravelTurn", request)]
+        answer = result["turn"]["interpretation"]
+        assert answer["state"] == "clarification_required" and "10 h 04 min" in answer["assistant_message"]
+        assert [i["type"] for i in answer["intents"]] == ["request_clarification"]
+
+    sent.clear()
+    result = _message(
+        client, session, headers, text="What is our total driving time? Please extend Yosemite by 30 minutes."
+    ).json()
+    assert not sent and result["session"] == session
+    answer = result["turn"]["interpretation"]
+    assert "32 h 32 min" in answer["assistant_message"]
+    assert answer["intents"][0]["parameters"]["duration"]["preferred_minutes"] == 75
 
 
 def test_openai_answers_complete_trip_facts_without_sending_or_learning(api) -> None:
@@ -412,6 +498,7 @@ def test_openai_answers_complete_trip_facts_without_sending_or_learning(api) -> 
 
     for text in (
         "Which day has the most driving, and could you shorten it?",
+        "How long do the stops on Day 4 take? Make it two hours and skip Sequoia.",
         "Which day has the most driving? Also make Yosemite 2 hours.",
         "哪天开车最久？顺便把优胜美地改成两小时。",
         "How much time should I spend at Yosemite?",

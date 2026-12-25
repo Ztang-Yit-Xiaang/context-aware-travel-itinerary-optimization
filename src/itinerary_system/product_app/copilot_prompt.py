@@ -13,7 +13,7 @@ from .copilot_fidelity import named_edit_clauses
 from .copilot_typed_edits import PLANNER_MAX_TRIP_DAYS
 from .models import CopilotContextV1, CopilotContextV2, CopilotIntentV1, CopilotTurnV1
 
-PROMPT_VERSION = "copilot-prompt-v16"
+PROMPT_VERSION = "copilot-prompt-v17"
 OUTPUT_SCHEMA_VERSION = "copilot-interpretation-v2"
 
 MAX_MESSAGE_CHARACTERS = 2_000
@@ -69,8 +69,10 @@ Interpret the traveler's whole request in their language. Return only the struct
   request to do A and B asks for BOTH, even across days. Ask about alternatives
   only if the traveler offered a choice. named_edit_clauses groups mentions, not
   instructions. Keep each day, number and direction with its own subject.
-  A day identifying one stop does not move the others. Preserve all bindings
-  in resolved_stop_edit_intents if provided. Never propose a convenient subset.
+  A day identifying one stop does not move the others.
+- If resolved_stop_edit_intents is present, copy every row to intents in that order
+  or clarify. One reorder can require several rows. Keep every stop's new position
+  and any separate edits. Never propose a convenient subset.
 - Conversation memory belongs to this accepted plan. Short answers fill pending
   missing_slots. Corrections change only the specified slots. If the user explicitly
   delegates a choice among your options, propose the first complete option.
@@ -98,7 +100,7 @@ Interpret the traveler's whole request in their language. Return only the struct
   For an increment or reduction, compute the new exact total from that stop's
   capabilities.stop_positions[].visit_minutes plus or minus the amount. Never
   use a delta as the total. Clarify unknown baselines or out-of-range totals.
-  set_stop_order uses accepted day and zero-based sequence_index from stop_positions.
+  set_stop_order uses the accepted day and the NEW zero-based sequence_index.
   set_stop_time_window takes earliest_arrival and latest_departure in HH:MM, at least
   one specified, in order. An arrival deadline is not a departure. Clarify instead.
   set_stop_role uses role. origin and destination mean first and last trip endpoints.
@@ -128,7 +130,7 @@ class PromptBudgetError(ValueError):
 class PromptBundleV1:
     """Complete provider-neutral prompt request metadata for W4."""
 
-    prompt_version: Literal["copilot-prompt-v16"]
+    prompt_version: Literal["copilot-prompt-v17"]
     prompt_sha256: str
     instructions: str
     input: str
