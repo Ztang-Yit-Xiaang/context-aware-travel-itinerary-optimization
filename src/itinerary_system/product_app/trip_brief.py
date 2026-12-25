@@ -335,7 +335,20 @@ async def trip_proposal(profile, text, brief, *, online, root):
     skip_history = text.startswith(SKIP_HISTORY)
     text = text.removeprefix(SKIP_HISTORY)
     zh = bool(re.search(r"[\u3400-\u9fff]", text))
-    if not brief or not brief.days or not 1 <= brief.days <= 7:
+    if brief and brief.days and brief.days > 7:
+        explanation = (
+            f"你想安排 {brief.days} 天。新建加州行程目前支持 1–7 天，可以先选一段来规划。"
+            if zh
+            else f"You asked for {brief.days} days. New California trips support 1–7 days. Choose a shorter segment to plan."
+        )
+        if brief.days <= 21:
+            explanation += (
+                f"如果想延长已有行程，可以说「把行程改成 {brief.days} 天」，再说明想加的地点。"
+                if zh
+                else f" To extend your existing trip, try “Make my California trip {brief.days} days long.” Then add any new stops."
+            )
+        return _clarify(explanation)
+    if not brief or not brief.days or brief.days < 1:
         return _clarify(
             "请注明 1 到 7 天的加州行程，可以按天粘贴。"
             if zh

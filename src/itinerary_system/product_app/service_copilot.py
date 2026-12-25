@@ -120,7 +120,7 @@ from .travel_preferences import (
     preference_reply,
 )
 from .trip_brief import personal_brief, plan_from_text
-from .trip_planning import planning_limits_summary
+from .trip_planning import duration_only_trip_request, planning_limits_summary
 
 if TYPE_CHECKING:
     from .config import ProductRuntimeConfig
@@ -555,6 +555,10 @@ class CopilotServiceMixin:
             keep = keep_original_request(message)
             if keep:
                 return keep, None
+            # The existing length parser needs no provider classification.
+            # Leave follow-ups in dialogue since a prior turn may name a destination.
+            if not history and (resize := duration_only_trip_request(context, message)):
+                return resize, None
 
         from .indoor_options import comparison_reply, current_options, numbered_pick
 

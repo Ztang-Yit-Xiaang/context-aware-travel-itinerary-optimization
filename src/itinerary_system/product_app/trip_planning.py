@@ -643,25 +643,38 @@ def planning_limits_summary(parameters, accepted_profile, *, chinese):
     return text
 
 
+_NUMBER_WORDS = {
+    word: n
+    for n, word in enumerate(
+        "one two three four five six seven eight nine ten eleven twelve thirteen fourteen "
+        "fifteen sixteen seventeen eighteen nineteen twenty twenty-one".split(),
+        start=1,
+    )
+}
+_TRIP_NUMBER = (
+    r"\d{1,3}|[一二兩两三四五六七八九]?十[一二三四五六七八九]?|[一二兩两三四五六七八九]"
+    rf"|\b(?:{'|'.join(reversed(_NUMBER_WORDS))})\b"
+)
+
+
+def duration_only_trip_request(context, message):
+    """Only a complete instruction without a destination, condition or other requirement."""
+    if re.fullmatch(
+        rf"(?:(?:please\s+)?(?:re)?plan\s+(?:(?:a|an|my|our)\s+)?(?:{_TRIP_NUMBER})[ -](?:day|week)\s+"
+        rf"(?:itinerary|(?:road\s+)?trip)|(?:[請请]\s*)?把行程改[为為成]\s*(?:{_TRIP_NUMBER})\s*(?:天|週|周))"
+        r"[.!。！]?",
+        message.strip(),
+        re.I,
+    ):
+        return trip_request_interpretation(context, re.sub(r"-week\b", " week", message, flags=re.I))
+    return None
+
+
 def _number(text):
     if text.isdecimal():
         return int(text)
-    words = {
-        "one": 1,
-        "two": 2,
-        "three": 3,
-        "four": 4,
-        "five": 5,
-        "six": 6,
-        "seven": 7,
-        "eight": 8,
-        "nine": 9,
-        "ten": 10,
-        "fourteen": 14,
-        "twenty-one": 21,
-    }
-    if text.lower() in words:
-        return words[text.lower()]
+    if text.lower() in _NUMBER_WORDS:
+        return _NUMBER_WORDS[text.lower()]
     digits = {
         "零": 0,
         "一": 1,
@@ -983,9 +996,7 @@ def trip_request_interpretation(context: Any, message: str) -> CopilotInterpreta
     extension = yosemite and bool(
         re.search(r"(?:多|加|增|延[長长]|extra|more|extend|add).{0,35}(?:三|3|three)\s*(?:天|days?)", message, re.I)
     )
-    number = (
-        r"\d{1,3}|[一二兩两三四五六七八九十]{1,3}|twenty-one|fourteen|three|seven|eight|nine|four|five|six|one|two|ten"
-    )
+    number = _TRIP_NUMBER
     duration_text = re.sub(rf"\b({number})\s+(?:more|extra|additional)\s+days?\b", r"\1 days", message, flags=re.I)
     day_matches = list(
         re.finditer(
@@ -1383,9 +1394,9 @@ def trip_request_interpretation(context: Any, message: str) -> CopilotInterpreta
         )
     if individualized:
         descriptions.append(
-            f"重新規劃 {parsed.total_days} 天的加州行程，保留既有景點，優先考慮{', '.join(interests) or '既有偏好'}"
+            f"檢查能否把現有景點排進 {parsed.total_days} 天的加州行程，優先考慮{', '.join(interests) or '既有偏好'}"
             if chinese
-            else f"plan exactly {parsed.total_days} days in California, preserve existing visits and prefer {', '.join(interests) or 'the existing trip interests'}"
+            else f"check whether your stops fit a {parsed.total_days}-day California trip, taking into account {', '.join(interests) or 'your current preferences'}"
         )
     if extension:
         descriptions.append(
@@ -1435,16 +1446,12 @@ def trip_request_interpretation(context: Any, message: str) -> CopilotInterpreta
             else "check State Parks and Caltrans, then evaluate a route avoiding Big Sur"
         )
     output = (
-        (
-            "我會"
-            + "；".join(descriptions)
-            + "。加入草稿後執行 Preview，才會取得路況、重新求解並檢查新方案；接受前原行程保持不變。"
-        )
+        ("我會" + "；".join(descriptions) + "。預覽會核對道路和時間安排。你確認後才會儲存新行程。")
         if chinese
         else (
             "I can "
             + "; ".join(descriptions)
-            + ". Add this request to the draft, then Preview to fetch evidence, solve and independently check the new plan. Acceptance remains separate."
+            + ". Preview checks the roads and schedule. Your saved trip changes only if you confirm."
         )
     )
     return CopilotInterpretationV2(
