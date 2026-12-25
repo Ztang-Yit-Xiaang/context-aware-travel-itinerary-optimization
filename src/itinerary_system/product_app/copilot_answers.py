@@ -2226,6 +2226,7 @@ def _visit_split_advice(context, facts, message, reading):
         )
     else:
         budget = min(int(amounts[0]), ceiling)
+        current = [s.get("visit_minutes") for s in stops]
         minutes = split.minutes
         if (
             len(minutes) != len(stops)
@@ -2234,7 +2235,6 @@ def _visit_split_advice(context, facts, message, reading):
         ):
             # If the proposed split doesn't fit, prefer the actual visits over
             # an invented priority. Otherwise offer an even split for preview.
-            current = [s.get("visit_minutes") for s in stops]
             minutes = (
                 [int(m) for m in current]
                 if _recorded_sum(current) is not None
@@ -2248,6 +2248,8 @@ def _visit_split_advice(context, facts, message, reading):
             if zh
             else f"Day {day} ({scope}) · Allow up to {budget} minutes for visits on this route."
         )
+        if budget < amounts[0]:
+            answer += " 已扣除交通和等待時間。" if zh else " That accounts for transfers, driving and waits."
         if min(minutes) < MIN_MINUTES:
             answer += (
                 f" 每站至少需要 {MIN_MINUTES} 分鐘。想先保留哪幾站？"
@@ -2256,6 +2258,19 @@ def _visit_split_advice(context, facts, message, reading):
             )
         else:
             unit = "分鐘" if zh else "min"
+            if remaining := budget - sum(minutes):
+                if minutes == current:
+                    answer += (
+                        f" 沿用目前的停留時間，還有 {remaining} 分鐘餘裕。"
+                        if zh
+                        else f" Keep the current visits and you'll have {remaining} min left."
+                    )
+                else:
+                    answer += (
+                        f" 這樣分配後還有 {remaining} 分鐘餘裕。"
+                        if zh
+                        else f" With this split you'll have {remaining} min left."
+                    )
             answer += "".join(f"\n• {s['name']} · {m} {unit}" for s, m in zip(stops, minutes, strict=True))
             answer += (
                 f"\n合計 {sum(minutes)} 分鐘，不含車程。變更後仍需預覽確認。"

@@ -450,6 +450,10 @@ def test_visit_split_is_advice_with_the_current_schedule_and_one_quoted_budget(a
     answer = advice(question, "two hours", [60, 55])
     assert "saved trip" in answer and "115 minutes" in answer
     assert "Sequoia National Park · 60 min" in answer and "Kings Canyon National Park · 55 min" in answer
+    assert "driving and waits" in answer
+    answer = advice(question, "two hours", [60, 60])
+    assert answer.count("45 min") == 2 and "current visits" in answer and "25 min left" in answer
+    assert "5 min left" in advice(question, "two hours", [50, 60])
     assert "Which day" in advice(question, "three hours", [90, 90])
     assert "at least 15" in advice(question.replace("two hours", "20 minutes"), "20 minutes", [10, 10])
     visits = [
@@ -476,6 +480,7 @@ def test_visit_split_is_advice_with_the_current_schedule_and_one_quoted_budget(a
         answer = advice("我想把第四天的景点总停留时间限制在两小时以内，你会怎么分配？", "两小时", offered)
         assert "草稿" in answer and "115 分鐘" in answer and "110 分鐘" in answer
         assert answer.count("55 分鐘") == 2
+        assert "沿用目前的停留時間" in answer and "還有 5 分鐘" in answer
     answer = advice(question.replace("two hours", "90 minutes"), "90 minutes", [60, 60])
     assert "draft" in answer and answer.count("45 min") == 2 and "Total 90 min" in answer
 
