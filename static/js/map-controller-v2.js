@@ -1,4 +1,4 @@
-import { addInterestAreaLayers, addInterestPointLayers } from "./interest-regions.js?v=334b92b67e4382d5";
+import { addInterestAreaLayers, addInterestPointLayers } from "./interest-regions.js?v=fee418dd491842e7";
 
 const EXPECTED_GEOGRAPHY_SCHEMA = "product-geography-v2";
 const EXPECTED_MAP_SCHEMA = "product-map-configuration-v2";
@@ -1255,7 +1255,11 @@ export function createGeographicMapController({
   }
 
   function emitStatus(payload) {
-    if (payload.state !== "loading") finishHandoff();
+    if (payload.state !== "loading") {
+      clearTimeout(errorTimeout);
+      errorTimeout = null;
+      finishHandoff();
+    }
     onStatus({ pane_id: paneId, ...payload });
   }
 
@@ -1493,15 +1497,33 @@ export function createGeographicMapController({
         : currentInterest?.required_points.find(point => point.place_id === selectedInterestId)?.coordinate;
       const focusBounds = focusCoordinate ? [focusCoordinate[0] - 0.015, focusCoordinate[1] - 0.01,
         focusCoordinate[0] + 0.015, focusCoordinate[1] + 0.01] : null;
+      // A custom trip's Day 3 may be hundreds of miles from the original Day 3.
+      // Keep the original layer, but frame the day the traveler is reviewing.
+      const dayPlans = paneId === "workspace-map" && activePlan ? [activePlan] : selected.plans;
       const fittedBounds = focusBounds || (validateBounds(interestBounds) ? interestBounds : null)
-        || boundsForDay(selected.plans, selectedDay) || boundsForPlans(
+        || boundsForDay(dayPlans, selectedDay) || boundsForPlans(
         selected.plans, selected.fallbackBounds, draftWaypoints, checkedDraftRoutes,
       );
       const basemap = initialCamera && basemapInUse ? basemapInUse
         : await styleForRetainedCoverage(style, mapConfig.base_url, fittedBounds);
       if (renderGeneration !== generation || !container.isConnected) return null;
       const fitBoundsOptions = {
-        get padding() { return Math.min(54, Math.min(container.clientWidth, container.clientHeight) / 8); },
+        get padding() {
+          const pad = Math.min(54, Math.min(container.clientWidth, container.clientHeight) / 8);
+          const stage = container.closest?.(".geographic-map-stage");
+          const bar = stage?.querySelector(".draft-bar:not(.is-idle)");
+          if (!bar) return pad;
+          const canvas = container.getBoundingClientRect();
+          const actions = bar.getBoundingClientRect();
+          // Mobile review controls live below the map. Reserve space only for
+          // an overlay that actually covers the lower edge of this canvas.
+          if (!actions.height || actions.top <= canvas.top || actions.top >= canvas.bottom) return pad;
+          const legend = stage.querySelector(".map-legend")?.getBoundingClientRect();
+          const top = legend?.height && legend.top > canvas.top + canvas.height / 2
+            ? Math.min(actions.top, legend.top) : actions.top;
+          const bottom = Math.min(canvas.height * .45, canvas.bottom - top + 18);
+          return bottom > pad ? {top: pad, left: pad, right: pad, bottom} : pad;
+        },
         maxZoom: 13,
         duration: 0,
       };
@@ -1550,14 +1572,26 @@ export function createGeographicMapController({
         });
         nextMap.once("load", () => { if (map === nextMap) layersReady = true; });
       }
+      // A resize or a tile retry can leave a hole for a single frame. Withdraw
+      // acceptance at once, but only open the text route if the gap persists.
+      const awaitTiles = failure => {
+        invalidateMapReadiness(container);
+        if (paneId !== "workspace-map") return emitStatus(failure);
+        if (errorTimeout !== null) return;
+        emitStatus({ state: "loading", code: "map_render_revalidation_pending" });
+        errorTimeout = setTimeout(() => {
+          if (renderGeneration === generation && map === nextMap && container.dataset.mapReady !== "true") {
+            emitStatus(failure);
+          }
+        }, 650);
+      };
       const validateReady = () => {
         if (renderGeneration !== generation || map !== nextMap || webglContextLost) return false;
         const canvasViewportRatio = canvasViewportCoverage(container, nextMap);
         const readiness = mapTileReadiness(nextMap);
         if (!readiness.tilesLoaded || readiness.tileCoverageRatio < 0.95
             || canvasViewportRatio < 0.95) {
-          invalidateMapReadiness(container);
-          emitStatus({
+          awaitTiles({
             state: "failed",
             code: "map_tile_coverage_incomplete",
             textual_fallback: true,
@@ -1570,7 +1604,6 @@ export function createGeographicMapController({
             && container.dataset.renderedMapPlanId === renderDiagnostics.activePlanId
             && container.dataset.renderedGeometryHash === renderDiagnostics.activeGeometryHash
             && Number(container.dataset.mapTileCoverage) === readiness.tileCoverageRatio) return true;
-        clearTimeout(errorTimeout);
         const mapReadyAt = new Date().toISOString();
         container.dataset.mapReady = "true";
         container.dataset.mapReadyAt = mapReadyAt;
@@ -1716,20 +1749,7 @@ export function createGeographicMapController({
       }));
       track(nextMap.on("error", () => {
         if (renderGeneration !== generation || map !== nextMap) return;
-        invalidateMapReadiness(container);
-        if (paneId !== "workspace-map") {
-          emitStatus({ state: "failed", code: "map_render_failed", textual_fallback: true });
-          return;
-        }
-        // Withdraw acceptance immediately. Transient tile retries often settle
-        // at the next idle event, before a fallback panel needs to open.
-        emitStatus({state: "loading", code: "map_render_revalidation_pending"});
-        clearTimeout(errorTimeout);
-        errorTimeout = setTimeout(() => {
-          if (renderGeneration === generation && map === nextMap && container.dataset.mapReady !== "true") {
-            emitStatus({state: "failed", code: "map_render_failed", textual_fallback: true});
-          }
-        }, 650);
+        awaitTiles({ state: "failed", code: "map_render_failed", textual_fallback: true });
       }));
       if (layersReady) draw();
       else nextMap.once("load", draw);
@@ -1784,6 +1804,7 @@ export function createGeographicMapController({
 
   function releaseView() {
     clearTimeout(errorTimeout);
+    errorTimeout = null;
     generation += 1;
     removeWindowResize?.();
     removeWindowResize = null;

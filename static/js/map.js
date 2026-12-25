@@ -1,4 +1,72 @@
-import { createGeographicMapController } from "./map-controller-v2.js?v=334b92b67e4382d5";
+import { createGeographicMapController } from "./map-controller-v2.js?v=fee418dd491842e7";
+
+// Expand this response's road table before selection, comparison or export.
+// Never share mutable GeoJSON between the original, accepted and preview plans.
+export function restoreMapLines(payload) {
+  const invalid = () => { throw new Error("The route could not be read. Refresh to try again."); };
+  if (!Array.isArray(payload.map_lines_v1)) invalid();
+  const lines = payload.map_lines_v1.map(line => {
+    if (!line || Object.keys(line).length !== 1) invalid();
+    let points = line?.coordinates;
+    let values = line.deltas;
+    if (typeof line.lonlat6 === "string") {
+      values = [];
+      let delta = 0, shift = 0;
+      for (const char of line.lonlat6) {
+        const code = char.charCodeAt(0) - 63;
+        if (code < 0 || code > 63 || shift > 25) invalid();
+        delta |= (code & 31) << shift;
+        if (code >= 32) {
+          shift += 5;
+        } else {
+          values.push((delta >>> 1) ^ -(delta & 1));
+          delta = shift = 0;
+        }
+      }
+      if (shift) invalid();
+    }
+    if (values !== undefined) {
+      if (!Array.isArray(values) || values.length % 2 || !values.every(Number.isSafeInteger)) invalid();
+      points = [];
+      let lon = 0, lat = 0;
+      for (let i = 0; i < values.length; i += 2) {
+        lon += values[i];
+        lat += values[i + 1];
+        points.push([lon / 1e6, lat / 1e6]);
+      }
+    }
+    if (!Array.isArray(points) || points.length < 2 || !points.every(p => Array.isArray(p) && p.length === 2
+        && p.every(Number.isFinite) && Math.abs(p[0]) <= 180 && Math.abs(p[1]) <= 90)) invalid();
+    return points;
+  });
+  const lookup = index => {
+    if (!Number.isSafeInteger(index) || index < 0 || index >= lines.length) invalid();
+    return lines[index];
+  };
+  for (const proposal of [payload.proposal, payload.session?.proposal]) {
+    const matrix = proposal?.runtime_execution?.planning_bundle?.route_matrix;
+    for (const cell of matrix?.cells || []) {
+      if (cell.geometry?.line_index === undefined) continue;
+      if (Object.keys(cell.geometry).length !== 1) invalid();
+      cell.geometry = lookup(cell.geometry.line_index).map(([lon, lat]) => [lat, lon]);
+    }
+  }
+  const plans = [
+    ...((payload.workspace || payload).geography?.plans || []),
+    payload.proposal?.geography_plan,
+    payload.session?.proposal?.geography_plan,
+  ];
+  for (const plan of plans) {
+    for (const leg of plan?.validated_legs?.features || []) {
+      const geometry = leg.geometry;
+      if (geometry?.line_index === undefined) continue;
+      const index = geometry.line_index;
+      if (geometry.type !== "LineString" || Object.keys(geometry).length !== 2) invalid();
+      leg.geometry = { type: "LineString", coordinates: lookup(index).map(p => p.slice()) };
+    }
+  }
+  delete payload.map_lines_v1;
+}
 
 let activeController = null;
 let activeHost = null;

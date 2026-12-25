@@ -9,17 +9,32 @@ function conditions(w) {
     w.chance + "% precip.", "Gusts " + wind(w.gust) + " mph"].filter(Boolean).join(" · ") : "Forecast unavailable";
 }
 
+export function checkedDayBudget(plan, assessment) {
+  return assessment?.certificate?.eligible === true && assessment.plan_id === plan.plan_id
+    && plan.content_hash && assessment.plan_content_hash === plan.content_hash ? assessment.day_budget : null;
+}
+
 function timeCheck(data) {
   const p = data?.base;
-  const key = p?.timed_id || p?.indoor_id;
-  if (!data?.timing || !key) return "";
+  const days = budgetDays(data);
+  if (!days.length) return "";
   const amount = (n, limit) => n + (limit ? " of " + limit : "") + " min";
-  const evening = p.web_visits?.some(v => v.worship?.evening && v.worship.day === p.visit_days[key]);
-  return "Day " + p.visit_days[key] + " · " + amount(data.timing.drive, p.day_drive_limit)
-    + " driving · " + amount(data.timing.active, p.day_time_limit)
-    + (evening ? " including visits, breaks and evening waits. Evening stops run within 18:00–20:30. Confirm entry and service times." : " including visits and breaks.")
-    + (p.day_time_limit ? " " + (p.day_time_limit - data.timing.active) + " min left." : "")
-    + (p.overnight_ids.length ? " Checked with these overnight stops fixed." : "");
+  return days.map(({day, drive, active, evening, extra}) =>
+    "Day " + day + " · " + amount(drive, p.day_drive_limit) + " driving · " + amount(active, p.day_time_limit)
+      + (evening ? " including visits, breaks and evening waits. Evening stops run within 18:00–20:30. Confirm entry and service times." : " including visits and breaks.")
+      + (p.day_time_limit ? " " + (p.day_time_limit - active) + " min left." : "")
+      + (extra ? " Allow " + extra + " min for waits or transfers outside this budget." : "")
+  ).join(" ") + (p.overnight_ids.length ? " Checked with these overnight stops fixed." : "");
+}
+
+function budgetDays(data) {
+  const p = data?.base;
+  if (p && Array.isArray(data.checked_days)) return data.checked_days;
+  const key = p?.timed_id || p?.indoor_id;
+  if (!data?.timing || !key) return [];
+  const day = p.visit_days[key];
+  const evening = p.web_visits?.some(v => v.worship?.evening && v.worship.day === day);
+  return [{...data.timing, day, evening}];
 }
 
 export function createForecast({ $, $$, api, escapeHtml: esc, state, getPlan, preview }) {
@@ -35,7 +50,9 @@ export function createForecast({ $, $$, api, escapeHtml: esc, state, getPlan, pr
         ? proposal.runtime_execution?.planning_bundle?.parameters || accepted : null;
     if (!info?.end_city || !plan?.plan_id || state.workspaceSyncPending
         || state.previewRuntime.status === "PREVIEW_RUNNING") return null;
-    return { id: plan.plan_id, date: info.departure_date || null, saved,
+    const assessment = saved ? state.workspace?.plan_assessments?.[plan.plan_id] : proposal.repair?.plan_assessment;
+    const budget = saved || proposal.child_plan_content_hash === plan.content_hash ? checkedDayBudget(plan, assessment) : null;
+    return { id: plan.plan_id, date: info.departure_date || null, saved, budget, timing:timeCheck(budget),
       key: [state.session.session_id, plan.plan_id, plan.content_hash, info.departure_date].join("/") };
   }
 
@@ -78,13 +95,32 @@ export function createForecast({ $, $$, api, escapeHtml: esc, state, getPlan, pr
     summary.hidden = false;
     summary.classList.toggle("at-risk", Boolean(alerts.length));
     summary.textContent = label + (options.length ? " · See " + options.length + (options.length === 1 ? " option ›" : " options ›") : " · Forecast ›");
+    const timed = budgetDays(current.budget);
+    const limit = current.budget?.base.day_time_limit;
     for (const card of $$(".day-card")) {
+      const clock = card.querySelector(".day-budget");
+      const checked = timed.find(d => d.day === Number(card.dataset.day));
+      if (clock) clock.textContent = checked && limit && !checked.extra
+        ? (limit - checked.active) + " min left · " + checked.active + " of " + limit + " min" : "";
       const matches = visits.filter(v => v.day === Number(card.dataset.day));
       const row = matches.find(v => v.weather?.issues.length) || matches.find(v => !v.weather) || matches[0];
       const line = card.querySelector(".day-forecast");
       if (line) line.textContent = row ? when(row.date) + " · " + (row.weather
         ? [row.weather.issues.join(", "), temperature(row.weather.high)+"F", row.weather.chance+"% precip."].filter(Boolean).join(" · ")
         : "No forecast") : "";
+      if (clock?.textContent && state.route === "/app/itinerary" && checked.day === state.session.selected_day) {
+        const rail = card.closest(".itinerary-rail");
+        const key = current.id + "/" + checked.day;
+        // Reveal the changed day once. A forecast refresh must not move the
+        // traveler back, and the phone layout scrolls the page, not the rail.
+        if (rail && rail.dataset.revealed !== key && rail.clientHeight && rail.scrollHeight > rail.clientHeight) {
+          const box = rail.getBoundingClientRect();
+          const row = card.getBoundingClientRect();
+          if (row.top < box.top) rail.scrollTop += row.top - box.top - 8;
+          else if (row.bottom > box.bottom) rail.scrollTop += row.bottom - box.bottom + 8;
+          rail.dataset.revealed = key;
+        }
+      }
     }
     const map = $("#forecast-map");
     map.hidden = state.route !== "/app/map";
@@ -95,7 +131,8 @@ export function createForecast({ $, $$, api, escapeHtml: esc, state, getPlan, pr
     map.textContent = stop ? when(stop.date) + " · " + stop.name + " · " + conditions(stop.weather) + nudge + " ›" : label + " ›";
     const evidence = $(".route-view[data-evidence-plan-id]");
     const sources = data?.sources || data?.base?.web_visits || [];
-    if ((current.date || data?.timing || sources.length) && evidence?.dataset.evidencePlanId === current.id) {
+    const timing = current.timing || timeCheck(data);
+    if ((current.date || timing || sources.length) && evidence?.dataset.evidencePlanId === current.id) {
       let box = evidence.querySelector(".visitor-forecast");
       if (!box) {
         box = document.createElement("section");
@@ -104,7 +141,6 @@ export function createForecast({ $, $$, api, escapeHtml: esc, state, getPlan, pr
       }
       const model = [...evidence.querySelectorAll("dt")].find(term => term.textContent === "Weather exposure");
       if (model) model.textContent = "Saved weather model";
-      const timing = timeCheck(data);
       const venues = sources.map(v => {
         const url = new URL(v.source);
         if (url.protocol !== "https:" || url.username || url.password) return "";
@@ -191,7 +227,13 @@ export function createForecast({ $, $$, api, escapeHtml: esc, state, getPlan, pr
   }
   function timingForPreview() {
     const current = context();
-    return current && !current.saved && entry?.key === current.key ? timeCheck(entry.data) : "";
+    if (!current || current.saved) return "";
+    return current.timing || (entry?.key === current.key ? timeCheck(entry.data) : "");
   }
-  return { update, choose, reschedule, timingForPreview };
+  // Only dated forecasts use preferences to rank alternatives. Reuse an
+  // undated plan's timing, including a matching request still in flight.
+  function preferencesChanged() {
+    return update(Boolean(context()?.date));
+  }
+  return { update, choose, reschedule, timingForPreview, preferencesChanged };
 }

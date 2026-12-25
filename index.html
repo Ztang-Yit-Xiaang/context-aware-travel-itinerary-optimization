@@ -7,12 +7,12 @@
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
     <meta name="color-scheme" content="light">
     <meta name="theme-color" content="#f4f7f5">
-    <meta name="product-build-id" content="334b92b67e4382d5">
-    <link rel="icon" href="./static/css/california.svg?v=334b92b67e4382d5">
+    <meta name="product-build-id" content="fee418dd491842e7">
+    <link rel="icon" href="./static/css/california.svg?v=fee418dd491842e7">
     <title>Itinerary Repair Copilot</title>
-    <link rel="stylesheet" href="./static/css/app.css?v=334b92b67e4382d5">
-    <script src="./static/js/deployment.js?v=334b92b67e4382d5"></script>
-    <script type="module" src="./static/js/app.js?v=334b92b67e4382d5"></script>
+    <link rel="stylesheet" href="./static/css/app.css?v=fee418dd491842e7">
+    <script src="./static/js/deployment.js?v=fee418dd491842e7"></script>
+    <script type="module" src="./static/js/app.js?v=fee418dd491842e7"></script>
   </head>
   <body>
     <a class="skip-link" href="#main-workspace">Skip to workspace</a>
@@ -29,6 +29,7 @@
     <div id="app-shell" class="app-shell" hidden>
       <header class="topbar">
         <div class="brand">
+          <div id="decision-status" role="status" aria-live="polite"></div>
           <span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19c3-1 4-5 8-5s5 4 8 5"/><circle cx="12" cy="8" r="3"/></svg></span>
           <div>
             <strong>Itinerary Repair Copilot</strong>
@@ -113,7 +114,7 @@
           </div>
         </header>
         <div id="context-chips" class="context-chips" aria-label="Visible Copilot context"></div>
-        <p id="copilot-disclosure" class="copilot-disclosure" tabindex="0"></p>
+        <button type="button" id="copilot-disclosure" class="copilot-disclosure" aria-haspopup="dialog" aria-controls="transcript-settings-dialog"></button>
         <div>
           <div class="chat-tools">
             <details id="saved-tastes">
@@ -139,7 +140,7 @@
         </div>
         <form id="copilot-form" class="composer">
           <label class="sr-only" for="copilot-input">Ask about the trip</label>
-          <textarea id="copilot-input" rows="2" maxlength="2000" aria-describedby="copilot-disclosure copilot-lifecycle" placeholder="Ask a question, explore an idea or change a stop…"></textarea>
+          <textarea id="copilot-input" rows="2" maxlength="2000" aria-describedby="copilot-disclosure copilot-lifecycle" placeholder="Ask or change your trip…"></textarea>
           <button class="send-button" id="copilot-submit" type="submit" data-mode="send" aria-label="Send message"></button>
         </form>
       </aside>
@@ -193,12 +194,13 @@
           <button id="draft-replace" value="none" type="button">Replace nearby</button>
           <button id="draft-add" value="none" type="button">Add candidate</button>
         </div>
-        <footer>
-          <button id="draft-undo" value="none" type="button">Undo</button>
-          <button id="draft-preview" class="primary" value="none" type="button">Preview repair</button>
-        </footer>
         </fieldset>
         </details>
+        <footer class="edit-review">
+          <span id="edit-status" role="status"></span>
+          <button id="draft-undo" value="none" type="button">Undo</button>
+          <button id="draft-preview" class="primary" value="none" type="button">Preview route</button>
+        </footer>
       </section>
     </dialog>
 
@@ -248,10 +250,11 @@
       </form>
     </dialog>
 
-    <dialog id="acceptance-dialog" aria-labelledby="acceptance-title" aria-describedby="acceptance-summary acceptance-message">
+    <dialog id="acceptance-dialog" aria-labelledby="acceptance-title" aria-describedby="acceptance-summary acceptance-caution acceptance-message">
       <form method="dialog" class="dialog-card">
         <header><h2 id="acceptance-title">Confirm trip decision</h2></header>
-        <p id="acceptance-summary" hidden></p>
+        <div id="acceptance-summary" tabindex="0" role="region" aria-label="Itinerary changes" hidden></div>
+        <p id="acceptance-caution" hidden></p>
         <p id="acceptance-message"></p>
         <footer>
           <button value="cancel" autofocus>Cancel</button>
