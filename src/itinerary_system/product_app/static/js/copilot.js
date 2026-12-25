@@ -1471,10 +1471,13 @@ export function createCopilotController({
     let replaceIds = null;
     if (!target && session?.draft?.length && session.draft.every(row => row.source === "copilot" && row.operation_id)) {
       target = autoPreviewTarget(turn, { ...session, draft: [] });
-      // Never replace an unrelated edit just because the follow-up can run alone.
-      const edits = Array.isArray(target) ? target : [target];
-      if (edits.some(edit => ["remove_stop", "keep_stop"].includes(edit?.type))
-          && session.draft.some(row => !edits.some(edit => edit?.target_stop_id === row.target))) return;
+      if (!target) return;
+      // Auto-revision replaces the whole draft. Account for every existing
+      // change, including different edits to the same stop, before using it.
+      const updates = (Array.isArray(target) ? target : [target]).map(intent =>
+        copilotOperationForIntent(intent, session.selected_stop_id, session.selected_day));
+      if (!session.draft.every(row => updates.some(update =>
+        update?.type === row.type && update.target === row.target))) return;
       replaceIds = session.draft.map(row => row.operation_id);
     }
     if (!target) return;

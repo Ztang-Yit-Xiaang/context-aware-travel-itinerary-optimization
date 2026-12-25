@@ -292,6 +292,34 @@ for (const field of ["trip_id", "run_id"]) {
   });
 }
 
+test("revising a visit may update its own minutes but must not drop a different staged change", async () => {
+  const duration = {mode:"exact", preferred_minutes:60, minimum_minutes:60, maximum_minutes:60};
+  const visit = {type:"set_stop_duration", target:"griffith", parameters:{duration}};
+  const swap = {type:"replace_nearby",target:"bixby",parameters:{candidate_id:"pfeiffer"}};
+  for (const rows of [[swap], [visit,swap], [{...visit,type:"move_day",parameters:{day:2}}], [visit]]) {
+    const h = harness(async () => reply(h.state.session, [turn]));
+    h.state.session.draft = rows.map((row,i) => ({...row, source:"copilot", operation_id:"draft-"+i}));
+    h.state.workspace.draft_capabilities.parent_targets.push("griffith");
+    h.state.workspace.typed_edit_capabilities = {operations:{set_stop_duration:{
+      enabled:true, preview_executable:true, supported_evaluated_modes:["exact"]}}};
+    const sending = h.submit("Make Griffith 90 minutes");
+    const turn = canonicalTurn(h.streamOptions.body);
+    turn.interpretation.intents = [{type:"set_stop_duration",target_stop_id:"griffith",parameters:{
+      duration:{mode:"exact",preferred_minutes:90,minimum_minutes:90,maximum_minutes:90}}}];
+    const original = structuredClone(h.state.session);
+    h.stream.resolve({session:original,conversation_revision:1,turn});
+    await sending;
+    await tick();
+    if (rows.length === 1 && rows[0] === visit) {
+      assert.equal(h.addCalls,1,"The same edit can still be revised");
+    } else {
+      assert.equal(h.addCalls,0,"Unrelated edits must survive");
+      assert.deepEqual(h.state.session.draft,original.draft);
+      assert.ok(h.buttons().some(button => button.textContent === "Add to draft" && !button.disabled));
+    }
+  }
+});
+
 test("a mixed reply shows the answer with both changes and keeps the full edit text available", async () => {
   const turn = canonicalTurn({client_message_id:"mixed", message:"Which day? Make both changes", expected_revision:24},
     "Saved trip · Day 4 has the most driving.\n\nTwo proposed changes.");

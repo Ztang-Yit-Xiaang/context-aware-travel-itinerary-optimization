@@ -8923,15 +8923,22 @@ function renderEvidence() {
 
 function renderRepairHistory() {
   const proposal = state.session.proposal;
+  const hasDraft = state.session.draft.length > 0;
+  const canUndo = !proposal && !hasDraft && acceptedChangeCanBeUndone();
+  const action = proposal ? "Review on map" : hasDraft ? "See changes on trip"
+    : canUndo ? "Undo last accepted change" : "Open Copilot";
+  const nextStep = hasDraft ? "Run Preview to check the route, schedule and saved weather."
+    : canUndo ? "Your changes are saved. We’ll ask before restoring the previous trip."
+      : "Ask about a day, adjust a visit or compare a weather alternative.";
   $("#workspace-content").innerHTML = `<div class="route-view">
     <header class="route-heading"><div><span class="eyebrow">Your changes</span><h2>Drafts and history</h2>
       <p>${state.session.draft.length ? "Preview the changes together. Your current trip stays in place until you confirm." : "Your draft is empty. Select a stop on the map or ask Copilot to change your trip."}</p></div>
       <button class="secondary" id="repairs-back">Back to trip</button></header>
     <div class="evidence-grid">
       <article class="evidence-card"><h3>${proposal ? "Latest check" : "Next step"}</h3>
-        <p>${escapeHtml(proposal?.message || (state.session.draft.length ? "Run Preview to check the route, schedule and saved weather." : "Ask about a day, adjust a visit or compare a weather alternative."))}</p>
+        <p>${escapeHtml(proposal?.message || nextStep)}</p>
         ${currentUnsafeStopFixes().length ? `<button type="button" class="primary" data-unsafe-stop-fix>${escapeHtml(unsafeStopFixLabel(currentUnsafeStopFixes()))}</button>` : ""}
-        <button type="button" class="secondary" id="repairs-action">${proposal ? "Review on map" : state.session.draft.length ? "See changes on trip" : "Open Copilot"}</button>
+        <button type="button" class="secondary" id="repairs-action">${action}</button>
       </article>
       <article class="evidence-card"><h3>Draft changes</h3>${state.session.draft.length ? `<ol class="draft-list">${state.session.draft.map(op => `<li><strong>${escapeHtml(operationDisplayName(op.type))}</strong> · ${escapeHtml(draftTargetLabel(op))}</li>`).join("")}</ol>` : "<p>No changes staged.</p>"}
         <details><summary>Saved trip reference</summary><p>Revision ${state.session.revision} · <code>${escapeHtml(state.session.accepted_plan_id)}</code></p></details>
@@ -8940,6 +8947,7 @@ function renderRepairHistory() {
   </div>`;
   $("#repairs-action").addEventListener("click", () => {
     if (proposal || state.session.draft.length) navigate("/app/itinerary");
+    else if (canUndo) void undoLastAcceptedChange();
     else $("#open-copilot").click();
   });
   $("#repairs-back").addEventListener("click", () => navigate("/app/itinerary"));
@@ -11018,7 +11026,10 @@ async function previewDraft(options = null) {
     // The current draft's controls can refresh independently of the evaluated
     // child. The impact read already guards its own result against replacement.
     if (normalized.session.revision !== expected.revision) void loadDraftImpactPreview();
-    if (state.route !== "/app/map" && normalized.proposal.state !== "eligible" && !normalized.proposal.edit_review) toast(normalized.proposal.message, true);
+    const shownInChat = scopedToCopilot && $("#copilot-dock")?.hidden === false;
+    if (!shownInChat && state.route !== "/app/map" && normalized.proposal.state !== "eligible" && !normalized.proposal.edit_review) {
+      toast(normalized.proposal.message, true);
+    }
     renderAll();
     copilot.previewStateChanged();
     const params = normalized.session.draft[0]?.parameters;
