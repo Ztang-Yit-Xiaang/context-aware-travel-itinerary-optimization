@@ -8,6 +8,7 @@ from dataclasses import replace
 from typing import Protocol
 
 from .copilot_copy import PROPOSAL_TAIL, describe_proposal
+from .copilot_fidelity import join_day_labels
 from .copilot_typed_edits import TYPED_CHAT_OPERATIONS, validate_parameters
 from .models import (
     CopilotContextV1,
@@ -517,7 +518,7 @@ _LEAVE_THE_REST = re.compile(
 _DAY_WORD = re.compile(r"\bday\b|\btomorrow\b|\bweekend\b|天|日", re.IGNORECASE)
 # Numbers the traveler must restate, decided before any provider call: alternatives or spans
 # ("60 or 90", "1-2"), decimals ("1.5 hours"), mixed units ("1 hour 30 minutes"), and a day
-# named without a move ("90 minutes at the wharf on Day 5" may name the wrong day).
+# named without a move when there is no per-clause day check.
 _CLOCK_SPAN = re.compile(r"\d:\d\d\s*(?:-|–|—|to)\s*\d|\d\s*(?:-|–|—|to)\s*\d{1,2}(?::\d\d)?\s*(?:am|pm)\b", re.I)
 _AMBIGUOUS_NUMBER = re.compile(
     r"\d\s*(?:or|或者|或|到|至|~|-|–|—)\s*\d|\d\.\d|"
@@ -527,10 +528,14 @@ _AMBIGUOUS_NUMBER = re.compile(
 _MOVE_WORD = re.compile(r"\b(?:move|moves|shift|put|swap|switch|bring|push|reschedule|to)\b|移|挪|换到|換到|放到", re.I)
 
 
-def _ambiguous_numbers(message: str) -> bool:
+def _ambiguous_numbers(message: str, context: CopilotContextV1 | None) -> bool:
+    from .copilot_fidelity import named_edit_batch
+
     if _AMBIGUOUS_NUMBER.search(_CLOCK_SPAN.sub(" ", message)):
         return True
-    return bool(re.search(r"\bday\s*\d", message, re.IGNORECASE)) and not _MOVE_WORD.search(message)
+    if not re.search(r"\bday\s*\d", message, re.IGNORECASE) or _MOVE_WORD.search(message):
+        return False
+    return not (isinstance(context, CopilotContextV2) and named_edit_batch(context, message))
 
 
 # "about 90 minutes", "<=90", "90 minutes tops": an approximate amount is not a wording gap, so the
@@ -607,7 +612,7 @@ def is_parser_gap(
         or (_NEGATION_OR_CONDITION.search(_LEAVE_THE_REST.sub(" ", message)))
     ):
         return False
-    if _ambiguous_numbers(message):
+    if _ambiguous_numbers(message, context):
         return False
     text = re.sub(r"^Change \d+:\s*", "", interpretation.assistant_message)
     if text.startswith("Your request contains ") and " and additional details." in text.split("I have not staged")[0]:
@@ -780,14 +785,7 @@ def request_semantic_guard(
         instruction_text,
         flags=re.I,
     )
-    # A leading day label within each clause qualifies its edit; its comma
-    # is not a second request. Retain the day value for the typed order parser.
-    instruction_text = re.sub(
-        r"(^\s*|(?:\b(?:and|but|then|also)\b|[;,.!?])\s*)((?:(?:if possible|if you can)\s*,?\s*)?on\s+day\s+\d+)\s*,\s*",
-        r"\1\2 ",
-        instruction_text,
-        flags=re.I,
-    )
+    instruction_text = join_day_labels(instruction_text)
     # "I'd like to spend/visit/move ..." is one request: the courtesy phrase
     # introduces the following edit verb and is not a second edit.
     instruction_text = _COURTESY_EDIT_PREFIX.sub("", instruction_text)
@@ -1055,11 +1053,17 @@ def resume_compound_clarification(
 def _compound_proposal(context: CopilotContextV2, clauses: tuple[str, ...]) -> CopilotInterpretationV1 | None:
     """Compose only complete, individually resolved clauses; never guess a subset."""
     from .copilot_memory import answer_clause, guard_contextual_output, interpret_context_request
+    from .copilot_relative_duration import relative_visit_edit
 
     resume = _COMPOUND_RESUME.get()
     parts = []
     for index, clause in enumerate(clauses, start=1):
-        part = request_semantic_guard(context, clause) or interpret_context_request(context, clause)
+        # "Add 30 minutes to A" refers to the accepted visit, not a new candidate.
+        part = (
+            request_semantic_guard(context, clause)
+            or relative_visit_edit(context, clause)
+            or interpret_context_request(context, clause)
+        )
         if part is not None and part.state != "proposal_ready" and resume is not None and resume[0] == index:
             part = answer_clause(context, clause, resume[1], resume[2]) or part
         if part is None:
@@ -1069,8 +1073,20 @@ def _compound_proposal(context: CopilotContextV2, clauses: tuple[str, ...]) -> C
                 part,
                 assistant_message=f"Change {index}: {part.assistant_message} No part of the combined request was staged or changed.",
             )
-        if not part.intents or sum(len(previous.intents) for previous in parts) + len(part.intents) > MAX_INTENTS:
+        if not part.intents:
             return None
+        if sum(len(previous.intents) for previous in parts) + len(part.intents) > MAX_INTENTS:
+            question = (
+                f"每次最多預覽 {MAX_INTENTS} 項修改。調整順序時，每個景點都算一項。想先改哪些？"
+                if any(re.search(r"[一-鿿]", item) for item in clauses)
+                else f"I can preview up to {MAX_INTENTS} changes at once. Each stop in a reorder counts separately. "
+                "Which changes should we try first?"
+            )
+            return CopilotInterpretationV1(
+                state="clarification_required",
+                assistant_message=question,
+                intents=(CopilotIntentV1(type="request_clarification", clarification_question=question),),
+            )
         days = {int(day) for day in re.findall(r"\bday\s+(\d+)\b", clause, re.IGNORECASE)}
         for intent in part.intents:
             # A move names its destination day, not the stop's accepted day.

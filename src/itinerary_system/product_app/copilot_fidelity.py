@@ -48,7 +48,7 @@ _TYPE_TRIGGERS: dict[str, re.Pattern[str]] = {
     ),
     "remove_stop": re.compile(
         r"\b(?:remove|delete|drop|skip|cut|nix|ditch|scrap|take\s+\w+(?:\s+\w+)?\s+(?:out|off)|get\s+rid\s+of)\b"
-        r"|删除|刪除|去掉|移除|取消|不去",
+        r"|删除|刪除|去掉|移除|取消|不去|跳[过過]",
         re.IGNORECASE,
     ),
     "replace_nearby": re.compile(
@@ -56,7 +56,7 @@ _TYPE_TRIGGERS: dict[str, re.Pattern[str]] = {
     ),
     "set_stop_duration": re.compile(
         r"\b(?:minutes?|mins?|hours?|hrs?|duration|spend|give|shorten|extend|longer|shorter|stay|visit|make|reduce)\b"
-        r"|分钟|分鐘|小时|小時|停留",
+        r"|分钟|分鐘|小时|小時|停留|(?:玩|待|逛)(?=\s*\d)",
         re.IGNORECASE,
     ),
     "set_stop_time_window": re.compile(
@@ -276,13 +276,13 @@ def _minutes_used(intent: dict[str, Any]) -> list[float]:
 
 # Clause boundaries. A colon followed by a digit is a clock time, not a boundary.
 _CLAUSE_BREAK = re.compile(
-    r"[,;，；。、]|:(?!\d)|\b(?:and|then|also|but|plus|while)\b|然后|然後|再|并且|並且|而且|并|並|还有|還有"
+    r"[,;，；。、]|:(?!\d)|\b(?:and|then|also|but|plus|while)\b|然后|然後|再(?![多少](?:玩|待|逛|停留))|并且|並且|而且|并|並|还有|還有"
 )
 _ACTION_VERB = re.compile(
     r"\b(?:move|shift|put|swap|switch|bring|push|reschedule|lock|keep|protect|pin|fix|remove|delete|drop|skip|nix|ditch|"
     r"cut|take|replace|substitute|use|choose|pick|give|set|make|spend|shorten|extend|reduce|change|schedule|"
     r"leave|visit|stays?|start|end|limit|allow|add|trim)\b|移|挪|放到|排在|换|換|替|锁|鎖|保留|固定|删|刪|去掉|取消|改|设|設|安排|停留"
-    r"|[多少](?:玩|待|逛|停留)|延[长長]|增加|[缩縮]短|[减減]少",
+    r"|不去|跳[过過]|[多少](?:玩|待|逛|停留)|(?:玩|待|逛)(?=\s*\d)|延[长長]|增加|[缩縮]短|[减減]少",
     re.IGNORECASE,
 )
 _KEEP_VERB = re.compile(r"\b(?:leave|leaving|keep|stays?)\b|保留", re.IGNORECASE)
@@ -291,6 +291,17 @@ _FIRST = re.compile(r"\bfirst\b(?!\s+day)|第一(?![天日])", re.IGNORECASE)
 _UNKNOWN_CJK_PLACE = re.compile(
     r"在\s*(?!第|这|這|那|此|该|該|它|最|前|后|後|中|上午|下午|早上|晚上|今天|明天|当天|當天)[㐀-鿿]{2,}"
 )
+
+
+def join_day_labels(text: str) -> str:
+    """Keep a leading day and its edit together in both the guard and provider checks."""
+    return re.sub(
+        r"(^\s*|(?:\b(?:and|but|then|also|plus|while)\b|[;,.!?，；。]|然后|然後|并且|並且)\s*)"
+        r"((?:(?:if possible|if you can)\s*,?\s*)?(?:on\s+day\s+\d+|第\s*\d+\s*[天日]))\s*[,，]\s*",
+        r"\1\2 ",
+        text,
+        flags=re.I,
+    )
 
 
 def _clauses(text: str, places: dict[str, dict[str, Any]]) -> list[tuple[str, set[str], str]]:
@@ -307,10 +318,22 @@ def _clauses(text: str, places: dict[str, dict[str, Any]]) -> list[tuple[str, se
     pending: set[str] = set()
     last: set[str] = set()
     verb_text = ""
-    for part in (p.strip() for p in _CLAUSE_BREAK.split(text)):
+    for part in (p.strip() for p in _CLAUSE_BREAK.split(join_day_labels(text))):
         if not part:
             continue
         own = {pid for pid, place in places.items() if _mentions(part, place)}
+        # The single-stop parser already reads "leave out" as skip. The bare
+        # "leave" would otherwise also authorize keeping a stop or setting a window.
+        part = re.sub(r"\bleave\s+out\b", "skip", part, flags=re.I)
+        # Match the whole instruction before looking for a removal verb. In
+        # particular, 别跳过 and 不能不去 mean the stop must stay on the trip.
+        part = re.sub(
+            r"\b(?:do\s+not|don['’]?t|never)\s+(?:skip|remove|delete|drop)\b|"
+            r"(?:[别別勿]|不(?:要|能|可|用)?)\s*(?:再)?\s*(?:跳[过過]|移除|[删刪]除|去掉|取消|不去)",
+            " keep ",
+            part,
+            flags=re.I,
+        )
         verb = bool(_ACTION_VERB.search(part))
         has_value = bool(_durations(part) or _days(part, 99) or _times(part) or _positions(part) or _FIRST.search(part))
         if own:
@@ -335,21 +358,36 @@ def _clauses(text: str, places: dict[str, dict[str, Any]]) -> list[tuple[str, se
     return rows
 
 
-def named_edit_batch(context: Any, message: str) -> bool:
-    """Select the multi-intent reader, never authorize an edit or infer an unnamed stop."""
+def named_edit_clauses(context: Any, message: str) -> list[dict[str, Any]]:
+    """Group explicit mentions for the reader. A mention never authorizes an edit."""
     if not _CLAUSE_BREAK.search(message.lower()):
-        return False
+        return []
     text = _numbers_as_digits(message)
     places = _editable_places(context)
     named = [
-        subjects
+        (part, subjects)
         for part, subjects, verbs in _clauses(text, places)
         # "Make A 60 minutes and B 50" carries the verb, but never the place or duration.
         if subjects
         and (_ACTION_VERB.search(part) or (_durations(part) and _ACTION_VERB.search(verbs)))
         and any(_mentions(part, places[pid]) for pid in subjects)
     ]
-    return len(named) >= 2 and len(set.union(*named)) >= 2
+    if len(named) < 2 or len({pid for _, ids in named for pid in ids}) < 2:
+        return []
+    # Repeat only allow-listed IDs and days. Leave amounts and the relationship
+    # between clauses to the reader, checked independently after interpretation.
+    last_day = max(context.allowed_days, default=1)
+    return [
+        {
+            "place_ids": sorted(ids),
+            "mentioned_days": sorted(int(d) for d in _days(part, last_day) if d in context.allowed_days),
+        }
+        for part, ids in named
+    ]
+
+
+def named_edit_batch(context: Any, message: str) -> bool:
+    return bool(named_edit_clauses(context, message))
 
 
 def _bound_to_clauses(context: Any, text: str, edits: list[dict[str, Any]], places: dict[str, dict[str, Any]]) -> bool:
@@ -403,6 +441,16 @@ def _bound_to_clauses(context: Any, text: str, edits: list[dict[str, Any]], plac
             accounted_minutes.extend(stated)
         day = intent.get("destination_day") or (intent.get("parameters") or {}).get("day")
         current = positions.get(intent.get("target_stop_id") or "", {}).get("day")
+        if current is not None and intent["type"] in {"set_stop_duration", "remove_stop", "replace_nearby"}:
+            # A stated day belongs to this stop, or to its explicit move in
+            # the same request. A different stop's day cannot authorize it.
+            moved_to = {
+                edit.get("destination_day")
+                for edit in edits
+                if edit["type"] == "move_day" and edit.get("target_stop_id") == target
+            }
+            if _days(own, last_day) - {current} - moved_to:
+                return False
         if day is not None and day != current and float(day) not in _days(own, last_day):
             return False
         if intent["type"] == "set_stop_time_window":

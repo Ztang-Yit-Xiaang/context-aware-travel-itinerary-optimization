@@ -967,8 +967,13 @@ def trip_request_interpretation(context: Any, message: str) -> CopilotInterpreta
     for clause in re.finditer(r"(?:\b(?:include|visit|add)\b|想去|必去|去)\s*([^.;!?。！？]*)", message, re.I):
         if re.search(r"不(?:是)?(?:很)?(?:想)?$", message[: clause.start()]):
             continue
+        # "Add time to A and change B to C" never requires visiting both
+        # B and C. Stop at the next replacement verb, not an ordinary list of stops.
         positive = re.split(
-            r"\b(?:but|instead of|avoid|exclude|skip)\b|但|避開|避开|不要", clause[1], maxsplit=1, flags=re.I
+            r"\b(?:but|instead of|avoid|exclude|skip|(?:and|then)\s+(?:change|replace|swap|switch))\b|但|避開|避开|不要",
+            clause[1],
+            maxsplit=1,
+            flags=re.I,
         )[0]
         required_mentions.update(
             key

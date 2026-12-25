@@ -78,6 +78,56 @@ def _sse_events(response) -> list[dict]:
     return events
 
 
+def test_named_swap_prefers_the_matching_registered_route_over_a_model_web_search(api, monkeypatch):
+    from types import SimpleNamespace
+
+    from copilot_fixture import travel_turn
+
+    from itinerary_system.product_app import travel_research
+    from itinerary_system.product_app.openai_copilot import OpenAICopilotAdapter
+
+    client, service = api
+    target = "bixby_creek_bridge_viewpoint"
+    calls, searches = [], []
+    reading = travel_turn("discuss").model_copy(
+        update=dict(
+            action="replace_visit", target_stop_id=target, place_name="Point Lobos", public_search="Point Lobos"
+        )
+    )
+
+    async def parse(**kwargs):
+        calls.append(kwargs["text_format"].__name__)
+        return SimpleNamespace(output_parsed=reading)
+
+    async def record_search(*args):
+        searches.append(args[1])
+
+    monkeypatch.setattr(travel_research, "discover", record_search)
+    service.copilot = OpenAICopilotAdapter(
+        model="test", api_key="unused", client=SimpleNamespace(responses=SimpleNamespace(parse=parse))
+    )
+    session, headers = _session(client)
+    for message in (
+        "Please replace Bixby with Point Lobos.",
+        "Could we please swap Bixby for Point Lobos?",
+        "I want to replace Bixby with Point Lobos.",
+        "Change Bixby to Point Lobos",
+        "請把比克斯比大橋換成羅伯斯角。",
+    ):
+        calls.clear()
+        result = _message(client, session, headers, text=message).json()
+        turn = result["turn"]["interpretation"]
+        assert calls == ["TravelTurn"] and not searches
+        assert result["session"] == session
+        assert turn["state"] == "proposal_ready" and len(turn["intents"]) == 1
+        op = turn["intents"][0]
+        assert (op["type"], op["target_stop_id"], op["candidate_id"]) == (
+            "replace_nearby",
+            target,
+            "point_lobos_state_natural_reserve",
+        )
+
+
 def test_openai_compound_edits_are_grounded_in_one_typed_turn(api) -> None:
     from types import SimpleNamespace
 
@@ -101,6 +151,8 @@ def test_openai_compound_edits_are_grounded_in_one_typed_turn(api) -> None:
         candidate_id="point_lobos_state_natural_reserve",
     )
     question = "Change Bixby to Point Lobos and extend Yosemite by 30 minutes"
+    polite = "Could we spend two hours in Yosemite and skip Sequoia on day four?"
+    prefixed = "On Day 3, make Yosemite 2 hours and on Day 4, remove Sequoia."
     mixed = "Give Sequoia 90 minutes and extend Yosemite by 30 minutes"
     requests = []
     highlights = {}
@@ -112,6 +164,16 @@ def test_openai_compound_edits_are_grounded_in_one_typed_turn(api) -> None:
         calls.append(schema.__name__)
         if schema is OpenAIInterpretationSchemaV2:
             requests.append(_read_section(kwargs["input"], "user_request"))
+            if requests[-1] == polite:
+                assert _read_section(kwargs["input"], "workspace_context")["named_edit_clauses"] == [
+                    {"place_ids": [yosemite], "mentioned_days": []},
+                    {"place_ids": [sequoia], "mentioned_days": [4]},
+                ]
+            if requests[-1] == prefixed:
+                assert _read_section(kwargs["input"], "workspace_context")["named_edit_clauses"] == [
+                    {"place_ids": [yosemite], "mentioned_days": [3]},
+                    {"place_ids": [sequoia], "mentioned_days": [4]},
+                ]
             parsed = schema(
                 schema_version="copilot-interpretation-v2",
                 state="proposal_ready",
@@ -128,6 +190,29 @@ def test_openai_compound_edits_are_grounded_in_one_typed_turn(api) -> None:
     )
     for text, proposed, valid in (
         ("Make Yosemite 2 hours and remove Sequoia", [visit(yosemite, 120), skip], True),
+        (polite, [visit(yosemite, 120), skip], True),
+        (polite.replace("four", "4"), [visit(yosemite, 120), skip], True),
+        (prefixed, [visit(yosemite, 120), skip], True),
+        (prefixed.replace("Day 4", "Day 3"), [visit(yosemite, 120), skip], False),
+        ("可以在優勝美地待兩個小時，然後跳過第四天的紅杉國家公園嗎？", [visit(yosemite, 120), skip], True),
+        ("Could we spend two hours in Yosemite and skip Sequoia on day three?", [visit(yosemite, 120), skip], False),
+        ("Could we spend two hours in Yosemite and skip Sequoia on day 3?", [visit(yosemite, 120), skip], False),
+        ("Let's spend two hours at Yosemite and leave out Sequoia.", [visit(yosemite, 120), skip], True),
+        ("可以把優勝美地改成兩小時，然後跳過紅杉國家公園嗎？", [visit(yosemite, 120), skip], True),
+        ("把优胜美地改为两个小时，红杉国家公园就不去了。", [visit(yosemite, 120), skip], True),
+        ("把优胜美地改成两小时，然后别跳过红杉国家公园。", [visit(yosemite, 120), skip], False),
+        ("把優勝美地改成兩小時，然後不要跳過紅杉國家公園。", [visit(yosemite, 120), skip], False),
+        ("把优胜美地改成两小时，红杉国家公园不能不去。", [visit(yosemite, 120), skip], False),
+        ("请把比克斯比大桥换成罗伯斯角，优胜美地再多玩半小时。", [swap, visit(yosemite, 75)], True),
+        ("Please add half an hour to Yosemite and change Bixby to Point Lobos.", [visit(yosemite, 75), swap], True),
+        ("Swap Bixby for Point Lobos, and give us another half hour in Yosemite.", [swap, visit(yosemite, 75)], True),
+        ("Swap Bixby for Point Lobos, and give us another half hour in Yosemite.", [swap, visit(yosemite, 30)], False),
+        ("Please add half an hour to Yosemite and change Bixby to Point Lobos.", [visit(yosemite, 30), swap], False),
+        (
+            "Let's spend two hours at Yosemite and leave out Sequoia.",
+            [visit(yosemite, 120), dict(type="keep_stop", target_stop_id=sequoia)],
+            False,
+        ),
         (
             "Which day has the most driving? Make Yosemite two hours and remove Sequoia.",
             [visit(yosemite, 120), skip],
@@ -174,6 +259,26 @@ def test_openai_compound_edits_are_grounded_in_one_typed_turn(api) -> None:
         else:
             assert interpretation["state"] == "clarification_required", (text, proposed)
             assert [i["type"] for i in interpretation["intents"]] == ["request_clarification"]
+
+    # Reordering a pair uses two operations. A wrong day or a proven overflow
+    # needs a correction from the traveler, not an attempt to fit a subset.
+    order = "Visit Kings Canyon National Park before Sequoia National Park"
+    for text, reason in (
+        (order + " and on Day 6, give Griffith Observatory 75 minutes.", "Day 7"),
+        (order + " and on Day 5, set Stearns Wharf earliest arrival to 13:00.", "Day 6"),
+        (
+            order + " and give Griffith Observatory 75 minutes and give Golden Gate Bridge 60 minutes "
+            "and treat Stearns Wharf as a scenic stop instead of an activity.",
+            "4 changes",
+        ),
+    ):
+        calls.clear()
+        result = _message(client, session, headers, text=text).json()
+        assert not calls, text
+        assert result["session"] == session
+        answer = result["turn"]["interpretation"]
+        assert answer["state"] == "clarification_required" and reason in answer["assistant_message"]
+        assert [row["type"] for row in answer["intents"]] == ["request_clarification"]
 
     # The live reader sometimes tags a replacement as a stop as well as
     # (or instead of) a candidate. Neither variant changes the typed edit.
@@ -269,6 +374,16 @@ def test_openai_answers_complete_trip_facts_without_sending_or_learning(api) -> 
         ("Could you tell me which day has the least driving?", "48 min", [1]),
         ("How much driving is there on this trip?", "32 h 32 min", []),
         ("Where do we sleep on Day 3?", "Yosemite Southgate", [3]),
+        ("Where are we staying on day 3?", "Yosemite Southgate", [3]),
+        ("Which hotel are we staying at on day three?", "Yosemite Southgate", [3]),
+        ("第三天住在哪里？", "Yosemite Southgate", [3]),
+        ("請問第三天晚上我們住哪裡？", "Yosemite Southgate", [3]),
+        ("第七天住哪家酒店？", "沒有", [7]),
+        ("Where are we staying on Day 7?", "No overnight stay", [7]),
+        ("How long are we driving on day four?", "10 h 04 min", [4]),
+        ("How long are we driving on Day 4?", "10 h 04 min", [4]),
+        ("第四天景点一共停留多久？", "90 分鐘", [4]),
+        ("第四天的景點各停留多久？", "90 分鐘", [4]),
         ("How long do the stops on Day 6 take in total?", "45 min", [6]),
         ("How long do I have at Yosemite?", "45 min", [3]),
         ("請問在優勝美地停留多久？", "45 分鐘", [3]),
@@ -282,6 +397,14 @@ def test_openai_answers_complete_trip_facts_without_sending_or_learning(api) -> 
         turn = result["turn"]
         assert turn["interpretation"]["state"] == "answered" and expected in turn["assistant_message"]
         assert turn["interpretation"]["highlights"]["day_ids"] == days
+        if "停留多久" in text and days == [4]:
+            assert "Sequoia National Park · 45 分鐘" in turn["assistant_message"]
+            assert "Kings Canyon National Park · 45 分鐘" in turn["assistant_message"]
+            assert "Yosemite" not in turn["assistant_message"]
+            assert turn["interpretation"]["highlights"]["stop_ids"] == [
+                "sequoia_national_park",
+                "kings_canyon_national_park",
+            ]
         assert not turn.get("preference_event")
         assert result["session"] == session
         replay = _message(client, session, headers, text=text, client_message_id=identifier).json()
@@ -294,6 +417,9 @@ def test_openai_answers_complete_trip_facts_without_sending_or_learning(api) -> 
         "How much time should I spend at Yosemite?",
         "How long do I have at Yosemite and Sequoia?",
         "第三天開車要多久？可以少開一點嗎？",
+        "第三天住哪里？如果下雨，能推荐一家便宜点的酒店吗？",
+        "Where are we staying on day 3, and can you change the hotel?",
+        "第四天景点一共停留多久？把红杉国家公园换掉好吗？",
         "Which day has the most driving in the preview?",
         "How much will this trip cost if we stay another night?",
         "I avoid long drives. Which day has the most driving?",
@@ -302,6 +428,17 @@ def test_openai_answers_complete_trip_facts_without_sending_or_learning(api) -> 
         result = _message(client, session, headers, text=text).json()
         assert sent == ["TravelTurn"], text
         assert "whole question" in result["turn"]["assistant_message"]
+
+    # A conditional removal needs a new road check. Never quote the current
+    # driving time as an answer about a hypothetical route.
+    sent.clear()
+    hypothetical = _message(
+        client, session, headers, text="How long are we driving on Day 4 if we skip Sequoia?"
+    ).json()
+    assert hypothetical["turn"]["interpretation"]["state"] == "clarification_required"
+    assert "preview skipping" in hypothetical["turn"]["assistant_message"]
+    assert "10 h 04 min" not in hypothetical["turn"]["assistant_message"]
+    assert hypothetical["session"] == session and not sent
 
 
 def test_conversation_auth_empty_record_and_deterministic_send_are_separate_from_plan_state(api) -> None:

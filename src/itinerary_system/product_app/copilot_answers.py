@@ -83,7 +83,7 @@ _WORKFLOW_TOPIC = re.compile(
 
 # Chinese change requests, including polite "能不能…調整" questions.
 _ZH_EDIT = re.compile(
-    r"換|换|替|改成|改為|改为|改到|移到|移動|移动|刪|删|加入|新增|增加|去掉|取消|安排|調整|调整|延長|延长|縮短|缩短|"
+    r"換|换|替|改成|改為|改为|改到|移到|移動|移动|刪|删|加入|新增|增加|去掉|取消|跳[过過]|安排|調整|调整|延長|延长|縮短|缩短|"
     r"重新|規劃|规划|保留|不要去|不去|(?:幫|帮)(?:我|我們|我们)?.{0,4}(?:訂|订|付|買|买|預|预)"
 )
 _ZH_QUESTION = re.compile(
@@ -1428,10 +1428,18 @@ _DAY = r"(?:day\s*\d{1,2}|(?:the )?(?:current|selected|this) day)"
 _ZH_DAY = r"(?:第\s*(?:\d{1,2}|[一二兩两三四五六七八九十]{1,3})\s*天|[这這]一天|[这這当當]天)"
 _ZH_DRIVE_RANK = r"哪一?天(?:的)?(?:[开開][车車]|[车車]程|[驾駕][驶駛])(?:[时時][间間])?最[长長久短多少]"
 _ZH_COST = r"(?:[这這]趟(?:旅行|行程)|[这這]次旅行)(?:大概|[预預][计計])?(?:要|花|要花)?多少[钱錢]"
+_OVERNIGHT = (
+    rf"(?:where (?:(?:do|will) we (?:stay|sleep)|are we staying)|(?:which|what) hotel are we staying at) on {_DAY}"
+    rf"|{_ZH_DAY}\s*(?:晚上)?(?:我[们們]?)?住在?哪(?:[里裡儿兒]|[个個家](?:酒店|旅[馆館]|[饭飯]店))?"
+)
+_ZH_VISIT_TOTAL = rf"{_ZH_DAY}的?景[点點](?:一共|[總总]共|各|合[計计])?停留(?:多久|多少分[钟鐘])"
 
 
 def _question_text(message: str) -> str:
     text = " ".join(message.casefold().split()).rstrip(" ?？.。!")
+    # Share the planner's number vocabulary. Only normalize a day reference,
+    # leaving names and any additional clauses intact for the whole-question check.
+    text = re.sub(r"\bday ([a-z-]+)(?=$| take\b)", lambda m: f"day {_trip_number(m[1]) or m[1]}", text)
     return re.sub(r"^(?:(?:can|could) you (?:please )?tell me |[请請][问問]\s*)", "", text)
 
 
@@ -1450,14 +1458,15 @@ def recorded_question(context, message: str) -> bool:
     return bool(
         re.fullmatch(
             r"(?:which|what) day (?:has|is) (?:the )?(?:(?:most|least) driving|(?:longest|shortest) driv(?:e|ing)(?: time)?)"
-            r"|how (?:much driving (?:is there|do we have)|long (?:do we drive|is the drive))"
+            r"|how (?:much driving (?:is there|do we have)|long (?:do we drive|are we driving|is the drive))"
             rf"(?: (?:in total|on (?:this trip|{_DAY})))?"
             r"|what(?: is|'s) (?:the |our )?total driving(?: time)?"
             r"|(?:roughly )?how much (?:will|does) (?:this|the|our|my) trip cost(?: roughly)?"
             r"|what(?: is|'s) (?:the |our |my )?(?:trip )?budget(?: estimate)?"
             r"|(?:which days are|do we have any) rest days"
             r"|what should i know about the stops on the selected day"
-            rf"|(?:tell me about|summari[sz]e|what(?: is|'s) on|where (?:do|will) we (?:stay|sleep) on) {_DAY}"
+            rf"|(?:tell me about|summari[sz]e|what(?: is|'s) on) {_DAY}"
+            rf"|{_OVERNIGHT}|{_ZH_VISIT_TOTAL}"
             rf"|how long do the (?:stops|visits) on {_DAY} take(?: in total)?"
             r"|which stop has the highest (?:recorded |saved )?weather risk"
             rf"|{_ZH_DRIVE_RANK}|{_ZH_COST}"
@@ -1493,7 +1502,7 @@ def local_answer(context: CopilotContextV1, facts: dict[str, Any], message: str)
                         day_ids=[row["day"]],
                     )
         return None
-    recorded = _weather_answer(context, facts, message) or _visit_time_answer(context, facts, message)
+    recorded = _weather_answer(context, facts, message) or _visit_time_answer(context, facts, text)
     if recorded is not None:
         return recorded
     if re.search(_ZH_COST, text):
@@ -1584,6 +1593,13 @@ def local_answer(context: CopilotContextV1, facts: dict[str, Any], message: str)
         return answered(context, f"Rest days: {listed}. {REST_DAY_RULE}", day_ids=list(light))
     if day in context.allowed_days:
         row = next(item for item in days if item["day"] == day)
+        if re.fullmatch(_OVERNIGHT, text):
+            night = row["lodging"]
+            if re.search(r"[\u3400-\u9fff]", text):
+                reply = f"第 {day} 天預計住在 {night}。" if night else f"第 {day} 天沒有記錄過夜住宿。"
+            else:
+                reply = f"Day {day} · Overnight at {night}." if night else f"Day {day} · No overnight stay is recorded."
+            return answered(context, reply, day_ids=[day])
         if re.search(r"開車|开车|駕駛|驾驶|車程|车程", text):
             minutes, miles = row["drive_minutes"], row["drive_miles"]
             if minutes is None:
@@ -1601,8 +1617,6 @@ def local_answer(context: CopilotContextV1, facts: dict[str, Any], message: str)
             or "no stops"
         )
         lodging = f" Overnight: {row['lodging']}." if row["lodging"] else ""
-        if not lodging and re.search(r"\b(?:stay|sleep) on\b", text):
-            lodging = " No overnight stay is recorded for this day."
         alerts = [s["name"] for s in row["stops"] if s.get("weather_feasible") is False]
         weather = f" Saved weather alert: {', '.join(alerts)}." if alerts else ""
         return answered(
@@ -1815,7 +1829,7 @@ def replacement_focus(context, history):
 
 
 def demo_visit_turn(context, history, message):
-    """Translate a single demo substitution into the same typed map request as live chat."""
+    """Bind one complete substitution to this trip or leave it for map review."""
     focus = replacement_focus(context, history)
     text = " ".join(message.strip().rstrip("。.!！").split())
     parts = re.split(r"\s*[,，。;；]\s*", text, maxsplit=1)
@@ -1846,7 +1860,12 @@ def demo_visit_turn(context, history, message):
                 trailing_instead = True
         if not focus and (trailing_instead or re.match(r"^(?:改去|[换換]成)", text)):
             focus = _visit_target(context, "this stop")
-        swap = re.fullmatch(r"(?:please )?(?:replace|swap|change) (.+?) (?:with|for|to) (.+)", text, re.I)
+        swap = re.fullmatch(
+            r"(?:(?:can|could|would) (?:you|we) |(?:i|we) (?:want|would like) to )?"
+            r"(?:please )?(?:replace|swap|change) (.+?) (?:with|for|to) (.+?)\??",
+            text,
+            re.I,
+        )
         swap = swap or re.fullmatch(r"(?:请|請)?(?:把|將|将)?(.+?)\s*(?:[换換]成|改成|改[為为])\s*(.+)", text)
         instead = re.fullmatch(r"(.+?) instead of (.+)", text, re.I)
         if swap and focus and swap[1].strip() in {"我想", "我", "那就", "想", "那", "it", "that"}:
@@ -1890,16 +1909,15 @@ def demo_visit_turn(context, history, message):
         # An exact registered alternative already has route evidence for this stop.
         # A different target or a custom duration still requires map review.
         if minutes is None:
+            from .copilot_place_translation import registered_aliases
+
             candidates = {
                 row["candidate_id"]
                 for row in context.capabilities.get("candidate_replacements", ())
                 if row["replaces_stop_id"] == target
             }
-            matches = [
-                place["place_id"]
-                for place in context.known_places
-                if place["place_id"] in candidates and place["name"].casefold() == query.casefold()
-            ]
+            aliases = registered_aliases(context)
+            matches = [pid for pid in candidates if query.casefold() in aliases.get(pid, ())]
             if len(matches) == 1:
                 action, query = "replace_registered", matches[0]
     return TravelTurn(

@@ -99,6 +99,15 @@ def test_named_demo_swap_uses_the_registered_route_only_for_the_matching_stop(wo
     assert demo_visit_turn(context, (), message + " for 60 minutes").action == "replace_visit"
     other = message.replace("Bixby Creek Bridge Viewpoint", "Golden Gate Bridge")
     assert demo_visit_turn(context, (), other).action == "replace_visit"
+    assert demo_visit_turn(context, (), "Swap Bixby for Point Lobos").action == "replace_registered"
+    for text in (
+        "Swap Golden Gate Bridge for Point Lobos",
+        "Swap Bixby for Point Lobos for 60 minutes",
+        "Swap Bixby for Point Lobos north entrance",
+        "Swap Bixby for Point Lobos and check today's hours",
+    ):
+        result = demo_visit_turn(context, (), text)
+        assert not result or result.action == "replace_visit"
 
 
 def test_facts_cover_every_day_with_drive_and_budget(workspace):

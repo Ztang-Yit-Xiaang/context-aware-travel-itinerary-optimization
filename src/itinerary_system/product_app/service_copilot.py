@@ -659,6 +659,16 @@ class CopilotServiceMixin:
                 else "I couldn't read the full answer. Please try again.",
             ), None
         action = reading.action
+        if action == "replace_visit" and not batch and not reading.separate_question:
+            # A search suggestion can repeat a short name that is already
+            # routable for this exact stop. Re-read the traveler's complete
+            # request, never a provider-supplied place or a previous search.
+            swap = demo_visit_turn(context, (), resolve_registered_names(context, message))
+            if swap and swap.action == "replace_registered" and swap.target_stop_id == reading.target_stop_id:
+                action = swap.action
+                reading = reading.model_copy(
+                    update=dict(action=action, place_name=swap.place_name, minutes=None, public_search=None)
+                )
         if batch and action in ("set_minutes", "adjust_minutes", "move", "remove", "replace_registered"):
             action = "edit_request"
         zh = bool(re.search(r"[\u3400-\u9fff]", message))
