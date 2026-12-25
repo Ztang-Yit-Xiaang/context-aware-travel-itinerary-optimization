@@ -8390,6 +8390,7 @@ function renderEvidenceContextPanel() {
   const evaluated = proposal?.schema_version === "draft-preview-v1"
     && ["eligible", "ineligible"].includes(proposal.state);
   const exact = resolution.state === "selected" && resolution.evidenceExact;
+  let tripSummary = "";
   if (exact && context?.scope === "accepted") {
     const check = resolution.evidence.certificate;
     const roads = check.route_validation;
@@ -8398,27 +8399,24 @@ function renderEvidenceContextPanel() {
       .filter(Boolean);
     const passed = check.evaluation_status === "PASSED";
     const status = passed ? "Trip checked" : reminders.length ? "Weather alert remains" : "Trip needs review";
-    $("#repair-panel").innerHTML = `<span class="eyebrow">Saved trip</span><h2 id="repair-heading">Trip checks</h2>
+    tripSummary = `<span class="eyebrow">Saved trip</span><h2 id="repair-heading">Trip checks</h2>
       <span class="status-pill ${passed ? "success" : "warning"}">${status}</span>
       <article class="repair-card">
         ${reminders.map(stop => `<h3>Day ${stop.day} · ${escapeHtml(stop.name)}</h3>
           <p>This stop still conflicts with the saved weather check.</p>`).join("")}
         <p>${roads?.publication_ready === true ? `${roads.road_validated_leg_count} of ${roads.required_leg_count} route legs checked.` : "Road checks incomplete."}</p>
         <p>These checks cover your saved itinerary. Review any new change on the map before saving it.</p>
-      </article>
+      </article>`;
+  } else if (!exact && !context && !state.session.selected_alternative_id
+    && state.workspace.accepted_plan_pointer && originalTripAssessment()) {
+    tripSummary = `<span class="eyebrow">Current trip</span><h2 id="repair-heading">Weather check</h2>
+      <p class="truth-note">This report uses the saved trip and simulated weather. Check current conditions before you travel.</p>`;
+  }
+  if (tripSummary) {
+    $("#repair-panel").innerHTML = `${tripSummary}
       <div class="action-stack"><button id="context-back-compare" type="button">Compare alternatives</button></div>`;
     $("#context-back-compare").addEventListener("click", () => navigate("/app/compare"));
     return;
-  }
-  if (!exact && !context && !state.session.selected_alternative_id && state.workspace.accepted_plan_pointer) {
-    const current = originalTripAssessment();
-    if (current) {
-      $("#repair-panel").innerHTML = `<span class="eyebrow">Current trip</span><h2 id="repair-heading">Weather check</h2>
-        <p class="truth-note">This report uses the saved trip and simulated weather. Check current conditions before you travel.</p>
-        <div class="action-stack"><button type="button" id="context-back-compare">Compare alternatives</button></div>`;
-      $("#context-back-compare").addEventListener("click", () => navigate("/app/compare"));
-      return;
-    }
   }
   $("#repair-panel").innerHTML = `<span class="eyebrow">Evidence summary</span><h2 id="repair-heading">Eligibility checks</h2>
     <span class="status-pill ${evaluated || exact ? "success" : "warning"}">${evaluated ? escapeHtml(humanLabel(proposal.state)) : exact ? "Exact selected evidence" : "Selection required"}</span>
