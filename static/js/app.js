@@ -4,25 +4,25 @@ import {
   reduceConfirmedMapDraftOperations,
   renderGeographicMap,
   restoreMapLines,
-} from "./map.js?v=4ed5027bc1fb3b8b";
+} from "./map.js?v=a5454763266f54f0";
 import {
   copilotOperationForIntent,
   createCopilotController,
   sameCopilotDraftOperation,
-} from "./copilot.js?v=4ed5027bc1fb3b8b";
+} from "./copilot.js?v=a5454763266f54f0";
 import {
   disposeCompareWorkspace,
   renderCompareWorkspace,
   resolveCompareSelection,
-} from "./compare.js?v=4ed5027bc1fb3b8b";
+} from "./compare.js?v=a5454763266f54f0";
 
-import { dayDirectionsUrls, hasSeaCrossing, dayDriving, durationLabel, tripDifference, weatherReplacement } from "./trip-summary.js?v=4ed5027bc1fb3b8b";
-import { checkedDayBudget, createForecast } from "./trip-forecast.js?v=4ed5027bc1fb3b8b";
-import { createMutationRecovery } from "./mutation-recovery.js?v=4ed5027bc1fb3b8b";
-import { interestPlacesInRegion, normalizeInterestResponse } from "./interest-regions.js?v=4ed5027bc1fb3b8b";
+import { dayDirectionsUrls, hasSeaCrossing, dayDriving, durationLabel, tripDifference, weatherReplacement } from "./trip-summary.js?v=a5454763266f54f0";
+import { checkedDayBudget, createForecast } from "./trip-forecast.js?v=a5454763266f54f0";
+import { createMutationRecovery } from "./mutation-recovery.js?v=a5454763266f54f0";
+import { interestPlacesInRegion, normalizeInterestResponse } from "./interest-regions.js?v=a5454763266f54f0";
 
-import { createWorkspaceStorage, restoreInterestPreferences } from "./workspace-storage.js?v=4ed5027bc1fb3b8b";
-import { productFetch as fetch, currentAppPath, appRouteUrl, ensureHostedLogin, loadTripHealth, signOutHosted, workspaceAccountScope, accountName } from "./deployment-client.js?v=4ed5027bc1fb3b8b";
+import { createWorkspaceStorage, restoreInterestPreferences } from "./workspace-storage.js?v=a5454763266f54f0";
+import { productFetch as fetch, currentAppPath, appRouteUrl, ensureHostedLogin, loadTripHealth, signOutHosted, workspaceAccountScope, accountName } from "./deployment-client.js?v=a5454763266f54f0";
 
 const SKIP_HISTORY = "Skip past preferences for this trip.\n";
 const state = {
