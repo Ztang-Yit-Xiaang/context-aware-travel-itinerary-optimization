@@ -569,6 +569,11 @@ button::before,
 }
 .avatar { display: grid; place-items: center; flex: 0 0 28px; height: 28px; border-radius: 50%; background: var(--ink); color: white; font-size: 12px; }
 .copilot-proposal-list { display: grid; gap: 8px; margin-top: 10px; }
+.copilot-change-reply summary { cursor: pointer; color: var(--teal-dark); font-size: 12px; padding: 3px 0; }
+.conversation:has(.copilot-proposal-list[data-combined]) { overflow-anchor: none; }
+.copilot-proposal-list > small { color: var(--muted); font-size: 12px; }
+.copilot-change-reply + .copilot-proposal-list { gap: 5px; margin-top: 4px; }
+.copilot-change-reply + .copilot-proposal-list .copilot-proposal-card { padding-block: 6px 8px; }
 .copilot-proposal-card { padding: 10px 11px 11px; border-left: 3px solid var(--teal); border-radius: 4px 10px 10px 4px; background: white; color: var(--ink); }
 .copilot-card-eyebrow { color: var(--teal-dark); font-size: 10px; font-weight: 800; letter-spacing: .08em; text-transform: uppercase; }
 .copilot-proposal-card p { margin-top: 5px; font-size: 13px; font-weight: 650; }

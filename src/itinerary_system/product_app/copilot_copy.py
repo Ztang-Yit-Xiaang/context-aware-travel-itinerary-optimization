@@ -33,18 +33,25 @@ def _minutes(value: Any) -> str:
     return f"{hours} h" if hours else f"{minutes} minutes"
 
 
-def describe_intent(context: Any, intent: Any) -> str | None:
+def describe_intent(context: Any, intent: Any, *, chinese: bool = False) -> str | None:
     kind = intent.type
     stop = _name(context, intent.target_stop_id)
     day = _accepted_day(context, intent.target_stop_id)
     on_day = f" on Day {day}" if day is not None else ""
+    where = f"第 {day} 天的 " if day is not None else ""
     parameters = getattr(intent, "parameters", None) or {}
     if kind == "replace_nearby":
+        if chinese:
+            return f"把{where}{stop} 換成 {_name(context, intent.candidate_id)}"
         return f"replace {stop}{on_day} with {_name(context, intent.candidate_id)}"
     if kind == "move_day":
+        if chinese:
+            return f"把{where}{stop} 移到第 {intent.destination_day} 天"
         origin = f" from Day {day}" if day is not None else ""
         return f"move {stop}{origin} to Day {intent.destination_day}"
     if kind == "remove_stop":
+        if chinese:
+            return f"跳過{where}{stop}"
         origin = f" from Day {day}" if day is not None else ""
         return f"remove {stop}{origin} with no replacement"
     if kind == "add_candidate":
@@ -58,8 +65,26 @@ def describe_intent(context: Any, intent: Any) -> str | None:
     if kind == "set_stop_duration":
         duration = parameters.get("duration") or {}
         low, high = duration.get("minimum_minutes"), duration.get("maximum_minutes")
-        if duration.get("mode") == "exact" or low == high:
-            return f"set the time at {stop} to {_minutes(duration.get('preferred_minutes', low))}"
+        mode = duration.get("mode")
+        if mode == "exact" or low is not None and low == high:
+            from .copilot_relative_duration import current_visit_minutes
+
+            before = current_visit_minutes(context, intent.target_stop_id)
+            after = duration.get("preferred_minutes") or low
+            if chinese:
+                old = f"從 {before} 分鐘" if before is not None else ""
+                return f"把{where}{stop} 停留時間{old}調整為 {after} 分鐘"
+            old = f" from {_minutes(before)}" if before is not None else ""
+            return f"change the visit at {stop}{on_day}{old} to {_minutes(after)}"
+        if mode in {"minimum", "maximum", "preferred"}:
+            value = duration.get(f"{mode}_minutes")
+            if chinese:
+                qualifier = {"minimum": "至少", "maximum": "最多", "preferred": "希望能"}[mode]
+                return f"在{where}{stop} {qualifier}停留 {value} 分鐘"
+            qualifier = {"minimum": "at least", "maximum": "at most", "preferred": "ideally"}[mode]
+            return f"allow {qualifier} {_minutes(value)} at {stop}{on_day}"
+        if chinese:
+            return f"在{where}{stop} 停留 {low} 至 {high} 分鐘"
         return f"set the time at {stop} to between {_minutes(low)} and {_minutes(high)}"
     if kind == "set_stop_order":
         return f"change where {stop} sits in its day"
@@ -102,11 +127,16 @@ def clarification_examples(context: Any) -> str | None:
     )
 
 
-def describe_proposal(context: Any, intents: tuple) -> str | None:
+def describe_proposal(context: Any, intents: tuple, *, chinese: bool = False) -> str | None:
     """One sentence that names every change, or None when a change has no plain description."""
-    parts = [describe_intent(context, intent) for intent in intents]
+    chinese = chinese and all(
+        i.type in {"replace_nearby", "remove_stop", "move_day", "set_stop_duration"} for i in intents
+    )
+    parts = [describe_intent(context, intent, chinese=chinese) for intent in intents]
     if not parts or any(part is None for part in parts):
         return None
+    if chinese:
+        return "可以先預覽這樣的安排。\n" + "\n".join(f"• {part}" for part in parts) + "\n確認後才會更新行程。"
     if len(parts) == 1:
         return f"I prepared a change that will {parts[0]}. {PROPOSAL_TAIL}"
     listed = "; ".join(f"({index}) {part}" for index, part in enumerate(parts, start=1))

@@ -810,7 +810,25 @@ export function createCopilotController({
     copy.append(strong, paragraph);
     if (interactive && turn?.interpretation?.state === "proposal_ready") {
       if (!turn.interpretation.intents?.some(intent => intent.parameters?.end_city)) {
-        copy.append(buildProposalSummary(turn.interpretation));
+        const summary = buildProposalSummary(turn);
+        if (summary.dataset.combined && !turn.preference_event) {
+          const split = text.lastIndexOf("\n\n");
+          const answer = document.createElement("p");
+          if (split > 0) {
+            answer.className = "copilot-change-answer";
+            appendMessageText(answer, text.slice(0, split));
+            paragraph.replaceChildren();
+            appendMessageText(paragraph, text.slice(split + 2));
+          }
+          const details = document.createElement("details");
+          details.className = "copilot-change-reply";
+          const label = document.createElement("summary");
+          label.textContent = /[\u3400-\u9fff]/.test(turn.user_message || "") ? "查看完整回覆" : "Full reply";
+          details.append(label, paragraph);
+          copy.replaceChildren(strong, details);
+          if (split > 0) copy.append(answer);
+        }
+        copy.append(summary);
       }
       copy.append(buildProposalActions(turn));
     }
@@ -1016,6 +1034,9 @@ export function createCopilotController({
     const container = $("#conversation");
     const wasNearBottom = container.scrollHeight - container.scrollTop - container.clientHeight < 80;
     const previousScrollTop = container.scrollTop;
+    const previousChanges = container.lastElementChild?.querySelector?.(".copilot-change-answer, .copilot-proposal-list[data-combined]");
+    const readingChanges = previousChanges
+      && Math.abs(previousChanges.getBoundingClientRect().top - container.getBoundingClientRect().top) < 16;
     container.replaceChildren();
     lastConversation = conversation;
     lastInterpretation = null;
@@ -1077,15 +1098,20 @@ export function createCopilotController({
     const grew = turnCount > renderedTurnCount;
     renderedTurnCount = turnCount;
     container.scrollTop = wasNearBottom || grew || !container.clientHeight ? container.scrollHeight : previousScrollTop;
-    const latest = turns.at(-1)?.preference_event;
-    if ((latest?.indoor || latest?.comparison_ref) && !ephemeralTurn && (grew || wasNearBottom)) {
-      revealOptions(container);
-    }
+    if (!ephemeralTurn && (grew || wasNearBottom || readingChanges)) revealOptions(container);
     lastRenderedRevision = getState().session?.revision;
   }
 
   function revealOptions(container) {
     const message = container.lastElementChild;
+    const changes = message?.querySelector?.(".copilot-proposal-list[data-combined]");
+    if (changes) {
+      // Keep an accompanying factual answer directly above the changes
+      // when route checks append more controls below them.
+      const first = message.querySelector(".copilot-change-answer") || changes;
+      container.scrollTop += first.getBoundingClientRect().top - container.getBoundingClientRect().top - 4;
+      return;
+    }
     if (!message?.querySelector?.(".indoor-choices")) return;
     // On a follow-up show the answer first. Only a fresh pick warrants
     // jumping directly to its card.
@@ -1250,7 +1276,6 @@ export function createCopilotController({
       return `Move ${stopName(intent.target_stop_id)} to Day ${intent.destination_day}.`;
     }
     if (intent.type === "keep_stop") return `Keep ${stopName(intent.target_stop_id)} in the itinerary.`;
-    if (intent.type === "remove_stop") return `Remove ${stopName(intent.target_stop_id)} from the trip, with no replacement.`;
     if (intent.type === "lock_stop") return `Preserve ${stopName(intent.target_stop_id)} as a locked commitment.`;
     if (intent.type === "mark_flexible") return `Mark ${stopName(intent.target_stop_id)} as flexible.`;
     if (intent.type === "set_stop_duration") {
@@ -1318,11 +1343,25 @@ export function createCopilotController({
     return "Review this advisory suggestion.";
   }
 
-  function buildProposalSummary(interpretation) {
+  function buildProposalSummary(turn) {
+    const { interpretation } = turn;
+    const { session, workspace } = getState();
+    const zh = /[\u3400-\u9fff]/.test(turn.user_message || "");
+    const edits = interpretation.intents || [];
+    // Old replies can still be visible after saving a different plan. Only
+    // compare times from the matching parent, never from a preview or fallback.
+    const combined = edits.length > 1 && edits.every(intent =>
+      ["replace_nearby", "remove_stop", "move_day", "set_stop_duration"].includes(intent.type))
+      && (copilotTurnIsCurrent(turn, session)
+        || copilotCombinedEligibility(edits, workspace, session).alreadyStaged);
+    const hash = workspace.accepted_plan_pointer?.accepted_plan_content_hash;
+    const parent = combined && hash && workspace.geography?.plans?.find(plan =>
+      plan.plan_id === session.accepted_plan_id && plan.content_hash === hash);
     const group = document.createElement("section");
+    if (combined) group.dataset.combined = "true";
     group.className = "copilot-proposal-list";
     group.setAttribute("aria-label", "Typed Copilot suggestions");
-    (interpretation.intents || []).forEach((intent, index) => {
+    edits.forEach((intent, index) => {
       if (!EDIT_INTENT_TYPES.has(intent.type)) return;
       const card = document.createElement("article");
       card.className = "copilot-proposal-card";
@@ -1333,12 +1372,41 @@ export function createCopilotController({
       eyebrow.textContent = "Proposed change";
       const description = document.createElement("p");
       description.textContent = intentDescription(intent);
+      if (combined) {
+        const target = intent.target_stop_id;
+        const name = stopName(target);
+        const day = acceptedDayForStop(target);
+        const label = day ? (zh ? `第 ${day} 天` : `Day ${day}`) : (zh ? "建議修改" : "Proposed change");
+        eyebrow.textContent = label + " · " + (index + 1) + " / " + edits.length;
+        if (intent.type === "replace_nearby") description.textContent = name + " → " + candidateName(intent.candidate_id);
+        if (intent.type === "remove_stop") description.textContent = (zh ? "跳過 " : "Skip ") + name;
+        if (intent.type === "move_day") description.textContent = zh
+          ? name + " → 第 " + intent.destination_day + " 天" : name + " → Day " + intent.destination_day;
+        if (intent.type === "set_stop_duration") {
+          const before = parent?.stops?.features?.find(f => f.properties?.stop_id === target)?.properties?.visit_duration_minutes;
+          const after = typedEditParameters(intent)?.duration;
+          if (Number.isInteger(before) && before > 0 && after?.mode === "exact") {
+            const units = zh ? " 分鐘" : " min";
+            description.textContent = name + "\n" + before + units + " → " + after.preferred_minutes + units;
+          }
+        }
+        card.append(eyebrow, description);
+        group.append(card);
+        return;
+      }
       const status = document.createElement("small");
       status.textContent = getState().session?.draft?.length && intentAlreadyDrafted(intent)
         ? "In your draft" : "Suggested change";
       card.append(eyebrow, description, status);
       group.append(card);
     });
+    if (combined) {
+      const note = document.createElement("small");
+      note.textContent = edits.every(intentAlreadyDrafted)
+        ? (zh ? "已加入同一份草稿，確認後才會儲存。" : "Together in your draft. Save only after you review.")
+        : (zh ? "一起預覽，尚未儲存。" : "Preview these together before saving.");
+      group.append(note);
+    }
     return group;
   }
 

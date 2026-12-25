@@ -292,6 +292,41 @@ for (const field of ["trip_id", "run_id"]) {
   });
 }
 
+test("a mixed reply shows the answer with both changes and keeps the full edit text available", async () => {
+  const turn = canonicalTurn({client_message_id:"mixed", message:"Which day? Make both changes", expected_revision:24},
+    "Saved trip · Day 4 has the most driving.\n\nTwo proposed changes.");
+  turn.interpretation.intents.push({type:"remove_stop",target_stop_id:"park"});
+  const h = harness(async () => reply(h.state.session, [turn]));
+  await h.controller.restore({announce:false});
+  const nodes = descendants(h.element("#conversation"));
+  assert.equal(nodes.find(node => node.className === "copilot-change-answer")?.textContent, "Saved trip · Day 4 has the most driving.");
+  assert.equal(nodes.filter(node => node.textContent === "Two proposed changes.").length, 1);
+  assert.equal(h.addCalls, 0);
+});
+
+test("combined change cards compare the exact accepted stop, never a different plan or stale hash", async () => {
+  const turn = canonicalTurn({client_message_id:"pair", message:"Two changes", expected_revision:24});
+  turn.interpretation.intents.push({type:"set_stop_duration", target_stop_id:"park",
+    parameters:{duration:{mode:"exact", preferred_minutes:75, minimum_minutes:75, maximum_minutes:75}}});
+  const h = harness(async () => reply(h.state.session, [turn]));
+  const workspace = h.state.workspace;
+  workspace.timeline = [{day:3, stops:[{id:"park", name:"Forest Park"}]}, {day:5, stops:[{id:"bixby",name:"Bridge"}]}];
+  workspace.draft_capabilities.candidate_choices[0].label = "Coast";
+  workspace.accepted_plan_pointer = {accepted_plan_content_hash:"saved"};
+  const plan = (plan_id,content_hash,minutes) => ({plan_id,content_hash,
+    stops:{features:[{properties:{stop_id:"park",visit_duration_minutes:minutes}}]}});
+  workspace.geography = {plans:[plan("preview","saved",175),plan("parent","old",200),plan("parent","saved",45)]};
+  await h.controller.restore({announce:false});
+  assert.match(h.text(), /Bridge → Coast/);
+  assert.match(h.text(), /Forest Park\s+45 min → 75 min/);
+  assert.doesNotMatch(h.text(), /175 min|200 min/);
+  workspace.accepted_plan_pointer.accepted_plan_content_hash = "unavailable";
+  await h.controller.restore({announce:false});
+  assert.doesNotMatch(h.text(), /45 min → 75 min/);
+  assert.match(h.text(), /Set Forest Park to exactly 75 minutes/);
+  assert.equal(h.addCalls, 0);
+});
+
 for (const combined of [false,true]) {
   for (const action of ["add","preview"]) {
     for (const field of ["session_id","conversation_id","trip_id","run_id","accepted_plan_id"]) {

@@ -110,7 +110,7 @@ def test_copilot_facts_and_answers_name_the_rest_days():
     ]
     assert _rest_day_numbers(days) == [2]
     assert "same overnight base" in REST_DAY_RULE
-    assert PROMPT_VERSION == "copilot-prompt-v14"
+    assert PROMPT_VERSION == "copilot-prompt-v15"
     assert "one rest day per 4 (relaxed), 6 (balanced), 7 (active) trip days" in DEVELOPER_INSTRUCTIONS
     assert "210 (relaxed), 300 (balanced), 420 (active)" in DEVELOPER_INSTRUCTIONS
 

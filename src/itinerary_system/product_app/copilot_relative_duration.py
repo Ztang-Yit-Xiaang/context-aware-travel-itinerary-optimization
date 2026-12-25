@@ -292,8 +292,30 @@ _SHRINK = re.compile(
     rf"|\b(?:shave|take|cut|trim|knock)\b[^.;]*\boff\b|\b(?:under|before)\s+{_PLAN}\b",
     re.IGNORECASE,
 )
-_BY_GROW = re.compile(r"\b(?:extend|lengthen|increase)\b[^.;]*\bby\s+\d", re.IGNORECASE)
-_BY_SHRINK = re.compile(r"\b(?:shorten|cut|trim|reduce|decrease)\b[^.;]*\bby\s+\d", re.IGNORECASE)
+_BY_GROW = re.compile(
+    r"\b(?:extend|lengthen|increase)\b[^.;]*\bby\s+\d|\badd\s+\d|(?:多(?:玩|待|逛|停留)?|增加|延[长長])\s*\d", re.I
+)
+_BY_SHRINK = re.compile(
+    r"\b(?:shorten|cut|trim|reduce|decrease)\b[^.;]*\bby\s+\d|(?:少(?:玩|待|逛|停留)?|[缩縮]短|[减減]少)\s*\d", re.I
+)
+
+
+def relative_total(context, stop_id, clause, amounts):
+    """Return None for absolute time, an empty list for ambiguity, or one grounded total."""
+    grow = bool(_GROW.search(clause) or _BY_GROW.search(clause))
+    shrink = bool(_SHRINK.search(clause) or _BY_SHRINK.search(clause))
+    if not (grow or shrink) or not amounts:
+        return None
+    current = current_visit_minutes(context, stop_id)
+    if grow == shrink or current is None or len(amounts) != 1 or not float(amounts[0]).is_integer():
+        return []
+    if any(
+        op.get("type") == "set_stop_duration" and op.get("target") == stop_id
+        for op in getattr(context, "draft_operations", ())
+    ):
+        return []
+    total = current + amounts[0] * (1 if grow else -1)
+    return [total] if MIN_MINUTES <= total <= MAX_MINUTES else []
 
 
 def relative_duration_mismatch(
@@ -305,30 +327,29 @@ def relative_duration_mismatch(
     length plus 30. A model that returns 30, or guesses the planned length, is caught
     here. Requests without relative wording are left to the existing checks.
     """
-    from .copilot_fidelity import _durations, _minutes_used, _numbers_as_digits
+    from .copilot_fidelity import _clauses, _durations, _editable_places, _minutes_used, _numbers_as_digits
 
-    if interpretation.state != "proposal_ready":
+    if interpretation.state != "proposal_ready" or not any(
+        i.type == "set_stop_duration" for i in interpretation.intents
+    ):
         return None
     text = _numbers_as_digits(message)
-    signs = set()
-    if _GROW.search(text) or _BY_GROW.search(text):
-        signs.add(1)
-    if _SHRINK.search(text) or _BY_SHRINK.search(text):
-        signs.add(-1)
-    # "30 extra minutes" states 30 minutes; the shared reader expects the unit right after the number.
-    amounts = re.sub(
-        r"(\d+)\s+(?:more|extra|additional|fewer|less)\s+(?=min|hour|hr)", r"\1 ", text, flags=re.IGNORECASE
-    )
-    stated = [amount for amount in _durations(amounts) if amount == int(amount) and amount > 0]
-    if not signs or not stated:
-        return None
+    rows = _clauses(text, _editable_places(context))
     for intent in interpretation.intents:
         if intent.type != "set_stop_duration":
             continue
-        current = current_visit_minutes(context, intent.target_stop_id or "")
-        allowed = {current + sign * int(amount) for sign in signs for amount in stated} if current else set()
-        used = _minutes_used({"parameters": getattr(intent, "parameters", None)})
-        if not used or not set(used) <= allowed:
+        target = intent.target_stop_id or ""
+        own = " ".join(part for part, subjects, _ in rows if target in subjects) or text
+        allowed = relative_total(context, target, own, _durations(own))
+        if allowed is None:
+            continue
+        params = getattr(intent, "parameters", None) or {}
+        if (
+            not allowed
+            or _minutes_used({"parameters": params}) != allowed
+            or (params.get("duration") or {}).get("mode") != "exact"
+        ):
+            current = current_visit_minutes(context, target)
             name = next(
                 (
                     str(place.get("name"))

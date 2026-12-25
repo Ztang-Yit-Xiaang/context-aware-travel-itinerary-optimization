@@ -64,7 +64,8 @@ def needs_place_translation(context: Any, message: str, named: set[str], local_g
 _REQUEST_WORDS = re.compile(
     r"第\s*[\d零一二三四五六七八九十两兩]+\s*[天日站个個]|[\d零一二三四五六七八九十百两兩半]+\s*(?:个|個)?\s*"
     r"(?:分鐘|分钟|小時|小时|鐘頭|钟头)|請|请|把|将|將|換成|换成|改成|改为|改為|設為|设为|設成|设成|替換|替换|"
-    r"刪除|删除|去掉|移到|挪到|放到|排在|安排|停留|時間|时间|鎖定|锁定|固定|保留|然後|然后|並且|并且|而且|還有|还有|"
+    r"刪除|删除|去掉|取消|移除|移到|挪到|放到|排在|安排|停留|時間|时间|鎖定|锁定|固定|保留|然後|然后|並且|并且|而且|還有|还有|"
+    r"[多少](?:玩|待|逛|停留)|延[长長]|增加|[缩縮]短|[减減]少|"
     r"之前|之後|之后|以前|以後|以后|前面|後面|后面|最後|最后|一下|其他|其它|不要|不用|別|别|動|动|行程|景點|景点|"
     r"分鐘|分钟|小時|小时|鐘頭|钟头|地方|上午|下午|早上|晚上|中午|這裡|这里|那裡|那里|[並并再和與与及在到從从的了吧嗎吗呢就也都只想要我你它這这那天先換换移挪刪删鎖锁設设改留去]"
 )
@@ -134,6 +135,30 @@ def registered_aliases(context: Any) -> dict[str, frozenset[str]]:
         )
         for place in context.known_places
     }
+
+
+def resolve_registered_names(context: Any, message: str) -> str:
+    """Bind unambiguous catalog aliases before asking a model to translate unknown names."""
+    if not CJK.search(message):
+        return message
+    places = editable_places(context)
+    by_name: dict[str, set[str]] = {}
+    for pid, aliases in registered_aliases(context).items():
+        for alias in aliases:
+            if len(alias) >= 2 and CJK.search(alias) and alias in message:
+                by_name.setdefault(alias, set()).add(pid)
+    if not by_name:
+        return message
+
+    def resolve(match: re.Match[str]) -> str:
+        alias = match[0]
+        owners = by_name[alias]
+        if len(owners) == 1 and (pid := next(iter(owners))) in places and _only_a_name(alias):
+            return f" {places[pid]} "
+        return alias
+
+    pattern = "|".join(re.escape(name) for name in sorted(by_name, key=len, reverse=True))
+    return re.sub(pattern, resolve, message).strip()
 
 
 def _names_another_place(aliases: dict[str, frozenset[str]], span: str, place_id: str) -> bool:
