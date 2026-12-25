@@ -190,6 +190,25 @@ test("same-day edit rerenders retain the live camera; new day, plan hash and int
   assert.equal((await h.render({ selectedDay: 6, selectedInterestId: "new-place" })).initialCamera, null);
 });
 
+test("a second render during a day change cannot reuse the previous day's camera", async () => {
+  const h = adapterHarness();
+  await h.render();
+  const controller = h.controllers[0];
+  const { render } = controller;
+  let release;
+  controller.render = args => new Promise(resolve => { release = () => resolve(args); });
+  const first = h.render({ selectedDay: 4 });
+  controller.render = render;
+  // Starting the nearby lookup rerenders before the Day 4 map has fitted.
+  const loading = await h.render({ selectedDay: 4, interestViewContext: { stop_id: "park" } });
+  release();
+  await first;
+  assert.equal(loading.initialCamera, null);
+  const adjusted = { ...camera, center: [-118.96, 36.75] };
+  controller.view = adjusted;
+  assert.deepEqual((await h.render({ selectedDay: 4 })).initialCamera, adjusted);
+});
+
 test("rapid same-view rerenders retain the camera while an intermediate controller is loading", async () => {
   const h = adapterHarness();
   assert.equal((await h.render()).initialCamera, null);

@@ -525,6 +525,36 @@ def test_edit_review_keeps_the_failed_trip_check_and_requires_its_own_confirmati
     assert inspected["proposal"]["edit_review"] == review
     assert inspected["proposal"]["session_revision"] == inspected["revision"] == 3
     assert inspected["accepted_plan_id"] == session["accepted_plan_id"]
+    if skip:
+        # Explore must see the new hotel-to-Kings Canyon leg, not the route
+        # via Sequoia from the saved parent. Reading it cannot accept anything.
+        before_exploring = deepcopy(service.workspace.get(session["session_id"]).public_dict())
+        nearby = client.get(
+            url + "/map/interest-regions",
+            headers=headers,
+            params={
+                "day": 4,
+                "plan_id": proposal["child_plan_id"],
+                "route_leg_id": patch["selected_segment_id"],
+                "focus_stop_id": "kings_canyon_national_park",
+                "expected_revision": 3,
+            },
+        )
+        assert nearby.status_code == 200, nearby.text[:300]
+        result = nearby.json()
+        assert result["plan_scope"] == "evaluated_preview"
+        assert result["exploration_plan_content_hash"] == proposal["child_plan_content_hash"]
+        assert result["accepted_plan_id"] == session["accepted_plan_id"]
+        assert result["search_context"]["stop_id"] == "kings_canyon_national_park"
+        current = service.workspace.get(session["session_id"])
+        assert current.public_dict() == before_exploring
+        assert json.loads(json.dumps(current.public_dict())) == inspected
+        tampered = deepcopy(current)
+        changed = tampered.proposal["edit_review"]
+        changed["alerts"][0]["day"] = 4
+        changed["content_hash"] = stable_content_hash({k: v for k, v in changed.items() if k != "content_hash"})
+        with pytest.raises(WorkspaceError, match="interest_preview_unavailable"):
+            service.interest_plan_context(tampered, proposal["child_plan_id"])
     params = dict(expected_revision=3, confirmation="accept_evaluated_repair", idempotency_key=uuid4().hex)
     assert client.post(url + "/accept", headers=headers, json=params).status_code == 409
     params["confirmation"] = "save_edit_with_existing_alert"

@@ -699,7 +699,10 @@ export async function renderGeographicMap({
   // A refresh hides stale estimates, but is not a new camera context. A first
   // result or changed search still gets its own bounds once evidence arrives.
   const viewKey = !interestVisible && requestedKey !== activeViewKey ? contextKey(null) : requestedKey;
-  const initialCamera = viewKey === activeViewKey ? activeController?.camera() || retainedCamera : null;
+  // Before render installs the new map, the controller can still report
+  // the previous day's camera. A nearby refresh must not adopt that pose.
+  const initialCamera = viewKey === activeViewKey
+    ? (drawnView?.installed && activeController?.camera()) || retainedCamera : null;
   if (!planId) {
     disposeGeographicMap();
     onStatus({ state: "failed", code: "active_plan_required" });
@@ -776,5 +779,7 @@ export async function renderGeographicMap({
     selectedInterestId,
     initialCamera,
   });
-  return view.render;
+  const rendered = await view.render;
+  view.installed = Boolean(rendered);
+  return rendered;
 }

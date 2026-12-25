@@ -4303,6 +4303,7 @@ const API_ERROR_COPY = {
   acceptance_proposal_invalid: "The evaluated proposal no longer matches the immutable artifacts. Run Preview again.",
   acceptance_pointer_conflict: "Another decision changed the accepted plan. Reload before deciding again.",
   acceptance_idempotency_conflict: "This decision key was already used for a different request.",
+  interest_preview_unavailable: "This preview has changed. Preview your changes again to explore nearby places.",
   accepted_plan_requires_new_repair_baseline: "This accepted plan is durable. Start a new repair baseline before adding more edits.",
 };
 
@@ -10728,6 +10729,7 @@ function installDraftMutationSession(nextSession, payload = null) {
   const changedPlan = previous?.session_id === nextSession.session_id
     && previous?.accepted_plan_id !== nextSession.accepted_plan_id && !nextSession.proposal;
   if (!withdrewPreview && !changedPlan) return;
+  if (changedPlan && state.interestRegions?.enabled) resetInterestRegions();
   // After a save, rollback or discarded preview, the inspector and the editor
   // must use the same stop on the newly accepted plan, even when its ID repeats.
   const interaction = state.mapInteraction;

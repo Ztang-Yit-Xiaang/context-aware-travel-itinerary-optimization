@@ -562,6 +562,40 @@ class ProductService(PlacesServiceMixin, CopilotServiceMixin):
             return None
         return local_edit_review(original, check, parent, child, diff, certificate)
 
+    @staticmethod
+    def _replay_preview_certificate(
+        compiled: CompiledDraftPreview, proposal: dict[str, Any]
+    ) -> tuple[dict[str, Any], dict[str, Any] | None]:
+        """Match the freshly evaluated facts to the exact certificate the traveler saw."""
+        certificate = deepcopy(compiled.certificate or {})
+        if (
+            compiled.schedule_impact is not None
+            and compiled.schedule_impact.get("schema_version") == "evaluated-role-impact-v1"
+        ):
+            certificate = _replay_role_certificate_with_persisted_timestamp(certificate, proposal)
+        elif compiled.execution_mode == "typed_direct_edit_independent_evaluation":
+            certificate = _replay_direct_certificate_with_persisted_timestamp(certificate, proposal)
+        revalidation_certificate = None
+        if compiled.runtime_execution is not None:
+            # Disk/API JSON stores evidence references as arrays. Normalize the
+            # freshly recomputed record to that same wire representation before
+            # exact semantic comparison; do not discard any evaluation fields.
+            certificate = json.loads(json.dumps(certificate, allow_nan=False))
+            revalidation_certificate = deepcopy(certificate)
+            stored = (proposal.get("runtime_execution") or {}).get("evaluation_certificate")
+            if not isinstance(stored, dict):
+                raise WorkspaceError("acceptance_proposal_invalid", 409)
+            stored_payload = {key: value for key, value in stored.items() if key != "content_hash"}
+            ignored = {"content_hash", "evaluated_at"}
+            if stable_content_hash(stored_payload) != stored.get("content_hash") or {
+                key: value for key, value in stored.items() if key not in ignored
+            } != {key: value for key, value in certificate.items() if key not in ignored}:
+                raise WorkspaceError("acceptance_proposal_invalid", 409)
+            # Accept exactly the certificate the user inspected, after a fresh
+            # execution independently reproduces every semantic evaluation field.
+            certificate = deepcopy(stored)
+        return certificate, revalidation_certificate
+
     def _review_local_changes(self, run_id, compiler, compiled, certificate) -> dict[str, Any] | None:
         if (
             compiled.state != "ineligible"
@@ -928,33 +962,7 @@ class ProductService(PlacesServiceMixin, CopilotServiceMixin):
         )
         child = deepcopy(compiled.child_plan or {})
         diff = deepcopy(compiled.diff or {})
-        certificate = deepcopy(compiled.certificate or {})
-        if (
-            compiled.schedule_impact is not None
-            and compiled.schedule_impact.get("schema_version") == "evaluated-role-impact-v1"
-        ):
-            certificate = _replay_role_certificate_with_persisted_timestamp(certificate, proposal)
-        elif compiled.execution_mode == "typed_direct_edit_independent_evaluation":
-            certificate = _replay_direct_certificate_with_persisted_timestamp(certificate, proposal)
-        revalidation_certificate = None
-        if compiled.runtime_execution is not None:
-            # Disk/API JSON stores evidence references as arrays. Normalize the
-            # freshly recomputed record to that same wire representation before
-            # exact semantic comparison; do not discard any evaluation fields.
-            certificate = json.loads(json.dumps(certificate, allow_nan=False))
-            revalidation_certificate = deepcopy(certificate)
-            stored = (proposal.get("runtime_execution") or {}).get("evaluation_certificate")
-            if not isinstance(stored, dict):
-                raise WorkspaceError("acceptance_proposal_invalid", 409)
-            stored_payload = {key: value for key, value in stored.items() if key != "content_hash"}
-            ignored = {"content_hash", "evaluated_at"}
-            if stable_content_hash(stored_payload) != stored.get("content_hash") or {
-                key: value for key, value in stored.items() if key not in ignored
-            } != {key: value for key, value in certificate.items() if key not in ignored}:
-                raise WorkspaceError("acceptance_proposal_invalid", 409)
-            # Accept exactly the certificate the user inspected, after a fresh
-            # execution independently reproduces every semantic evaluation field.
-            certificate = deepcopy(stored)
+        certificate, revalidation_certificate = self._replay_preview_certificate(compiled, proposal)
         diff_hash = stable_content_hash(diff) if diff else None
         if with_alert:
             review = self._review_local_changes(session.run_id, compiler, compiled, certificate)
@@ -1270,7 +1278,9 @@ class ProductService(PlacesServiceMixin, CopilotServiceMixin):
                 feature["properties"]["role"] = "accepted"
         return plan
 
-    def preview_for_selection(self, session: ProductSession) -> CompiledDraftPreview | None:
+    def preview_for_selection(
+        self, session: ProductSession, *, compiler: FrozenDraftCompiler | None = None
+    ) -> CompiledDraftPreview | None:
         """Resolve child-only map features against the exact preview being inspected."""
         proposal = session.proposal or {}
         if (
@@ -1279,8 +1289,9 @@ class ProductService(PlacesServiceMixin, CopilotServiceMixin):
             or not proposal.get("child_plan_content_hash")
         ):
             return None
-        compiler = self.compiler_for_session(session)
-        if not compiler:
+        if compiler is None:
+            compiler = self.compiler_for_session(session)
+        if compiler is None:
             return None
         # A whole-trip replan identifies its independently evaluated itinerary
         # by the child ID and hash. Local edits also need the exact parent and
@@ -1309,6 +1320,15 @@ class ProductService(PlacesServiceMixin, CopilotServiceMixin):
             not compiled.diff or stable_content_hash(compiled.diff) != proposal.get("diff_content_hash")
         ):
             return None
+        if compiled.state == "ineligible":
+            # A preview may be inspected with an unchanged alert only when
+            # replay reproduces the complete local review, including its days.
+            try:
+                certificate, _ = self._replay_preview_certificate(compiled, proposal)
+            except WorkspaceError:
+                return None
+            if self._review_local_changes(session.run_id, compiler, compiled, certificate) != proposal["edit_review"]:
+                return None
         return compiled
 
     def valid_stops(self, run_id: str, trip_id: str | None = None) -> set[str]:
