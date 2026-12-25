@@ -569,6 +569,11 @@ button::before,
 }
 .avatar { display: grid; place-items: center; flex: 0 0 28px; height: 28px; border-radius: 50%; background: var(--ink); color: white; font-size: 12px; }
 .copilot-proposal-list { display: grid; gap: 8px; margin-top: 10px; }
+.copilot-change-reply summary { cursor: pointer; color: var(--teal-dark); font-size: 12px; padding: 3px 0; }
+.conversation:has(.copilot-proposal-list[data-combined]) { overflow-anchor: none; }
+.copilot-proposal-list > small { color: var(--muted); font-size: 12px; }
+.copilot-change-reply + .copilot-proposal-list { gap: 5px; margin-top: 4px; }
+.copilot-change-reply + .copilot-proposal-list .copilot-proposal-card { padding-block: 6px 8px; }
 .copilot-proposal-card { padding: 10px 11px 11px; border-left: 3px solid var(--teal); border-radius: 4px 10px 10px 4px; background: white; color: var(--ink); }
 .copilot-card-eyebrow { color: var(--teal-dark); font-size: 10px; font-weight: 800; letter-spacing: .08em; text-transform: uppercase; }
 .copilot-proposal-card p { margin-top: 5px; font-size: 13px; font-weight: 650; }
@@ -1006,13 +1011,17 @@ dialog::backdrop { background: rgba(12, 28, 38, .48); backdrop-filter: blur(3px)
   #workspace-content .geographic-map-stage:has(#geographic-map) > .geographic-canvas { position: relative; width: 100%; height: clamp(360px, 50dvh, 420px); overflow: hidden; border-radius: 10px; }
   /* Leave room for the day summary above and the fixed review actions below. */
   #workspace-content .geographic-map-stage:has(#geographic-map) > .map-preview-summary + .geographic-canvas {
-    height: clamp(230px, calc(100dvh - 570px - env(safe-area-inset-bottom)), 420px);
+    height: clamp(200px, calc(100dvh - 570px - env(safe-area-inset-bottom)), 420px);
   }
   #workspace-content .geographic-map-stage:has(#geographic-map) > :is(.map-preview-summary, .map-note, .map-accessibility-panel, .map-legend, .map-attribution, .map-context-card, .poi-candidate-drawer, .interest-map-summary, .draft-bar) { position: static; inset: auto; align-self: stretch; width: 100%; min-width: 0; max-width: none; height: auto; min-height: 0; max-height: none; margin: 0; overflow: visible; }
   #workspace-content .geographic-map-stage:has(#geographic-map) > .map-preview-summary { display: block; padding: 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--paper); color: var(--ink); font-size: 14px; line-height: 1.45; overflow-wrap: anywhere; }
   #workspace-content .geographic-map-stage:has(#geographic-map) > .map-preview-summary p { margin: 6px 0 0; }
   #workspace-content .geographic-map-stage:has(#geographic-map) > .map-preview-summary ul { margin: 6px 0; padding-left: 20px; }
   #workspace-content .geographic-map-stage:has(#geographic-map) > .map-note { display: block; }
+  /* Let a short day caption fit between the route and the fixed save bar. */
+  #workspace-content .geographic-map-stage:has(> .map-preview-summary) > .map-note { padding-block: 6px; }
+  .map-preview-summary ~ .map-note > br:only-of-type { display: none; }
+  .map-preview-summary ~ .map-note > strong:only-of-type::after { content: " · "; }
   #workspace-content .geographic-map-stage:has(#geographic-map) > .map-accessibility-panel > .textual-map-alternative { flex: 0 0 auto; max-height: none; overflow: visible; }
   #workspace-content .geographic-map-stage:has(#geographic-map) > .map-legend { flex-wrap: wrap; gap: 8px 12px; }
   #workspace-content .geographic-map-stage:has(#geographic-map) > .destination-details:not(.is-expanded) > :is(.destination-tabs, .destination-content) { display: none; }
@@ -1510,6 +1519,8 @@ body { background: var(--wash); }
   font-size: 13px; max-height: 24dvh; overflow: auto;
 }
 .draft-bar:has(.draft-blocker) > span { display: none; }
+/* A revised request is being checked. The previous warning describes the old draft. */
+.app-shell:has(#copilot-dock:not([hidden]) #copilot-lifecycle[data-state="preview_running"]) .draft-bar .draft-blocker { display: none; }
 .draft-bar:has(.draft-blocker) { grid-template-columns: minmax(0, 1fr) auto auto; }
 .draft-bar:has(.draft-blocker) > :is(strong,button) { grid-row: auto; }
 @container map-workspace (max-width: 860px) {
@@ -1856,6 +1867,21 @@ body { background: var(--wash); }
 @media (min-width: 1401px) {
   .draft-bar:has(#inline-accept:enabled) { grid-template-columns: auto minmax(120px,1fr) auto auto; }
 }
+.draft-bar:has(.edit-alert):has(#inline-accept) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.draft-bar:has(.edit-alert) #inline-undo { grid-column: 1; grid-row: 2; }
+.draft-bar:has(.edit-alert) #inline-accept { grid-column: 2; grid-row: 2; }
+.draft-bar .edit-alert {
+  grid-column: 1 / -1; grid-row: 1; display: flex; align-items: center; justify-content: space-between;
+  gap: 8px; color: #ffe1ad; font-size: 13px; line-height: 1.25;
+}
+.draft-bar .edit-alert button {
+  min-height: 32px; flex: none; padding: 3px 8px; color: white;
+  border: 0; text-decoration: underline; text-underline-offset: 3px;
+}
+.remaining-weather { padding: 14px; background: #fff3e6; border-radius: 12px; color: #703612; margin-bottom: 14px; }
+.remaining-weather h3 { font-size: 16px; margin: 6px 0; }
+.remaining-weather p { font-size: 14px; line-height: 1.45; margin: 8px 0 12px; }
+.remaining-weather button { width: 100%; }
 
 /* Dated trips keep changing forecasts separate from recorded road checks. */
 #brief-date { width: 100%; min-height: 44px; font: inherit; padding: 8px; border: 1px solid #95b7b4; border-radius: 8px; }

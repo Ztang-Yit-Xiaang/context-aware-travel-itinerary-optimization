@@ -1,4 +1,4 @@
-import { showTripOptionComparison } from "./trip-option-comparison.js?v=fee418dd491842e7";
+import { showTripOptionComparison } from "./trip-option-comparison.js?v=4ed5027bc1fb3b8b";
 
 const TYPED_EDIT_INTENT_TYPES = new Set(["set_stop_duration", "set_stop_order", "set_stop_time_window", "set_stop_role"]);
 
@@ -7,10 +7,10 @@ export function copilotDisclosure(provider, browser, brief = false) {
     && ["localhost", "127.0.0.1", "[::1]"].includes(browser?.location?.hostname);
   const storage = local ? "Chats saved here" : "Chats saved on the trip server";
   const destination = provider === "openai"
-    ? "Before you send, visible trip context, your message, and a bounded recent conversation window are sent to OpenAI."
+    ? "For AI replies, visible trip context, your message, and a bounded recent conversation window are sent to OpenAI. Simple questions can be answered from the trip itself and may appear in later chat context."
     : local ? "Demo chat requests stay on this computer." : "Demo chat goes to the trip server. No external language model is used.";
   if (brief) return provider === "openai"
-    ? "OpenAI gets your message, recent chat, trip and relevant preferences."
+    ? "OpenAI may receive your message, recent chat, trip and relevant preferences."
     : destination;
   return destination + " " + storage + " expire after 30 days without a new turn."
     + (provider === "openai" ? " Previews and picks help rank routes. We check how well past choices and driving times predict picks. Saving counts most. Undo removes that choice. Review or clear Travel preferences. Relevant saved preferences may also be sent. Public place searches can use web search and the US Census address service." : "");
@@ -810,7 +810,25 @@ export function createCopilotController({
     copy.append(strong, paragraph);
     if (interactive && turn?.interpretation?.state === "proposal_ready") {
       if (!turn.interpretation.intents?.some(intent => intent.parameters?.end_city)) {
-        copy.append(buildProposalSummary(turn.interpretation));
+        const summary = buildProposalSummary(turn);
+        if (summary.dataset.combined && !turn.preference_event) {
+          const split = text.lastIndexOf("\n\n");
+          const answer = document.createElement("p");
+          if (split > 0) {
+            answer.className = "copilot-change-answer";
+            appendMessageText(answer, text.slice(0, split));
+            paragraph.replaceChildren();
+            appendMessageText(paragraph, text.slice(split + 2));
+          }
+          const details = document.createElement("details");
+          details.className = "copilot-change-reply";
+          const label = document.createElement("summary");
+          label.textContent = /[\u3400-\u9fff]/.test(turn.user_message || "") ? "查看完整回覆" : "Full reply";
+          details.append(label, paragraph);
+          copy.replaceChildren(strong, details);
+          if (split > 0) copy.append(answer);
+        }
+        copy.append(summary);
       }
       copy.append(buildProposalActions(turn));
     }
@@ -1016,6 +1034,9 @@ export function createCopilotController({
     const container = $("#conversation");
     const wasNearBottom = container.scrollHeight - container.scrollTop - container.clientHeight < 80;
     const previousScrollTop = container.scrollTop;
+    const previousChanges = container.lastElementChild?.querySelector?.(".copilot-change-answer, .copilot-proposal-list[data-combined]");
+    const readingChanges = previousChanges
+      && Math.abs(previousChanges.getBoundingClientRect().top - container.getBoundingClientRect().top) < 16;
     container.replaceChildren();
     lastConversation = conversation;
     lastInterpretation = null;
@@ -1077,15 +1098,20 @@ export function createCopilotController({
     const grew = turnCount > renderedTurnCount;
     renderedTurnCount = turnCount;
     container.scrollTop = wasNearBottom || grew || !container.clientHeight ? container.scrollHeight : previousScrollTop;
-    const latest = turns.at(-1)?.preference_event;
-    if ((latest?.indoor || latest?.comparison_ref) && !ephemeralTurn && (grew || wasNearBottom)) {
-      revealOptions(container);
-    }
+    if (!ephemeralTurn && (grew || wasNearBottom || readingChanges)) revealOptions(container);
     lastRenderedRevision = getState().session?.revision;
   }
 
   function revealOptions(container) {
     const message = container.lastElementChild;
+    const changes = message?.querySelector?.(".copilot-proposal-list[data-combined]");
+    if (changes) {
+      // Keep an accompanying factual answer directly above the changes
+      // when route checks append more controls below them.
+      const first = message.querySelector(".copilot-change-answer") || changes;
+      container.scrollTop += first.getBoundingClientRect().top - container.getBoundingClientRect().top - 4;
+      return;
+    }
     if (!message?.querySelector?.(".indoor-choices")) return;
     // On a follow-up show the answer first. Only a fresh pick warrants
     // jumping directly to its card.
@@ -1250,7 +1276,6 @@ export function createCopilotController({
       return `Move ${stopName(intent.target_stop_id)} to Day ${intent.destination_day}.`;
     }
     if (intent.type === "keep_stop") return `Keep ${stopName(intent.target_stop_id)} in the itinerary.`;
-    if (intent.type === "remove_stop") return `Remove ${stopName(intent.target_stop_id)} from the trip, with no replacement.`;
     if (intent.type === "lock_stop") return `Preserve ${stopName(intent.target_stop_id)} as a locked commitment.`;
     if (intent.type === "mark_flexible") return `Mark ${stopName(intent.target_stop_id)} as flexible.`;
     if (intent.type === "set_stop_duration") {
@@ -1318,11 +1343,25 @@ export function createCopilotController({
     return "Review this advisory suggestion.";
   }
 
-  function buildProposalSummary(interpretation) {
+  function buildProposalSummary(turn) {
+    const { interpretation } = turn;
+    const { session, workspace } = getState();
+    const zh = /[\u3400-\u9fff]/.test(turn.user_message || "");
+    const edits = interpretation.intents || [];
+    // Old replies can still be visible after saving a different plan. Only
+    // compare times from the matching parent, never from a preview or fallback.
+    const combined = edits.length > 1 && edits.every(intent =>
+      ["replace_nearby", "remove_stop", "move_day", "set_stop_duration"].includes(intent.type))
+      && (copilotTurnIsCurrent(turn, session)
+        || copilotCombinedEligibility(edits, workspace, session).alreadyStaged);
+    const hash = workspace.accepted_plan_pointer?.accepted_plan_content_hash;
+    const parent = combined && hash && workspace.geography?.plans?.find(plan =>
+      plan.plan_id === session.accepted_plan_id && plan.content_hash === hash);
     const group = document.createElement("section");
+    if (combined) group.dataset.combined = "true";
     group.className = "copilot-proposal-list";
     group.setAttribute("aria-label", "Typed Copilot suggestions");
-    (interpretation.intents || []).forEach((intent, index) => {
+    edits.forEach((intent, index) => {
       if (!EDIT_INTENT_TYPES.has(intent.type)) return;
       const card = document.createElement("article");
       card.className = "copilot-proposal-card";
@@ -1333,12 +1372,41 @@ export function createCopilotController({
       eyebrow.textContent = "Proposed change";
       const description = document.createElement("p");
       description.textContent = intentDescription(intent);
+      if (combined) {
+        const target = intent.target_stop_id;
+        const name = stopName(target);
+        const day = acceptedDayForStop(target);
+        const label = day ? (zh ? `第 ${day} 天` : `Day ${day}`) : (zh ? "建議修改" : "Proposed change");
+        eyebrow.textContent = label + " · " + (index + 1) + " / " + edits.length;
+        if (intent.type === "replace_nearby") description.textContent = name + " → " + candidateName(intent.candidate_id);
+        if (intent.type === "remove_stop") description.textContent = (zh ? "跳過 " : "Skip ") + name;
+        if (intent.type === "move_day") description.textContent = zh
+          ? name + " → 第 " + intent.destination_day + " 天" : name + " → Day " + intent.destination_day;
+        if (intent.type === "set_stop_duration") {
+          const before = parent?.stops?.features?.find(f => f.properties?.stop_id === target)?.properties?.visit_duration_minutes;
+          const after = typedEditParameters(intent)?.duration;
+          if (Number.isInteger(before) && before > 0 && after?.mode === "exact") {
+            const units = zh ? " 分鐘" : " min";
+            description.textContent = name + "\n" + before + units + " → " + after.preferred_minutes + units;
+          }
+        }
+        card.append(eyebrow, description);
+        group.append(card);
+        return;
+      }
       const status = document.createElement("small");
       status.textContent = getState().session?.draft?.length && intentAlreadyDrafted(intent)
         ? "In your draft" : "Suggested change";
       card.append(eyebrow, description, status);
       group.append(card);
     });
+    if (combined && getPreviewState()?.status !== "PREVIEW_INELIGIBLE") {
+      const note = document.createElement("small");
+      note.textContent = edits.every(intentAlreadyDrafted)
+        ? (zh ? "已加入同一份草稿，確認後才會儲存。" : "Together in your draft. Save only after you review.")
+        : (zh ? "一起預覽，尚未儲存。" : "Preview these together before saving.");
+      group.append(note);
+    }
     return group;
   }
 
@@ -1352,6 +1420,14 @@ export function createCopilotController({
     return Boolean(operation) && state.session.draft.some(
       (candidate) => sameCopilotDraftOperation(candidate, operation),
     );
+  }
+
+  // The displayed route can still be for the previous request while the
+  // traveler is revising it. Compare the values as well as the stop IDs.
+  function awaitingOwnPreview(interpretation) {
+    return interpretation?.state === "proposal_ready" && interpretation.intents?.some(intent =>
+      EDIT_INTENT_TYPES.has(intent.type) && (intent.type === "replan_trip" || getState().session?.draft?.length)
+      && !intentAlreadyDrafted(intent));
   }
 
   function buildAnswerActions(interpretation, answer) {
@@ -1395,10 +1471,13 @@ export function createCopilotController({
     let replaceIds = null;
     if (!target && session?.draft?.length && session.draft.every(row => row.source === "copilot" && row.operation_id)) {
       target = autoPreviewTarget(turn, { ...session, draft: [] });
-      // Never replace an unrelated edit just because the follow-up can run alone.
-      const edits = Array.isArray(target) ? target : [target];
-      if (edits.some(edit => ["remove_stop", "keep_stop"].includes(edit?.type))
-          && session.draft.some(row => !edits.some(edit => edit?.target_stop_id === row.target))) return;
+      if (!target) return;
+      // Auto-revision replaces the whole draft. Account for every existing
+      // change, including different edits to the same stop, before using it.
+      const updates = (Array.isArray(target) ? target : [target]).map(intent =>
+        copilotOperationForIntent(intent, session.selected_stop_id, session.selected_day));
+      if (!session.draft.every(row => updates.some(update =>
+        update?.type === row.type && update.target === row.target))) return;
       replaceIds = session.draft.map(row => row.operation_id);
     }
     if (!target) return;
@@ -1425,6 +1504,14 @@ export function createCopilotController({
     const actions = document.createElement("div");
     actions.className = "copilot-proposal-actions";
     actions.setAttribute("aria-label", "Copilot proposal actions");
+    const waiting = awaitingOwnPreview(interpretation);
+    // Keep read-only evidence available while the new draft or its route is being checked.
+    const evidence = button("evidence", "Review evidence", openEvidence);
+    evidence.dataset.copilotAction = "evidence";
+    if (waiting && previewActionActive) {
+      actions.append(evidence);
+      return actions;
+    }
     const highlights = interpretation.highlights || {};
     const hasHighlights = ["day_ids", "stop_ids", "segment_ids", "candidate_ids"]
       .some((field) => Array.isArray(highlights[field]) && highlights[field].length > 0);
@@ -1442,8 +1529,10 @@ export function createCopilotController({
       const {session, workspace, undoPending, workspaceSyncPending, workspaceConflict, mutationRecovery} = getState();
       const proposal = session.proposal;
       if (!editIntents.length || undoPending || workspaceSyncPending || workspaceConflict || mutationRecovery?.blocked
-          || proposal?.state !== "eligible" || !proposal.acceptance_eligible) return null;
+          || !proposal) return null;
       const preview = getPreviewState();
+      if (!(proposal.state === "eligible" && proposal.acceptance_eligible)
+          && !(preview?.editReview && preview.editReview.content_hash === proposal.edit_review?.content_hash)) return null;
       if (preview?.status !== "PREVIEW_RENDERED" || !preview.planId || !preview.contentHash
           || preview.mapPlanId !== preview.planId || preview.planId !== proposal.child_plan_id
           || preview.contentHash !== proposal.child_plan_content_hash) return null;
@@ -1464,6 +1553,22 @@ export function createCopilotController({
         return actions;
       }
     }
+    // A manual Add can make this exact suggestion one part of a larger
+    // draft. Acknowledge it without authorizing a partial preview or replay.
+    const total = getState().session.draft.length;
+    if (!ready && editIntents.length && total > editIntents.length && editIntents.every(({intent, actionability}) =>
+      intent.target_stop_id && actionability.allowed && intentAlreadyDrafted(intent))) {
+      const note = document.createElement("p");
+      note.className = "copilot-proposal-note";
+      note.textContent = `Included in your ${total} changes. Review them together before saving.`;
+      const changes = button("compare", "Review all changes", () => {
+        if (!originIsCurrent(origin)) return toast(staleReason, true);
+        close();
+        navigate("/app/repairs");
+      });
+      actions.append(note, changes, evidence);
+      return actions;
+    }
     if (ready) {
       const review = button("map", "Review route on map", () => {
         const latest = originIsCurrent(origin) && reviewableRoute();
@@ -1478,6 +1583,27 @@ export function createCopilotController({
     } else if (editIntents.length > 1) {
       const intents = interpretation.intents;
       const eligibility = copilotCombinedEligibility(intents, getState().workspace, getState().session);
+      const status = getPreviewState()?.status;
+      if (eligibility.alreadyStaged && ["PREVIEW_RUNNING", "PREVIEW_DATA_READY"].includes(status)) {
+        actions.replaceChildren(buildPreviewResult(), evidence);
+        return actions;
+      }
+      if (eligibility.alreadyStaged && status === "PREVIEW_INELIGIBLE"
+          && editIntents.every(({intent}) => intent.type === "set_stop_duration")) {
+        const zh = /[\u3400-\u9fff]/.test(turn.user_message);
+        const revise = button("edit", zh ? "修改停留時間" : "Edit visit times", () => {
+          if (!originIsCurrent(origin)
+              || !copilotCombinedEligibility(intents, getState().workspace, getState().session).alreadyStaged) {
+            return toast(staleReason, true);
+          }
+          const input = $("#copilot-input");
+          if (input.value) return input.focus();
+          editMessage(turn.user_message);
+        }, previewActionActive);
+        revise.classList.add("copilot-primary-action");
+        actions.replaceChildren(buildPreviewResult(), revise, evidence);
+        return actions;
+      }
       const canUse = current() || eligibility.alreadyStaged;
       const preview = button("preview", "Preview combined repair", () => {
         if (!originIsCurrent(origin) || (!current() && !copilotCombinedEligibility(intents, getState().workspace, getState().session).alreadyStaged)) return toast(staleReason, true);
@@ -1492,7 +1618,7 @@ export function createCopilotController({
       note.className = "copilot-proposal-note";
       note.textContent = !canUse ? staleReason : eligibility.reason || (eligibility.alreadyStaged
         ? "All requested changes are staged. Preview evaluates this exact combined draft."
-        : "All changes will be staged together or none will be staged. The map changes only after an eligible preview renders.");
+        : "Preview all changes together on the map. Your saved trip stays the same until you confirm.");
       actions.append(note);
     } else editIntents.forEach(({ intent, index, actionability }) => {
       const row = document.createElement("div");
@@ -1558,7 +1684,10 @@ export function createCopilotController({
         if (!previewEligibility.allowed) {
           const note = document.createElement("p");
           note.className = "copilot-proposal-note";
-          note.textContent = previewEligibility.reason;
+          note.textContent = !alreadyAdded && intent.target_stop_id && total
+              && getState().session.draft.every(op => op.target !== intent.target_stop_id)
+            ? "Your other changes are still in the draft. Add this one to preview them together."
+            : previewEligibility.reason;
           row.append(note);
         } else if (alreadyAdded) {
           const note = document.createElement("p");
@@ -1578,14 +1707,8 @@ export function createCopilotController({
       actions.append(row);
     });
 
-    const evidence = button("evidence", "Review evidence", openEvidence);
-    evidence.dataset.copilotAction = "evidence";
-    // Evidence is read-only, so it stays usable while a draft save or evaluation is
-    // pending; like every other control it still follows the mutation-recovery block
-    // that button() applies (app.js and update() disable it there too).
     actions.append(button("compare", "Compare", () => navigate("/app/compare"), previewActionActive), evidence);
-    const unrelatedTrip = editIntents.some(({intent}) => intent.type === "replan_trip" && !intentAlreadyDrafted(intent));
-    const previewCard = unrelatedTrip ? null : buildPreviewResult();
+    const previewCard = waiting ? null : buildPreviewResult();
     if (previewCard) actions.append(previewCard);
     return actions;
   }
@@ -1662,8 +1785,8 @@ export function createCopilotController({
       title.textContent = "Route calculated";
       description.textContent = "You can review the itinerary while the new route appears on the map.";
     } else if (preview.status === "PREVIEW_RENDERED" && preview.planId === preview.mapPlanId) {
-      title.textContent = "Preview ready";
-      description.textContent = "Review the new route on the map. Your saved trip stays the same until you accept.";
+      title.textContent = preview.editReview ? "Changes ready · weather alert remains" : "Preview ready";
+      description.textContent = preview.editReview ? preview.message : "Review the new route on the map. Your saved trip stays the same until you accept.";
     } else if (preview.status === "PREVIEW_INELIGIBLE") {
       title.textContent = preview.fixLabel ? "Check the weather change" : "This route needs another change";
       description.textContent = preview.message || "This route didn’t pass the trip checks. Your saved trip is unchanged.";
@@ -1706,8 +1829,9 @@ export function createCopilotController({
     const preview = getPreviewState();
     if (!preview) return;
     const latest = lastConversation?.turns?.at(-1)?.interpretation;
-    if (!requestActive && !previewActionActive && latest?.state === "proposal_ready"
-        && latest.intents?.some(intent => intent.type === "replan_trip" && !intentAlreadyDrafted(intent))) {
+    if (awaitingOwnPreview(latest)
+        && (preview.status !== "PARENT_RENDERED" || latest.intents.some(intent => intent.type === "replan_trip"))) {
+      if (requestActive || previewActionActive) return;
       const current = copilotTurnIsCurrent(lastConversation.turns.at(-1), getState().session);
       if (!current && !getState().session?.draft?.length) {
         setLifecycle("idle", "This suggestion belongs to an earlier trip. Ask again for the current route.");
@@ -1739,9 +1863,11 @@ export function createCopilotController({
     } else if (preview.status === "PREVIEW_DATA_READY") {
       setLifecycle("preview_rendering", "Route checked. Drawing it on the map…");
     } else if (preview.status === "PREVIEW_RENDERED" && preview.planId === preview.mapPlanId) {
-      setLifecycle("preview_rendered", "Review the route before accepting");
+      setLifecycle("preview_rendered", preview.editReview ? "Review changes · weather alert remains" : "Review the route before accepting");
     } else if (preview.status === "PREVIEW_INELIGIBLE") {
-      setLifecycle("preview_ineligible", preview.fixLabel ? "Review the weather conflict" : preview.message || "Your saved trip is unchanged");
+      // Keep the first issue in the compact header. The card holds all findings.
+      const issue = preview.message?.split(/(?<=\.)\s+/, 1)[0];
+      setLifecycle("preview_ineligible", preview.fixLabel ? "Review the weather conflict" : issue || "Your saved trip is unchanged");
     } else if (["PREVIEW_BLOCKED", "PREVIEW_NOT_EVALUATED"].includes(preview.status)) {
       setLifecycle("failed", preview.message || "No child was evaluated; the accepted itinerary remains active");
     } else if (preview.planId && ["MAP_IDENTITY_FAILED", "MAP_RENDER_FAILED"].includes(preview.status)) {
@@ -1825,6 +1951,7 @@ export function createCopilotController({
       : "Preparing a copy of your trip…");
     let releaseLayout;
     try {
+      if (replaceIds) renderConversation(lastConversation);
       if (!initial.alreadyStaged) {
         const added = await addDraft(intent, replaceIds);
         if (!originIsCurrent(origin)) return;
@@ -1853,7 +1980,7 @@ export function createCopilotController({
       }
       const completed = getState();
       const opensMap = () => intent?.parameters?.end_city || window.matchMedia?.("(max-width: 820px)")?.matches;
-      if (completed.session.proposal?.state === "eligible" && !$("#copilot-dock").hidden
+      if ((completed.session.proposal?.state === "eligible" || getPreviewState()?.editReview) && !$("#copilot-dock").hidden
           && completed.navigationRevision === navigationRevision && opensMap()) {
         releaseLayout = holdPreviewLayout?.();
       }
@@ -1873,7 +2000,7 @@ export function createCopilotController({
         const state = getState();
         const proposal = state.session.proposal;
         const preview = getPreviewState?.();
-        if (proposal?.schema_version === "draft-preview-v1" && proposal.state === "eligible"
+        if (proposal?.schema_version === "draft-preview-v1" && (proposal.state === "eligible" || preview?.editReview)
             && handoff.childPlanId && handoff.contentHash
             && Number.isSafeInteger(handoff.epoch) && state.previewRuntime?.epoch === handoff.epoch
             && state.session.revision === handoff.revision
@@ -1930,9 +2057,8 @@ export function createCopilotController({
     // debugging details; keep them in the tooltip instead of the chip row.
     const values = [
       state.session.selected_day ? `Day ${state.session.selected_day}` : "No day selected",
-      selected?.name || "No stop selected",
+      selected?.name || (state.session.selected_segment_id ? "Selected drive" : "No stop selected"),
       ...(state.session.draft?.length ? [`Draft · ${state.session.draft.length}`] : []),
-      ...(state.session.selected_segment_id ? [`Segment: ${state.session.selected_segment_id}`] : []),
       ...(state.session.selected_candidate_id ? [`Candidate: ${selectedCandidate?.label || selectedCandidate?.name || state.session.selected_candidate_id}`] : []),
       ...(state.session.selected_alternative_id ? [`Alternative: ${selectedAlternative?.method_label || selectedAlternative?.label || selectedAlternative?.name || "Selected repair"}`] : []),
     ];
@@ -1945,7 +2071,7 @@ export function createCopilotController({
         : "What should I know about the stops on the selected day?";
     }
     const chips = $("#context-chips");
-    chips.title = `Run: ${state.registry.label} · Revision ${state.session.revision}`;
+    chips.title = `Run: ${state.registry.label} · Revision ${state.session.revision}${state.session.selected_segment_id ? ` · Segment: ${state.session.selected_segment_id}` : ""}`;
     chips.replaceChildren(...values.map((value) => {
       const chip = document.createElement("span");
       chip.textContent = value;
