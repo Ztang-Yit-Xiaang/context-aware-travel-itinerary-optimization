@@ -7,10 +7,10 @@ export function copilotDisclosure(provider, browser, brief = false) {
     && ["localhost", "127.0.0.1", "[::1]"].includes(browser?.location?.hostname);
   const storage = local ? "Chats saved here" : "Chats saved on the trip server";
   const destination = provider === "openai"
-    ? "Before you send, visible trip context, your message, and a bounded recent conversation window are sent to OpenAI."
+    ? "For AI replies, visible trip context, your message, and a bounded recent conversation window are sent to OpenAI. Simple questions can be answered from the trip itself and may appear in later chat context."
     : local ? "Demo chat requests stay on this computer." : "Demo chat goes to the trip server. No external language model is used.";
   if (brief) return provider === "openai"
-    ? "OpenAI gets your message, recent chat, trip and relevant preferences."
+    ? "OpenAI may receive your message, recent chat, trip and relevant preferences."
     : destination;
   return destination + " " + storage + " expire after 30 days without a new turn."
     + (provider === "openai" ? " Previews and picks help rank routes. We check how well past choices and driving times predict picks. Saving counts most. Undo removes that choice. Review or clear Travel preferences. Relevant saved preferences may also be sent. Public place searches can use web search and the US Census address service." : "");
