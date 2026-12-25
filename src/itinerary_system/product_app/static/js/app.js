@@ -5387,7 +5387,7 @@ function textualRouteEvidence(plan, daySummary) {
   const validatedCount = routes.filter((feature) => (
     feature.properties?.road_validated === true && feature.properties?.fallback_used === false
   )).length;
-  const { eligibility, permissions } = planPresentationEvidence(plan);
+  const { eligibility, permissions, certificate } = planPresentationEvidence(plan);
   const bookingImpact = permissions
     ? `${permissions.booked_change_count ?? "Unavailable"} booked changes and ${permissions.locked_change_count ?? "Unavailable"} locked changes recorded.`
     : "No plan-specific booking-change metric is available.";
@@ -5395,7 +5395,12 @@ function textualRouteEvidence(plan, daySummary) {
   const gapSummary = gaps.length
     ? `${gaps.length} required connection${gaps.length === 1 ? " is" : "s are"} an explicit unvalidated route gap.`
     : "No required route gaps are hidden.";
-  return `${daySummary} ${continuity} Eligibility: ${eligibility}; ${validatedCount}/${requiredCount} required route legs are road validated with no fallback. ${gapSummary} Booking impact: ${bookingImpact}`;
+  const review = state.session.proposal?.edit_review;
+  const scope = review && review.child_plan_id === plan.plan_id && review.child_plan_content_hash === plan.content_hash
+    && review.certificate_content_hash === certificate?.content_hash
+    ? `These changes leave the existing weather alert on Day ${review.alerts.map(a => a.day).join(", ")}. Whole trip`
+    : "Eligibility";
+  return `${daySummary} ${continuity} ${scope}: ${eligibility}; ${validatedCount}/${requiredCount} required route legs are road validated with no fallback. ${gapSummary} Booking impact: ${bookingImpact}`;
 }
 
 function savedDriveLink(plan, day) {
@@ -8384,6 +8389,26 @@ function renderEvidenceContextPanel() {
   const evaluated = proposal?.schema_version === "draft-preview-v1"
     && ["eligible", "ineligible"].includes(proposal.state);
   const exact = resolution.state === "selected" && resolution.evidenceExact;
+  if (exact && context?.scope === "accepted") {
+    const check = resolution.evidence.certificate;
+    const roads = check.route_validation;
+    const reminders = (check.failures || []).filter(f => f.code === "weather_infeasible")
+      .map(f => resolution.plan.stops.features.find(stop => stop.properties.stop_id === f.evidence_refs?.[0])?.properties)
+      .filter(Boolean);
+    const passed = check.evaluation_status === "PASSED";
+    const status = passed ? "Trip checked" : reminders.length ? "Weather alert remains" : "Trip needs review";
+    $("#repair-panel").innerHTML = `<span class="eyebrow">Saved trip</span><h2 id="repair-heading">Trip checks</h2>
+      <span class="status-pill ${passed ? "success" : "warning"}">${status}</span>
+      <article class="repair-card">
+        ${reminders.map(stop => `<h3>Day ${stop.day} · ${escapeHtml(stop.name)}</h3>
+          <p>This stop still conflicts with the saved weather check.</p>`).join("")}
+        <p>${roads?.publication_ready === true ? `${roads.road_validated_leg_count} of ${roads.required_leg_count} route legs checked.` : "Road checks incomplete."}</p>
+        <p>These checks cover your saved itinerary. Review any new change on the map before saving it.</p>
+      </article>
+      <div class="action-stack"><button id="context-back-compare" type="button">Compare alternatives</button></div>`;
+    $("#context-back-compare").addEventListener("click", () => navigate("/app/compare"));
+    return;
+  }
   if (!exact && !context && !state.session.selected_alternative_id && state.workspace.accepted_plan_pointer) {
     const current = originalTripAssessment();
     if (current) {
@@ -8395,7 +8420,7 @@ function renderEvidenceContextPanel() {
     }
   }
   $("#repair-panel").innerHTML = `<span class="eyebrow">Evidence summary</span><h2 id="repair-heading">Eligibility checks</h2>
-    <span class="status-pill ${evaluated || exact ? "success" : "warning"}">${evaluated ? escapeHtml(humanLabel(proposal.state)) : exact ? context?.scope === "accepted" ? "Exact accepted-plan evidence" : "Exact selected evidence" : "Selection required"}</span>
+    <span class="status-pill ${evaluated || exact ? "success" : "warning"}">${evaluated ? escapeHtml(humanLabel(proposal.state)) : exact ? "Exact selected evidence" : "Selection required"}</span>
     <article class="repair-card"><h3>Current scope</h3><ul class="change-list"><li>Exact selected option: ${exact ? "verified" : "Unavailable"}</li><li>Road validation: ${(evaluated ? proposal.route_validation?.publication_ready : exact) ? "checked" : "Unavailable"}</li><li>Acceptance requires an eligible rendered preview and explicit confirmation in Trip.</li></ul><p>Technical plan, hash, diff, method, and certificate details are shown in the main Evidence view.</p></article>
     <div class="action-stack"><button id="context-back-compare" type="button">Back to Compare</button></div>`;
   $("#context-back-compare").addEventListener("click", () => navigate("/app/compare"));
@@ -8681,7 +8706,7 @@ function ineligiblePreviewResultHtml(proposal, { parent, certificate }) {
 function visitChecksHtml(plan) {
   const visits = plan?.stops?.features?.map(f => f.properties) || [];
   const includesPin = visits.some(stop => stop.stop_id?.startsWith("waypoint_"));
-  if (!includesPin && !visits.some(stop => stop.inspector_metadata?.weather_feasible === false)) return "";
+  if (!visits.length) return "";
   const legs = [...(plan.validated_legs?.features || [])].sort((a,b) => a.properties.leg_index - b.properties.leg_index);
   const rows = visits.map(stop => {
     const weather = stop.inspector_metadata?.weather_feasible;
@@ -8695,7 +8720,7 @@ function visitChecksHtml(plan) {
       <td>${escapeHtml(readableRouteAnchor(end, plan))}</td></tr>`;
   }).join("");
   return `<article class="evidence-card"><h3>Visit times, weather and overnight stops</h3>
-    <p>Day ends show the planned hotel or final destination. ${includesPin ? "New map visits have no saved weather check. " : ""}Hotel reservations are unchanged. ${escapeHtml(drivingAccessNote(legs))}</p>
+    <p>Day ends show the planned hotel or final destination. ${includesPin ? "New map visits have no saved weather check. " : ""}This planner does not change hotel bookings. ${escapeHtml(drivingAccessNote(legs))}</p>
     <div class="visit-schedule-scroll"><table class="comparison-table visit-checks" role="table" aria-label="Visits, weather and overnight stops">
       <thead role="rowgroup"><tr role="row"><th scope="col">Visit</th><th scope="col">Time</th><th scope="col">Weather</th><th scope="col">Day ends at</th></tr></thead>
       <tbody role="rowgroup">${rows}</tbody></table></div></article>`;

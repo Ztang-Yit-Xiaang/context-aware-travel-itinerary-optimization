@@ -1562,7 +1562,7 @@ export function createCopilotController({
       note.className = "copilot-proposal-note";
       note.textContent = !canUse ? staleReason : eligibility.reason || (eligibility.alreadyStaged
         ? "All requested changes are staged. Preview evaluates this exact combined draft."
-        : "All changes will be staged together or none will be staged. The map changes only after an eligible preview renders.");
+        : "Preview all changes together on the map. Your saved trip stays the same until you confirm.");
       actions.append(note);
     } else editIntents.forEach(({ intent, index, actionability }) => {
       const row = document.createElement("div");
@@ -2000,9 +2000,8 @@ export function createCopilotController({
     // debugging details; keep them in the tooltip instead of the chip row.
     const values = [
       state.session.selected_day ? `Day ${state.session.selected_day}` : "No day selected",
-      selected?.name || "No stop selected",
+      selected?.name || (state.session.selected_segment_id ? "Selected drive" : "No stop selected"),
       ...(state.session.draft?.length ? [`Draft · ${state.session.draft.length}`] : []),
-      ...(state.session.selected_segment_id ? [`Segment: ${state.session.selected_segment_id}`] : []),
       ...(state.session.selected_candidate_id ? [`Candidate: ${selectedCandidate?.label || selectedCandidate?.name || state.session.selected_candidate_id}`] : []),
       ...(state.session.selected_alternative_id ? [`Alternative: ${selectedAlternative?.method_label || selectedAlternative?.label || selectedAlternative?.name || "Selected repair"}`] : []),
     ];
@@ -2015,7 +2014,7 @@ export function createCopilotController({
         : "What should I know about the stops on the selected day?";
     }
     const chips = $("#context-chips");
-    chips.title = `Run: ${state.registry.label} · Revision ${state.session.revision}`;
+    chips.title = `Run: ${state.registry.label} · Revision ${state.session.revision}${state.session.selected_segment_id ? ` · Segment: ${state.session.selected_segment_id}` : ""}`;
     chips.replaceChildren(...values.map((value) => {
       const chip = document.createElement("span");
       chip.textContent = value;

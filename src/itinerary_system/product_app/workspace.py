@@ -439,10 +439,15 @@ class WorkspaceStore:
             ):
                 raise WorkspaceError("draft_no_effect", 409)
             current.draft[:] = combined
-            # Follow a single chat edit or a requested replacement, including
-            # a weather fix on another day. Derive its day from the saved trip.
-            if len(operations) == 1 and (operations[0].source == "copilot" or operations[0].type == "replace_nearby"):
-                edit = operations[0]
+            # Lead with the changed route in a compound chat edit. A duration
+            # and a removal can affect different days. Use saved stop positions.
+            edit = None
+            if operations and all(row.source == "copilot" for row in operations):
+                route_changes = {"replace_nearby", "remove_stop", "move_day", "set_stop_order"}
+                edit = next((row for row in operations if row.type in route_changes), operations[0])
+            elif len(operations) == 1 and operations[0].type == "replace_nearby":
+                edit = operations[0]  # A weather fix may target a different day.
+            if edit:
                 day = (parent_day_by_stop or {}).get(edit.target)
                 if day is not None and edit.type in {
                     "set_stop_duration",
@@ -454,7 +459,7 @@ class WorkspaceStore:
                     "move_day",
                 }:
                     current.selected_day = edit.parameters["day"] if edit.type == "move_day" else day
-                    # Keep the verified parent stop until an eligible preview maps it to its replacement.
+                    # Keep the verified parent stop until the checked preview maps it to its replacement.
                     current.selected_stop_id = (
                         edit.target if edit.type.startswith("set_stop_") or edit.type == "replace_nearby" else None
                     )

@@ -484,6 +484,7 @@ def test_edit_review_keeps_the_failed_trip_check_and_requires_its_own_confirmati
     body = {"operations": [visit, remove]} if skip else visit
     staged = client.post(url + "/draft/operations", headers=headers, json={"expected_revision": 0, **body})
     assert staged.status_code == 200, staged.text[:300]
+    assert staged.json()["session"]["selected_day"] == (4 if skip else 3)
     response = client.post(
         url + "/preview", headers=headers, json={"expected_revision": 1, "include_edit_review": True}
     )
@@ -494,6 +495,7 @@ def test_edit_review_keeps_the_failed_trip_check_and_requires_its_own_confirmati
     assert not any(proposal[k] for k in ("ranking_eligible", "decision_eligible", "acceptance_eligible"))
     review = proposal["edit_review"]
     assert review["edited_days"] == ([3, 4] if skip else [3])
+    assert response.json()["session"]["selected_day"] == (4 if skip else 3)
     assert review["alerts"] == [{"stop_id": "bixby_creek_bridge_viewpoint", "day": 5}]
     assert review["certificate_content_hash"] == proposal["certificate_content_hash"]
     assert "Day 5" in proposal["message"] and "Bixby" in proposal["message"]
