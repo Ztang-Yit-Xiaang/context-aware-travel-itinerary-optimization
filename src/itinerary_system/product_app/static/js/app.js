@@ -5810,7 +5810,10 @@ function interestMapSummaryHtml(response) {
     <small>Straight-line distance from this search center</small>
     ${selected ? `
       ${selected.description ? `<small>${escapeHtml(selected.description.slice(0, 138))}${selected.description.length > 138 ? "…" : ""}</small>` : ""}
-      <details><summary>Why this place?</summary><small>${Math.round(selected.interest_probability_mean * 100)}% estimated interest · 90% interval ${selected.interest_probability_interval.map(value => `${Math.round(value * 100)}%`).join("–")} · Estimate only. Road access and opening hours need separate checks.</small></details>` : required ? `<span>Must-go: ${escapeHtml(required.name)}</span><small>Confirmed itinerary constraint</small>` : response.poi_predictions.length ? "<span>Choose a blue pin to see how a stop fits your day.</span>" : "<span>No nearby places are recorded within this radius. Try a larger radius.</span>"}
+      <details><summary>Why this place?</summary><small>${Math.round(selected.interest_probability_mean * 100)}% estimated interest · 90% interval ${selected.interest_probability_interval.map(value => `${Math.round(value * 100)}%`).join("–")} · Estimate only. Road access and opening hours need separate checks.</small></details>`
+      : required ? `<strong>Must-go: ${escapeHtml(required.name)}</strong>
+        <small>${required.conflict_status === "satisfied" ? "Included in your saved trip." : "Missing from your saved trip."}</small>`
+      : response.poi_predictions.length ? "<span>Choose a blue pin to see how a stop fits your day.</span>" : "<span>No nearby places are recorded within this radius. Try a larger radius.</span>"}
     ${response.poi_predictions.length && response.surface.status !== "ready" ? '<small role="status">Continuous shading is unavailable for this route. You can still inspect the listed places.</small>' : ""}
     <div class="nearby-actions"><button type="button" id="browse-interest-places">Browse all ${response.poi_predictions.length} ↓</button>
       ${response.plan_scope !== "evaluated_preview" && response.poi_predictions.length ? '<button type="button" id="ask-nearby-pick">Ask Copilot</button>' : ""}</div>
@@ -6601,6 +6604,11 @@ function renderMap() {
   }
   // Restoring the same checked point must not wipe edits when the interest layer refreshes.
   const previousForm = $("#confirm-map-waypoint-form");
+  // On phones, nearby results load above the editor. Preserve the current
+  // position only while the traveler is actually looking at the stop actions.
+  const visibleEditor = regions?.enabled && state.mapInteraction.mode === "edit"
+    && window.matchMedia("(max-width: 820px)").matches
+    && $("#repair-panel .edit-stop")?.getBoundingClientRect();
   const priorRoute = $(".textual-map-alternative");
   const textRouteOpen = priorRoute?.open === true && !priorRoute.dataset?.fallback;
   const geography = activeGeography();
@@ -6676,6 +6684,9 @@ function renderMap() {
   }).join("");
   const draftCount = state.session.draft.length;
   const interest = currentInterestResponse();
+  const inspectingOtherPlace = interest && state.interestRegions.selectedId
+    && state.interestRegions.selectedId !== state.session.selected_stop_id
+    && state.mapInteraction.selectionKind === "stop";
   if (interest && regions) {
     const search = interest.search_context;
     regions.summaryFrame = {
@@ -6742,7 +6753,7 @@ function renderMap() {
       <span><i class="marker-swatch changed"></i>Selected-day stop</span>
     </div>
     ${mapAttribution(geography)}
-    ${state.mapInteraction.mode === "edit" || (interest && state.interestRegions.selectedId && state.mapInteraction.selectionKind === "stop") ? "" : mapInspectorHtml(geography, displayed)}
+    ${state.mapInteraction.mode === "edit" || inspectingOtherPlace ? "" : mapInspectorHtml(geography, displayed)}
     ${candidateExplorerHtml()}
     ${interestMapSummaryHtml(interest)}
     <div class="draft-bar${draftCount || state.previewRuntime.status === "PREVIEW_RUNNING" ? "" : " is-idle"}">
@@ -6801,6 +6812,10 @@ function renderMap() {
       });
     });
     $("#finish-map-edit").addEventListener("click", () => setMapInteractionMode("select"));
+    if (visibleEditor && visibleEditor.bottom > 0 && visibleEditor.top < window.innerHeight) {
+      const card = editor.querySelector(".edit-stop");
+      if (card) window.scrollBy(0, card.getBoundingClientRect().top - visibleEditor.top);
+    }
     if (!previousForm || previousForm.dataset.preview !== $("#confirm-map-waypoint-form")?.dataset.preview) editor.scrollTop = 0;
   }
   $("#open-yosemite-guide")?.addEventListener("click",()=>$("#yosemite-guide")?.scrollIntoView({block:"start"}));
@@ -7008,7 +7023,15 @@ function renderMap() {
     interestMassLevel: state.interestRegions.massLevel,
     selectedInterestId: state.interestRegions.selectedId,
     onSelectInterest: selectInterestPlace,
-    onSelectStop: selection => selectMapStop({ ...selection, mapTap: true }),
+    onSelectStop: async selection => {
+      const editing = state.mapInteraction.mode === "edit";
+      const selected = await selectMapStop({ ...selection, mapTap: true });
+      if (editing && selected && !pendingSelection && state.mapInteraction.mode === "edit"
+          && state.session?.selected_stop_id === selection.stop_id && state.route === "/app/map"
+          && window.matchMedia("(max-width: 820px)").matches) {
+        $("#repair-panel .edit-stop")?.scrollIntoView({block: "center"});
+      }
+    },
     onSelectRouteLeg: selectRouteLeg,
     onSelectCandidate: (candidate) => selectPoiCandidate(candidate.candidate_id),
     onSelectCustomWaypoint: (waypoint) => selectCustomWaypoint(waypoint.waypoint_id),
@@ -9730,7 +9753,14 @@ async function loadInterestRegions({refreshPlaces = false} = {}) {
       }
       toast("This place is no longer in the nearby results. Try another pick.", true);
     }
-    view.selectedId = null;
+    // A saved stop and its must-go pin can occupy exactly the same pixel.
+    // The stop owns the tap. Recover its detail only from the new, verified response.
+    const selectedStopId = state.session.selected_stop_id;
+    view.selectedId = view.response.plan_scope === "accepted" && state.mapInteraction.selectionKind === "stop"
+      && state.mapInteraction.selectedStopPlanId === expected.explorationPlanId
+      && selectedStopId && selectedStopId === expected.focusStopId
+      && view.response.required_points.some(point => point.place_id === selectedStopId && point.conflict_status === "satisfied")
+      ? selectedStopId : null;
     if (state.route === "/app/map") renderMap();
     return true;
   } catch (error) {

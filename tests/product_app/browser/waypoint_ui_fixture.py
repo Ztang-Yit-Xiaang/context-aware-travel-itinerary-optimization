@@ -236,8 +236,9 @@ OBSERVE_REAL_MAPS = """(() => {
   });
 })();"""
 
+# During a basemap handoff the previous canvas can still be attached but inert.
 CURRENT_MAP = """[...window.__e2eObservedMaps].reverse().find(map =>
-  map.getContainer().id === 'geographic-map' && map.getContainer().isConnected)"""
+  map.getContainer().closest('#geographic-map')?.isConnected && !map.getContainer().inert)"""
 
 
 def wait_map(page):
