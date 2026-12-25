@@ -343,8 +343,11 @@ def named_edit_batch(context: Any, message: str) -> bool:
     places = _editable_places(context)
     named = [
         subjects
-        for part, subjects, _ in _clauses(text, places)
-        if subjects and _ACTION_VERB.search(part) and any(_mentions(part, places[pid]) for pid in subjects)
+        for part, subjects, verbs in _clauses(text, places)
+        # "Make A 60 minutes and B 50" carries the verb, but never the place or duration.
+        if subjects
+        and (_ACTION_VERB.search(part) or (_durations(part) and _ACTION_VERB.search(verbs)))
+        and any(_mentions(part, places[pid]) for pid in subjects)
     ]
     return len(named) >= 2 and len(set.union(*named)) >= 2
 

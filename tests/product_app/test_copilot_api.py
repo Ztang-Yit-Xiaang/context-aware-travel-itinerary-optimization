@@ -137,6 +137,10 @@ def test_openai_compound_edits_are_grounded_in_one_typed_turn(api) -> None:
         ("把比克斯比大桥换成罗伯斯角，然后在优胜美地多玩30分钟。", [swap, visit(yosemite, 75)], True),
         ("把优胜美地停留时间改为两小时，并取消红杉国家公园。", [visit(yosemite, 120), skip], True),
         (mixed, [visit(sequoia, 90), visit(yosemite, 75)], True),
+        ("Set Yosemite to 8 hours and Sequoia to 8 hours.", [visit(yosemite, 480), visit(sequoia, 480)], True),
+        ("Make Yosemite 60 minutes and Sequoia 50 minutes instead.", [visit(yosemite, 60), visit(sequoia, 50)], True),
+        ("把优胜美地改成60分钟，红杉国家公园50分钟。", [visit(yosemite, 60), visit(sequoia, 50)], True),
+        ("Make Yosemite 60 minutes and Sequoia 50 minutes instead.", [visit(yosemite, 50), visit(sequoia, 60)], False),
         ("Spend an extra half hour in Yosemite and swap Bixby for Point Lobos", [visit(yosemite, 75), swap], True),
         (
             "I want to take an extra half hour in Yosemite and swap Bixby for Point Lobos.",
