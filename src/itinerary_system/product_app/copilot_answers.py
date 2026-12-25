@@ -1455,7 +1455,14 @@ def _weather_answer(context, facts, message):
 
 _DAY = r"(?:day\s*\d{1,2}|(?:the )?(?:current|selected|this) day)"
 _ZH_DAY = r"(?:第\s*(?:\d{1,2}|[一二兩两三四五六七八九十]{1,3})\s*天|[这這]一天|[这這当當]天)"
-_ZH_DRIVE_RANK = r"哪一?天(?:的)?(?:[开開][车車]|[车車]程|[驾駕][驶駛])(?:[时時][间間])?最[长長久短多少]"
+_DRIVE_TIME = r"how (?:much driving (?:is there|do (?:we|i) have)|long (?:do (?:we|i) drive|are we driving|am i driving|is the drive))"
+_ZH_DRIVE = r"(?:[开開][车車]|[车車]程|[驾駕][驶駛])"
+_ZH_DRIVE_ORDER = rf"{_ZH_DRIVE}(?:[时時][间間])?最[长長久短多少]"
+_ZH_DRIVE_RANK = rf"(?:哪一?天的?{_ZH_DRIVE_ORDER}|{_ZH_DRIVE_ORDER}的?是哪一?天)"
+_ZH_DAY_DRIVE = (
+    rf"{_ZH_DAY}\s*(?:{_ZH_DRIVE}(?:要|有)?|(?:要|得)?[开開][车車]?)"
+    r"(?:多久|多[长長](?:[时時][间間])?|多少(?:分[钟鐘]|小[时時]))"
+)
 _ZH_COST = r"(?:[这這]趟(?:旅行|行程)|[这這]次旅行)(?:大概|[预預][计計])?(?:要|花|要花)?多少[钱錢]"
 _OVERNIGHT = (
     rf"(?:where (?:(?:do|will) we (?:stay|sleep)|are we staying)|(?:which|what) hotel are we staying at) on {_DAY}"
@@ -1468,7 +1475,7 @@ def _question_text(message: str) -> str:
     text = " ".join(message.casefold().split()).rstrip(" ?？.。!")
     # Share the planner's number vocabulary. Only normalize a day reference,
     # leaving names and any additional clauses intact for the whole-question check.
-    text = re.sub(r"\bday ([a-z-]+)(?=$| take\b)", lambda m: f"day {_trip_number(m[1]) or m[1]}", text)
+    text = re.sub(r"\bday ([a-z-]+)(?=$| take\b| now$)", lambda m: f"day {_trip_number(m[1]) or m[1]}", text)
     return re.sub(r"^(?:(?:can|could) you (?:please )?tell me |[请請][问問]\s*)", "", text)
 
 
@@ -1507,11 +1514,20 @@ def following_visit_request(context, question, request):
 def recorded_question(context, message: str) -> bool:
     """Route only entire questions answered by saved records. Any extra clause needs dialogue."""
     text = _question_text(message)
+    # After a save, "now" can refer to a day in the updated itinerary. With
+    # an open preview its scope is ambiguous. Never strip it for live queries.
+    driving = re.sub(r"^(?:now,? |(?:[现現]在|目前)[，,]?\s*)| now$", "", text)
+    if driving != text and (context.draft_operations or context.evaluated_proposal):
+        return False
     return bool(
         re.fullmatch(
             r"(?:which|what) day (?:has|is) (?:the )?(?:(?:most|least) driving|(?:longest|shortest) driv(?:e|ing)(?: time)?)"
-            r"|how (?:much driving (?:is there|do we have)|long (?:do we drive|are we driving|is the drive))"
-            rf"(?: (?:in total|on (?:this trip|{_DAY})))?"
+            r"|(?:which|what) day (?:do|will) (?:we|i) drive (?:the )?(?:most|least|longest|shortest)"
+            rf"|{_DRIVE_TIME} on {_DAY}|{_ZH_DRIVE_RANK}|{_ZH_DAY_DRIVE}",
+            driving,
+        )
+        or re.fullmatch(
+            rf"{_DRIVE_TIME}(?: in total| on this trip)?"
             r"|what(?: is|'s) (?:the |our )?total driving(?: time)?"
             r"|(?:roughly )?how much (?:will|does) (?:this|the|our|my) trip cost(?: roughly)?"
             r"|what(?: is|'s) (?:the |our |my )?(?:trip )?budget(?: estimate)?"
@@ -1521,8 +1537,7 @@ def recorded_question(context, message: str) -> bool:
             rf"|{_OVERNIGHT}|{_ZH_VISIT_TOTAL}"
             rf"|how long do the (?:stops|visits) on {_DAY} take(?: in total)?"
             r"|which stop has the highest (?:recorded |saved )?weather risk"
-            rf"|{_ZH_DRIVE_RANK}|{_ZH_COST}"
-            rf"|{_ZH_DAY}\s*(?:[开開][车車]|[车車]程|[驾駕][驶駛])(?:要|有)?(?:多久|多[长長]|多少(?:分[钟鐘]|小[时時]))",
+            rf"|{_ZH_COST}",
             text,
         )
         or _visit_question_target(context, text)
@@ -1599,7 +1614,7 @@ def local_answer(context: CopilotContextV1, facts: dict[str, Any], message: str)
         if zh_rank:
             if not ranked:
                 return answered(context, "行程裡沒有完整的車程記錄。")
-            shortest = zh_rank[0][-1] in "短少"
+            shortest = "短" in zh_rank[0] or "少" in zh_rank[0]
             row = ranked[-1] if shortest else ranked[0]
             drive = _fmt_minutes(row["drive_minutes"], chinese=True)
             note = f" 第 {'、'.join(map(str, missing))} 天的車程未記錄。" if missing else ""
@@ -1652,7 +1667,7 @@ def local_answer(context: CopilotContextV1, facts: dict[str, Any], message: str)
             else:
                 reply = f"Day {day} · Overnight at {night}." if night else f"Day {day} · No overnight stay is recorded."
             return answered(context, reply, day_ids=[day])
-        if re.search(r"開車|开车|駕駛|驾驶|車程|车程", text):
+        if re.search(_ZH_DRIVE, text) or re.search(_ZH_DAY_DRIVE, text):
             minutes, miles = row["drive_minutes"], row["drive_miles"]
             if minutes is None:
                 return answered(context, f"第 {day} 天沒有完整的車程記錄。", day_ids=[day])

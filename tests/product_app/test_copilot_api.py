@@ -576,6 +576,7 @@ def test_openai_answers_complete_trip_facts_without_sending_or_learning(api) -> 
 
     from copilot_fixture import travel_turn
 
+    from itinerary_system.product_app.copilot_prompt import _read_section
     from itinerary_system.product_app.openai_copilot import OpenAICopilotAdapter
 
     client, service = api
@@ -583,6 +584,9 @@ def test_openai_answers_complete_trip_facts_without_sending_or_learning(api) -> 
 
     async def parse(**kwargs):
         sent.append(kwargs["text_format"].__name__)
+        facts = _read_section(kwargs["input"], "trip_facts")
+        assert "trip_place_labels" not in facts
+        assert facts["days"][4]["lodging"] == "Portola Hotel Monterey"
         return SimpleNamespace(output_parsed=travel_turn("discuss", "Let's look at the whole question."))
 
     service.copilot = OpenAICopilotAdapter(
@@ -591,15 +595,26 @@ def test_openai_answers_complete_trip_facts_without_sending_or_learning(api) -> 
     session, headers = _session(client)
     for text, expected, days in (
         ("Which day has the most driving?", "10 h 04 min", [4]),
+        ("Which day has the most driving now?", "Next: Day 5 5 h 26 min", [4]),
+        ("Now, which day do we drive the least?", "48 min", [1]),
+        ("How long is the drive on Day 4 now?", "10 h 04 min", [4]),
+        ("How long am I driving on day four now?", "10 h 04 min", [4]),
+        ("现在第四天要开多久？", "10 小時 4 分鐘", [4]),
+        ("現在第4天要開多久？", "10 小時 4 分鐘", [4]),
+        ("现在开车时间最长的是哪一天？", "10 小時 4 分鐘", [4]),
+        ("請問目前車程最短的是哪天？", "48 分鐘", [1]),
         ("Roughly how much will this trip cost?", "Estimated total", []),
         ("What should I know about the stops on the selected day?", "Bixby", [5]),
         ("Could you tell me which day has the least driving?", "48 min", [1]),
         ("How much driving is there on this trip?", "32 h 32 min", []),
-        ("Where do we sleep on Day 3?", "Yosemite Southgate", [3]),
-        ("Where are we staying on day 3?", "Yosemite Southgate", [3]),
-        ("Which hotel are we staying at on day three?", "Yosemite Southgate", [3]),
-        ("第三天住在哪里？", "Yosemite Southgate", [3]),
-        ("請問第三天晚上我們住哪裡？", "Yosemite Southgate", [3]),
+        ("Where do we sleep on Day 3?", "Yosemite Southgate Hotel & Suites", [3]),
+        ("Where do we sleep on Day 2?", "Best Western Plus Yosemite Way Station Motel", [2]),
+        ("Tell me about day 4", "Comfort Inn & Suites Sequoia Kings Canyon", [4]),
+        ("第五天晚上住哪里？", "Portola Hotel & Spa at Monterey Bay", [5]),
+        ("Where are we staying on day 3?", "Yosemite Southgate Hotel & Suites", [3]),
+        ("Which hotel are we staying at on day three?", "Yosemite Southgate Hotel & Suites", [3]),
+        ("第三天住在哪里？", "Yosemite Southgate Hotel & Suites", [3]),
+        ("請問第三天晚上我們住哪裡？", "Yosemite Southgate Hotel & Suites", [3]),
         ("第七天住哪家酒店？", "沒有", [7]),
         ("Where are we staying on Day 7?", "No overnight stay", [7]),
         ("How long are we driving on day four?", "10 h 04 min", [4]),
@@ -644,6 +659,11 @@ def test_openai_answers_complete_trip_facts_without_sending_or_learning(api) -> 
         "Where are we staying on day 3, and can you change the hotel?",
         "第四天景点一共停留多久？把红杉国家公园换掉好吗？",
         "Which day has the most driving in the preview?",
+        "Which day has the most driving now if we take a detour?",
+        "How long is the drive on Day 4 with traffic right now?",
+        "How long is the drive now?",
+        "现在第四天要开多久，路上堵车吗？",
+        "現在草稿裡車程最短的是哪天？",
         "How much will this trip cost if we stay another night?",
         "I avoid long drives. Which day has the most driving?",
     ):
