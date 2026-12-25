@@ -7233,7 +7233,8 @@ function updateGeographicMapStatus(status, expectedPlan = activeRenderPlan()) {
     if (proposalPlan && !previewRunning && state.acknowledgedPreviewPlanId !== renderedPlan.plan_id) {
       state.acknowledgedPreviewPlanId = renderedPlan.plan_id;
       // The visible draft bar already says this. Announce it without covering Trip checks.
-      toast("Preview ready. Review the route before saving.", false, Boolean(stage?.querySelector?.("[data-preview-claim]")));
+      const visible = stage?.querySelector?.("[data-preview-claim]") || stage?.querySelector?.(".edit-alert");
+      toast("Preview ready. Review the route before saving.", false, Boolean(visible));
     }
     notifyPreviewChanged();
     updateAcceptanceControl();

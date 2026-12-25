@@ -1400,7 +1400,7 @@ export function createCopilotController({
       card.append(eyebrow, description, status);
       group.append(card);
     });
-    if (combined) {
+    if (combined && getPreviewState()?.status !== "PREVIEW_INELIGIBLE") {
       const note = document.createElement("small");
       note.textContent = edits.every(intentAlreadyDrafted)
         ? (zh ? "已加入同一份草稿，確認後才會儲存。" : "Together in your draft. Save only after you review.")
@@ -1420,6 +1420,14 @@ export function createCopilotController({
     return Boolean(operation) && state.session.draft.some(
       (candidate) => sameCopilotDraftOperation(candidate, operation),
     );
+  }
+
+  // The displayed route can still be for the previous request while the
+  // traveler is revising it. Compare the values as well as the stop IDs.
+  function awaitingOwnPreview(interpretation) {
+    return interpretation?.state === "proposal_ready" && interpretation.intents?.some(intent =>
+      EDIT_INTENT_TYPES.has(intent.type) && (intent.type === "replan_trip" || getState().session?.draft?.length)
+      && !intentAlreadyDrafted(intent));
   }
 
   function buildAnswerActions(interpretation, answer) {
@@ -1493,6 +1501,14 @@ export function createCopilotController({
     const actions = document.createElement("div");
     actions.className = "copilot-proposal-actions";
     actions.setAttribute("aria-label", "Copilot proposal actions");
+    const waiting = awaitingOwnPreview(interpretation);
+    // Keep read-only evidence available while the new draft or its route is being checked.
+    const evidence = button("evidence", "Review evidence", openEvidence);
+    evidence.dataset.copilotAction = "evidence";
+    if (waiting && previewActionActive) {
+      actions.append(evidence);
+      return actions;
+    }
     const highlights = interpretation.highlights || {};
     const hasHighlights = ["day_ids", "stop_ids", "segment_ids", "candidate_ids"]
       .some((field) => Array.isArray(highlights[field]) && highlights[field].length > 0);
@@ -1548,6 +1564,27 @@ export function createCopilotController({
     } else if (editIntents.length > 1) {
       const intents = interpretation.intents;
       const eligibility = copilotCombinedEligibility(intents, getState().workspace, getState().session);
+      const status = getPreviewState()?.status;
+      if (eligibility.alreadyStaged && ["PREVIEW_RUNNING", "PREVIEW_DATA_READY"].includes(status)) {
+        actions.replaceChildren(buildPreviewResult(), evidence);
+        return actions;
+      }
+      if (eligibility.alreadyStaged && status === "PREVIEW_INELIGIBLE"
+          && editIntents.every(({intent}) => intent.type === "set_stop_duration")) {
+        const zh = /[\u3400-\u9fff]/.test(turn.user_message);
+        const revise = button("edit", zh ? "修改停留時間" : "Edit visit times", () => {
+          if (!originIsCurrent(origin)
+              || !copilotCombinedEligibility(intents, getState().workspace, getState().session).alreadyStaged) {
+            return toast(staleReason, true);
+          }
+          const input = $("#copilot-input");
+          if (input.value) return input.focus();
+          editMessage(turn.user_message);
+        }, previewActionActive);
+        revise.classList.add("copilot-primary-action");
+        actions.replaceChildren(buildPreviewResult(), revise, evidence);
+        return actions;
+      }
       const canUse = current() || eligibility.alreadyStaged;
       const preview = button("preview", "Preview combined repair", () => {
         if (!originIsCurrent(origin) || (!current() && !copilotCombinedEligibility(intents, getState().workspace, getState().session).alreadyStaged)) return toast(staleReason, true);
@@ -1648,14 +1685,8 @@ export function createCopilotController({
       actions.append(row);
     });
 
-    const evidence = button("evidence", "Review evidence", openEvidence);
-    evidence.dataset.copilotAction = "evidence";
-    // Evidence is read-only, so it stays usable while a draft save or evaluation is
-    // pending; like every other control it still follows the mutation-recovery block
-    // that button() applies (app.js and update() disable it there too).
     actions.append(button("compare", "Compare", () => navigate("/app/compare"), previewActionActive), evidence);
-    const unrelatedTrip = editIntents.some(({intent}) => intent.type === "replan_trip" && !intentAlreadyDrafted(intent));
-    const previewCard = unrelatedTrip ? null : buildPreviewResult();
+    const previewCard = waiting ? null : buildPreviewResult();
     if (previewCard) actions.append(previewCard);
     return actions;
   }
@@ -1776,8 +1807,9 @@ export function createCopilotController({
     const preview = getPreviewState();
     if (!preview) return;
     const latest = lastConversation?.turns?.at(-1)?.interpretation;
-    if (!requestActive && !previewActionActive && latest?.state === "proposal_ready"
-        && latest.intents?.some(intent => intent.type === "replan_trip" && !intentAlreadyDrafted(intent))) {
+    if (awaitingOwnPreview(latest)
+        && (preview.status !== "PARENT_RENDERED" || latest.intents.some(intent => intent.type === "replan_trip"))) {
+      if (requestActive || previewActionActive) return;
       const current = copilotTurnIsCurrent(lastConversation.turns.at(-1), getState().session);
       if (!current && !getState().session?.draft?.length) {
         setLifecycle("idle", "This suggestion belongs to an earlier trip. Ask again for the current route.");
@@ -1811,7 +1843,9 @@ export function createCopilotController({
     } else if (preview.status === "PREVIEW_RENDERED" && preview.planId === preview.mapPlanId) {
       setLifecycle("preview_rendered", preview.editReview ? "Review changes · weather alert remains" : "Review the route before accepting");
     } else if (preview.status === "PREVIEW_INELIGIBLE") {
-      setLifecycle("preview_ineligible", preview.fixLabel ? "Review the weather conflict" : preview.message || "Your saved trip is unchanged");
+      // Keep the first issue in the compact header. The card holds all findings.
+      const issue = preview.message?.split(/(?<=\.)\s+/, 1)[0];
+      setLifecycle("preview_ineligible", preview.fixLabel ? "Review the weather conflict" : issue || "Your saved trip is unchanged");
     } else if (["PREVIEW_BLOCKED", "PREVIEW_NOT_EVALUATED"].includes(preview.status)) {
       setLifecycle("failed", preview.message || "No child was evaluated; the accepted itinerary remains active");
     } else if (preview.planId && ["MAP_IDENTITY_FAILED", "MAP_RENDER_FAILED"].includes(preview.status)) {
@@ -1895,6 +1929,7 @@ export function createCopilotController({
       : "Preparing a copy of your trip…");
     let releaseLayout;
     try {
+      if (replaceIds) renderConversation(lastConversation);
       if (!initial.alreadyStaged) {
         const added = await addDraft(intent, replaceIds);
         if (!originIsCurrent(origin)) return;

@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
+from .copilot_answers import _fmt_minutes
 from .map_interactions import SnapPreviewV1
 from .proposal_evidence import (  # noqa: F401  (re-exported: callers import these from here)
     ALL_ROLE_VALUES,
@@ -186,12 +187,12 @@ def _ineligible_message(
         refs = [names.get(str(ref), str(ref).replace("_", " ")) for ref in failure.get("evidence_refs") or ()]
         if failure.get("code") == "day_time_exceeded" and refs:
             excess = (certificate.get("metrics") or {}).get(f"day_{refs[0]}_overrun_minutes")
-            amount = f" by {math.ceil(excess)} min" if isinstance(excess, (int, float)) and excess > 0 else ""
+            amount = f"{_fmt_minutes(math.ceil(excess))} " if isinstance(excess, (int, float)) and excess > 0 else ""
             reasons.append(
-                f"Day {refs[0]} exceeds its time limit{amount}. Shorten a visit or move a stop to another day"
+                f"Day {refs[0]} is {amount}over its time limit. Shorten a visit or move a stop to another day"
             )
         elif failure.get("code") == "weather_infeasible" and refs:
-            reasons.append(f"{', '.join(refs)} is still marked unsafe for the forecast weather")
+            reasons.append(f"Weather conflict at {', '.join(refs)}")
         else:
             reasons.append(str(failure.get("message") or failure.get("code") or "a required check failed").rstrip("."))
     base = "The evaluated child did not pass the required checks. The accepted itinerary remains active."
@@ -206,7 +207,7 @@ def _ineligible_message(
         if failures and failures[0].get("code") == "weather_infeasible"
         else ""
     )
-    return f"Not eligible: {'; '.join(reasons)}.{hint} The accepted itinerary remains active."
+    return f"{'. '.join(reasons)}.{hint} The accepted itinerary remains active."
 
 
 class CopilotServiceError(ValueError):

@@ -570,6 +570,7 @@ def test_local_review_never_excuses_a_changed_weather_stop_or_a_new_time_failure
     assert "edit_review" not in proposal and "Bixby" in proposal["message"]
     if not touch_alert:
         assert proposal["message"].index("Day 4") < proposal["message"].index("Bixby")
+        assert proposal["message"].startswith("Day 4 is 14 h 05 min over its time limit.")
         assert "Shorten a visit" in proposal["message"] and not proposal.get("unsafe_stop_fixes")
     params = dict(expected_revision=2, confirmation="save_edit_with_existing_alert", idempotency_key=uuid4().hex)
     assert client.post(url + "/accept", headers=headers, json=params).status_code == 409
