@@ -27,7 +27,6 @@ from test_e2e1_live_copilot_chat import (
     _http_record,
     _independent_geometry_hash,
     _map_ack,
-    _open_visit_details,
     _preserve_browser_evidence,
     _sse_events,
     _wait_evidence_route,
@@ -307,9 +306,9 @@ def journey(
                             network_assets = page.evaluate(
                                 """() => {const map="""
                                 + CURRENT_MAP
-                                + """,style=map.getStyle();
-                                return {observed_at:new Date().toISOString(),container_id:map.getContainer().id,
-                                  map_dataset:{...map.getContainer().dataset},sprite:style.sprite??null,
+                                + """,style=map.getStyle(),host=map.getContainer().closest('#geographic-map');
+                                return {observed_at:new Date().toISOString(),container_id:host.id,
+                                  map_dataset:{...host.dataset},sprite:style.sprite??null,
                                   vector_sources:Object.fromEntries(Object.entries(style.sources).filter(([,s])=>s.type==='vector'))};}"""
                             )
                             config_file = [
@@ -339,7 +338,23 @@ def journey(
                                 expected_ack = trace["final"]
                             phase = "network_settled"
                             page.locator('[data-route="/app/evidence"]').first.click()
-                            _wait_evidence_route(page)
+                            if base_name == "combined_conflicts" and plan_context == "original":
+                                # No alternative was selected or staged. Trip checks must still describe
+                                # this exact original plan, including its unresolved weather conflict.
+                                view = page.locator('#workspace-content [data-evidence-scope="original"]')
+                                expect(view).to_have_attribute("data-evidence-plan-id", expected_ack["active_plan_id"])
+                                expect(view.locator("h2")).to_have_text("Weather and route checks")
+                                expect(view.locator(".evidence-card h3").first).to_have_text(
+                                    "Independent evaluation · FAILED"
+                                )
+                                stops = view.locator(".weather-stops tbody tr")
+                                expect(stops).to_have_count(8)
+                                expect(stops.filter(has_text="Bixby Creek Bridge").locator("td").last).to_have_text(
+                                    "Conflict"
+                                )
+                                expect(view.locator("#evidence-back")).to_be_visible()
+                            else:
+                                _wait_evidence_route(page)
                             page.locator('[data-route="/app/itinerary"]').first.click()
                             sdk_urls = {
                                 row["url"]
@@ -415,15 +430,35 @@ def journey(
     assert guard["finalized"] and guard["sent_provider_calls"] == 0 and guard["blocked_attempts"] == []
 
 
+def _preview_geometry_hash(page, server, payload):
+    """Compare the browser's expanded lines to the exact plan before transport encoding."""
+    from itinerary_system.product_app.map_transport import pack_map_lines
+
+    with server.service.workspace._lock:
+        saved = server.service.workspace.get(payload["session"]["session_id"])
+        assert saved.revision == payload["session"]["revision"]
+        actual = saved.proposal
+        assert actual["child_plan_id"] == payload["proposal"]["child_plan_id"]
+        assert actual["child_plan_content_hash"] == payload["proposal"]["child_plan_content_hash"]
+        wire = pack_map_lines({"proposal": actual})
+        assert wire["map_lines_v1"] == payload["map_lines_v1"]
+        assert wire["proposal"]["geography_plan"] == payload["proposal"]["geography_plan"]
+    return _independent_geometry_hash(page, actual["geography_plan"])
+
+
 def _accepted_baseline(page, evidence, original, http, server):
     """Four control journeys share the same real Replace/Preview/Accept/reload setup."""
     bixby, pfeiffer = "bixby_creek_bridge_viewpoint", "pfeiffer_big_sur_state_park"
     _capture_ready(page, evidence / "accepted_setup_original.png")
-    with page.expect_response(lambda response: response.url.endswith("/draft/impact-preview")):
+    with page.expect_response(lambda response: response.url.endswith("/selection")) as day_selection:
         page.locator('.day-card[data-day="5"]').click()
+    assert day_selection.value.status == 200
+    selected = day_selection.value.json()["session"]
+    assert selected["selected_day"] == 5 and selected["selected_stop_id"] == bixby
     _map_ack(page)
     page.locator("#map-edit-button").click()
-    _open_visit_details(page)
+    expect(page.locator("#map-edit-button")).to_have_attribute("aria-pressed", "true")
+    expect(page.locator("#inspect-edit-stop")).to_have_text("Edit visit time")
     page.locator("#inspect-edit-stop").click()
     expect(page.locator("#map-edit-dialog")).to_be_visible()
     shortcuts = page.locator(".legacy-edit-controls")
@@ -431,29 +466,25 @@ def _accepted_baseline(page, evidence, original, http, server):
         shortcuts.locator("summary").click()
     expect(page.locator("#registered-candidate")).to_be_enabled()
     expect(page.locator(f'#registered-candidate option[value="{pfeiffer}"]')).to_have_js_property("disabled", False)
-    with page.expect_response(lambda response: response.url.endswith("/draft/impact-preview")) as candidate_impact:
+    with page.expect_response(lambda response: response.url.endswith("/selection")) as candidate_selection:
         page.locator("#registered-candidate").select_option(pfeiffer)
-    assert candidate_impact.value.status == 200
-    candidate_revision = candidate_impact.value.request.post_data_json["expected_revision"]
+    assert candidate_selection.value.status == 200
+    candidate = candidate_selection.value.json()["session"]
+    assert candidate["selected_stop_id"] == bixby and candidate["selected_candidate_id"] == pfeiffer
+    candidate_revision = candidate["revision"]
+    assert candidate_revision == selected["revision"] + 1
     expect(page.locator("#registered-candidate")).to_have_value(pfeiffer)
     expect(page.locator("#draft-replace")).to_be_enabled()
-    # Stage and impact are sequential real requests; do not share the default
-    # 30-second budget. Bind the impact response to this exact staged revision.
-    with page.expect_response(
-        lambda response: (
-            response.url.endswith("/draft/impact-preview")
-            and response.request.post_data_json == {"expected_revision": candidate_revision + 1}
-        ),
-        timeout=90_000,
-    ) as staged_impact:
-        with page.expect_response(lambda response: response.url.endswith("/draft/operations")) as staged:
-            page.locator("#draft-replace").click()
-    assert staged_impact.value.status == 200
-    assert staged_impact.value.json()["session_revision"] == candidate_revision + 1
+    # Staging now returns the checked impact in the same response.
+    with page.expect_response(lambda response: response.url.endswith("/draft/operations"), timeout=90_000) as staged:
+        page.locator("#draft-replace").click()
     stage_io = _http_record(staged.value)
     _write_json(evidence / "accepted_setup_stage_http.json", stage_io)
     assert staged.value.status == 200
+    data = staged.value.json()
+    assert data["draft_impact"]["session_revision"] == data["session"]["revision"] == candidate_revision + 1
     request = staged.value.request.post_data_json
+    assert request["expected_revision"] == candidate_revision
     assert request["type"] == "replace_nearby" and request["target"] == bixby
     assert request["parameters"] == {"candidate_id": pfeiffer}
     assert _map_ack(page)["active_plan_id"] == original["active_plan_id"]
@@ -476,15 +507,17 @@ def _accepted_baseline(page, evidence, original, http, server):
     preview_ack = _map_ack(page)
     assert preview_ack["active_plan_id"] == child["plan_id"]
     assert preview_ack["active_plan_content_hash"] == child["content_hash"]
-    assert preview_ack["rendered_geometry_hash"] == _independent_geometry_hash(page, proposal["geography_plan"])
+    assert preview_ack["rendered_geometry_hash"] == _preview_geometry_hash(page, server, previewed.value.json())
     assert set(preview_ack["rendered_marker_ids"]) == (set(original["rendered_marker_ids"]) - {bixby}) | {pfeiffer}
     _capture_ready(page, evidence / "accepted_setup_preview.png")
+    page.locator("#finish-map-edit").click()
+    expect(page.locator("#map-select-button")).to_have_attribute("aria-pressed", "true")
+    expect(page.locator("#accept-repair")).to_be_enabled()
+    assert _map_ack(page) == preview_ack
     with page.expect_response(lambda response: response.url.endswith("/accept"), timeout=60_000) as accepted:
         page.locator("#accept-repair").click()
         expect(page.get_by_role("dialog", name="Confirm trip decision", exact=True)).to_be_visible()
-        expect(page.locator("#acceptance-message")).to_have_text(
-            "Accept this independently evaluated repair as the durable trip plan?"
-        )
+        expect(page.locator("#acceptance-message")).to_have_text("Save this route as your current itinerary?")
         page.get_by_role("dialog", name="Confirm trip decision", exact=True).get_by_role(
             "button", name="Save changes", exact=True
         ).click()
@@ -586,7 +619,7 @@ def test_clarification_survives_reload_and_short_answer_renders_exact_child(tmp_
         ack = _map_ack(page)
         assert ack["active_plan_id"] == ack["rendered_map_plan_id"] == proposal["child_plan_id"]
         assert ack["active_plan_content_hash"] == proposal["child_plan_content_hash"]
-        assert ack["rendered_geometry_hash"] == _independent_geometry_hash(page, proposal["geography_plan"])
+        assert ack["rendered_geometry_hash"] == _preview_geometry_hash(page, case.server, preview.value.json())
         assert "pfeiffer_big_sur_state_park" in ack["rendered_marker_ids"]
         assert "bixby_creek_bridge_viewpoint" not in ack["rendered_marker_ids"]
         page.locator("#close-copilot").click()
@@ -707,7 +740,7 @@ def _combined_chat_journey(tmp_path, *, plan_context="original", stage_first=Tru
         rendered = _map_ack(page)
         assert rendered["active_plan_id"] == rendered["rendered_map_plan_id"] == proposal["child_plan_id"]
         assert rendered["active_plan_content_hash"] == proposal["child_plan_content_hash"]
-        assert rendered["rendered_geometry_hash"] == _independent_geometry_hash(page, proposal["geography_plan"])
+        assert rendered["rendered_geometry_hash"] == _preview_geometry_hash(page, case.server, payload)
         # The acknowledgement digest includes plan identity, not just coordinates.
         assert rendered["rendered_geometry_hash"] != case.initial["rendered_geometry_hash"]
         if continued:
@@ -820,9 +853,7 @@ def _combined_chat_journey(tmp_path, *, plan_context="original", stage_first=Tru
         with page.expect_response(lambda response: response.url.endswith("/accept"), timeout=60_000) as accepted:
             page.locator("#accept-repair").click()
             expect(page.get_by_role("dialog", name="Confirm trip decision", exact=True)).to_be_visible()
-            expect(page.locator("#acceptance-message")).to_have_text(
-                "Accept this independently evaluated repair as the durable trip plan?"
-            )
+            expect(page.locator("#acceptance-message")).to_have_text("Save this route as your current itinerary?")
             page.get_by_role("dialog", name="Confirm trip decision", exact=True).get_by_role(
                 "button", name="Save changes", exact=True
             ).click()
