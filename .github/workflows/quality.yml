@@ -87,6 +87,10 @@ jobs:
             tests/product_app/test_provider_spend.py \
             tests/product_app/test_copilot_step_recovery.py \
             tests/product_app/test_copilot_api.py \
+            tests/product_app/test_copilot_typed_edits.py::test_edit_review_keeps_the_failed_trip_check_and_requires_its_own_confirmation \
+            tests/product_app/test_trip_planning.py::test_real_selection_api_binds_new_stop_to_current_compiled_preview \
+            tests/product_app/test_trip_planning.py::test_extended_day_selection_requires_current_evaluated_preview \
+            tests/product_app/test_trip_planning.py::test_preview_route_selection_requires_current_compiled_plan_and_matching_day \
             tests/product_app/test_hosted_step_record.py \
             tests/product_app/test_copilot_answers.py \
             tests/product_app/test_copilot_contracts.py \

@@ -505,6 +505,14 @@ def test_edit_review_keeps_the_failed_trip_check_and_requires_its_own_confirmati
     # A traveler can inspect the changed road or the remaining alert without
     # having to stage these edits again. A new leg only belongs to its own day.
     if skip:
+        for field in ("session_revision", "draft_content_hash", "parent_plan_id", "parent_plan_content_hash"):
+            stale = deepcopy(service.workspace.get(session["session_id"]))
+            del stale.proposal[field]
+            assert service.preview_for_selection(stale) is None
+        # Only an eligible whole-trip preview can use the replan selection contract.
+        relabeled = deepcopy(service.workspace.get(session["session_id"]))
+        relabeled.proposal["execution_mode"] = "trip_replan_independent_evaluation"
+        assert service.preview_for_selection(relabeled) is None
         patch = {"selected_segment_id": "leg_yosemite_southgate_hotel_kings_canyon_national_park"}
         wrong_day = {"expected_revision": 2, "selected_day": 3, **patch}
         assert client.post(url + "/selection", headers=headers, json=wrong_day).status_code == 400

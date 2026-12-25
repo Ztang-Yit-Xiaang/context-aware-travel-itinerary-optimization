@@ -1275,13 +1275,26 @@ class ProductService(PlacesServiceMixin, CopilotServiceMixin):
         proposal = session.proposal or {}
         if (
             not preview_is_selectable(proposal)
-            or proposal.get("session_revision") != session.revision
-            or proposal.get("parent_plan_id") != session.accepted_plan_id
-            or proposal.get("draft_content_hash") != _draft_content_hash(session.draft)
+            or not proposal.get("child_plan_id")
+            or not proposal.get("child_plan_content_hash")
         ):
             return None
         compiler = self.compiler_for_session(session)
-        if not compiler or proposal.get("parent_plan_content_hash") != compiler.parent_plan.get("content_hash"):
+        if not compiler:
+            return None
+        # A whole-trip replan identifies its independently evaluated itinerary
+        # by the child ID and hash. Local edits also need the exact parent and
+        # diff, particularly when a weather alert remains on the trip.
+        replan = proposal.get("execution_mode") == "trip_replan_independent_evaluation"
+        if replan:
+            if proposal["state"] != "eligible":
+                return None
+        elif (
+            proposal.get("session_revision") != session.revision
+            or proposal.get("parent_plan_id") != session.accepted_plan_id
+            or proposal.get("draft_content_hash") != _draft_content_hash(session.draft)
+            or proposal.get("parent_plan_content_hash") != compiler.parent_plan.get("content_hash")
+        ):
             return None
         compiled = compiler.compile(session.draft, accepted_plan_id=session.accepted_plan_id, read_only=True)
         child = compiled.child_plan
@@ -1290,8 +1303,10 @@ class ProductService(PlacesServiceMixin, CopilotServiceMixin):
             or not child
             or child.get("plan_id") != proposal.get("child_plan_id")
             or child.get("content_hash") != proposal.get("child_plan_content_hash")
-            or not compiled.diff
-            or stable_content_hash(compiled.diff) != proposal.get("diff_content_hash")
+        ):
+            return None
+        if not replan and (
+            not compiled.diff or stable_content_hash(compiled.diff) != proposal.get("diff_content_hash")
         ):
             return None
         return compiled
