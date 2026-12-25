@@ -9,10 +9,11 @@ from dataclasses import dataclass
 from typing import Any, Literal
 
 from ..daily_limits import pace_limits_summary
+from .copilot_fidelity import named_edit_clauses
 from .copilot_typed_edits import PLANNER_MAX_TRIP_DAYS
-from .models import CopilotContextV1, CopilotIntentV1, CopilotTurnV1
+from .models import CopilotContextV1, CopilotContextV2, CopilotIntentV1, CopilotTurnV1
 
-PROMPT_VERSION = "copilot-prompt-v15"
+PROMPT_VERSION = "copilot-prompt-v16"
 OUTPUT_SCHEMA_VERSION = "copilot-interpretation-v2"
 
 MAX_MESSAGE_CHARACTERS = 2_000
@@ -64,9 +65,11 @@ Interpret the traveler's whole request in their language. Return only the struct
   known_places. Only listed candidate_day_readiness pairs are available to preview.
   An ID alone cannot establish road access. Leave unused intent fields null.
 - For proposal_ready return one typed intent per requested edit (up to four) in
-  request order. Check the whole set against executable_combinations. A replacement
-  and a duration change at another stop are separate intents in the same proposal.
-  Keep each number, day and direction with its own subject. Preserve all bindings
+  request order. Check the whole set against executable_combinations. A polite
+  request to do A and B asks for BOTH, even across days. Ask about alternatives
+  only if the traveler offered a choice. named_edit_clauses groups mentions, not
+  instructions. Keep each day, number and direction with its own subject.
+  A day identifying one stop does not move the others. Preserve all bindings
   in resolved_stop_edit_intents if provided. Never propose a convenient subset.
 - Conversation memory belongs to this accepted plan. Short answers fill pending
   missing_slots. Corrections change only the specified slots. If the user explicitly
@@ -125,7 +128,7 @@ class PromptBudgetError(ValueError):
 class PromptBundleV1:
     """Complete provider-neutral prompt request metadata for W4."""
 
-    prompt_version: Literal["copilot-prompt-v15"]
+    prompt_version: Literal["copilot-prompt-v16"]
     prompt_sha256: str
     instructions: str
     input: str
@@ -182,8 +185,16 @@ def build(
     if verified_dated_trip is not None:
         context_record["verified_dated_trip_parameters"] = verified_dated_trip
     context_json = _canonical_json(context_record)
-    if len(context_json) > context_character_budget(len(context.allowed_days)):
+    budget = context_character_budget(len(context.allowed_days))
+    if len(context_json) > budget:
         raise PromptBudgetError("context_too_large")
+    if isinstance(context, CopilotContextV2) and not resolved_stop_edits and not verified_dated_trip:
+        mentions = named_edit_clauses(context, message)
+        if 2 <= len(mentions) <= 4:
+            # These optional pointers must never crowd out authoritative trip data.
+            grouped = _canonical_json({**context_record, "named_edit_clauses": mentions})
+            if len(grouped) <= budget:
+                context_json = grouped
 
     bounded_history = _bounded_history(history)
     history_json = _canonical_json(bounded_history)

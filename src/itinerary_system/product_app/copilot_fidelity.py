@@ -56,7 +56,7 @@ _TYPE_TRIGGERS: dict[str, re.Pattern[str]] = {
     ),
     "set_stop_duration": re.compile(
         r"\b(?:minutes?|mins?|hours?|hrs?|duration|spend|give|shorten|extend|longer|shorter|stay|visit|make|reduce)\b"
-        r"|分钟|分鐘|小时|小時|停留",
+        r"|分钟|分鐘|小时|小時|停留|(?:玩|待|逛)(?=\s*\d)",
         re.IGNORECASE,
     ),
     "set_stop_time_window": re.compile(
@@ -282,7 +282,7 @@ _ACTION_VERB = re.compile(
     r"\b(?:move|shift|put|swap|switch|bring|push|reschedule|lock|keep|protect|pin|fix|remove|delete|drop|skip|nix|ditch|"
     r"cut|take|replace|substitute|use|choose|pick|give|set|make|spend|shorten|extend|reduce|change|schedule|"
     r"leave|visit|stays?|start|end|limit|allow|add|trim)\b|移|挪|放到|排在|换|換|替|锁|鎖|保留|固定|删|刪|去掉|取消|改|设|設|安排|停留"
-    r"|不去|跳[过過]|[多少](?:玩|待|逛|停留)|延[长長]|增加|[缩縮]短|[减減]少",
+    r"|不去|跳[过過]|[多少](?:玩|待|逛|停留)|(?:玩|待|逛)(?=\s*\d)|延[长長]|增加|[缩縮]短|[减減]少",
     re.IGNORECASE,
 )
 _KEEP_VERB = re.compile(r"\b(?:leave|leaving|keep|stays?)\b|保留", re.IGNORECASE)
@@ -347,21 +347,36 @@ def _clauses(text: str, places: dict[str, dict[str, Any]]) -> list[tuple[str, se
     return rows
 
 
-def named_edit_batch(context: Any, message: str) -> bool:
-    """Select the multi-intent reader, never authorize an edit or infer an unnamed stop."""
+def named_edit_clauses(context: Any, message: str) -> list[dict[str, Any]]:
+    """Group explicit mentions for the reader. A mention never authorizes an edit."""
     if not _CLAUSE_BREAK.search(message.lower()):
-        return False
+        return []
     text = _numbers_as_digits(message)
     places = _editable_places(context)
     named = [
-        subjects
+        (part, subjects)
         for part, subjects, verbs in _clauses(text, places)
         # "Make A 60 minutes and B 50" carries the verb, but never the place or duration.
         if subjects
         and (_ACTION_VERB.search(part) or (_durations(part) and _ACTION_VERB.search(verbs)))
         and any(_mentions(part, places[pid]) for pid in subjects)
     ]
-    return len(named) >= 2 and len(set.union(*named)) >= 2
+    if len(named) < 2 or len({pid for _, ids in named for pid in ids}) < 2:
+        return []
+    # Repeat only allow-listed IDs and days. Leave amounts and the relationship
+    # between clauses to the reader, checked independently after interpretation.
+    last_day = max(context.allowed_days, default=1)
+    return [
+        {
+            "place_ids": sorted(ids),
+            "mentioned_days": sorted(int(d) for d in _days(part, last_day) if d in context.allowed_days),
+        }
+        for part, ids in named
+    ]
+
+
+def named_edit_batch(context: Any, message: str) -> bool:
+    return bool(named_edit_clauses(context, message))
 
 
 def _bound_to_clauses(context: Any, text: str, edits: list[dict[str, Any]], places: dict[str, dict[str, Any]]) -> bool:
@@ -415,6 +430,16 @@ def _bound_to_clauses(context: Any, text: str, edits: list[dict[str, Any]], plac
             accounted_minutes.extend(stated)
         day = intent.get("destination_day") or (intent.get("parameters") or {}).get("day")
         current = positions.get(intent.get("target_stop_id") or "", {}).get("day")
+        if current is not None and intent["type"] in {"set_stop_duration", "remove_stop", "replace_nearby"}:
+            # A stated day belongs to this stop, or to its explicit move in
+            # the same request. A different stop's day cannot authorize it.
+            moved_to = {
+                edit.get("destination_day")
+                for edit in edits
+                if edit["type"] == "move_day" and edit.get("target_stop_id") == target
+            }
+            if _days(own, last_day) - {current} - moved_to:
+                return False
         if day is not None and day != current and float(day) not in _days(own, last_day):
             return False
         if intent["type"] == "set_stop_time_window":

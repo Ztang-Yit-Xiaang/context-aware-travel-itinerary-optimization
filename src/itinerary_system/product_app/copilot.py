@@ -517,7 +517,7 @@ _LEAVE_THE_REST = re.compile(
 _DAY_WORD = re.compile(r"\bday\b|\btomorrow\b|\bweekend\b|天|日", re.IGNORECASE)
 # Numbers the traveler must restate, decided before any provider call: alternatives or spans
 # ("60 or 90", "1-2"), decimals ("1.5 hours"), mixed units ("1 hour 30 minutes"), and a day
-# named without a move ("90 minutes at the wharf on Day 5" may name the wrong day).
+# named without a move when there is no per-clause day check.
 _CLOCK_SPAN = re.compile(r"\d:\d\d\s*(?:-|–|—|to)\s*\d|\d\s*(?:-|–|—|to)\s*\d{1,2}(?::\d\d)?\s*(?:am|pm)\b", re.I)
 _AMBIGUOUS_NUMBER = re.compile(
     r"\d\s*(?:or|或者|或|到|至|~|-|–|—)\s*\d|\d\.\d|"
@@ -527,10 +527,14 @@ _AMBIGUOUS_NUMBER = re.compile(
 _MOVE_WORD = re.compile(r"\b(?:move|moves|shift|put|swap|switch|bring|push|reschedule|to)\b|移|挪|换到|換到|放到", re.I)
 
 
-def _ambiguous_numbers(message: str) -> bool:
+def _ambiguous_numbers(message: str, context: CopilotContextV1 | None) -> bool:
+    from .copilot_fidelity import named_edit_batch
+
     if _AMBIGUOUS_NUMBER.search(_CLOCK_SPAN.sub(" ", message)):
         return True
-    return bool(re.search(r"\bday\s*\d", message, re.IGNORECASE)) and not _MOVE_WORD.search(message)
+    if not re.search(r"\bday\s*\d", message, re.IGNORECASE) or _MOVE_WORD.search(message):
+        return False
+    return not (isinstance(context, CopilotContextV2) and named_edit_batch(context, message))
 
 
 # "about 90 minutes", "<=90", "90 minutes tops": an approximate amount is not a wording gap, so the
@@ -607,7 +611,7 @@ def is_parser_gap(
         or (_NEGATION_OR_CONDITION.search(_LEAVE_THE_REST.sub(" ", message)))
     ):
         return False
-    if _ambiguous_numbers(message):
+    if _ambiguous_numbers(message, context):
         return False
     text = re.sub(r"^Change \d+:\s*", "", interpretation.assistant_message)
     if text.startswith("Your request contains ") and " and additional details." in text.split("I have not staged")[0]:

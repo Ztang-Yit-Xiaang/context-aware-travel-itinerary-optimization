@@ -101,6 +101,7 @@ def test_openai_compound_edits_are_grounded_in_one_typed_turn(api) -> None:
         candidate_id="point_lobos_state_natural_reserve",
     )
     question = "Change Bixby to Point Lobos and extend Yosemite by 30 minutes"
+    polite = "Could we spend two hours in Yosemite and skip Sequoia on day four?"
     mixed = "Give Sequoia 90 minutes and extend Yosemite by 30 minutes"
     requests = []
     highlights = {}
@@ -112,6 +113,11 @@ def test_openai_compound_edits_are_grounded_in_one_typed_turn(api) -> None:
         calls.append(schema.__name__)
         if schema is OpenAIInterpretationSchemaV2:
             requests.append(_read_section(kwargs["input"], "user_request"))
+            if requests[-1] == polite:
+                assert _read_section(kwargs["input"], "workspace_context")["named_edit_clauses"] == [
+                    {"place_ids": [yosemite], "mentioned_days": []},
+                    {"place_ids": [sequoia], "mentioned_days": [4]},
+                ]
             parsed = schema(
                 schema_version="copilot-interpretation-v2",
                 state="proposal_ready",
@@ -128,6 +134,11 @@ def test_openai_compound_edits_are_grounded_in_one_typed_turn(api) -> None:
     )
     for text, proposed, valid in (
         ("Make Yosemite 2 hours and remove Sequoia", [visit(yosemite, 120), skip], True),
+        (polite, [visit(yosemite, 120), skip], True),
+        (polite.replace("four", "4"), [visit(yosemite, 120), skip], True),
+        ("可以在優勝美地待兩個小時，然後跳過第四天的紅杉國家公園嗎？", [visit(yosemite, 120), skip], True),
+        ("Could we spend two hours in Yosemite and skip Sequoia on day three?", [visit(yosemite, 120), skip], False),
+        ("Could we spend two hours in Yosemite and skip Sequoia on day 3?", [visit(yosemite, 120), skip], False),
         ("Let's spend two hours at Yosemite and leave out Sequoia.", [visit(yosemite, 120), skip], True),
         ("可以把優勝美地改成兩小時，然後跳過紅杉國家公園嗎？", [visit(yosemite, 120), skip], True),
         ("把优胜美地改为两个小时，红杉国家公园就不去了。", [visit(yosemite, 120), skip], True),
