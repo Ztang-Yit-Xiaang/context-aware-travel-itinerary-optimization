@@ -363,13 +363,20 @@ _COMPARISON_REQUEST = (
     "When no options fit and the user gives a new limit (e.g. 'make that five hours' or '那就五小时'), "
     "rerun the comparison. Inherit the day and type of limit from the previous request. "
     "Use its exact user words for target_quote. Replace the old limit, keep other constraints. "
-    "Never take calculated travel times as limits. Null for a question alone or changing one visit’s duration."
+    "Never take calculated travel times as limits. Null for questions and changing the duration of existing visits."
 )
 
 
 class VenueIntent(_StrictModel):
     indoor: IndoorRequest | None = Field(description=_COMPARISON_REQUEST)
     public_search: str | None = Field(max_length=220)
+
+
+class VisitSplit(_StrictModel):
+    """A read-only suggestion in itinerary order, never an edit."""
+
+    budget_quote: str = Field(max_length=120, description="Exact words giving the combined visit allowance.")
+    minutes: list[int] = Field(max_length=12, description="Suggested minutes for each stop in displayed order.")
 
 
 class TravelTurn(_StrictModel):
@@ -421,6 +428,10 @@ class TravelTurn(_StrictModel):
     pick_response: PickResponse | None = None
     option_reply: OptionReply | None = None
     indoor: IndoorRequest | None = Field(default=None, description=_COMPARISON_REQUEST)
+    visit_split: VisitSplit | None = Field(
+        default=None,
+        description="Only for a standalone question about dividing a visit-only time budget among existing stops on one day. Use discuss, indoor null.",
+    )
 
 
 class NearbyMatch(_StrictModel):
@@ -510,7 +521,11 @@ Never invent a motive from an option number, a single available stop or a hotel 
   Examples include "I'm undecided, what else could we do instead on day 2?" and
   "第三天换个地方吧，帮我想想". This does not apply to general tourism questions,
   specific places, discussing existing results, edits with no permission to swap or a new trip.
-- An available time budget on a personal trip is a request for checked options even without
+- For advice splitting one allowance between existing visits, fill visit_split (discuss, indoor null).
+  Use the preview if present and name its scope. Keep a split that fits. On the same route,
+  all visits combined must stay within both same_route_visit_ceiling_minutes and the user's
+  cap. Mention the tighter limit. Every change still needs preview, including shorter visits.
+- An available whole-day or driving budget on a personal trip is a request for checked options even without
   a venue, bad weather or a verb. Even if the saved day already fits, show checked options
   when the traveler is open to substitutions. Comparing routes within a day budget stays discuss
   even when the alternatives should be nearby. Set action discuss, fill indoor with mode flexible unless
@@ -832,20 +847,31 @@ def _stop_weather_facts(metadata: dict[str, Any], trip_passed: bool) -> dict[str
 
 def _elapsed_facts(plan, assessment, day, stops):
     """Attach the evaluator's elapsed time only to the day and plan that earned it."""
-    if not any(stop.get("evening_visit") for stop in stops):
-        return {}
     certificate = (assessment or {}).get("certificate") or {}
-    if not plan.get("content_hash") or (
-        certificate.get("plan_content_hash") != plan["content_hash"]
-        or certificate.get("plan_id") != plan.get("plan_id")
+    if (
+        not plan.get("plan_id")
+        or not plan.get("content_hash")
+        or (
+            certificate.get("plan_content_hash") != plan["content_hash"]
+            or certificate.get("plan_id") != plan.get("plan_id")
+        )
     ):
         return {}
     metrics = certificate.get("metrics") or {}
     total = metrics.get(f"day_{day}_total_minutes")
+    limit = metrics.get(f"day_{day}_limit_minutes")
+    result = {}
+    visits = metrics.get(f"day_{day}_visit_minutes")
+    if _recorded_sum((limit, total, visits)) is not None and visits <= total:
+        # A necessary bound with travel, transfers and waits held fixed. Do
+        # the math on the evaluator's exact times before rounding down.
+        result["same_route_visit_ceiling_minutes"] = max(0, math.floor(limit - (total - visits)))
+    if not any(stop.get("evening_visit") for stop in stops):
+        return result
     wait = metrics.get(f"day_{day}_waiting_minutes")
     if _recorded_sum((total, wait)) is None:
-        return {}
-    return {"elapsed_minutes": math.ceil(total - 1e-6), "waiting_minutes": _rounded(wait, 1)}
+        return result
+    return {**result, "elapsed_minutes": math.ceil(total - 1e-6), "waiting_minutes": _rounded(wait, 1)}
 
 
 def draft_facts(context, proposal, trip=None):
@@ -924,6 +950,7 @@ def draft_facts(context, proposal, trip=None):
                     for row in visits
                 ],
                 "drive_minutes": _rounded(_recorded_sum(row.get("duration_s") for row in roads), 60) if roads else None,
+                "visit_minutes": _rounded(_recorded_sum(row.get("visit_duration_minutes") for row in visits), 1),
                 **_elapsed_facts(plan, repair.get("plan_assessment"), day, visits),
                 "day_ends_at": _humanize(roads[-1].get("destination_id") or "") if roads else None,
             }
@@ -2187,6 +2214,97 @@ No private address or offline requests. For these return both null. Use null for
     return reading.model_copy(update=dict(action="discuss", indoor=result.indoor, public_search=result.public_search))
 
 
+def _visit_split_advice(context, facts, message, reading):
+    """Bound the suggested split to a quoted allowance and this exact day's evaluated times."""
+    from .copilot_fidelity import _days, _durations, _numbers_as_digits
+    from .copilot_relative_duration import MAX_MINUTES, MIN_MINUTES
+
+    split = reading.visit_split
+    text = _numbers_as_digits(message)
+    day = _question_day(context, text)
+    amounts = _durations(text)
+    zh = bool(re.search(r"[\u3400-\u9fff]", message))
+    if (
+        not split.budget_quote.strip()
+        or split.budget_quote.casefold() not in message.casefold()
+        or len(amounts) != 1
+        or not amounts[0].is_integer()
+        or amounts != _durations(_numbers_as_digits(split.budget_quote))
+        or day not in context.allowed_days
+        or _days(text, max(context.allowed_days)) - {day}
+    ):
+        question = (
+            "想分配哪一天的停留時間？請告訴我不含車程的總分鐘數。"
+            if zh
+            else "Which day and how many minutes should I split between visits, excluding driving?"
+        )
+        return reading.model_copy(update=dict(answer=question, day_ids=[], stop_ids=[], indoor=None))
+    preview = facts.get("current_preview")
+    row = next((d for d in (preview or facts).get("days", ()) if d["day"] == day), None)
+    stops = row["stops"] if row else []
+    ceiling = row.get("same_route_visit_ceiling_minutes") if row else None
+    if not stops or ceiling is None or any(not s.get("name") for s in stops):
+        answer = (
+            "還沒有這一天的完整時間檢查。請先預覽路線，再分配停留時間。"
+            if zh
+            else "Preview this route first so I can check how much time is left for those visits."
+        )
+    else:
+        budget = min(int(amounts[0]), ceiling)
+        current = [s.get("visit_minutes") for s in stops]
+        minutes = split.minutes
+        if (
+            len(minutes) != len(stops)
+            or sum(minutes) > budget
+            or not all(MIN_MINUTES <= m <= MAX_MINUTES for m in minutes)
+        ):
+            # If the proposed split doesn't fit, prefer the actual visits over
+            # an invented priority. Otherwise offer an even split for preview.
+            minutes = (
+                [int(m) for m in current]
+                if _recorded_sum(current) is not None
+                and all(MIN_MINUTES <= m <= MAX_MINUTES and int(m) == m for m in current)
+                and sum(current) <= budget
+                else [min(MAX_MINUTES, budget // len(stops))] * len(stops)
+            )
+        scope = ("草稿" if preview else "已儲存行程") if zh else ("draft" if preview else "saved trip")
+        answer = (
+            f"第 {day} 天（{scope}）沿用這條路線，景點合計最多安排 {budget} 分鐘。"
+            if zh
+            else f"Day {day} ({scope}) · Allow up to {budget} minutes for visits on this route."
+        )
+        if budget < amounts[0]:
+            answer += " 已扣除交通和等待時間。" if zh else " That accounts for transfers, driving and waits."
+        if min(minutes) < MIN_MINUTES:
+            answer += (
+                f" 每站至少需要 {MIN_MINUTES} 分鐘。想先保留哪幾站？"
+                if zh
+                else f" Each stop needs at least {MIN_MINUTES} minutes. Which visits would you keep?"
+            )
+        else:
+            unit = "分鐘" if zh else "min"
+            if remaining := budget - sum(minutes):
+                if minutes == current:
+                    answer += (
+                        f" 沿用目前的停留時間，還有 {remaining} 分鐘餘裕。"
+                        if zh
+                        else f" Keep the current visits and you'll have {remaining} min left."
+                    )
+                else:
+                    answer += (
+                        f" 這樣分配後還有 {remaining} 分鐘餘裕。"
+                        if zh
+                        else f" With this split you'll have {remaining} min left."
+                    )
+            answer += "".join(f"\n• {s['name']} · {m} {unit}" for s, m in zip(stops, minutes, strict=True))
+            answer += (
+                f"\n合計 {sum(minutes)} 分鐘，不含車程。變更後仍需預覽確認。"
+                if zh
+                else f"\nTotal {sum(minutes)} min, excluding driving. Preview any changes to check the schedule."
+            )
+    return reading.model_copy(update=dict(answer=answer, day_ids=[day], stop_ids=[], indoor=None))
+
+
 async def read_travel_turn(adapter, context, history, message, facts, profile):
     from .service_places import COAST_VISITS, map_visit_minutes
 
@@ -2232,6 +2350,13 @@ async def read_travel_turn(adapter, context, history, message, facts, profile):
     if last:
         facts["last_web_result"] = last.name
     reading = await _ask_trip(adapter, facts, history, message, DIALOGUE_INSTRUCTIONS, TravelTurn)
+    if (
+        reading
+        and reading.visit_split
+        and reading.action == "discuss"
+        and not (reading.public_search or reading.option_reply or reading.separate_question)
+    ):
+        return _visit_split_advice(context, facts, message, reading)
     return await resolve_venue_intent(adapter, facts, history, message, reading)
 
 

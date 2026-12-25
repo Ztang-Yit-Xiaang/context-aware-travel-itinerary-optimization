@@ -435,6 +435,142 @@ def test_openai_answers_the_factual_clause_even_if_the_single_edit_reader_omits_
     assert answer["intents"][0]["parameters"]["duration"]["preferred_minutes"] == 75
 
 
+def test_each_visit_uses_every_stop_on_the_requested_day_and_keeps_the_saved_route(api) -> None:
+    from types import SimpleNamespace
+
+    from copilot_fixture import travel_turn
+
+    from itinerary_system.product_app.openai_copilot import OpenAICopilotAdapter
+
+    client, service = api
+    sent = []
+
+    async def parse(**kwargs):
+        sent.append(kwargs["text_format"].__name__)
+        return SimpleNamespace(output_parsed=travel_turn("discuss", "Tell me more about the day."))
+
+    service.copilot = OpenAICopilotAdapter(
+        model="test", api_key="unused", client=SimpleNamespace(responses=SimpleNamespace(parse=parse))
+    )
+    session, headers = _session(client)
+    parks = ["sequoia_national_park", "kings_canyon_national_park"]
+    for text, day, targets, minutes in (
+        ("第四天的景点停留时间都改为两小时。", 4, parks, 120),
+        ("請把第四天每個景點改成一個半小時。", 4, parks, 90),
+        ("Please set each stop on day four to an hour.", 4, parks, 60),
+        ("Make both Day 4 visits 90 minutes each.", 4, parks, 90),
+        ("Give every visit on day 3 two hours.", 3, ["yosemite_national_park"], 120),
+    ):
+        result = _message(client, session, headers, text=text).json()
+        turn = result["turn"]
+        output = turn["interpretation"]
+        assert output["state"] == "proposal_ready", turn
+        assert output["highlights"]["day_ids"] == [day]
+        assert output["highlights"]["stop_ids"] == targets
+        assert [intent["target_stop_id"] for intent in output["intents"]] == targets
+        for intent in output["intents"]:
+            assert intent["type"] == "set_stop_duration"
+            assert intent["parameters"]["duration"] == dict(
+                mode="exact", preferred_minutes=minutes, minimum_minutes=minutes, maximum_minutes=minutes
+            )
+        if day == 4:
+            assert "Sequoia" in turn["assistant_message"] and "Kings Canyon" in turn["assistant_message"]
+        assert result["session"] == session and not sent and not turn.get("preference_event")
+    for text in (
+        "Set both visits on day 3 to 60 minutes.",
+        "Set every visit on day 12 to 2 hours.",
+        "Set every visit on day 4 to 20 hours.",
+    ):
+        result = _message(client, session, headers, text=text).json()
+        assert result["turn"]["interpretation"]["state"] in {"clarification_required", "unsupported"}
+        assert result["session"] == session and not sent
+    for text in (
+        "第四天景点一共安排两小时，怎么分配比较好？",
+        "Would two hours in total be enough for the visits on day 4?",
+        "Don't make all Day 4 visits two hours each.",
+        "Set every visit on day 4 to 2 hours if it rains.",
+        "Give every visit on day 4 two hours and change my hotel.",
+    ):
+        sent.clear()
+        result = _message(client, session, headers, text=text).json()
+        assert result["turn"]["interpretation"]["state"] != "proposal_ready", text
+        assert result["session"] == session
+
+
+def test_visit_split_is_advice_with_the_current_schedule_and_one_quoted_budget(api):
+    from types import SimpleNamespace
+
+    from copilot_fixture import travel_turn
+
+    from itinerary_system.product_app.copilot_answers import VisitSplit
+    from itinerary_system.product_app.openai_copilot import OpenAICopilotAdapter
+
+    client, service = api
+    session, headers = _session(client)
+    url = f"/api/sessions/{session['session_id']}"
+    proposals = []
+    reading = travel_turn("discuss", "60 + 60 always works.")
+
+    async def parse(**kwargs):
+        proposals.append(kwargs["text_format"].__name__)
+        return SimpleNamespace(output_parsed=reading)
+
+    service.copilot = OpenAICopilotAdapter(
+        model="test", api_key="unused", client=SimpleNamespace(responses=SimpleNamespace(parse=parse))
+    )
+
+    def advice(question, quote, minutes):
+        nonlocal reading
+        reading = reading.model_copy(update={"visit_split": VisitSplit(budget_quote=quote, minutes=minutes)})
+        proposals.clear()
+        result = _message(client, session, headers, text=question).json()
+        assert proposals == ["TravelTurn"]
+        assert result["session"] == session
+        turn = result["turn"]
+        assert turn["interpretation"]["state"] == "answered"
+        assert not turn.get("preference_event")
+        assert "always works" not in turn["assistant_message"]
+        return turn["assistant_message"]
+
+    question = "How would you split up to two hours of visit time between the stops on Day 4?"
+    answer = advice(question, "two hours", [60, 55])
+    assert "saved trip" in answer and "115 minutes" in answer
+    assert "Sequoia National Park · 60 min" in answer and "Kings Canyon National Park · 55 min" in answer
+    assert "driving and waits" in answer
+    answer = advice(question, "two hours", [60, 60])
+    assert answer.count("45 min") == 2 and "current visits" in answer and "25 min left" in answer
+    assert "5 min left" in advice(question, "two hours", [50, 60])
+    assert "Which day" in advice(question, "three hours", [90, 90])
+    assert "at least 15" in advice(question.replace("two hours", "20 minutes"), "20 minutes", [10, 10])
+    visits = [
+        dict(
+            type="set_stop_duration",
+            target=target,
+            source="copilot",
+            evidence_refs=[],
+            parameters=dict(duration=dict(mode="exact", preferred_minutes=55, minimum_minutes=55, maximum_minutes=55)),
+        )
+        for target in ("sequoia_national_park", "kings_canyon_national_park")
+    ]
+    staged = client.post(
+        url + "/draft/operations", headers=headers, json={"expected_revision": 0, "operations": visits}
+    )
+    assert staged.status_code == 200
+    response = client.post(
+        url + "/preview", headers=headers, json={"expected_revision": 1, "include_edit_review": True}
+    )
+    assert response.status_code == 200
+    session = response.json()["session"]
+    assert session["proposal"]["edit_review"]["alerts"][0]["day"] == 5
+    for offered in ([60, 60], [30], [0, 100]):
+        answer = advice("我想把第四天的景点总停留时间限制在两小时以内，你会怎么分配？", "两小时", offered)
+        assert "草稿" in answer and "115 分鐘" in answer and "110 分鐘" in answer
+        assert answer.count("55 分鐘") == 2
+        assert "沿用目前的停留時間" in answer and "還有 5 分鐘" in answer
+    answer = advice(question.replace("two hours", "90 minutes"), "90 minutes", [60, 60])
+    assert "draft" in answer and answer.count("45 min") == 2 and "Total 90 min" in answer
+
+
 def test_openai_answers_complete_trip_facts_without_sending_or_learning(api) -> None:
     from types import SimpleNamespace
 
