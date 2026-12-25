@@ -72,6 +72,34 @@ function setup() {
   return { state, proposal, content, panel, render, back, navigations };
 }
 
+test("Trip checks offers the same compare action before and after saving an edit with an alert", () => {
+  const panel = {}, routes = [];
+  const back = { addEventListener(event, handler) { assert.equal(event, "click"); this.click = handler; } };
+  const state = { session: {}, workspace: { accepted_plan_pointer: {} } };
+  const certificate = {
+    evaluation_status: "FAILED", failures: [{ code: "weather_infeasible", evidence_refs: ["cliff"] }],
+    route_validation: { publication_ready: true, road_validated_leg_count: 14, required_leg_count: 14 },
+  };
+  const plan = { stops: { features: [{ properties: { stop_id: "cliff", day: 5, name: "Cliff & Bay" } }] } };
+  let saved = false;
+  const render = new Function("state", "$", "navigate", "originalTripAssessment", "evidencePresentationContext",
+    "resolveCompareSelection", `${functions}\nreturn renderEvidenceContextPanel;`)(
+    state, selector => ({ "#repair-panel": panel, "#context-back-compare": back })[selector],
+    path => routes.push(path), () => ({}), () => saved ? { scope: "accepted" } : null,
+    () => saved ? { state: "selected", evidenceExact: true, evidence: { certificate }, plan } : {},
+  );
+  render();
+  assert.match(panel.innerHTML, /Current trip.*simulated weather.*Compare alternatives/s);
+  back.click();
+  saved = true;
+  delete back.click;
+  render();
+  assert.match(panel.innerHTML, /Saved trip.*Weather alert remains.*Day 5 · Cliff &amp; Bay.*14 of 14.*Compare alternatives/s);
+  assert.doesNotMatch(panel.innerHTML, /Trip checked/);
+  back.click();
+  assert.deepEqual(routes, ["/app/compare", "/app/compare"]);
+});
+
 test("standalone Evidence shows the case 07 deadline and measured result above the technical trace", () => {
   const { state, content, panel, render, back, navigations } = setup();
   const before = structuredClone(state);

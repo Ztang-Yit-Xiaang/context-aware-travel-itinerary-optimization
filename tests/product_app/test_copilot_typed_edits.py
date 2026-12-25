@@ -6,6 +6,7 @@ import asyncio
 import json
 import os
 import subprocess
+from copy import deepcopy
 from pathlib import Path
 from types import SimpleNamespace
 from uuid import uuid4
@@ -19,9 +20,12 @@ from itinerary_system.product_app.copilot import DeterministicCopilotAdapter
 from itinerary_system.product_app.copilot_prompt import build
 from itinerary_system.product_app.models import ComponentHealthV1
 from itinerary_system.product_app.openai_copilot import OpenAICopilotAdapter, OpenAIInterpretationSchemaV2
+from itinerary_system.product_app.proposal_integrity import local_edit_review
 from itinerary_system.product_app.registry import ProductRunRegistry
 from itinerary_system.product_app.runtime import ProductRuntime
 from itinerary_system.product_app.service import ProductService
+from itinerary_system.product_app.workspace import WorkspaceError
+from itinerary_system.research_artifacts import stable_content_hash
 
 ROOT = Path(__file__).resolve().parents[2]
 GRIFFITH_VISIT_DURATION = "Set Griffith Observatory visit duration to exactly 90 minutes."
@@ -389,6 +393,280 @@ def test_recorded_two_row_day_four_order_reaches_independent_evaluation(api):
     certificate = proposal["evaluation_certificate"]
     assert [row["code"] for row in certificate["failures"]] == ["weather_infeasible"]
     assert proposal["child_plan_id"] and proposal["plan_diff"]["reorder_changes"]
+
+
+def _visit_change(stop, minutes):
+    return {
+        "type": "set_stop_duration",
+        "target": stop,
+        "parameters": {
+            "duration": dict(mode="exact", preferred_minutes=minutes, minimum_minutes=minutes, maximum_minutes=minutes)
+        },
+        "source": "copilot",
+        "evidence_refs": [],
+    }
+
+
+def check_browser_edit_review(before, workspace, response):
+    script = r"""
+const fs = require('node:fs');
+const assert = require('node:assert/strict');
+const {before, workspace, response} = JSON.parse(fs.readFileSync(0, 'utf8'));
+const source = fs.readFileSync('src/itinerary_system/product_app/static/js/app.js', 'utf8');
+const section = (a,b) => source.slice(source.indexOf(a), source.indexOf(b, source.indexOf(a)));
+const state = {session:before, workspace, previewRuntime:{status:'PREVIEW_DATA_READY'}};
+const {normalize, status, canSave, hash} = new Function('state', 'pendingSelection',
+  section('const TYPED_EDIT_OPERATIONS', 'function safeExternalLink')
+  + section('function previewCanBeAccepted(', 'function holdPreviewLayout(')
+  + 'return {normalize:normalizeEvaluatedPreviewResponse, status:previewStateForSession, canSave:previewCanBeAccepted, hash:computedStableContentHash};'
+)(state, null);
+const expected = {...before, parent_plan_content_hash:response.proposal.parent_plan_content_hash};
+(async () => {
+  const result = await normalize(response, expected);
+  assert.ok(result, 'server response passes the production preview contract');
+  state.session = result.session;
+  assert.equal(status(), 'PREVIEW_DATA_READY');
+  assert.equal(canSave(), false);
+  state.previewRuntime.status = 'PREVIEW_RENDERED';
+  state.acknowledgedPreviewPlanId = before.accepted_plan_id;
+  assert.equal(canSave(), false, 'parent is still displayed');
+  state.acknowledgedPreviewPlanId = result.proposal.child_plan_id;
+  assert.equal(canSave(), true, 'can request separate confirmation for this exact map');
+  state.workspaceConflict = true;
+  assert.equal(canSave(), false);
+  state.session = before;
+  for (const [key, change] of [
+    ['no alerts', r => {r.alerts = [];}],
+    ['wrong day', r => {r.alerts[0].day = 3;}],
+    ['another stop', r => {r.alerts[0].stop_id = 'yosemite_national_park';}],
+    ['changed alert day', r => {r.edited_days.push(5);}],
+    ['another child', r => {r.child_plan_id = r.parent_plan_id;}],
+    ['another certificate', r => {r.certificate_content_hash = r.parent_plan_content_hash;}],
+    ['extra authority', r => {r.acceptance_eligible = true;}],
+    ['digest', r => {}],
+  ]) {
+    const bad = structuredClone(response);
+    const review = bad.proposal.edit_review;
+    change(review);
+    delete review.content_hash;
+    review.content_hash = key === 'digest' ? '0'.repeat(16) : await hash(review);
+    bad.session.proposal.edit_review = structuredClone(review);
+    assert.equal(await normalize(bad, expected), null, key);
+  }
+  const mismatch = structuredClone(response);
+  delete mismatch.session.proposal.edit_review;
+  assert.equal(await normalize(mismatch, expected), null);
+})().catch(e => {console.error(e); process.exitCode = 1;});
+"""
+    result = subprocess.run(
+        ["node", "-e", script],
+        cwd=ROOT,
+        input=json.dumps(dict(before=before, workspace=workspace, response=response)),
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stderr[:500]
+
+
+@pytest.mark.parametrize("skip", [False, True])
+def test_edit_review_keeps_the_failed_trip_check_and_requires_its_own_confirmation(api, skip):
+    client, service, session, headers = api
+    url = f"/api/sessions/{session['session_id']}"
+    visit = _visit_change("yosemite_national_park", 120)
+    remove = {
+        "type": "remove_stop",
+        "target": "sequoia_national_park",
+        "parameters": {},
+        "source": "copilot",
+        "evidence_refs": [],
+    }
+    body = {"operations": [visit, remove]} if skip else visit
+    staged = client.post(url + "/draft/operations", headers=headers, json={"expected_revision": 0, **body})
+    assert staged.status_code == 200, staged.text[:300]
+    assert staged.json()["session"]["selected_day"] == (4 if skip else 3)
+    response = client.post(
+        url + "/preview", headers=headers, json={"expected_revision": 1, "include_edit_review": True}
+    )
+    assert response.status_code == 200, response.text[:300]
+    proposal = response.json()["proposal"]
+    assert proposal["state"] == "ineligible"
+    assert proposal["evaluation_status"] == "FAILED"
+    assert not any(proposal[k] for k in ("ranking_eligible", "decision_eligible", "acceptance_eligible"))
+    review = proposal["edit_review"]
+    assert review["edited_days"] == ([3, 4] if skip else [3])
+    assert response.json()["session"]["selected_day"] == (4 if skip else 3)
+    assert review["alerts"] == [{"stop_id": "bixby_creek_bridge_viewpoint", "day": 5}]
+    assert review["certificate_content_hash"] == proposal["certificate_content_hash"]
+    assert "Day 5" in proposal["message"] and "Bixby" in proposal["message"]
+    assert response.json()["session"]["accepted_plan_id"] == session["accepted_plan_id"]
+    view = service.workspace_view_for_session(service.workspace.get(session["session_id"]))
+    check_browser_edit_review(staged.json()["session"], view, response.json())
+    # A traveler can inspect the changed road or the remaining alert without
+    # having to stage these edits again. A new leg only belongs to its own day.
+    if skip:
+        for field in ("session_revision", "draft_content_hash", "parent_plan_id", "parent_plan_content_hash"):
+            stale = deepcopy(service.workspace.get(session["session_id"]))
+            del stale.proposal[field]
+            assert service.preview_for_selection(stale) is None
+        # Only an eligible whole-trip preview can use the replan selection contract.
+        relabeled = deepcopy(service.workspace.get(session["session_id"]))
+        relabeled.proposal["execution_mode"] = "trip_replan_independent_evaluation"
+        assert service.preview_for_selection(relabeled) is None
+        patch = {"selected_segment_id": "leg_yosemite_southgate_hotel_kings_canyon_national_park"}
+        wrong_day = {"expected_revision": 2, "selected_day": 3, **patch}
+        assert client.post(url + "/selection", headers=headers, json=wrong_day).status_code == 400
+        patch["selected_day"] = 4
+    else:
+        patch = {"selected_day": 5, "selected_stop_id": "bixby_creek_bridge_viewpoint"}
+    focus = client.post(url + "/selection", headers=headers, json={"expected_revision": 2, **patch})
+    assert focus.status_code == 200, focus.text[:300]
+    inspected = focus.json()["session"]
+    assert inspected["proposal"]["edit_review"] == review
+    assert inspected["proposal"]["session_revision"] == inspected["revision"] == 3
+    assert inspected["accepted_plan_id"] == session["accepted_plan_id"]
+    params = dict(expected_revision=3, confirmation="accept_evaluated_repair", idempotency_key=uuid4().hex)
+    assert client.post(url + "/accept", headers=headers, json=params).status_code == 409
+    params["confirmation"] = "save_edit_with_existing_alert"
+    if not skip:
+        forged = deepcopy(service.workspace.get(session["session_id"]))
+        forged.proposal["edit_review"]["alerts"] = []
+        with pytest.raises(WorkspaceError, match="acceptance_proposal_invalid"):
+            service.accept_evaluated(forged, mutation_token=headers["X-Session-Token"], **params)
+    saved = client.post(url + "/accept", headers=headers, json=params)
+    assert saved.status_code == 200, saved.text[:300]
+    assert client.post(url + "/accept", headers=headers, json=params).status_code == 200
+    wrong = {**params, "confirmation": "accept_evaluated_repair"}
+    assert client.post(url + "/accept", headers=headers, json=wrong).status_code == 409
+    child = proposal["child_plan_id"]
+    assert saved.json()["session"]["accepted_plan_id"] == child
+    current = service.workspace.authenticate(session["session_id"], headers["X-Session-Token"])
+    view = service.workspace_view_for_session(current)
+    cert = view["plan_assessments"][child]["certificate"]
+    assert cert["content_hash"] == review["certificate_content_hash"]
+    assert cert["evaluation_status"] == "FAILED" and not cert["reward_eligibility"]
+    assert [row["code"] for row in cert["failures"]] == ["weather_infeasible"]
+    compiler = service.compiler_for_session(current)
+    stops = compiler.parent_plan["selected_stops"]
+    assert next(s for s in stops if s.get("poi_id") == "yosemite_national_park")["visit_duration_minutes"] == 120
+    assert any(s.get("poi_id") == "sequoia_national_park" for s in stops) is not skip
+
+
+@pytest.mark.parametrize("touch_alert", [True, False])
+def test_local_review_never_excuses_a_changed_weather_stop_or_a_new_time_failure(api, touch_alert):
+    client, _, session, headers = api
+    url = f"/api/sessions/{session['session_id']}"
+    body = (
+        _visit_change("bixby_creek_bridge_viewpoint", 75)
+        if touch_alert
+        else {
+            "operations": [_visit_change(stop, 480) for stop in ("sequoia_national_park", "kings_canyon_national_park")]
+        }
+    )
+    staged = client.post(url + "/draft/operations", headers=headers, json={"expected_revision": 0, **body})
+    assert staged.status_code == 200, staged.text[:300]
+    for flag in (1, "true", {}):
+        invalid = client.post(
+            url + "/preview", headers=headers, json={"expected_revision": 1, "include_edit_review": flag}
+        )
+        assert invalid.status_code == 422
+    request = {"expected_revision": 1, "include_edit_review": True}
+    result = client.post(url + "/preview", headers=headers, json=request)
+    assert result.status_code == 200, result.text[:300]
+    proposal = result.json()["proposal"]
+    assert proposal["state"] == "ineligible"
+    assert "edit_review" not in proposal and "Bixby" in proposal["message"]
+    if not touch_alert:
+        assert proposal["message"].index("Day 4") < proposal["message"].index("Bixby")
+        assert proposal["message"].startswith("Day 4 is 14 h 05 min over its time limit.")
+        assert "Shorten a visit" in proposal["message"] and not proposal.get("unsafe_stop_fixes")
+    params = dict(expected_revision=2, confirmation="save_edit_with_existing_alert", idempotency_key=uuid4().hex)
+    assert client.post(url + "/accept", headers=headers, json=params).status_code == 409
+
+
+def test_local_save_then_repair_and_undo_reloads_the_actual_parent_with_the_original_alert(api):
+    client, service, session, headers = api
+    url = f"/api/sessions/{session['session_id']}"
+
+    def post(path, **payload):
+        nonlocal session
+        response = client.post(url + path, headers=headers, json={"expected_revision": session["revision"], **payload})
+        assert response.status_code == 200, response.text[:300]
+        data = response.json()
+        session = data["session"]
+        return data
+
+    for stop, minutes in (("yosemite_national_park", 120), ("stearns_wharf", 60)):
+        parent = session["accepted_plan_id"]
+        post("/draft/operations", **_visit_change(stop, minutes))
+        proposal = post("/preview", include_edit_review=True)["proposal"]
+        assert post("/preview", include_edit_review=True)["proposal"] == proposal
+        assert proposal["edit_review"]["parent_plan_id"] == parent
+        result = post("/accept", confirmation="save_edit_with_existing_alert", idempotency_key=uuid4().hex)
+
+    before_repair = session["accepted_plan_id"]
+    undo_to = result["result"]["decision"]["decision_id"]
+    fix = proposal["unsafe_stop_fixes"][0]
+    assert result["workspace"]["remaining_weather_fixes"] == [fix]
+    post(
+        "/draft/operations",
+        type="replace_nearby",
+        target=fix["stop_id"],
+        source="map",
+        parameters={"candidate_id": fix["candidate_id"]},
+    )
+    assert session["selected_day"] == 5 and session["selected_stop_id"] == fix["stop_id"]
+    repair = post("/preview", include_edit_review=True)["proposal"]
+    assert "edit_review" not in repair and repair["acceptance_eligible"]
+    assert session["selected_day"] == 5 and session["selected_stop_id"] == fix["candidate_id"]
+    post("/selection", selected_day=5, selected_stop_id=fix["candidate_id"])
+    repaired = post("/accept", confirmation="accept_evaluated_repair", idempotency_key=uuid4().hex)
+    assert not repaired["workspace"].get("remaining_weather_fixes")
+    assert session["accepted_plan_id"] == repair["child_plan_id"]
+    restored = post(
+        f"/acceptance-decisions/{undo_to}/rollback",
+        confirmation="rollback_to_prior_decision",
+        idempotency_key=uuid4().hex,
+    )
+    assert session["accepted_plan_id"] == before_repair
+    assert restored["workspace"]["remaining_weather_fixes"] == [fix]
+    assert restored["workspace"]["plan_assessments"][before_repair]["certificate"]["evaluation_status"] == "FAILED"
+    compiler = service.compiler_for_session(service.workspace.get(session["session_id"]))
+    visits = {s["poi_id"]: s["visit_duration_minutes"] for s in compiler.parent_plan["selected_stops"]}
+    assert visits["yosemite_national_park"] == 120 and visits["stearns_wharf"] == 60
+    assert fix["stop_id"] in visits and fix["candidate_id"] not in visits
+
+
+def test_review_requires_same_alert_on_the_actual_parent_and_full_evidence_on_the_child(api):
+    _, service, session, _ = api
+    compiler = service.compiler_for_session(service.workspace.get(session["session_id"]))
+    original = compiler.parent_plan
+    parent_check = service._views[session["run_id"]]["plan_assessments"][original["plan_id"]]["certificate"]
+    preview = compiler.compile([_visit_change("yosemite_national_park", 120)], accepted_plan_id=original["plan_id"])
+    child = preview.child_plan
+    certificate = preview.certificate
+
+    def proof(parent=original, check=certificate):
+        return local_edit_review(original, parent_check, parent, child, preview.diff, check)
+
+    assert proof()
+    for key, value in (("weather_feasible", True), ("weather_risk", 0.3), ("visit_duration_minutes", 90)):
+        changed = deepcopy(original)
+        next(stop for stop in changed["selected_stops"] if stop["day"] == 5)[key] = value
+        assert not proof(parent=changed)
+    for key, value in (("route_ids_by_day", "another-road"), ("lodging_assignments", "new-hotel")):
+        changed = deepcopy(original)
+        changed[key]["5"] = value
+        assert not proof(parent=changed)
+    for key, value in (
+        ("artifact_grounding_status", "FAILED"),
+        ("route_validation", {**certificate["route_validation"], "fallback_leg_count": 1}),
+        ("metrics", {k: v for k, v in certificate["metrics"].items() if k != "day_5_waiting_minutes"}),
+    ):
+        check = {**certificate, key: value}
+        check.pop("content_hash")
+        check["content_hash"] = stable_content_hash(check)
+        assert not proof(check=check)
 
 
 def test_an_edit_blocked_by_the_unsafe_stop_offers_the_replacement_and_previews_both(api):

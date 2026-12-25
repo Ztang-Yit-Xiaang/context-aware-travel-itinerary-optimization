@@ -358,52 +358,44 @@ def create_product_app(
         if replay:
             return map_response(request, _mutation_response(service, session, replay, x_session_token))
         day = payload.get("selected_day")
-        if day is not None and day not in service.parent_order_by_day(session.run_id, trip_id=session.trip_id):
-            proposal = session.proposal or {}
-            compiler = service.compiler_for_session(session)
-            compiled = (
-                compiler.compile(session.draft, accepted_plan_id=session.accepted_plan_id, read_only=True)
-                if compiler
-                and proposal.get("execution_mode") == "trip_replan_independent_evaluation"
-                and proposal.get("state") == "eligible"
-                else None
-            )
-            child = compiled.child_plan or {} if compiled else {}
-            if not (
-                compiled
-                and compiled.state == "eligible"
-                and child.get("plan_id") == proposal.get("child_plan_id")
-                and child.get("content_hash") == proposal.get("child_plan_content_hash")
-                and any(s.get("day") == day for s in child.get("selected_stops", ()))
-            ):
-                raise WorkspaceError("invalid_selected_day")
         stop_id = payload.get("selected_stop_id")
-        if stop_id and stop_id not in service.valid_stops(session.run_id, trip_id=session.trip_id):
-            proposal = session.proposal or {}
-            preview_stop = False
-            if (
-                proposal.get("execution_mode") == "trip_replan_independent_evaluation"
-                and proposal.get("state") == "eligible"
+        segment_id = payload.get("selected_segment_id")
+        new_day = day is not None and day not in service.parent_order_by_day(session.run_id, trip_id=session.trip_id)
+        new_stop = stop_id and stop_id not in service.valid_stops(session.run_id, trip_id=session.trip_id)
+        new_segment = (
+            segment_id
+            and segment_id not in service.valid_segments(session.run_id)
+            and segment_id
+            not in service.valid_segments_for_plan(session.run_id, session.accepted_plan_id, trip_id=session.trip_id)
+        )
+        if new_day or new_stop or new_segment:
+            # A shortcut created by removing a stop, for example, exists only
+            # on this preview. Rebuild once, without fetching new road evidence.
+            preview = service.preview_for_selection(session)
+            stops = (preview.child_plan or {}).get("selected_stops", ()) if preview else ()
+            if new_day and not any(row.get("day") == day for row in stops):
+                raise WorkspaceError("invalid_selected_day")
+            if new_stop and not any(
+                (row.get("poi_id") or row.get("stop_id")) == stop_id and (day is None or row.get("day") == day)
+                for row in stops
             ):
-                compiler = service.compiler_for_session(session)
-                compiled = (
-                    compiler.compile(session.draft, accepted_plan_id=session.accepted_plan_id, read_only=True)
-                    if compiler
-                    else None
-                )
-                child = compiled.child_plan or {} if compiled else {}
-                preview_stop = bool(
-                    compiled
-                    and compiled.state == "eligible"
-                    and child.get("plan_id") == proposal.get("child_plan_id")
-                    and child.get("content_hash") == proposal.get("child_plan_content_hash")
-                    and any(
-                        (row.get("poi_id") or row.get("stop_id")) == stop_id and (day is None or row.get("day") == day)
-                        for row in child.get("selected_stops", ())
-                    )
-                )
-            if not preview_stop:
                 raise WorkspaceError("invalid_selected_stop")
+            if new_segment:
+                if not preview or not preview.source_bundle:
+                    raise WorkspaceError("invalid_selected_segment")
+                edges = {
+                    (row["origin_id"], row["destination_id"])
+                    for row in preview.route_legs
+                    if day is None or row.get("day") == day
+                }
+                if not any(
+                    cell.get("route_leg_id") == segment_id
+                    and cell.get("road_validated") is True
+                    and cell.get("fallback_used") is False
+                    and (cell.get("origin_id"), cell.get("destination_id")) in edges
+                    for cell in preview.source_bundle.route_matrix.get("cells", ())
+                ):
+                    raise WorkspaceError("invalid_selected_segment")
         candidate_id = payload.get("selected_candidate_id")
         if candidate_id:
             capabilities = service.workspace_view(session.run_id, trip_id=session.trip_id, read_only_geography=True)[
@@ -416,46 +408,6 @@ def create_product_app(
             }
             if candidate_id not in valid_candidates:
                 raise WorkspaceError("invalid_selected_candidate", 422)
-        segment_id = payload.get("selected_segment_id")
-        if (
-            segment_id
-            and segment_id not in service.valid_segments(session.run_id)
-            and segment_id
-            not in service.valid_segments_for_plan(session.run_id, session.accepted_plan_id, trip_id=session.trip_id)
-        ):
-            proposal = session.proposal or {}
-            preview_segment = False
-            if (
-                proposal.get("execution_mode") == "trip_replan_independent_evaluation"
-                and proposal.get("state") == "eligible"
-            ):
-                compiler = service.compiler_for_session(session)
-                compiled = (
-                    compiler.compile(session.draft, accepted_plan_id=session.accepted_plan_id, read_only=True)
-                    if compiler
-                    else None
-                )
-                child = (compiled.child_plan or {}) if compiled else {}
-                if (
-                    compiled
-                    and compiled.state == "eligible"
-                    and child.get("plan_id") == proposal.get("child_plan_id")
-                    and child.get("content_hash") == proposal.get("child_plan_content_hash")
-                ):
-                    edges = {
-                        (row["origin_id"], row["destination_id"])
-                        for row in compiled.route_legs
-                        if day is None or row.get("day") == day
-                    }
-                    preview_segment = any(
-                        cell.get("route_leg_id") == segment_id
-                        and cell.get("road_validated") is True
-                        and cell.get("fallback_used") is False
-                        and (cell.get("origin_id"), cell.get("destination_id")) in edges
-                        for cell in compiled.source_bundle.route_matrix.get("cells", ())
-                    )
-            if not preview_segment:
-                raise WorkspaceError("invalid_selected_segment")
         alternative_id = payload.get("selected_alternative_id")
         if alternative_id and alternative_id not in service.valid_alternatives(session.run_id):
             raise WorkspaceError("invalid_selected_alternative")
@@ -859,7 +811,16 @@ def create_product_app(
         session_id: str, request: Request, x_session_token: str | None, diagnostic: PreviewDiagnostic
     ) -> dict[str, Any]:
         diagnostic.stage = "request_validation"
-        payload = await _revision_payload(request, security)
+        # Only a client that understands both verdicts can request local edit
+        # review. Full-trip eligibility and the normal save contract stay strict.
+        payload = validate_envelope(
+            await security.read_bounded_json(request),
+            allowed=REVISION_FIELDS | {"include_edit_review"},
+            required=REVISION_FIELDS,
+        )
+        _validate_revision(payload)
+        if not isinstance(payload.get("include_edit_review", False), bool):
+            raise HTTPException(status_code=422, detail="request_validation_failed")
         _validate_session_id(session_id)
         diagnostic.stage = "workspace_check"
         service = await asyncio.to_thread(runtime.require_service)
@@ -885,6 +846,7 @@ def create_product_app(
                     payload["expected_revision"],
                     mutation_token=x_session_token,
                     publish=False,
+                    include_edit_review=payload.get("include_edit_review", False),
                 )
             except BaseException:
                 preview_slots.release()

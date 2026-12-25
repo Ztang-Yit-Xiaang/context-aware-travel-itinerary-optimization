@@ -57,7 +57,7 @@ function harness(api) {
   h.controller = createCopilotController({ getState: () => h.state,
     api: (path, options) => { h.calls.push({ path, options }); return api(h, path, options); },
     streamMessage: (path, options) => { h.streamCalls++; h.streamPath = path; h.streamOptions = options; return h.stream.promise; },
-    getPreviewState: () => ({ status: "PARENT_RENDERED" }),
+    getPreviewState: () => h.preview || ({ status: "PARENT_RENDERED" }),
     addDraft: async intent => { h.addCalls++; return h.stageHook ? h.stageHook(intent) : true; },
     previewDraft: async options => { h.previewCalls=(h.previewCalls || 0)+1; h.previewOptions=options; return h.previewHook ? h.previewHook(options) : true; },
     toast: text => h.notices.push(text), renderAll: () => { h.renderCalls++; },
@@ -302,6 +302,69 @@ test("a mixed reply shows the answer with both changes and keeps the full edit t
   assert.equal(nodes.find(node => node.className === "copilot-change-answer")?.textContent, "Saved trip · Day 4 has the most driving.");
   assert.equal(nodes.filter(node => node.textContent === "Two proposed changes.").length, 1);
   assert.equal(h.addCalls, 0);
+});
+
+function visitPair(turn, minutes) {
+  const h = harness(async () => reply(h.state.session, [turn]));
+  const {workspace, session} = h.state;
+  workspace.draft_capabilities.parent_targets.push("park");
+  workspace.draft_capabilities.executable_combinations = [{operations:["set_stop_duration"],cardinality:2}];
+  workspace.typed_edit_capabilities = {operations:{set_stop_duration:{
+    enabled:true, preview_executable:true, supported_evaluated_modes:["exact"]}}};
+  const visit = value => ({duration:{mode:"exact",preferred_minutes:value,minimum_minutes:value,maximum_minutes:value}});
+  turn.interpretation.intents = ["bixby","park"].map((target_stop_id,index) => ({
+    type:"set_stop_duration", target_stop_id, parameters:visit(minutes[index])}));
+  session.draft = turn.interpretation.intents.map(({type,target_stop_id:target},i) => ({
+    type, target, source:"copilot", operation_id:"op"+i, parameters:visit(480)}));
+  return h;
+}
+
+test("blocked visit times can be revised without repeating a failed preview or overwriting a new message", async () => {
+  const turn = canonicalTurn({client_message_id:"long", message:"Set both visits to eight hours", expected_revision:23});
+  const h = visitPair(turn, [480,480]);
+  const first = "Day 4 is 14 h 05 min over its time limit.";
+  for (const status of ["PREVIEW_RUNNING","PREVIEW_DATA_READY"]) {
+    h.preview = {status};
+    await h.controller.restore({announce:false});
+    h.controller.previewStateChanged();
+    assert.doesNotMatch(h.text(), /Preview combined repair|All changes added to draft/);
+    assert.match(h.text(), /Checking your route|Route calculated/);
+    assert.ok(h.buttons().some(b => b.textContent === "Review evidence" && !b.disabled));
+  }
+  h.preview = {status:"PREVIEW_INELIGIBLE",message:first+" Shorten a visit. Weather conflict at Bridge."};
+  await h.controller.restore({announce:false});
+  h.controller.previewStateChanged();
+  assert.ok(h.element("#copilot-lifecycle").textContent.includes(first));
+  assert.ok(!h.element("#copilot-lifecycle").textContent.includes("Weather conflict"));
+  assert.ok(h.text().includes(h.preview.message));
+  assert.equal(h.buttons().some(b => b.textContent === "Preview combined repair"), false);
+  const revise = h.buttons().find(b => b.textContent === "Edit visit times");
+  assert.ok(revise && !revise.disabled);
+  const input = h.element("#copilot-input");
+  input.value = "An unsent message";
+  revise.listeners.click();
+  assert.equal(input.value, "An unsent message");
+  input.value = "";
+  revise.listeners.click();
+  assert.equal(input.value, turn.user_message);
+  input.value = "";
+  h.state.session.session_id = "someone_else";
+  revise.listeners.click();
+  assert.equal(input.value, "");
+  assert.equal(h.addCalls + h.streamCalls + (h.previewCalls || 0), 0);
+});
+
+test("a revised pair never inherits the previous times' rejection or success while awaiting evaluation", async () => {
+  const turn = canonicalTurn({client_message_id:"shorter", message:"Try shorter visits", expected_revision:24});
+  const h = visitPair(turn, [60,50]);
+  for (const status of ["PREVIEW_INELIGIBLE","PREVIEW_RENDERED"]) {
+    h.preview = {status, planId:"old", mapPlanId:"old", message:"Day 4 is over its time limit."};
+    await h.controller.restore({announce:false});
+    h.controller.previewStateChanged();
+    assert.doesNotMatch(h.text(), /over its time limit|Preview ready/);
+    assert.match(h.element("#copilot-lifecycle").textContent, /has not been previewed/);
+    assert.equal(h.state.session.draft[0].parameters.duration.preferred_minutes, 480);
+  }
 });
 
 test("combined change cards compare the exact accepted stop, never a different plan or stale hash", async () => {

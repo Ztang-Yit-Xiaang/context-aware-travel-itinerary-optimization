@@ -28,6 +28,7 @@ from .copilot import (
 )
 from .copilot_steps import StepJournal
 from .draft_compiler import CANONICAL_OPERATIONS, FrozenDraftCompiler
+from .draft_types import CompiledDraftPreview
 from .evaluated_stop_edits import build_role_constraint_evidence
 from .geography_v2 import build_geographic_workspace_v2
 from .indoor_options import checked_day_budget
@@ -85,6 +86,7 @@ from .proposal_integrity import (  # noqa: F401  (re-exported: callers import th
     _replay_direct_certificate_with_persisted_timestamp,
     _replay_role_certificate_with_persisted_timestamp,
     _verify_role_proposal_integrity,
+    local_edit_review,
 )
 from .registry import ProductRunRegistry
 from .route_delta import apply_edit_route_evidence, configured_route_matrix
@@ -105,7 +107,7 @@ from .service_support import (  # noqa: F401  (re-exported: callers import these
 )
 from .trip_brief import PLACES
 from .trip_planning import CITY_VISITS, INDOOR_VISITS
-from .workspace import WorkspaceError, WorkspaceStore
+from .workspace import WorkspaceError, WorkspaceStore, preview_is_selectable
 
 if TYPE_CHECKING:
     from .config import ProductRuntimeConfig
@@ -518,6 +520,12 @@ class ProductService(PlacesServiceMixin, CopilotServiceMixin):
         }
         original_id = pointer["original_plan_id"]
         compiler = self._draft_compilers.get(session.run_id)
+        if snapshot and snapshot.get("edit_review") and compiler and compiler._coherent_product:
+            # Recompute the next swap from the saved child. A registered
+            # alternative's route and times describe the original itinerary.
+            view["remaining_weather_fixes"] = _unsafe_stop_fixes(
+                snapshot["certificate"], snapshot["plan"], compiler._candidates, ()
+            )
         if session.accepted_plan_id != original_id and (compiler is None or not compiler._coherent_product):
             blocker = "accepted_plan_requires_new_repair_baseline"
             for name in ("draft_capabilities", "map_edit_capabilities", "typed_edit_capabilities"):
@@ -547,6 +555,50 @@ class ProductService(PlacesServiceMixin, CopilotServiceMixin):
     def ensure_editable_baseline(self, session: ProductSession) -> None:
         self.compiler_for_session(session)
 
+    def _edit_review(self, run_id, parent, child, diff, certificate) -> dict[str, Any] | None:
+        original = self._bundles[run_id].parent_plan
+        check = self._views[run_id]["plan_assessments"].get(original["plan_id"], {}).get("certificate")
+        if not check:
+            return None
+        return local_edit_review(original, check, parent, child, diff, certificate)
+
+    def _review_local_changes(self, run_id, compiler, compiled, certificate) -> dict[str, Any] | None:
+        if (
+            compiled.state != "ineligible"
+            or compiled.reason != "independent_evaluation_failed"
+            or compiler._planning_baseline_bundle is not None
+            or not compiled.operations
+            or not compiled.child_plan
+            or not compiled.diff
+            or not certificate
+            or any(
+                row["type"]
+                not in {
+                    "set_stop_duration",
+                    "set_stop_time_window",
+                    "set_stop_order",
+                    "set_stop_day",
+                    "move_day",
+                    "remove_stop",
+                    "replace_nearby",
+                    "add_candidate",
+                    *WorkspaceStore.CONFIRMED_MAP_OPERATIONS,
+                }
+                for row in compiled.operations
+            )
+        ):
+            return None
+        review = self._edit_review(run_id, compiler.parent_plan, compiled.child_plan, compiled.diff, certificate)
+        if review:
+            affected = {alert["day"] for alert in review["alerts"]}
+            for row in compiled.operations:
+                if (
+                    compiler.parent_plan["day_assignments"].get(row["target"]) in affected
+                    or row["parameters"].get("day") in affected
+                ):
+                    return None
+        return review
+
     def _current_baseline(
         self, run_id: str, trip_id: str | None = None
     ) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any] | None]:
@@ -571,6 +623,18 @@ class ProductService(PlacesServiceMixin, CopilotServiceMixin):
         certificate = snapshot.get("certificate") or {}
         diff = snapshot.get("diff") or {}
         certificate_payload = {key: value for key, value in certificate.items() if key != "content_hash"}
+        if "edit_review" in snapshot:
+            if not plan.get("parent_plan_id") or snapshot.get("planning_bundle"):
+                raise WorkspaceError("accepted_baseline_evidence_mismatch", 409)
+            previous = self.acceptance.plan_repository.load(plan["parent_plan_id"]).to_record(include_content_hash=True)
+            review = self._edit_review(run_id, previous, plan, diff, certificate)
+            if not review or snapshot["edit_review"] != review:
+                raise WorkspaceError("accepted_baseline_evidence_mismatch", 409)
+        elif certificate.get("comparison_eligibility") != "eligible" or certificate.get("evaluation_status") not in {
+            "PASSED",
+            "PASSED_WITH_WARNINGS",
+        }:
+            raise WorkspaceError("accepted_baseline_evidence_mismatch", 409)
         if (
             len(decisions) != 1
             or decisions[0]["snapshot_content_hash"] != snapshot["content_hash"]
@@ -582,8 +646,6 @@ class ProductService(PlacesServiceMixin, CopilotServiceMixin):
             or certificate.get("content_hash") != stable_content_hash(certificate_payload)
             or certificate.get("plan_id") != plan["plan_id"]
             or certificate.get("plan_content_hash") != plan["content_hash"]
-            or certificate.get("comparison_eligibility") != "eligible"
-            or certificate.get("evaluation_status") not in {"PASSED", "PASSED_WITH_WARNINGS"}
             or diff.get("child_plan_id") != plan["plan_id"]
             or diff.get("parent_plan_id") != plan.get("parent_plan_id")
         ):
@@ -831,7 +893,8 @@ class ProductService(PlacesServiceMixin, CopilotServiceMixin):
         idempotency_key: Any,
         mutation_token: str | None,
     ) -> dict[str, Any]:
-        if confirmation != "accept_evaluated_repair":
+        with_alert = confirmation == "save_edit_with_existing_alert"
+        if not with_alert and confirmation != "accept_evaluated_repair":
             raise WorkspaceError("acceptance_confirmation_required", 422)
         if "local_acceptance" not in self.registry.get(session.run_id).capabilities:
             raise WorkspaceError("acceptance_not_enabled_for_run", 409)
@@ -842,6 +905,7 @@ class ProductService(PlacesServiceMixin, CopilotServiceMixin):
             if (
                 replay.decision["session_id"] != session.session_id
                 or replay.decision["decision_type"] != "accept_repair"
+                or with_alert != ("edit_review" in self.acceptance.load_snapshot(replay.decision["decision_id"]))
             ):
                 raise WorkspaceError("acceptance_idempotency_conflict", 409)
             return self._acceptance_response(replay, session)
@@ -892,14 +956,32 @@ class ProductService(PlacesServiceMixin, CopilotServiceMixin):
             # execution independently reproduces every semantic evaluation field.
             certificate = deepcopy(stored)
         diff_hash = stable_content_hash(diff) if diff else None
-        if (
+        if with_alert:
+            review = self._review_local_changes(session.run_id, compiler, compiled, certificate)
+            if (
+                not review
+                or review != proposal.get("edit_review")
+                or proposal.get("state") != "ineligible"
+                or proposal.get("decision_eligible") is not False
+                or proposal.get("ranking_eligible") is not False
+                or proposal.get("eligibility") != "ineligible"
+                or proposal.get("reason") != compiled.reason
+                or proposal.get("acceptance_eligible") is not False
+                or proposal.get("evaluation_status") != "FAILED"
+            ):
+                raise WorkspaceError("acceptance_proposal_invalid", 409)
+        elif (
             compiled.state != "eligible"
             or certificate.get("comparison_eligibility") != "eligible"
-            or not child
-            or not diff
-            or not certificate
             or proposal.get("state") != "eligible"
             or proposal.get("acceptance_eligible") is not True
+            or "edit_review" in proposal
+        ):
+            raise WorkspaceError("acceptance_proposal_invalid", 409)
+        if (
+            not child
+            or not diff
+            or not certificate
             or proposal.get("draft_content_hash") != _draft_content_hash(session.draft)
             or proposal.get("session_revision") != session.revision
             or proposal.get("parent_plan_id") != compiler.parent_plan_id
@@ -952,6 +1034,7 @@ class ProductService(PlacesServiceMixin, CopilotServiceMixin):
                 "geography_plan": geography_plan,
                 "proposal_identity": proposal_identity,
                 "acceptance_revalidation_certificate": revalidation_certificate,
+                **({"edit_review": review} if with_alert else {}),
                 **(
                     {"route_evidence": compiled.route_evidence or compiler._route_evidence}
                     if compiled.route_evidence or compiler._route_evidence
@@ -1076,7 +1159,7 @@ class ProductService(PlacesServiceMixin, CopilotServiceMixin):
             }
             # The restored plan's certificate names the matrix these rebuild; without
             # them the baseline check cannot verify the plan it rolled back to.
-            for key in ("planning_bundle", "route_evidence"):
+            for key in ("planning_bundle", "route_evidence", "edit_review"):
                 if key in stored:
                     snapshot[key] = stored[key]
         result = self.acceptance.commit(
@@ -1186,6 +1269,47 @@ class ProductService(PlacesServiceMixin, CopilotServiceMixin):
             for feature in plan[collection_name]["features"]:
                 feature["properties"]["role"] = "accepted"
         return plan
+
+    def preview_for_selection(self, session: ProductSession) -> CompiledDraftPreview | None:
+        """Resolve child-only map features against the exact preview being inspected."""
+        proposal = session.proposal or {}
+        if (
+            not preview_is_selectable(proposal)
+            or not proposal.get("child_plan_id")
+            or not proposal.get("child_plan_content_hash")
+        ):
+            return None
+        compiler = self.compiler_for_session(session)
+        if not compiler:
+            return None
+        # A whole-trip replan identifies its independently evaluated itinerary
+        # by the child ID and hash. Local edits also need the exact parent and
+        # diff, particularly when a weather alert remains on the trip.
+        replan = proposal.get("execution_mode") == "trip_replan_independent_evaluation"
+        if replan:
+            if proposal["state"] != "eligible":
+                return None
+        elif (
+            proposal.get("session_revision") != session.revision
+            or proposal.get("parent_plan_id") != session.accepted_plan_id
+            or proposal.get("draft_content_hash") != _draft_content_hash(session.draft)
+            or proposal.get("parent_plan_content_hash") != compiler.parent_plan.get("content_hash")
+        ):
+            return None
+        compiled = compiler.compile(session.draft, accepted_plan_id=session.accepted_plan_id, read_only=True)
+        child = compiled.child_plan
+        if (
+            compiled.state != proposal["state"]
+            or not child
+            or child.get("plan_id") != proposal.get("child_plan_id")
+            or child.get("content_hash") != proposal.get("child_plan_content_hash")
+        ):
+            return None
+        if not replan and (
+            not compiled.diff or stable_content_hash(compiled.diff) != proposal.get("diff_content_hash")
+        ):
+            return None
+        return compiled
 
     def valid_stops(self, run_id: str, trip_id: str | None = None) -> set[str]:
         bundle, view = self.load(run_id)
@@ -1417,7 +1541,7 @@ class ProductService(PlacesServiceMixin, CopilotServiceMixin):
         proposal = session.proposal or {}
         if (proposal.get("role_impact") or {}).get("schema_version") != "evaluated-role-impact-v1":
             if (
-                proposal.get("state") == "eligible"
+                preview_is_selectable(proposal)
                 and proposal.get("parent_plan_id") == session.accepted_plan_id
                 and proposal.get("draft_content_hash") == _draft_content_hash(session.draft)
             ):
@@ -1620,6 +1744,7 @@ class ProductService(PlacesServiceMixin, CopilotServiceMixin):
         *,
         mutation_token: str | None = None,
         publish: bool = True,
+        include_edit_review: bool = False,
     ) -> dict[str, Any]:
         with self.workspace._lock:
             session = self.workspace.get(session_id)
@@ -1778,11 +1903,12 @@ class ProductService(PlacesServiceMixin, CopilotServiceMixin):
                 for collection_name in ("stops", "route_path", "validated_legs", "gaps"):
                     for feature in geography_plan[collection_name]["features"]:
                         feature["properties"]["role"] = "draft_preview"
-        # A map-stop draft is evaluated on its own, so a combined "also replace"
-        # fix could never run; the message points to the other routes instead.
+        # Offering a weather swap as the fix for a time or road failure
+        # leads straight back to a blocked preview.
         unsafe_stop_fixes = (
             _unsafe_stop_fixes(certificate, compiler.parent_plan, compiler._candidates, compiled.operations)
             if compiled.state == "ineligible"
+            and all(f.get("code") == "weather_infeasible" for f in certificate.get("failures") or ())
             else []
         )
         proposal = {
@@ -1918,10 +2044,7 @@ class ProductService(PlacesServiceMixin, CopilotServiceMixin):
                 route_matrix=route_matrix,
                 expected_route_legs=compiled.parent_route_legs,
             )
-            if publish:
-                self.workspace.set_proposal(session, proposal, expected_revision)
-            return proposal
-        if compiled.schedule_impact is not None:
+        elif compiled.schedule_impact is not None:
             schedule_impact = deepcopy(compiled.schedule_impact)
             schedule_payload = dict(schedule_impact)
             schedule_hash = str(schedule_payload.pop("content_hash", ""))
@@ -2028,6 +2151,19 @@ class ProductService(PlacesServiceMixin, CopilotServiceMixin):
                 "certificate_id": certificate.get("certificate_id"),
                 "certificate_content_hash": certificate.get("content_hash"),
             }
+        if include_edit_review:
+            review = self._review_local_changes(session.run_id, compiler, compiled, certificate)
+            if review:
+                proposal["edit_review"] = review
+                stops = _parent_stops_by_id(compiler.parent_plan)
+                remaining = ", ".join(
+                    f"Day {row['day']} · {stops[row['stop_id']].get('attraction_name') or row['stop_id']}"
+                    for row in review["alerts"]
+                )
+                proposal["message"] = (
+                    f"Your changes can be saved separately. The existing weather alert remains on {remaining}. "
+                    "The full trip still needs attention."
+                )
         if publish:
             self.workspace.set_proposal(session, proposal, expected_revision)
         return proposal
