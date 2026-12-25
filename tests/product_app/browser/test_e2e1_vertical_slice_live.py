@@ -102,9 +102,9 @@ def _cohort_capture_network(
     assets = page.evaluate(
         """() => {const map="""
         + CURRENT_MAP
-        + """,style=map.getStyle();
-      return {observed_at:new Date().toISOString(),container_id:map.getContainer().id,
-        map_dataset:{...map.getContainer().dataset},sprite:style.sprite??null,
+        + """,style=map.getStyle(),host=map.getContainer().closest('#geographic-map');
+      return {observed_at:new Date().toISOString(),container_id:host.id,
+        map_dataset:{...host.dataset},sprite:style.sprite??null,
         vector_sources:Object.fromEntries(Object.entries(style.sources).filter(([,s])=>s.type==='vector'))};}"""
     )
     configuration = [row for row in network["config_index"] if owner_phases is None or row["phase"] in owner_phases][-1]
@@ -1234,9 +1234,9 @@ def test_route_aware_candidate_discovery_stages_and_renders_exact_child(
                         """() => { const map="""
                         + CURRENT_MAP
                         + """;
-                      const style=map.getStyle();return {
-                        observed_at:new Date().toISOString(),container_id:map.getContainer().id,
-                        map_dataset:{...map.getContainer().dataset},sprite:style.sprite,
+                      const style=map.getStyle(),host=map.getContainer().closest('#geographic-map');return {
+                        observed_at:new Date().toISOString(),container_id:host.id,
+                        map_dataset:{...host.dataset},sprite:style.sprite,
                         vector_sources:Object.fromEntries(Object.entries(style.sources).filter(([,s])=>s.type==='vector'))};}
                     """
                     )
