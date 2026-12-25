@@ -204,13 +204,23 @@ def interpret_typed_edit(context: Any, message: str) -> CopilotInterpretationV1 
     if operation.get("enabled") is not True or operation.get("preview_executable") is not True:
         return _unsupported("This stop edit is not enabled for evaluated preview on the current accepted plan.")
     parameters = None
-    if target and kind == "set_stop_duration":
+    if target and kind in {"set_stop_duration", "set_stop_time_window"}:
         stop_day = next(
             (row["day"] for row in context.capabilities.get("stop_positions", ()) if row["stop_id"] == target), None
         )
-        numeric_text = re.sub(
-            r"\bday\s+([0-9]+)\b", lambda match: "" if int(match[1]) == stop_day else match[0], message, flags=re.I
-        )
+        # Keep a conflicting day distinct from a quantity the parser could
+        # not read. The provider cannot decide to move this stop for us.
+        label = r"\bday\s+([0-9]+)\b"
+        if stop_day is not None and any(int(day) != stop_day for day in re.findall(label, message, re.I)):
+            name = place["name"] if place else "This stop"
+            question = f"{name} is on Day {stop_day}. Keep that day or move the stop?"
+            return CopilotInterpretationV1(
+                state="clarification_required",
+                assistant_message=question,
+                intents=(CopilotIntentV1(type="request_clarification", clarification_question=question),),
+            )
+        numeric_text = re.sub(label, "", message, flags=re.I) if stop_day is not None else message
+    if target and kind == "set_stop_duration":
         numeric_text = re.sub(r"\binstead of\s+\d+\s*(?:minutes?|hours?)?\b", "", numeric_text, flags=re.I)
         numbers = [
             value.strip() for value in re.findall(r"[+\-\u2212]?\s*(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)", numeric_text)
@@ -301,13 +311,7 @@ def interpret_typed_edit(context: Any, message: str) -> CopilotInterpretationV1 
             parameters = {"role": role[1].lower().strip().replace(" ", "_")}
     elif target and kind == "set_stop_time_window":
         times = re.findall(r"\b\d{2}:\d{2}\b", message)
-        numeric_text = re.sub(r"\b\d{2}:\d{2}\b", "", message)
-        stop_day = next(
-            (row["day"] for row in context.capabilities.get("stop_positions", ()) if row["stop_id"] == target), None
-        )
-        numeric_text = re.sub(
-            r"\bday\s+([0-9]+)\b", lambda match: "" if int(match[1]) == stop_day else match[0], numeric_text, flags=re.I
-        )
+        numeric_text = re.sub(r"\b\d{2}:\d{2}\b", "", numeric_text)
         bounds = re.findall(
             r"\b(earliest arrival|latest departure|arrival|departure|arrive|leave by|not before|earliest|latest)"
             r"\s*(?:(?:at|to|by|not before)\s+)?(\d{2}:\d{2})\b",

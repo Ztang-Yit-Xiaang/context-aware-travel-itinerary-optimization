@@ -152,6 +152,7 @@ def test_openai_compound_edits_are_grounded_in_one_typed_turn(api) -> None:
     )
     question = "Change Bixby to Point Lobos and extend Yosemite by 30 minutes"
     polite = "Could we spend two hours in Yosemite and skip Sequoia on day four?"
+    prefixed = "On Day 3, make Yosemite 2 hours and on Day 4, remove Sequoia."
     mixed = "Give Sequoia 90 minutes and extend Yosemite by 30 minutes"
     requests = []
     highlights = {}
@@ -166,6 +167,11 @@ def test_openai_compound_edits_are_grounded_in_one_typed_turn(api) -> None:
             if requests[-1] == polite:
                 assert _read_section(kwargs["input"], "workspace_context")["named_edit_clauses"] == [
                     {"place_ids": [yosemite], "mentioned_days": []},
+                    {"place_ids": [sequoia], "mentioned_days": [4]},
+                ]
+            if requests[-1] == prefixed:
+                assert _read_section(kwargs["input"], "workspace_context")["named_edit_clauses"] == [
+                    {"place_ids": [yosemite], "mentioned_days": [3]},
                     {"place_ids": [sequoia], "mentioned_days": [4]},
                 ]
             parsed = schema(
@@ -186,6 +192,8 @@ def test_openai_compound_edits_are_grounded_in_one_typed_turn(api) -> None:
         ("Make Yosemite 2 hours and remove Sequoia", [visit(yosemite, 120), skip], True),
         (polite, [visit(yosemite, 120), skip], True),
         (polite.replace("four", "4"), [visit(yosemite, 120), skip], True),
+        (prefixed, [visit(yosemite, 120), skip], True),
+        (prefixed.replace("Day 4", "Day 3"), [visit(yosemite, 120), skip], False),
         ("可以在優勝美地待兩個小時，然後跳過第四天的紅杉國家公園嗎？", [visit(yosemite, 120), skip], True),
         ("Could we spend two hours in Yosemite and skip Sequoia on day three?", [visit(yosemite, 120), skip], False),
         ("Could we spend two hours in Yosemite and skip Sequoia on day 3?", [visit(yosemite, 120), skip], False),
@@ -251,6 +259,26 @@ def test_openai_compound_edits_are_grounded_in_one_typed_turn(api) -> None:
         else:
             assert interpretation["state"] == "clarification_required", (text, proposed)
             assert [i["type"] for i in interpretation["intents"]] == ["request_clarification"]
+
+    # Reordering a pair uses two operations. A wrong day or a proven overflow
+    # needs a correction from the traveler, not an attempt to fit a subset.
+    order = "Visit Kings Canyon National Park before Sequoia National Park"
+    for text, reason in (
+        (order + " and on Day 6, give Griffith Observatory 75 minutes.", "Day 7"),
+        (order + " and on Day 5, set Stearns Wharf earliest arrival to 13:00.", "Day 6"),
+        (
+            order + " and give Griffith Observatory 75 minutes and give Golden Gate Bridge 60 minutes "
+            "and treat Stearns Wharf as a scenic stop instead of an activity.",
+            "4 changes",
+        ),
+    ):
+        calls.clear()
+        result = _message(client, session, headers, text=text).json()
+        assert not calls, text
+        assert result["session"] == session
+        answer = result["turn"]["interpretation"]
+        assert answer["state"] == "clarification_required" and reason in answer["assistant_message"]
+        assert [row["type"] for row in answer["intents"]] == ["request_clarification"]
 
     # The live reader sometimes tags a replacement as a stop as well as
     # (or instead of) a candidate. Neither variant changes the typed edit.

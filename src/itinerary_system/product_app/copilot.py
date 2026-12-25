@@ -8,6 +8,7 @@ from dataclasses import replace
 from typing import Protocol
 
 from .copilot_copy import PROPOSAL_TAIL, describe_proposal
+from .copilot_fidelity import join_day_labels
 from .copilot_typed_edits import TYPED_CHAT_OPERATIONS, validate_parameters
 from .models import (
     CopilotContextV1,
@@ -784,14 +785,7 @@ def request_semantic_guard(
         instruction_text,
         flags=re.I,
     )
-    # A leading day label within each clause qualifies its edit; its comma
-    # is not a second request. Retain the day value for the typed order parser.
-    instruction_text = re.sub(
-        r"(^\s*|(?:\b(?:and|but|then|also)\b|[;,.!?])\s*)((?:(?:if possible|if you can)\s*,?\s*)?on\s+day\s+\d+)\s*,\s*",
-        r"\1\2 ",
-        instruction_text,
-        flags=re.I,
-    )
+    instruction_text = join_day_labels(instruction_text)
     # "I'd like to spend/visit/move ..." is one request: the courtesy phrase
     # introduces the following edit verb and is not a second edit.
     instruction_text = _COURTESY_EDIT_PREFIX.sub("", instruction_text)
@@ -1079,8 +1073,20 @@ def _compound_proposal(context: CopilotContextV2, clauses: tuple[str, ...]) -> C
                 part,
                 assistant_message=f"Change {index}: {part.assistant_message} No part of the combined request was staged or changed.",
             )
-        if not part.intents or sum(len(previous.intents) for previous in parts) + len(part.intents) > MAX_INTENTS:
+        if not part.intents:
             return None
+        if sum(len(previous.intents) for previous in parts) + len(part.intents) > MAX_INTENTS:
+            question = (
+                f"每次最多預覽 {MAX_INTENTS} 項修改。調整順序時，每個景點都算一項。想先改哪些？"
+                if any(re.search(r"[一-鿿]", item) for item in clauses)
+                else f"I can preview up to {MAX_INTENTS} changes at once. Each stop in a reorder counts separately. "
+                "Which changes should we try first?"
+            )
+            return CopilotInterpretationV1(
+                state="clarification_required",
+                assistant_message=question,
+                intents=(CopilotIntentV1(type="request_clarification", clarification_question=question),),
+            )
         days = {int(day) for day in re.findall(r"\bday\s+(\d+)\b", clause, re.IGNORECASE)}
         for intent in part.intents:
             # A move names its destination day, not the stop's accepted day.

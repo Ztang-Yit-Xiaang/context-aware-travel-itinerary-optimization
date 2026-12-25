@@ -293,6 +293,17 @@ _UNKNOWN_CJK_PLACE = re.compile(
 )
 
 
+def join_day_labels(text: str) -> str:
+    """Keep a leading day and its edit together in both the guard and provider checks."""
+    return re.sub(
+        r"(^\s*|(?:\b(?:and|but|then|also|plus|while)\b|[;,.!?，；。]|然后|然後|并且|並且)\s*)"
+        r"((?:(?:if possible|if you can)\s*,?\s*)?(?:on\s+day\s+\d+|第\s*\d+\s*[天日]))\s*[,，]\s*",
+        r"\1\2 ",
+        text,
+        flags=re.I,
+    )
+
+
 def _clauses(text: str, places: dict[str, dict[str, Any]]) -> list[tuple[str, set[str], str]]:
     """Split the message into clauses and give each the places it is about.
 
@@ -307,7 +318,7 @@ def _clauses(text: str, places: dict[str, dict[str, Any]]) -> list[tuple[str, se
     pending: set[str] = set()
     last: set[str] = set()
     verb_text = ""
-    for part in (p.strip() for p in _CLAUSE_BREAK.split(text)):
+    for part in (p.strip() for p in _CLAUSE_BREAK.split(join_day_labels(text))):
         if not part:
             continue
         own = {pid for pid, place in places.items() if _mentions(part, place)}
