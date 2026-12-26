@@ -10,6 +10,7 @@ import struct
 from copy import deepcopy
 from dataclasses import asdict, replace
 from datetime import UTC, datetime
+from itertools import pairwise
 from pathlib import Path
 
 from ..blueprint_core import SOCIAL_MUST_GO_PLACES
@@ -100,12 +101,19 @@ def _fixed_replacement(parameters, parent):
     return None
 
 
+def _day_edges(day):
+    """A stay at the same base has no road evidence. Transfers still need a real leg."""
+    start, end = day["start_anchor_id"], day["end_anchor_id"]
+    if not day["stop_ids"] and start == end:
+        return ()
+    return pairwise((start, *day["stop_ids"], end))
+
+
 def planned_rest_days(days, matrix, required, pace):
     """Days of a planned trip that count as rest days (daily_limits.rest_days)."""
     driving = {}
     for day in days:
-        ids = [day["start_anchor_id"], *day["stop_ids"], day["end_anchor_id"]]
-        minutes = sum(matrix.cell(u, v).require_duration_s() / 60 for u, v in zip(ids, ids[1:], strict=False))
+        minutes = sum(matrix.cell(u, v).require_duration_s() / 60 for u, v in _day_edges(day))
         driving[day["day"]] = (minutes, tuple(day["stop_ids"]))
     # The night after day d is spent at its end anchor; day 1 starts at the trip's start,
     # not after a planned night, so it is never a rest day.
@@ -1110,14 +1118,28 @@ def validate_planning_bundle(parent, bundle, *, check_age=True, restoring_accept
             raise WorkspaceError("trip_planning_request_requirements_mismatch", 409)
     if isinstance(parameters, CheckedTripParameters) and set(plan.sequence) != set(parameters.required_place_ids):
         raise WorkspaceError("trip_planning_request_requirements_mismatch", 409)
+    if list(plan.ordered_days) != [{"day": d["day"], "stop_ids": d["stop_ids"]} for d in bundle["days"]]:
+        raise WorkspaceError("trip_planning_route_requirements_mismatch", 409)
     previous = None
+    stays = 0
     for day in bundle["days"]:
         if previous and day["start_anchor_id"] != previous:
             raise WorkspaceError("trip_planning_overnight_discontinuity", 409)
+        if not day["stop_ids"]:
+            stays += 1
+            d = day["day"]
+            if (
+                not previous
+                or previous != day["end_anchor_id"]
+                or plan.lodging_assignments.get(str(d - 1)) != previous
+                or plan.lodging_assignments.get(str(d)) != previous
+                or stays > pace_limits(parameters)[1]
+            ):
+                raise WorkspaceError("trip_planning_route_requirements_mismatch", 409)
         previous = day["end_anchor_id"]
-        ids = [day["start_anchor_id"], *day["stop_ids"], day["end_anchor_id"]]
         travel = 0.0
-        for u, v in zip(ids, ids[1:], strict=False):
+        final_leg = None
+        for u, v in _day_edges(day):
             cell = matrix.cell(u, v)
             cell.require_publication_eligible()
             if len(cell.geometry) < 2 or bundle["enforced_avoid_big_sur"] and _crosses_big_sur(cell.geometry):
@@ -1132,13 +1154,12 @@ def validate_planning_bundle(parent, bundle, *, check_age=True, restoring_accept
                 for entity, point in ((u, cell.geometry[0]), (v, cell.geometry[-1]))
             ):
                 raise WorkspaceError("trip_planning_visit_access_point_mismatch", 409)
-            travel += cell.require_duration_s() / 60
+            final_leg = cell.require_duration_s() / 60
+            travel += final_leg
         if travel > pace_limits(parameters)[0] + 1e-6:
             raise WorkspaceError("trip_planning_driving_limit_exceeded", 409)
         if isinstance(parameters, CheckedTripParameters):
-            check_indoor_time(
-                parameters, day, travel, final_leg=matrix.cell(ids[-2], ids[-1]).require_duration_s() / 60
-            )
+            check_indoor_time(parameters, day, travel, final_leg=final_leg)
     if isinstance(parameters, IndividualizedTripParameters):
         found = planned_rest_days(bundle["days"], matrix, set(bundle["required_stop_ids"]), parameters.pace)
         if len(found) < pace_limits(parameters)[1]:
@@ -1291,7 +1312,7 @@ def compile_trip_replan(compiler, operations, *, read_only=False, refresh_expire
             for row in compiler.parent_plan["ordered_days"]:
                 d = row["day"]
                 path = [anchors.start_anchor_by_day[d], *row["stop_ids"], anchors.end_anchor_by_day[d]]
-                parent_pairs.update(zip(path, path[1:], strict=False))
+                parent_pairs.update((u, v) for u, v in pairwise(path) if u != v)
             for raw in compiler._base_bundle.route_matrix["cells"]:
                 pair = (raw["origin_id"], raw["destination_id"])
                 if pair not in parent_pairs:
@@ -1334,8 +1355,7 @@ def compile_trip_replan(compiler, operations, *, read_only=False, refresh_expire
                     solution = extend_yosemite_solution(solution, matrix, parameters.max_daily_drive_minutes)
                 changed = False
                 for day in solution["days"]:
-                    ids = [day["start_anchor_id"], *day["stop_ids"], day["end_anchor_id"]]
-                    for u, v in zip(ids, ids[1:], strict=False):
+                    for u, v in _day_edges(day):
                         if (u, v) in validated:
                             continue
                         leg = _road_leg(routing, u, v, points, avoid_big_sur)
@@ -1351,10 +1371,7 @@ def compile_trip_replan(compiler, operations, *, read_only=False, refresh_expire
                 solution["optimality_gap"] = None
                 solution["best_bound"] = None
                 solution["objective_value"] = sum(
-                    cells[u, v].require_duration_s() / 60
-                    for day in solution["days"]
-                    for ids in [[day["start_anchor_id"], *day["stop_ids"], day["end_anchor_id"]]]
-                    for u, v in zip(ids, ids[1:], strict=False)
+                    cells[u, v].require_duration_s() / 60 for day in solution["days"] for u, v in _day_edges(day)
                 ) + sum(
                     optional_visit_cost(stops[p], day["day"])
                     for day in solution["days"]
@@ -1471,7 +1488,7 @@ def compile_trip_replan(compiler, operations, *, read_only=False, refresh_expire
                     *([LAX_ACCESS] if end in access_sources and end == "los_angeles_international_airport" else []),
                     *(
                         [
-                            f"Personalized profile: {parameters.total_days} days, {parameters.pace} pace, {pace_limits(parameters)[0]:g} driving minutes/day maximum; interests: {', '.join(parameters.interests) or 'existing trip'}. Each day has at least one distinct visit; free time is not filled with duplicate visits.",
+                            f"Personalized profile: {parameters.total_days} days, {parameters.pace} pace, {pace_limits(parameters)[0]:g} driving minutes/day maximum; interests: {', '.join(parameters.interests) or 'existing trip'}. Rest days can stay at the same hotel with no scheduled visits or driving.",
                             rest_day_notice(parameters, planned_rest_days(days, matrix, required, parameters.pace)),
                         ]
                         if isinstance(parameters, IndividualizedTripParameters)

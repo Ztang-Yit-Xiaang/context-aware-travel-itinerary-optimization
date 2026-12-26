@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+from itertools import pairwise, permutations, product
+
 import pytest
 
 from itinerary_system.product_app.copilot_answers import REST_DAY_RULE, _rest_day_numbers
@@ -9,6 +12,7 @@ from itinerary_system.product_app.copilot_prompt import DEVELOPER_INSTRUCTIONS, 
 from itinerary_system.product_app.trip_planning import IndividualizedTripParameters
 from itinerary_system.product_app.trip_replanner import pace_limits, planned_rest_days, rest_day_notice
 from itinerary_system.product_app.trip_solver import solve_trip
+from itinerary_system.product_app.workspace import WorkspaceError
 from itinerary_system.routing import RouteMatrix, RouteMatrixCell
 
 REQUIRED = {f"req{i}" for i in range(11)}
@@ -46,6 +50,103 @@ def _fixture():
     return stops, RouteMatrix("rest_matrix", "ctx", nodes, cells)
 
 
+def _three_days(**overrides):
+    stops, matrix = _fixture()
+    params = dict(
+        stops={sid: stops[sid] for sid in ("req0", "req1")},
+        hotels={"hotel"},
+        required={"req0", "req1"},
+        start="start",
+        end="end",
+        days=3,
+        max_stops_per_day=1,
+        rest_days_required=1,
+        visit_days={"req0": 1},
+        closed_days={"req1": {2}},
+    )
+    return solve_trip(matrix=matrix, **(params | overrides)), matrix
+
+
+@pytest.mark.parametrize("compact", [True, False])
+def test_no_filler_or_self_route_needed_on_a_rest_day(compact):
+    result, matrix = _three_days(map_replan=compact)
+    assert result["solver_backend"] == ("daily_path_dp" if compact else "scipy_highs_milp")
+    assert result["days"] == [
+        {"day": 1, "start_anchor_id": "start", "end_anchor_id": "hotel", "stop_ids": ["req0"]},
+        {"day": 2, "start_anchor_id": "hotel", "end_anchor_id": "hotel", "stop_ids": []},
+        {"day": 3, "start_anchor_id": "hotel", "end_anchor_id": "end", "stop_ids": ["req1"]},
+    ]
+    assert ("hotel", "hotel") not in matrix.cells
+    assert result["objective_value"] == result["best_bound"] == 4
+    assert planned_rest_days(result["days"], matrix, {"req0", "req1"}, "relaxed") == (2,)
+    replay, _ = _three_days(fixed_days=result["days"])
+    assert replay["days"] == result["days"]
+
+
+@pytest.mark.parametrize("compact", [True, False])
+@pytest.mark.parametrize(
+    "conflict",
+    [
+        dict(rest_days_required=0),
+        dict(visit_days={"req1": 2}, closed_days={}),
+        dict(closed_days={"req1": {3}}),
+        dict(locked_nights={1: "hotel", 2: "end"}, hotels={"hotel", "end"}, visit_days={"req0": 1, "req1": 3}),
+    ],
+)
+def test_staying_cannot_bypass_a_required_day_closure_or_hotel_change(compact, conflict):
+    with pytest.raises(WorkspaceError, match="trip_planning_constraints_infeasible"):
+        _three_days(map_replan=compact, **conflict)
+
+
+def test_stays_match_enumeration_with_two_hotels_day_pins_and_directed_roads():
+    stops, matrix = _fixture()
+    ids = ("req0", "req1", "req2")
+    hotels = ("hotel", "near0")
+    for seed in range(4):
+        times = {
+            (u, v): (i * 31 + j * 17 + seed * (i + 7) * j) % 29 + 1
+            for i, u in enumerate(("start", *ids, *hotels))
+            for j, v in enumerate((*ids, *hotels, "end"))
+            if u != v
+        }
+        priced = replace(
+            matrix, cells={pair: replace(matrix.cells[pair], duration_s=mins * 60) for pair, mins in times.items()}
+        )
+        oracle = []
+        for nights in product(hotels, repeat=3):
+            if nights[1] != "hotel":
+                continue
+            for order in permutations((*ids, None)):
+                rest = order.index(None)
+                if rest not in (1, 2) or nights[rest - 1] != nights[rest] or order[3] != "req2" or order[1] == "req0":
+                    continue
+                oracle.append(
+                    sum(
+                        times[u, p] + times[p, v]
+                        for p, (u, v) in zip(order, pairwise(("start", *nights, "end")), strict=True)
+                        if p
+                    )
+                )
+        for compact in (True, False):
+            result = solve_trip(
+                stops={p: stops[p] for p in ids},
+                hotels=set(hotels),
+                required=set(ids),
+                matrix=priced,
+                start="start",
+                end="end",
+                days=4,
+                max_stops_per_day=1,
+                locked_nights={2: "hotel"},
+                rest_days_required=1,
+                map_replan=compact,
+                visit_days={"req2": 4},
+                closed_days={"req0": {2}},
+            )
+            assert result["objective_value"] == pytest.approx(min(oracle))
+            assert result["best_bound"] == pytest.approx(min(oracle))
+
+
 def _plan(rest_days_required, max_drive, rest_day_max_drive):
     stops, matrix = _fixture()
     result = solve_trip(
@@ -75,6 +176,7 @@ def test_a_fourteen_day_relaxed_plan_has_three_rest_days():
     for day in result["days"]:
         if day["day"] in found:
             assert day["start_anchor_id"] == day["end_anchor_id"] == "hotel"
+            assert day["stop_ids"] == []
             assert not REQUIRED & set(day["stop_ids"])
     assert "Rest days: " in rest_day_notice(parameters, found)
     assert "3 required for a 14-day relaxed trip" in rest_day_notice(parameters, found)

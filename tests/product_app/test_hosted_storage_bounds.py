@@ -101,10 +101,41 @@ def _open_official_sources(
     ]
 
 
-@pytest.fixture(scope="module")
-def accepted_replan():
+def _replan(*, historical=False):
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(replanner, "read_official_sources", _open_official_sources)
+        if historical:
+            # Recreate the exact eight-day route saved before stay-put days.
+            # Keep all its real move targets, including both optional visits.
+            solve = replanner.solve_trip
+
+            def replay(**kwargs):
+                nights = [
+                    kwargs["start"],
+                    "hotel_zephyr_san_francisco",
+                    "best_western_yosemite_way_station",
+                    "yosemite_southgate_hotel",
+                    *["hotel_milo_santa_barbara"] * 3,
+                    "the_line_la",
+                    kwargs["end"],
+                ]
+                rows = [
+                    ["golden_gate_bridge"],
+                    ["stanford_university_main_quad"],
+                    ["yosemite_national_park"],
+                    ["kings_canyon_national_park", "sequoia_national_park"],
+                    ["stearns_wharf"],
+                    ["santa_barbara_county_courthouse"],
+                    ["griffith_observatory"],
+                    ["hollywood_walk_of_fame"],
+                ]
+                kwargs["fixed_days"] = [
+                    {"day": d, "start_anchor_id": nights[d - 1], "stop_ids": ids, "end_anchor_id": nights[d]}
+                    for d, ids in enumerate(rows, 1)
+                ]
+                return solve(**kwargs)
+
+            patch.setattr(replanner, "solve_trip", replay)
         service = ProductService(
             ProductRunRegistry(ROOT, ROOT / "configs/product_app_registry.json"),
             Path(tempfile.mkdtemp(prefix="storage-bounds-")),
@@ -119,7 +150,17 @@ def accepted_replan():
             accepted_plan_id=compiler.parent_plan_id,
         )
         bundle = compiled.runtime_execution["planning_bundle"]
-        yield compiler, compiled, bundle
+        return compiler, compiled, bundle
+
+
+@pytest.fixture(scope="module")
+def accepted_replan():
+    return _replan()
+
+
+@pytest.fixture(scope="module")
+def historical_replan():
+    return _replan(historical=True)
 
 
 def _day_pairs(plan, start_by_day, end_by_day):
@@ -156,8 +197,8 @@ def test_whole_trip_preview_keeps_polylines_only_for_the_original_and_chosen_rou
     ("stop", "day"),
     [("hollywood_walk_of_fame", 6), ("santa_barbara_county_courthouse", 7), ("griffith_observatory", 6)],
 )
-def test_moving_a_stop_after_an_accepted_replan_routes_the_new_legs_instead_of_failing(accepted_replan, stop, day):
-    compiler, compiled, bundle = accepted_replan
+def test_moving_a_stop_after_an_accepted_replan_routes_the_new_legs_instead_of_failing(historical_replan, stop, day):
+    compiler, compiled, bundle = historical_replan
     child = compiler.for_parent(compiled.child_plan, planning_bundle=bundle)
     # These moves used to raise IndexError (HTTP 500) on a leg the plan had only a table time for.
     moved = child.compile(
@@ -183,6 +224,21 @@ def test_moving_a_stop_after_an_accepted_replan_routes_the_new_legs_instead_of_f
     for pair in sorted(legs):
         cell = cells[pair]
         assert len(cell.get("geometry") or ()) >= 2 and cell["duration_s"] > 0 and cell["distance_m"] > 0, pair
+
+
+def test_current_replan_drives_every_required_leg_and_never_draws_a_stay(accepted_replan):
+    compiler, compiled, bundle = accepted_replan
+    child = compiler.for_parent(compiled.child_plan, planning_bundle=bundle)
+    _, days, _ = child._runtime_inputs()
+    required = _day_pairs(compiled.child_plan, days.start_anchor_by_day, days.end_anchor_by_day)
+    legs = {(leg["origin_id"], leg["destination_id"]) for leg in compiled.route_legs}
+    assert legs == {(u, v) for u, v in required if u != v}
+    assert legs and len(legs) == len(compiled.route_legs)
+    assert all(u != v for u, v in legs)
+    cells = {(c["origin_id"], c["destination_id"]): c for c in bundle["route_matrix"]["cells"]}
+    for pair in legs:
+        cell = cells[pair]
+        assert len(cell["geometry"]) >= 2 and cell["duration_s"] > 0 and cell["distance_m"] > 0
 
 
 def test_trip_request_files_are_written_without_indentation(tmp_path):
