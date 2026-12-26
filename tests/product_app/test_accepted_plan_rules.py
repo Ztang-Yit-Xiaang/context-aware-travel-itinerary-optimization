@@ -124,6 +124,15 @@ def test_an_empty_rest_day_survives_the_independent_check_and_replay(monkeypatch
     assert bundle["plan"]["lodging_assignments"]["1"] == bundle["plan"]["lodging_assignments"]["2"]
     assert accepted.parent_plan["ordered_days"][1]["stop_ids"] == []
     assert replanner.validate_planning_bundle(compiler.parent_plan, bundle)
+    duration = {"mode": "exact", "preferred_minutes": 75, "minimum_minutes": 75, "maximum_minutes": 75}
+    edit = accepted.compile(
+        [{"type": "set_stop_duration", "target": "uc_berkeley", "parameters": {"duration": duration}}],
+        accepted_plan_id=accepted.parent_plan_id,
+    )
+    assert edit.state == "eligible"
+    assert edit.child_plan["ordered_days"][1] == {"day": 2, "stop_ids": []}
+    assert {leg["day"] for leg in edit.route_legs} == {1, 3, 4}
+    assert edit.child_plan["lodging_assignments"] == bundle["plan"]["lodging_assignments"]
     bundle["days"][1]["end_anchor_id"] = "different_hotel"
     with pytest.raises(WorkspaceError):
         replanner.validate_planning_bundle(compiler.parent_plan, bundle)
