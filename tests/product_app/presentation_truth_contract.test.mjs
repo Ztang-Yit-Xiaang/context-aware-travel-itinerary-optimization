@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { dayDirectionsUrls, dayDriving, durationLabel, tripDifference, weatherReplacement } from "../../src/itinerary_system/product_app/static/js/trip-summary.js";
+import { dayDirectionsUrls, dayDriving, durationLabel, stayDays, tripDifference, weatherReplacement } from "../../src/itinerary_system/product_app/static/js/trip-summary.js";
 import { recordedJson } from "./recorded-runtime-fixture.mjs";
 
 const source = readFileSync(new URL("../../src/itinerary_system/product_app/static/js/app.js", import.meta.url), "utf8");
@@ -80,9 +80,37 @@ const state = { workspace: captured.workspace, session: { selected_day: 5, propo
 const start = source.indexOf("function routeSummaryForPlan(");
 const end = source.indexOf("function activeDisplayedPlan(", start);
 assert.ok(start >= 0 && end > start);
-const functions = new Function("state", "formatMetric", "escapeHtml", "routeNamePair", "durationLabel", `${source.slice(start, end)}\nreturn { routeSummaryForPlan, textualRouteEvidence, textRoutePanelHtml, planPresentationEvidence, planRouteMinutes };`)(
-  state, (value) => String(value), (value) => String(value), (leg) => ({ origin: leg.origin_id, destination: leg.destination_id }), durationLabel,
+const functions = new Function("state", "formatMetric", "escapeHtml", "routeNamePair", "durationLabel", "stayDays", `${source.slice(start, end)}\nreturn { routeSummaryForPlan, textualRouteEvidence, textRoutePanelHtml, planPresentationEvidence, planRouteMinutes };`)(
+  state, (value) => String(value), (value) => String(value), (leg) => ({ origin: leg.origin_id, destination: leg.destination_id }), durationLabel, stayDays,
 );
+
+test("a zero-drive stay needs both checked sides of the same overnight", () => {
+  const plan = structuredClone(original);
+  // Insert a free day before day 5, keeping the two actual roads.
+  for (const {properties: p} of [...plan.stops.features, ...plan.validated_legs.features]) {
+    if (p.day >= 5) p.day++;
+  }
+  for (const {properties: p} of plan.route_path.features) {
+    if (p.arrival_day >= 5) p.arrival_day++;
+    if (p.departure_day >= 5) p.departure_day++;
+  }
+  const anchor = stayDays(plan).get(5);
+  assert.ok(anchor?.properties.node_id);
+  assert.equal(dayDriving(plan).get(5), 0);
+  assert.match(functions.textRoutePanelHtml(plan, plan), /Rest day at .*0 min.*No driving today/s);
+  assert.equal(dayDirectionsUrls(plan, 5, {accepted_plan_id: plan.plan_id, accepted_plan_content_hash: plan.content_hash}), null);
+  for (const tamper of [
+    p => p.coverage.complete = false,
+    p => p.validated_legs.features.find(leg => leg.properties.day === 6).properties.origin_id = "other_hotel",
+    p => p.validated_legs.features.find(leg => leg.properties.day === 6).properties.fallback_used = true,
+    p => p.stops.features[0].properties.day = 5,
+    p => p.route_path.features.find(f => f.properties.arrival_day === 4 && f.properties.departure_day === 6).properties.content_hash = "stale",
+  ]) {
+    const invalid = structuredClone(plan);
+    tamper(invalid);
+    assert.equal(dayDriving(invalid).has(5), false);
+  }
+});
 
 test("the original route never borrows registered-child eligibility", () => {
   const text = functions.textualRouteEvidence(original, functions.routeSummaryForPlan(original));

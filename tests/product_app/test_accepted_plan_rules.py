@@ -27,6 +27,7 @@ from itinerary_system.product_app.trip_planning import (
     POINT_LOBOS,
     DatedBigSurParameters,
     IndividualizedTripParameters,
+    PersonalTripParameters,
     TripPlanParameters,
     YosemiteExtensionParameters,
     pace_limits,
@@ -100,6 +101,41 @@ def _replan(compiler, parameters):
     assert compiled.state == "eligible", compiled.reason
     bundle = compiled.runtime_execution["planning_bundle"]
     return compiler.for_parent(compiled.child_plan, planning_bundle=bundle), bundle
+
+
+def test_an_empty_rest_day_survives_the_independent_check_and_replay(monkeypatch):
+    monkeypatch.setattr(replanner, "read_official_sources", _official)
+    compiler = _compiler(_StraightRoads())
+    pins = {"golden_gate_bridge": 1, "uc_berkeley": 3, "stanford_university_main_quad": 4}
+    request = PersonalTripParameters(
+        start_city="San Francisco",
+        end_city="San Francisco",
+        pace="relaxed",
+        total_days=4,
+        required_place_ids=list(pins),
+        visit_days=pins,
+        visit_minutes={},
+        verify_official=True,
+    )
+    accepted, bundle = _replan(compiler, request)
+    assert [row["stop_ids"] for row in bundle["days"]] == [
+        [key] if key else [] for key in ("golden_gate_bridge", None, "uc_berkeley", "stanford_university_main_quad")
+    ]
+    assert bundle["plan"]["lodging_assignments"]["1"] == bundle["plan"]["lodging_assignments"]["2"]
+    assert accepted.parent_plan["ordered_days"][1]["stop_ids"] == []
+    assert replanner.validate_planning_bundle(compiler.parent_plan, bundle)
+    duration = {"mode": "exact", "preferred_minutes": 75, "minimum_minutes": 75, "maximum_minutes": 75}
+    edit = accepted.compile(
+        [{"type": "set_stop_duration", "target": "uc_berkeley", "parameters": {"duration": duration}}],
+        accepted_plan_id=accepted.parent_plan_id,
+    )
+    assert edit.state == "eligible"
+    assert edit.child_plan["ordered_days"][1] == {"day": 2, "stop_ids": []}
+    assert {leg["day"] for leg in edit.route_legs} == {1, 3, 4}
+    assert edit.child_plan["lodging_assignments"] == bundle["plan"]["lodging_assignments"]
+    bundle["days"][1]["end_anchor_id"] = "different_hotel"
+    with pytest.raises(WorkspaceError):
+        replanner.validate_planning_bundle(compiler.parent_plan, bundle)
 
 
 def _swap(compiler):

@@ -4,6 +4,8 @@ The map opens the interest layer automatically and refreshes it after a day or s
 
 The same browser profile and app address resume the saved workspace across tab/browser closure. The browser stores the workspace's existing session credential and scopes unfinished-action journals and unsent text to that session. Pending edits retain the existing confirmation/revision checks. Reopening does not automatically accept a plan or replay an unknown action.
 
+When a pace calls for rest, the planner can leave a day free between two nights at the same hotel. A free day has no stops and no road legs. The map centers on the overnight location, and Trip checks shows the stay. A short outing can also qualify as rest if it meets the driving limit and contains no required, locked or booked stop. A change of hotel still requires a checked drive.
+
 Workspace authentication now expires after 90 days without activity. Saved session snapshots are retained for 365 days without activity; this is separate from the existing 30-day conversation retention. Clearing site data, using a private browser profile, changing the app's address, or deleting the server state directory prevents automatic resume.
 
 ## Learning from a conversation

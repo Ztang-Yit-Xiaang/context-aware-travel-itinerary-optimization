@@ -1,4 +1,5 @@
 import { addInterestAreaLayers, addInterestPointLayers } from "./interest-regions.js";
+import { stayDays } from "./trip-summary.js";
 
 const EXPECTED_GEOGRAPHY_SCHEMA = "product-geography-v2";
 const EXPECTED_MAP_SCHEMA = "product-map-configuration-v2";
@@ -396,13 +397,14 @@ function collectFeatureCollection(plans, field, originalPlanId, activePlanId) {
   };
 }
 
-function deriveRouteAnchors(plans, originalPlanId, activePlanId) {
+function deriveRouteAnchors(plans, originalPlanId, activePlanId, selectedDay) {
+  const stay = stayDays(plans.find(p => p.plan_id === activePlanId)).get(selectedDay);
   return {
     type: "FeatureCollection",
     features: plans.flatMap((plan) => plan.route_path.features
       .filter((feature) => feature.properties.route_anchor === true && feature.geometry !== null)
       .map((feature) => withDisplayRole(
-        feature,
+        feature === stay ? {...feature, properties: {...feature.properties, rest_day: true}} : feature,
         plan.plan_id === activePlanId && plan.plan_id !== originalPlanId ? "active" : "original",
       ))),
   };
@@ -954,14 +956,15 @@ function addPointLayers(map, stops, anchors, gaps, exploratoryPin, selectedDay) 
     },
     paint: { "text-color": "#ffffff" },
   });
+  const restAnchor = ["==", ["get", "rest_day"], true];
   map.addSource("v2-route-anchors", { type: "geojson", data: anchors });
   map.addLayer({
     id: "v2-route-anchors",
     type: "circle",
     source: "v2-route-anchors",
     paint: {
-      "circle-radius": 4,
-      "circle-color": "#294a59",
+      "circle-radius": ["case", restAnchor, 11, 4],
+      "circle-color": ["case", restAnchor, "#f97316", "#294a59"],
       "circle-stroke-color": "#ffffff",
       "circle-stroke-width": 1.5,
     },
@@ -1141,6 +1144,10 @@ function boundsForPlans(plans, fallbackBounds, draftWaypoints = [], draftRoutes 
 
 function boundsForDay(plans, selectedDay) {
   if (!Number.isInteger(selectedDay)) return null;
+  if (plans.length === 1) {
+    const point = stayDays(plans[0]).get(selectedDay)?.geometry?.coordinates;
+    if (isPosition(point)) return [point[0] - 0.015, point[1] - 0.01, point[0] + 0.015, point[1] + 0.01];
+  }
   const positions = [];
   plans.forEach((plan) => {
     [plan.route_path, plan.stops, plan.validated_legs, plan.marine_routes, plan.offshore_stops].filter(Boolean).forEach((collection) => {
@@ -1459,7 +1466,7 @@ export function createGeographicMapController({
       const activePlan = selected.plans.find(p => p.plan_id === activePlanId);
       const marineRoutes = activePlan?.marine_routes || {type:"FeatureCollection",features:[]};
       const offshoreStops = activePlan?.offshore_stops || {type:"FeatureCollection",features:[]};
-      const anchors = deriveRouteAnchors(selected.plans, originalPlanId, activePlanId);
+      const anchors = deriveRouteAnchors(selected.plans, originalPlanId, activePlanId, selectedDay);
       const resolvedGaps = resolveGapMarkers(selected.plans, originalPlanId, activePlanId);
       const provisionalPin = exploratoryPinFeature(exploratoryPin);
       const checkedDraftRoutes = draftRouteFeatureCollection(draftRouteLegs);

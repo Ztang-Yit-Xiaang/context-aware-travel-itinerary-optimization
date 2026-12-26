@@ -1331,7 +1331,7 @@ export function createCopilotController({
             p.departure_date && "Leaving " + p.departure_date,
             ...stops, p.excluded_place_ids.length && "Skip " + p.excluded_place_ids.map(label).join(", "),
             p.avoid_regions.length && "Avoid Big Sur", p.interests.length && "Interests · " + p.interests.join(", "),
-            Object.keys(p.visit_days).length < p.total_days && "I’ll fill any open days."].filter(Boolean).join("\n");
+            Object.keys(p.visit_days).length < p.total_days && "I’ll check what fits on open days."].filter(Boolean).join("\n");
         }
         const required = p.required_place_ids.map(id => placeNames[id] || candidateName(id)).join(", ") || "preserve existing visits";
         const excluded = p.excluded_place_ids.map(id => placeNames[id] || candidateName(id)).join(", ") || "no new exclusions";

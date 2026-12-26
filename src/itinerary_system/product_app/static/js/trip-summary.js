@@ -6,8 +6,38 @@ export function durationLabel(minutes) {
   return total < 60 ? `${total} min` : `${Math.floor(total / 60)} h${total % 60 ? ` ${total % 60} min` : ""}`;
 }
 
+// A stay is an overnight anchor between two checked drives, with no
+// intervening legs or visits. Missing road evidence alone never means zero.
+export function stayDays(plan) {
+  const stays = new Map();
+  if (!plan?.plan_id || !plan.content_hash || plan.coverage?.complete !== true
+      || plan.coverage.gap_count !== 0 || plan.gaps?.features?.length
+      || plan.validated_legs?.features?.length !== plan.coverage.required_leg_count
+      || plan.coverage.road_validated_leg_count !== plan.coverage.required_leg_count) return stays;
+  const legs = new Map((plan.validated_legs?.features || []).map(({properties: p}) => [p.leg_index, p]));
+  const active = new Set([...legs.values(), ...(plan.stops?.features || []).map(f => f.properties)].map(p => p.day));
+  const matches = p => p?.plan_id === plan.plan_id && p.content_hash === plan.content_hash;
+  for (const anchor of plan.route_path?.features || []) {
+    const p = anchor.properties;
+    if (!matches(p) || !p.route_anchor || !p.node_id || !Number.isInteger(p.arrival_day)
+        || !Number.isInteger(p.departure_day) || p.arrival_day < 1 || p.departure_day > 21
+        || p.departure_day <= p.arrival_day + 1) continue;
+    // Path nodes are zero-based, while legs start at 1.
+    const before = legs.get(p.occurrence_index);
+    const after = legs.get(p.occurrence_index + 1);
+    if (![before, after].every(leg => matches(leg) && leg.road_validated === true && leg.fallback_used === false)
+        || before.day !== p.arrival_day || after.day !== p.departure_day
+        || before.destination_id !== p.node_id || after.origin_id !== p.node_id) continue;
+    for (let day = p.arrival_day + 1; day < p.departure_day; day++) {
+      if (!active.has(day) && !hasSeaCrossing(plan, day)) stays.set(day, anchor);
+    }
+  }
+  return stays;
+}
+
 export function dayDriving(plan) {
   const totals = new Map();
+  for (const day of stayDays(plan).keys()) totals.set(day, 0);
   for (const leg of plan?.validated_legs?.features || []) {
     const p = leg.properties;
     if (!Number.isInteger(p?.day)) continue;
