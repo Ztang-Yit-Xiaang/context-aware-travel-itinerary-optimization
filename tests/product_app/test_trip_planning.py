@@ -1002,10 +1002,11 @@ def test_retained_overview_consumes_actual_day_bounds_and_rejects_wrong_shapes()
     import subprocess
 
     source = (ROOT / "src/itinerary_system/product_app/static/js/map-controller-v2.js").read_text(encoding="utf-8")
-    source = source.replace(
-        'from "./interest-regions.js"',
-        "from " + json.dumps((ROOT / "src/itinerary_system/product_app/static/js/interest-regions.js").as_uri()),
-    )
+    for module in ("interest-regions.js", "trip-summary.js"):
+        source = source.replace(
+            f'from "./{module}"',
+            "from " + json.dumps((ROOT / "src/itinerary_system/product_app/static/js" / module).as_uri()),
+        )
     source += "\nimport assert from 'node:assert/strict'; const h={minLon:-123,minLat:33.5,maxLon:-117.5,maxLat:38.5,maxZoom:15}; const points=[[-124.1,41.31],[-122.4,37.8]]; const plan={route_path:{features:points.map(p=>({properties:{day:2},geometry:{type:'Point',coordinates:p}}))},stops:{features:[]},validated_legs:{features:[]}}; const b=boundsForDay([plan],2); assert.deepEqual(b,[-124.1,37.8,-122.4,41.31]); assert.equal(retainedOverview(b,h).maxzoom,2); assert.ok(retainedOverview([-122.5,34,-118,38],h).maxzoom < h.maxZoom); assert.equal(retainedOverview([-121.6,35.9,-121.4,36.1],h),null); assert.throws(()=>retainedOverview([[0,0],[1,1]],h),/bounds/); assert.throws(()=>retainedOverview(b,{}),/header/); console.log('6 overview integration checks passed');"
     result = subprocess.run(["node", "--input-type=module"], input=source, capture_output=True, text=True, check=True)
     assert "6 overview integration checks passed" in result.stdout

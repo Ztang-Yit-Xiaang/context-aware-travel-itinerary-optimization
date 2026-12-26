@@ -16,7 +16,7 @@ import {
   resolveCompareSelection,
 } from "./compare.js?v=20260813-w5-accept1";
 
-import { dayDirectionsUrls, hasSeaCrossing, dayDriving, durationLabel, tripDifference, weatherReplacement } from "./trip-summary.js";
+import { dayDirectionsUrls, hasSeaCrossing, dayDriving, durationLabel, stayDays, tripDifference, weatherReplacement } from "./trip-summary.js";
 import { checkedDayBudget, createForecast } from "./trip-forecast.js";
 import { createMutationRecovery } from "./mutation-recovery.js";
 import { interestPlacesInRegion, normalizeInterestResponse } from "./interest-regions.js";
@@ -2687,14 +2687,25 @@ async function normalizeTripPlanningExecution(value, proposal, draft) {
       if (!route || !sameJson([...route.stop_ids].sort(),[...ids].sort())) return null;
     }
   }
+  if (bundle.parameters.map_days !== undefined || bundle.parameters.total_days !== undefined) {
+    if (!Array.isArray(bundle.days) || !Array.isArray(bundle.plan.selected_stops)) return null;
+    const stays = stayDays(proposal.geography_plan);
+    const nights = bundle.plan.lodging_assignments;
+    if (bundle.days.some((day, index) => {
+      if (day?.day !== index + 1 || !Array.isArray(day.stop_ids)) return true;
+      const stops = bundle.plan.selected_stops.filter(stop => stop.day === day.day);
+      if (!sameJson(day.stop_ids, stops.map(stop => stop.poi_id || stop.stop_id))) return true;
+      const anchor = stays.get(day.day)?.properties.node_id;
+      return stops.length ? !!anchor : !anchor || anchor !== day.start_anchor_id || anchor !== day.end_anchor_id
+        || anchor !== nights?.[index] || anchor !== nights?.[index + 1];
+    }) || bundle.days.flatMap(day => day.stop_ids).length !== bundle.plan.selected_stops.length) return null;
+  }
   if (bundle.parameters.map_days !== undefined) {
     const count = bundle.parameters.map_days;
     const effective = bundle.effective_parameters;
     if (!bundle.parameters.map_visits?.length || !Number.isInteger(count) || count < 1 || count > 21
         || (effective?.map_days ?? effective?.total_days) !== count
-        || bundle.days?.length !== count
-        || bundle.days.some((day, index) => day.day !== index + 1 || !day.stop_ids?.length)
-        || new Set(bundle.plan.selected_stops.map(stop => stop.day)).size !== count) return null;
+        || bundle.days.length !== count) return null;
   }
   if (bundle.parameters.total_days !== undefined) {
     const count = bundle.parameters.total_days;
@@ -2703,9 +2714,7 @@ async function normalizeTripPlanningExecution(value, proposal, draft) {
     if (!Number.isInteger(count) || count < 1 || count > 21 || !limit
         || effective.total_days !== count
         || (bundle.parameters.profile_updates || []).some(key => !sameJson(effective[key], bundle.parameters[key]))
-        || bundle.days?.length !== count
-        || bundle.days.some((day, index) => day.day !== index + 1 || day.stop_ids.length > limit)
-        || new Set(bundle.plan.selected_stops.map(stop => stop.day)).size !== count) return null;
+        || bundle.days.length !== count || bundle.days.some(day => day.stop_ids.length > limit)) return null;
   }
   const hasIsland = bundle.plan.sequence.includes("channel_islands");
   if (hasIsland) {
@@ -5067,7 +5076,7 @@ function timelineForPlan(plan) {
   const replan = proposal?.state === "eligible" && proposal.child_plan_id === plan?.plan_id
     && proposal.child_plan_content_hash === plan?.content_hash
     ? state.session.draft?.find(operation => operation.type === "replan_trip")?.parameters : null;
-  const count = replan?.total_days ?? (Number(state.workspace.trip?.day_count) || templateByDay.size);
+  const count = replan?.total_days ?? replan?.map_days ?? (Number(state.workspace.trip?.day_count) || templateByDay.size);
   const dayCount = Math.max(count, ...stopsByDay.keys(), ...(plan?.validated_legs?.features || [])
     .map(leg => leg.properties?.day).filter(Number.isInteger));
   return Array.from({ length: dayCount }, (_, index) => {
@@ -5118,6 +5127,7 @@ function renderTrip() {
     });
   } else dayLabel.textContent = selectedDay ? `Day ${selectedDay.day}` : "Overview";
   const driving = dayDriving(renderedPlan);
+  const stays = stayDays(renderedPlan);
   const total = planRouteMinutes(renderedPlan);
   const stopCount = renderedPlan?.stops?.features?.length ?? trip.stop_count;
   $("#trip-metrics").innerHTML = `
@@ -5132,10 +5142,11 @@ function renderTrip() {
     const changed = day.states.includes("changed") || (dated && renderedPlan !== accepted
       && itinerary.departure_date !== state.workspace.draft_capabilities?.operations?.replan_trip?.accepted_profile?.departure_date);
     const minutes = driving.get(day.day);
-    const names = day.stops.map(stop => Number.isFinite(stop.visit) ? `${stop.name} (${stop.visit} min)` : stop.name).join(" · ") || (minutes > 0 ? "Transfer day" : "No scheduled visits");
+    const stay = stays.get(day.day)?.properties.node_id;
+    const names = day.stops.map(stop => Number.isFinite(stop.visit) ? `${stop.name} (${stop.visit} min)` : stop.name).join(" · ") || (stay ? "Rest day" : minutes > 0 ? "Transfer day" : "No scheduled visits");
     const driveLabel = Number.isFinite(minutes) ? `${durationLabel(minutes)} driving` : "Drive time unavailable";
     const lastLeg = renderedPlan?.validated_legs?.features?.filter(f => f.properties?.day === day.day).at(-1);
-    const night = day.day < timeline.length && lastLeg?.properties?.destination_id;
+    const night = day.day < timeline.length && (stay || lastLeg?.properties?.destination_id);
     return `<button type="button" class="day-card ${selected ? "is-selected" : ""} ${affected ? "is-affected" : ""}" data-day="${day.day}" data-stop="${escapeHtml(day.stops[0]?.id || "")}" title="${escapeHtml(names)}" aria-pressed="${selected}">
       <span class="day-number"><small>Day</small> ${day.day}</span>
       <span class="day-copy"><span class="day-forecast"></span><strong>${escapeHtml(names)}</strong><span>${escapeHtml(driveLabel)}${weatherConflict ? " · Weather" : affected ? " · Disruption" : !dated && day.stops.some(s => s.missingWeather) ? " · Weather incomplete" : changed ? " · Changed" : ""}</span>${night ? `<span>Stay · ${escapeHtml(readableRouteAnchor(night, renderedPlan))}</span>` : ""}<span class="day-budget"></span></span>
@@ -5430,6 +5441,11 @@ function dayJourneyHtml(plan, routeLegs) {
   const day = state.session.selected_day;
   const legs = routeLegs.map(leg => leg.properties)
     .filter(leg => leg.day === day).sort((a, b) => a.leg_index - b.leg_index);
+  const stay = stayDays(plan).get(day)?.properties.node_id;
+  if (stay) return `<section class="day-journey" aria-label="Rest day">
+    <header><h2>Day ${escapeHtml(day)} · Rest day</h2><span>No driving</span></header>
+    <ol><li><div>Stay at ${escapeHtml(readableRouteAnchor(stay, plan))}</div></li></ol>
+  </section>`;
   if (!legs.length || legs.some((leg, i) => i && leg.origin_id !== legs[i - 1].destination_id)) return "";
   const stops = new Map(plan.stops.features.filter(row => row.properties.day === day)
     .map(({properties}) => [properties.stop_id, properties]));
@@ -5453,6 +5469,7 @@ function dayJourneyHtml(plan, routeLegs) {
 
 function textRoutePanelHtml(plan, originalPlan) {
   const selectedDay = Number(state.session.selected_day);
+  const stay = stayDays(plan).get(selectedDay)?.properties.node_id;
   const stops = (plan?.stops?.features || [])
     .filter((feature) => Number(feature.properties?.day) === selectedDay)
     .sort((left, right) => Number(left.properties?.stop_order) - Number(right.properties?.stop_order));
@@ -5460,14 +5477,14 @@ function textRoutePanelHtml(plan, originalPlan) {
     .filter((feature) => Number(feature.properties?.day) === selectedDay)
     .sort((left, right) => Number(left.properties?.leg_index) - Number(right.properties?.leg_index));
   const durations = legs.map(routeLegMinutes);
-  const duration = planRouteMinutes(plan) !== null && durations.length && durations.every(
+  const duration = stay ? "0 min" : planRouteMinutes(plan) !== null && durations.length && durations.every(
     (value) => typeof value === "number" && Number.isFinite(value) && value >= 0,
   ) ? durationLabel(durations.reduce((total, value) => total + value, 0)) : "Unavailable";
   const { eligibility, permissions } = planPresentationEvidence(plan);
   const bookingImpact = permissions
     ? `${permissions.booked_change_count ?? "Unavailable"} booked; ${permissions.locked_change_count ?? "Unavailable"} locked changes`
     : "Unavailable";
-  const stopOrder = stops.length
+  const stopOrder = stay ? `Rest day at ${readableRouteAnchor(stay, plan)}` : stops.length
     ? stops.map((feature, index) => `${index + 1}. ${feature.properties?.name || feature.properties?.stop_id}`).join(" → ")
     : legs.length && plan?.stops?.features ? "No sightseeing stops" : "Unavailable";
   const travelLegs = legs.length ? `<ol>${legs.map((feature) => {
@@ -5478,7 +5495,7 @@ function textRoutePanelHtml(plan, originalPlan) {
       ? durationLabel(durationMinutes) : "duration unavailable";
     const checked = properties.plan_id === plan.plan_id && properties.road_validated === true && properties.fallback_used === false;
     return `<li>${escapeHtml(names.origin)} → ${escapeHtml(names.destination)} · ${escapeHtml(minutes)} · ${checked ? "road validated" : "unverified"}</li>`;
-  }).join("")}</ol>` : "<p>Travel legs are Unavailable for this day.</p>";
+  }).join("")}</ol>` : stay ? "<p>No driving today.</p>" : "<p>Travel legs are Unavailable for this day.</p>";
   const originalDay = routeSummaryForPlan(originalPlan).split(/(?=Day \d+:)/)
     .find((row) => row.startsWith(`Day ${selectedDay}:`)) || "Unavailable";
   const comparing = originalPlan && (originalPlan.plan_id !== plan?.plan_id || originalPlan.content_hash !== plan?.content_hash);
@@ -6484,7 +6501,7 @@ function personalDays(bundle) {
         + (bundle.parameters.required_place_ids.includes(id) ? ""
           : (bundle.parameters.day_preference_minutes?.[i + 1] ?? bundle.parameters.preference_minutes)?.[id] > 0
             ? " (matches your preferences)" : " (suggested)");
-    }).join(" · "),
+    }).join(" · ") || "Rest day · No driving",
     end: (i === bundle.days.length - 1 ? "Finish · " : "Stay · ") + (names.get(day.end_anchor_id) || readableRouteAnchor(day.end_anchor_id)),
   }));
 }
@@ -6646,6 +6663,7 @@ function renderMap() {
   const routeDescription = textualRouteEvidence(displayed, dayRouteDescription);
   const routeLegs = validatedRouteFeatures(displayed);
   const journey = routeLegs.length ? dayJourneyHtml(displayed, routeLegs) : "";
+  const stay = stayDays(displayed).get(state.session.selected_day)?.properties.node_id;
   const routeGaps = routeGapFeatures(displayed);
   const islandTrips = displayed?.marine_routes?.features || [];
   const islandNote = islandTrips.length ? `<p class="truth-note"><strong>Channel Islands · Day ${escapeHtml(islandTrips[0].properties.day)}</strong>: Drive to Ventura Harbor · Island Packers (1691 Spinnaker Dr), then passenger ferry to Santa Cruz Island / Scorpion Anchorage and back. Purple dashed line = schematic sea route. 480-minute allowance; sailing schedule, tickets and landing conditions remain unverified.</p>` : "";
@@ -6720,7 +6738,7 @@ function renderMap() {
     <div class="map-note">${islandTrips.length ? `<strong>Ventura ↔ Channel Islands · Day ${escapeHtml(islandTrips[0].properties.day)}</strong><br>Purple dashed sea route · schematic; sailing unverified.<br>` : ""}<strong>Day ${escapeHtml(state.session.selected_day)} highlighted</strong><br>${displayed?.plan_id === original?.plan_id && state.workspace.trip?.affected_days?.includes(state.session.selected_day)
       ? escapeHtml(state.workspace.issue.summary)
       : escapeHtml((displayed?.stops?.features || []).filter(row => row.properties.day === state.session.selected_day)
-        .map(row => row.properties.name).join(" · ") || "No scheduled visits")}</div>
+        .map(row => row.properties.name).join(" · ") || (stay ? "Rest day · No driving" : "No scheduled visits"))}</div>
     <div class="map-accessibility-panel">
     <div id="map-render-status" class="map-render-status" role="status">
       ${geographyReady ? "Loading your map…" : "Geographic evidence is unavailable. Use the text route description."}
@@ -6747,11 +6765,12 @@ function renderMap() {
       <span><i class="line-swatch original"></i>Original</span>
       ${islandTrips.length ? `<span style="color:#7445b0;border-top:3px dashed #7445b0">Ferry round trip · schematic</span>` : ""}
       ${displayed?.plan_id && displayed.plan_id !== original?.plan_id ? `<span><i class="line-swatch repair"></i>${displayed.plan_id === accepted?.plan_id ? "Accepted route" : displayed.role === "draft_preview" ? "Evaluated preview" : "Selected alternative"}</span>` : ""}
-      <span><i class="line-swatch selected-day"></i>Selected Day ${escapeHtml(state.session.selected_day)}</span>
+      ${stay ? `<span><i class="marker-swatch changed"></i>Rest day · ${escapeHtml(readableRouteAnchor(stay, displayed))}</span>`
+        : `<span><i class="line-swatch selected-day"></i>Selected Day ${escapeHtml(state.session.selected_day)}</span>`}
       ${routeGaps.length ? `<span><i class="marker-swatch gap"></i>Unvalidated gap</span>` : ""}
       ${mapDraft.waypoints.length ? `<span><i class="marker-swatch draft-waypoint"></i>Route-checked draft waypoint</span><span><i class="line-swatch draft-route"></i>Affected draft route</span>` : ""}
       ${state.poiDiscovery.response?.candidates?.length ? `<span><i class="marker-swatch poi-candidate"></i>POI candidate · discovery only</span>` : ""}
-      <span><i class="marker-swatch changed"></i>Selected-day stop</span>
+      ${stay ? "" : '<span><i class="marker-swatch changed"></i>Selected-day stop</span>'}
     </div>
     ${mapAttribution(geography)}
     ${state.mapInteraction.mode === "edit" || inspectingOtherPlace ? "" : mapInspectorHtml(geography, displayed)}
@@ -8134,6 +8153,13 @@ function dayActionsHtml(acceptedBaseline, day, extra = "") {
   const stops = acceptedBaseline.stops.features.map(f => f.properties)
     .filter(s => s.day === day).sort((a, b) => a.sequence_index - b.sequence_index);
   const minutes = dayDriving(acceptedBaseline).get(day);
+  const stay = !stops.length && minutes === 0 && stayDays(acceptedBaseline).get(day)?.properties.node_id;
+  if (stay) return `<section class="day-actions">
+    <span class="eyebrow">Day ${day} · No driving</span>
+    <h2 id="repair-heading">Rest day</h2>
+    <p>Another night at ${escapeHtml(readableRouteAnchor(stay, acceptedBaseline))}. Your day is free.</p>
+    ${extra}
+  </section>`;
   const editable = state.workspace.draft_capabilities?.parent_targets || [];
   return `<section class="day-actions">
     <span class="eyebrow">Day ${day}${Number.isFinite(minutes) ? ` · ${durationLabel(minutes)} driving` : ""}</span>
@@ -8157,11 +8183,11 @@ function bindDayActions() {
   const plan = acceptedPlan(state.workspace.geography);
   $$("[data-day-edit-time]").forEach(button => button.addEventListener("click", () => editVisitTime(plan, button.dataset.dayEditTime)));
   $$("#repair-panel [data-skip-visit]").forEach(button => button.addEventListener("click", previewSkipVisit));
-  $("#day-add-stop").addEventListener("click", () => {
+  $("#day-add-stop")?.addEventListener("click", () => {
     state.mapInteraction.selectionKind = null;
     setMapInteractionMode("edit");
   });
-  $("#day-nearby").addEventListener("click", () => $("#map-interest-button").click());
+  $("#day-nearby")?.addEventListener("click", () => $("#map-interest-button").click());
 }
 
 function renderRepair() {
@@ -8731,7 +8757,12 @@ function visitChecksHtml(plan) {
   const includesPin = visits.some(stop => stop.stop_id?.startsWith("waypoint_"));
   if (!visits.length) return "";
   const legs = [...(plan.validated_legs?.features || [])].sort((a,b) => a.properties.leg_index - b.properties.leg_index);
-  const rows = visits.map(stop => {
+  const stays = plan.route_path ? stayDays(plan) : new Map();
+  const entries = [...visits, ...Array.from(stays, ([day, anchor]) => ({day, anchor}))];
+  const rows = entries.sort((a,b) => a.day - b.day).map(stop => {
+    if (stop.anchor) return `<tr role="row"><th scope="row">Day ${stop.day} · Rest day</th>
+      <td>No driving</td><td>No visits</td>
+      <td>${escapeHtml(readableRouteAnchor(stop.anchor.properties.node_id, plan))}</td></tr>`;
     const weather = stop.inspector_metadata?.weather_feasible;
     const risk = stop.inspector_metadata?.weather_risk;
     const status = weather === false ? "Conflict" : weather === true ? "Passed"

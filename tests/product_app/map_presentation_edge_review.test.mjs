@@ -3,6 +3,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
+import { stayDays } from "../../src/itinerary_system/product_app/static/js/trip-summary.js";
 
 const source = readFileSync(new URL("../../src/itinerary_system/product_app/static/js/app.js", import.meta.url), "utf8");
 function section(from, to) {
@@ -34,7 +35,7 @@ test("actual map markup preserves a native details toggle in either direction wh
     activeGeography: () => ({ schema_version: "product-geography-v2", status: "ready", plans: [current] }),
     confirmedMapDraftState: () => ({ waypoints: [], routeLegs: [] }), acceptedPlan: () => current,
     activeAlternativeId: () => null, routeSummaryForPlan: p => p.plan_id,
-    textualRouteEvidence: p => `Current route ${p.plan_id}`, textRoutePanelHtml: p => `<p>${p.plan_id}</p>`,
+    stayDays, textualRouteEvidence: p => `Current route ${p.plan_id}`, textRoutePanelHtml: p => `<p>${p.plan_id}</p>`,
     validatedRouteFeatures: () => [], routeGapFeatures: () => [], hasRouteCheckedOnlyDraft: () => false,
     mapInspectorHtml: () => "", candidateExplorerHtml: () => "", mapAttribution: () => "", escapeHtml: value => String(value ?? ""),
     currentInterestResponse: () => null, interestExplorerHtml: () => "", interestMapSummaryHtml: () => "", yosemiteGuideHtml: () => "",

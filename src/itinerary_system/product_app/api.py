@@ -373,7 +373,12 @@ def create_product_app(
             # on this preview. Rebuild once, without fetching new road evidence.
             preview = service.preview_for_selection(session)
             stops = (preview.child_plan or {}).get("selected_stops", ()) if preview else ()
-            if new_day and not any(row.get("day") == day for row in stops):
+            days = (preview.child_plan or {}).get("ordered_days", ()) if preview else ()
+            if (
+                new_day
+                and not any(row.get("day") == day for row in stops)
+                and not any(row.get("day") == day and row.get("stop_ids") == [] for row in days)
+            ):
                 raise WorkspaceError("invalid_selected_day")
             if new_stop and not any(
                 (row.get("poi_id") or row.get("stop_id")) == stop_id and (day is None or row.get("day") == day)
