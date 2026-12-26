@@ -18,6 +18,7 @@ import numpy as np
 import requests
 
 from . import trip_forecast as weather
+from .california_places import INDOOR_VISITS, SF_ACADEMY
 from .candidate_discovery import _haversine_m
 from .choice_learning import (
     THEMES,
@@ -35,8 +36,6 @@ from .persistence import run_blocking_to_completion
 from .travel_preferences import _SITUATIONAL, ComparisonScope, IndoorOption, IndoorOptions, PreferenceEvent
 from .travel_research import search_indoor
 from .trip_planning import (
-    INDOOR_VISITS,
-    SF_ACADEMY,
     DayFitParameters,
     IndoorTripParameters,
     PersonalTripParameters,
