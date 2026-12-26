@@ -212,6 +212,7 @@ def test_a_rest_day_cannot_hold_a_stop_the_accepted_plan_required():
 
 def test_edit_checks_carry_the_accepted_plans_required_stops_and_hours(dated_trip):
     child, bundle = dated_trip
+    assert bundle["solver"]["place_catalog_version"] == "california-v1"
     _, day_config, _ = child._runtime_inputs()
     fields = child._evaluator_rule_fields(day_config)
     assert set(fields["rest_day_fixed_stop_ids"]) == set(bundle["required_stop_ids"])

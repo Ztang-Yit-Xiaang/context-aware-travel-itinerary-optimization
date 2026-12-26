@@ -16,7 +16,7 @@ from typing import Literal
 import numpy as np
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from .trip_planning import INDOOR_VISITS
+from .california_places import INDOOR_VISITS, OUTDOOR_VISITS
 
 HISTORY_LIMIT = 64
 HALF_LIFE = 20  # new comparisons, never page views or time away
@@ -130,18 +130,7 @@ def sourced_topic(tags):
 def _shelter(key, tags=()):
     if key in INDOOR_VISITS or "indoor" in tags:
         return True
-    if "outdoor" in tags or key in {
-        "golden_gate_bridge",
-        "stearns_wharf",
-        "santa_barbara",
-        "uc_berkeley",
-        "stanford_university_main_quad",
-        "elephant_seal",
-        "point_lobos_state_natural_reserve",
-        "pfeiffer_big_sur_state_park",
-        "hollywood_walk_of_fame",
-        "yosemite_national_park",
-    }:
+    if "outdoor" in tags or key in OUTDOOR_VISITS:
         return False
     # A missing indoor tag is not proof of an outdoor experience.
     return None

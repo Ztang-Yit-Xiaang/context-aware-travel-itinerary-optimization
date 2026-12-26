@@ -22,6 +22,7 @@ from ..product_dashboard_adapter import load_product_dashboard_source
 from ..product_dashboard_view_models import build_plan_assessment, build_product_dashboard_view_model
 from ..research_artifacts import stable_content_hash
 from .acceptance import AcceptanceError, AcceptanceStore
+from .california_places import CITY_VISITS, INDOOR_VISITS
 from .conversations import ConversationError, ConversationRepository
 from .copilot import (
     CopilotAdapter,
@@ -106,7 +107,6 @@ from .service_support import (  # noqa: F401  (re-exported: callers import these
     _weekly_spend_budget,
 )
 from .trip_brief import PLACES
-from .trip_planning import CITY_VISITS, INDOOR_VISITS
 from .workspace import WorkspaceError, WorkspaceStore, preview_is_selectable
 
 if TYPE_CHECKING:

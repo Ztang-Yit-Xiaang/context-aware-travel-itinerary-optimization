@@ -206,6 +206,26 @@ def test_forecast_reranks_same_weather_without_dropping_the_other_visits(monkeyp
             wx.validate_weather_revision({**proposal, "state": "ineligible"}, bundle["parameters"], request)
 
 
+def test_equal_forecast_swaps_are_independent_of_catalog_order(monkeypatch):
+    candidates = ["hollywood_walk_of_fame", "tcl_chinese_theatre"]
+    places = {k: dict(name=k, latitude=34.12, longitude=-118.3) for k in [*candidates, "griffith_observatory"]}
+    when = "2027-01-03"
+    visits = [
+        dict(
+            id="griffith_observatory",
+            day=2,
+            name="Griffith",
+            date=when,
+            weather={"issues": ["Precipitation"], "chance": 80},
+        )
+    ]
+    grids = {k: {when: dict(issues=[], chance=5)} for k in candidates}
+    for order in (candidates, reversed(candidates)):
+        monkeypatch.setattr(wx, "TAGS", {k: wx.TAGS[k] for k in order})
+        swaps = wx._alternatives(_bundle(), places, TravelProfile(), grids, TODAY, TODAY, visits)
+        assert [opt["place_id"] for opt in swaps] == candidates
+
+
 def test_outage_partial_and_out_of_range_never_turn_into_clear_weather(monkeypatch):
     bundle = _bundle()
 
