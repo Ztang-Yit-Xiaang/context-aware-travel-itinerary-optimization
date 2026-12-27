@@ -10,6 +10,8 @@ from pathlib import Path
 
 import pytest
 
+from itinerary_system.product_app.map_transport import pack_map_lines
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
 import run_e2e1_aggregate as aggregate  # noqa: E402
 import run_e2e1_self_managed as runner  # noqa: E402
@@ -318,6 +320,30 @@ def fixture():
     )
 
 
+@pytest.mark.parametrize("changed", [None, "preview", "acceptance", "initial", "faulted"])
+def test_each_optional_fault_response_owns_its_road_table(changed):
+    value, events, records, patch, state = fixture()
+    for row, label in zip(records[:4], ("preview", "acceptance", "initial", "faulted"), strict=True):
+        payload = pack_map_lines(json.loads(row["response_body_utf8"]))
+        if label == changed:
+            payload["map_lines_v1"][0]["deltas"][0] += 1
+        row["response_body_utf8"] = json.dumps(payload)
+        if label == "preview":
+            value["proposal"] = payload["proposal"]
+        else:
+            value[label] = payload
+    if changed:
+        with pytest.raises(core.E2E1VerificationError):
+            verifier.semantic_contract(value, events, records, patch)
+    else:
+        verifier.semantic_contract(value, events, records, patch)
+    if changed == "preview":
+        with pytest.raises(core.E2E1VerificationError):
+            verifier.protected_contract(state, value, records)
+    else:
+        verifier.protected_contract(state, value, records)
+
+
 @pytest.mark.parametrize(
     "fault",
     [
@@ -406,7 +432,7 @@ def test_exact_fault_receipt_rejects_false_positive_branches(fault):
     ],
 )
 def test_actual_snapshot_schema_and_exact_protected_files(fault):
-    value, _, _, _, state = fixture()
+    value, _, records, _, state = fixture()
     if fault == "changed_file":
         state["after"].pop(next(iter(state["after"])))
     elif fault in {"missing_pointer", "missing_snapshot"}:
@@ -436,9 +462,9 @@ def test_actual_snapshot_schema_and_exact_protected_files(fault):
         state["after"] = deepcopy(state["before"])
     if fault:
         with pytest.raises(core.E2E1VerificationError):
-            verifier.protected_contract(state, value)
+            verifier.protected_contract(state, value, records)
     else:
-        verifier.protected_contract(state, value)
+        verifier.protected_contract(state, value, records)
 
 
 @pytest.mark.parametrize(

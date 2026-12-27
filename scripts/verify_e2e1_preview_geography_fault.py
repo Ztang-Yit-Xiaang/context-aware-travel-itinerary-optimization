@@ -129,18 +129,20 @@ def semantic_contract(value, boundary, records, persisted):
     )
     initial, staged = value["initial"], value["staged"]
     payloads = [json.loads(row["response_body_utf8"]) for row in records]
-    require(
-        all(
-            any(
-                isinstance(payload, dict) and all(payload.get(key) == item for key, item in expected.items())
-                for payload in payloads
-            )
-            for expected in (initial, value["restoration"])
-        ),
-        "workspace_http_unbound",
-    )
     parent_id = initial["session"]["accepted_plan_id"]
-    parent = next(plan for plan in initial["workspace"]["geography"]["plans"] if plan["plan_id"] == parent_id)
+    parents = []
+    for expected in (initial, value["restoration"]):
+        matches = [
+            payload
+            for payload in payloads
+            if isinstance(payload, dict) and all(payload.get(key) == item for key, item in expected.items())
+        ]
+        require(len(matches) == 1, "workspace_http_unbound")
+        plans = [p for p in expected["workspace"]["geography"]["plans"] if p["plan_id"] == parent_id]
+        require(len(plans) == 1, "parent_geometry_unbound")
+        parents.append(core.expanded_geography(plans[0], matches[0]))
+    parent = parents[0]
+    require(parent == parents[1], "restored_parent_geometry_changed")
     canonical, wire = boundary["canonical"], boundary["wire"]
     child, certificate, geometry = canonical_child(canonical["proposal"])
     require(
@@ -160,7 +162,19 @@ def semantic_contract(value, boundary, records, persisted):
     expected = deepcopy(canonical)
     for proposal in (expected["proposal"], expected["session"]["proposal"]):
         proposal["geography_plan"] = None if kind == "missing" else parent
-    require(wire == expected == value["wire"], "wire_fault_changed_more_than_geography")
+    # The local fault boundary is captured before transport. Independently
+    # decode both copies of the proposal using only the preview's own table.
+    received = deepcopy(value["wire"])
+    if "map_lines_v1" in received:
+        table = received["map_lines_v1"]
+        require(kind == "foreign" and isinstance(table, list) and table, "unexpected_map_table")
+        require(received["proposal"] == received["session"]["proposal"], "inconsistent_wire_proposal")
+        legs = received["proposal"]["geography_plan"]["validated_legs"]["features"]
+        require({leg["geometry"].get("line_index") for leg in legs} == set(range(len(table))), "unbound_map_line")
+        for proposal in (received["proposal"], received["session"]["proposal"]):
+            proposal["geography_plan"] = core.expanded_geography(proposal["geography_plan"], received)
+        del received["map_lines_v1"]
+    require(wire == expected == received, "wire_fault_changed_more_than_geography")
     stored = json.loads(persisted["utf8"])
     session = stored["session"]
     public = {key: item for key, item in canonical["session"].items() if key != "schema_version"}
@@ -244,8 +258,9 @@ def semantic_contract(value, boundary, records, persisted):
         len(preview) == 1
         and preview[0]["method"] == "POST"
         and preview[0]["response_status_code"] == 200
-        and json.loads(preview[0]["request_body_utf8"]) == {"expected_revision": staged["revision"]}
-        and json.loads(preview[0]["response_body_utf8"]) == wire
+        and json.loads(preview[0]["request_body_utf8"])
+        == {"expected_revision": staged["revision"], "include_edit_review": True}
+        and json.loads(preview[0]["response_body_utf8"]) == value["wire"]
         and not any(row["url"].endswith(("/accept", "/copilot/messages", "/draft/undo")) for row in records),
         "real_preview_http_unbound",
     )
@@ -317,7 +332,7 @@ def semantic_contract(value, boundary, records, persisted):
         and ui["metric"]["planContentHash"] == parent["content_hash"]
         and ui["accept_disabled"] is True
         and ui["undo_disabled"] is False
-        and "1 draft" in ui["draft_text"]
+        and ui["draft_text"] == "1 unsaved change"
         and "The evaluated repair response did not match" in ui["toast"]
         and "Bixby Creek Bridge" in ui["timeline"]
         and "Pfeiffer Big Sur State Park" not in ui["timeline"],

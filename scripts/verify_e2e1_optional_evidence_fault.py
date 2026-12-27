@@ -42,8 +42,8 @@ def patch_contract(row, original):
         require(hashlib.sha256(row[side + "_utf8"].encode()).hexdigest() == row[side + "_sha256"], "fault_hash_invalid")
 
 
-def accepted_geography(proposal):
-    expected = deepcopy(proposal["geography_plan"])
+def accepted_geography(proposal, payload=None):
+    expected = deepcopy(core.expanded_geography(proposal["geography_plan"], payload))
     expected["role"] = "accepted"
     expected["label"] = "Accepted plan"
     for name in ("stops", "route_path", "validated_legs", "gaps"):
@@ -52,7 +52,19 @@ def accepted_geography(proposal):
     return expected
 
 
-def protected_contract(state, value):
+def _preview_payload(records, proposal):
+    # Both browser and persisted snapshot checks must use the preview's own
+    # line table. The same index can describe a different road on reload.
+    rows = [row for row in records if row["url"].endswith("/preview")]
+    require(
+        len(rows) == 1 and rows[0]["method"] == "POST" and rows[0]["phase"] == "generation_a", "accepted_http_unbound"
+    )
+    payload = json.loads(rows[0]["response_body_utf8"])
+    require(payload["proposal"] == proposal, "accepted_http_unbound")
+    return payload
+
+
+def protected_contract(state, value, records):
     require(state["before"] == state["after"] and state["before"], "protected_state_changed")
     documents = {}
     for name, row in state["before"].items():
@@ -86,7 +98,8 @@ def protected_contract(state, value):
     snapshot = documents["acceptance_snapshots/" + decision["decision_id"] + ".json"]
     execution = value["proposal"]["runtime_execution"]
     require(
-        snapshot.get("geography_plan") == accepted_geography(value["proposal"])
+        snapshot.get("geography_plan")
+        == accepted_geography(value["proposal"], _preview_payload(records, value["proposal"]))
         and snapshot.get("plan") == execution["child_plan"]
         and snapshot.get("diff") == execution["plan_diff"]
         and snapshot.get("certificate") == execution["evaluation_certificate"]
@@ -142,7 +155,8 @@ def semantic_contract(value, events, records, patch):
     require(
         after["workspace"]["alternative_evidence"] == expected
         and after["workspace"]["alternatives"] == before["workspace"]["alternatives"]
-        and after["workspace"]["geography"] == before["workspace"]["geography"] == accepted["workspace"]["geography"],
+        and after["workspace"]["geography"] == before["workspace"]["geography"] == accepted["workspace"]["geography"]
+        and after.get("map_lines_v1") == before.get("map_lines_v1") == accepted.get("map_lines_v1"),
         "fault_modified_more_than_optional_evidence",
     )
     pointer, decision = accepted["result"]["pointer"], accepted["result"]["decision"]
@@ -165,10 +179,12 @@ def semantic_contract(value, events, records, patch):
         and all(pointer[key] == accepted["session"][key] for key in ("trip_id", "run_id")),
         "accepted_lineage_invalid",
     )
-    plans = {row["plan_id"]: row for row in after["workspace"]["geography"]["plans"]}
+
+    preview = _preview_payload(records, proposal)
+    plans = {row["plan_id"]: core.expanded_geography(row, after) for row in after["workspace"]["geography"]["plans"]}
     require(
         len(plans) == len(after["workspace"]["geography"]["plans"])
-        and plans[proposal["child_plan_id"]] == accepted_geography(proposal),
+        and plans[proposal["child_plan_id"]] == accepted_geography(proposal, preview),
         "accepted_geography_not_canonical",
     )
     checkpoints = value["checkpoints"]
@@ -184,9 +200,9 @@ def semantic_contract(value, events, records, patch):
         },
         "checkpoint_universe_invalid",
     )
-    _proposal(proposal, checkpoints["evaluated_child"])
+    _proposal(proposal, checkpoints["evaluated_child"], payload=preview)
     for label in ("accepted_child", "accepted_before_fault", "accepted_during_fault", "accepted_after_back"):
-        core._verify_plan_ack(checkpoints[label], proposal)
+        core._verify_plan_ack(checkpoints[label], proposal, preview)
         require(
             checkpoints[label] == checkpoints["accepted_child"]
             and checkpoints[label]["preview_state"] == "PARENT_RENDERED",
@@ -224,12 +240,11 @@ def semantic_contract(value, events, records, patch):
             and (phase is None or row["phase"] == phase)
         ]
 
-    previews, accepts = responses("/preview", "POST"), responses("/accept", "POST")
+    accepts = responses("/accept", "POST")
     require(
-        len(previews) == len(accepts) == 1
-        and json.loads(previews[0]["response_body_utf8"])["proposal"] == proposal
+        len(accepts) == 1
         and json.loads(accepts[0]["response_body_utf8"]) == accepted
-        and previews[0]["phase"] == accepts[0]["phase"] == "generation_a",
+        and accepts[0]["phase"] == "generation_a",
         "accepted_http_unbound",
     )
     accept_input = json.loads(accepts[0]["request_body_utf8"])
@@ -542,7 +557,7 @@ def verify_scenarios(root, run_id, process, nodes):
     records = _http(base, BASE_URL)
     events = load(base / "control_inputs.json")
     semantic_contract(value, events, records, patch)
-    protected_contract(core._load(base / "protected_state.json"), value)
+    protected_contract(core._load(base / "protected_state.json"), value, records)
     copied = core._load(base / "private_fixture_inputs.json")
     rows = copied["files"]
     require(

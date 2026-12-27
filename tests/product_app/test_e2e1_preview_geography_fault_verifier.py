@@ -10,6 +10,8 @@ from pathlib import Path
 
 import pytest
 
+from itinerary_system.product_app.map_transport import pack_map_lines
+
 ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT / "scripts"), str(ROOT / "tests/product_app/browser")]
 import e2e1_runtime_gate_coverage as coverage  # noqa: E402
@@ -133,7 +135,7 @@ def case(kind):
             "metric": {"planId": parent["plan_id"], "planContentHash": parent["content_hash"]},
             "accept_disabled": True,
             "undo_disabled": False,
-            "draft_text": "1 draft change",
+            "draft_text": "1 unsaved change",
             "toast": "The evaluated repair response did not match",
             "timeline": "Bixby Creek Bridge",
         },
@@ -162,7 +164,7 @@ def case(kind):
                 },
             ),
             ("", "GET", restoration, {}),
-            ("/preview", "POST", wire, {"expected_revision": 3}),
+            ("/preview", "POST", wire, {"expected_revision": 3, "include_edit_review": True}),
         )
     ]
     stored = {key: item for key, item in canonical["session"].items() if key != "schema_version"}
@@ -213,6 +215,7 @@ def case(kind):
         "owner_changed",
         "missing_http",
         "duplicate_preview",
+        "changed_review",
         "foreign_initial",
         "accepted",
         "child_rendered",
@@ -220,6 +223,7 @@ def case(kind):
         "ready_claim",
         "accept_enabled",
         "undo_disabled",
+        "lost_draft",
         "wrong_metrics",
         "wrong_timeline",
         "hidden_failure",
@@ -268,6 +272,8 @@ def test_real_eligible_child_fault_is_distinct_from_ineligibility_or_false_succe
         records.pop()
     elif fault == "duplicate_preview":
         records.append(deepcopy(records[-1]))
+    elif fault == "changed_review":
+        records[-1]["request_body_utf8"] = json.dumps({"expected_revision": 3, "include_edit_review": False})
     elif fault == "foreign_initial":
         value["initial"]["workspace"]["accepted_plan_pointer"]["accepted_plan_id"] = "foreign"
     elif fault == "accepted":
@@ -282,6 +288,8 @@ def test_real_eligible_child_fault_is_distinct_from_ineligibility_or_false_succe
         value["ui"]["accept_disabled"] = False
     elif fault == "undo_disabled":
         value["ui"]["undo_disabled"] = True
+    elif fault == "lost_draft":
+        value["ui"]["draft_text"] = "0 unsaved changes"
     elif fault == "wrong_metrics":
         value["ui"]["metric"]["planId"] = proposal["child_plan_id"]
     elif fault == "wrong_timeline":
@@ -306,6 +314,24 @@ def test_real_eligible_child_fault_is_distinct_from_ineligibility_or_false_succe
     else:
         result = verifier.semantic_contract(value, boundary, records, persisted)
         assert result["kind"] == kind and result["state"] == "PREVIEW_FAILED" and result["staged_draft_retained"]
+
+
+@pytest.mark.parametrize("changed", [None, "initial", "restoration", "wire", "unused_line"])
+def test_foreign_preview_must_match_the_exact_parent_across_responses(changed):
+    value, boundary, records, persisted = case("foreign")
+    for label, index in (("initial", 0), ("restoration", 2), ("wire", 3)):
+        payload = pack_map_lines(value[label])
+        if label == changed:
+            payload["map_lines_v1"][0]["deltas"][0] += 1
+        if label == "wire" and changed == "unused_line":
+            payload["map_lines_v1"].append(deepcopy(payload["map_lines_v1"][0]))
+        value[label] = payload
+        records[index]["response_body_utf8"] = json.dumps(payload)
+    if changed:
+        with pytest.raises(core.E2E1VerificationError):
+            verifier.semantic_contract(value, boundary, records, persisted)
+    else:
+        verifier.semantic_contract(value, boundary, records, persisted)
 
 
 @pytest.mark.parametrize("kind", verifier.CASES)

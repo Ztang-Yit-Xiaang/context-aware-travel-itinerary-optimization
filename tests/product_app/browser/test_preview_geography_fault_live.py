@@ -29,6 +29,8 @@ from test_e2e1_vertical_slice_live import _cohort_capture_network, _cohort_close
 from test_optional_evidence_fault_live import protected_state
 from waypoint_ui_fixture import OBSERVE_REAL_MAPS, browser_network_record
 
+from itinerary_system.product_app.map_transport import pack_map_lines
+
 BASE_URL = os.environ.get("PRODUCT_E2E_BASE_URL")
 RELATIVE = "src/itinerary_system/product_app/api.py"
 ANCHOR = """                return {"proposal": proposal, "session": session.public_dict()}
@@ -295,7 +297,7 @@ def test_real_eligible_child_with_bad_geography_is_blocked_without_parent_or_dra
                     )
                     expect(page.locator("#toast-region")).to_contain_text("The evaluated repair response did not match")
                     expect(page.locator("#accept-repair")).to_be_disabled()
-                    expect(page.locator(".draft-bar strong")).to_contain_text("1 draft")
+                    expect(page.locator(".draft-bar strong")).to_have_text("1 unsaved change")
                     expect(page.locator("#inline-undo")).to_be_enabled()
                     capture("blocked_parent", "generation_b")
                     ui = page.evaluate("""()=>({at:new Date().toISOString(),map:{...document.querySelector('.map-stage').dataset},
@@ -319,7 +321,8 @@ def test_real_eligible_child_with_bad_geography_is_blocked_without_parent_or_dra
                         )
                 boundary_path = repository / "geography_fault_boundary.json"
                 boundary = json.loads(boundary_path.read_text(encoding="utf-8"))
-                assert boundary["wire"] == wire
+                # The fault is injected before lossless response encoding.
+                assert pack_map_lines(boundary["wire"]) == wire
                 _write_json(
                     evidence / "protected_state.json", {"before": protected_before, "after": protected_state(state)}
                 )
