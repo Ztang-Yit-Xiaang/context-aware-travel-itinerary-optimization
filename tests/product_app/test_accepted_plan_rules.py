@@ -153,6 +153,23 @@ def avoiding_big_sur():
         yield child
 
 
+def test_an_added_visit_prices_changes_separately_from_checked_driving(avoiding_big_sur):
+    request = TripPlanParameters(required_place_ids=["hearst_castle"], verify_official=True)
+    revised, bundle = _replan(avoiding_big_sur, request)
+    parent = avoiding_big_sur.parent_plan
+    assert "hearst_castle" in revised.parent_plan["sequence"]
+    assert set(parent["sequence"]) <= set(revised.parent_plan["sequence"])
+    _, _, _, cert = replanner.validate_planning_bundle(parent, bundle)
+    travel = sum(cert["metrics"][f"day_{day}_travel_minutes"] for day in range(1, 8))
+    solver = bundle["solver"]
+    assert solver["solver_backend"] == "daily_path_dp"
+    assert solver["driving_minutes"] == pytest.approx(travel)
+    assert solver["optional_visit_penalty_minutes"] == 0
+    # The directed fixture changes one night, one visit day and one pair.
+    assert solver["preservation_penalty_minutes"] == 45 + 20 + 5
+    assert bundle["planner_run"]["objective_value"] == pytest.approx(travel + 70)
+
+
 def test_a_later_edit_keeps_the_accepted_plans_big_sur_avoidance(avoiding_big_sur):
     child = avoiding_big_sur
     # Point Lobos on day 6 adds a new road from the Monterey coast south to Santa Barbara.

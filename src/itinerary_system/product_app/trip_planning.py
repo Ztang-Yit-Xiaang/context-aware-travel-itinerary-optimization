@@ -456,7 +456,8 @@ def trip_day_count(parameters, parent):
         return parameters.map_days
     if isinstance(parameters, IndividualizedTripParameters):
         return parameters.total_days
-    return max(s["day"] for s in parent["selected_stops"]) + getattr(parameters, "additional_yosemite_days", 0)
+    # A final drive to the airport can have no attraction after a local edit.
+    return len(parent["ordered_days"]) + getattr(parameters, "additional_yosemite_days", 0)
 
 
 def _accepted_limits(previous):

@@ -18,7 +18,11 @@ The app reloads the selected day’s interest region and checks the current plan
 
 **Day N** keeps the edit local. **Find a day** opens whole-trip planning when the road match is close enough and the draft allows it. **Keep specific hotels** fixes the end of a selected day and the start of the next day to the hotel in your saved trip. Changing a visit, driving limit, hotel selection or a resized trip’s length requires a fresh preview. A shorter trip cannot end on or before a night you have kept. New map replans pick up saved hotel selections and the driving limit from the accepted planning profile. Booking availability and the entrance, opening hours and weather of a new pin remain unverified.
 
-The preview shows the change in total driving, the day with the most driving, omitted stops and overnight changes. A return to the airport is excluded from the count of nights. A whole-trip preview can change other days substantially. The current planner requires a visit on every day, so an extra day can increase driving even if no new stop was requested. The previous saved trip remains active until confirmation.
+The preview shows the change in total driving, the day with the most driving, omitted stops and overnight changes. A return to the airport is excluded from the count of nights. The previous saved trip remains active until confirmation.
+
+For example, include “Day 2: Rest at the same hotel. No driving or sightseeing.” between two travel days to request a completely free day. The hotel must be available for both nights. Moving a visit onto a reserved day requires changing that request.
+
+When revising a saved trip, the planner weighs a changed night like 45 extra minutes of driving, a rescheduled visit like 20 and a reversed pair of same-day visits like 5. Inserting a stop between two visits leaves their order intact. These are design weights for comparing routes. They add no driving time to the map, schedule or daily limits. Locks and closures still take priority. A new trip starts without these costs. Explicit fixed swaps keep their promised days and hotels, and the three-day Yosemite extension uses its separate schedule.
 
 Open Map, choose a day and turn on Explore. In Copilot, try “I like coastal views and dislike museums.” Then ask “Recommend a nearby place for me.” Find on map opens the selected place. Like and Dislike rate that pick. Another pick keeps its day and radius. The map's Ask Copilot button sends the current radius and day. Chat suggestions refer to the accepted trip. A preview remains read-only until accepted.
 

@@ -347,6 +347,14 @@ def test_followup_keeps_pin_and_accepted_profile():
         MapTripParameters(map_visits=[_visit(), _visit(60)])
 
 
+def test_followup_counts_the_last_drive_even_if_its_visit_moved():
+    parent = {
+        "ordered_days": [{"day": 1, "stop_ids": ["a"]}, {"day": 2, "stop_ids": []}],
+        "selected_stops": [{"day": 1}],
+    }
+    assert trip_day_count(MapTripParameters(map_visits=[_visit()]), parent) == 2
+
+
 def test_only_resize_keeps_the_existing_limits_and_pin():
     base = MapTripParameters(map_visits=[_visit()], max_daily_drive_minutes=460)
     resized = validate_trip_parameters({**base.model_dump(), "map_days": 8})
@@ -527,11 +535,25 @@ def test_locked_nights_resolve_only_real_saved_overnights():
         _locked_nights(request.model_copy(update={"locked_nights": [2]}), parent)
 
 
-def test_four_visits_two_hotels_and_locked_nights_against_all_paths():
+@pytest.mark.parametrize("revision", [False, True])
+def test_four_visits_two_hotels_and_locked_nights_against_all_paths(revision):
     from types import SimpleNamespace
 
     stops = {k: {"visit_duration_minutes": 35} for k in "abcd"}
     nodes = [*stops, "home", "other", "start", "end"]
+    # d is new. Retain the order of a and b even with a new visit between them.
+    parent = {
+        "ordered_days": [{"day": 1, "stop_ids": ["a", "b"]}, {"day": 2, "stop_ids": ["c", "gone"]}],
+        "lodging_assignments": {"1": "home", "2": "airport"},
+    }
+
+    def penalty(left, right, hotel):
+        if not revision:
+            return 0
+        moved = ("a" in right) + ("b" in right) + ("c" in left)
+        reversed_pair = any("a" in seq and "b" in seq and seq.index("b") < seq.index("a") for seq in (left, right))
+        return 45 * (hotel != "home") + 20 * moved + 5 * reversed_pair
+
     for seed in range(12):
         rng = random.Random(seed)
         costs = {pair: rng.randint(1, 40) for pair in itertools.permutations(nodes, 2)}
@@ -543,6 +565,7 @@ def test_four_visits_two_hotels_and_locked_nights_against_all_paths():
         for lock in ({}, {1: "other"}):
             best = min(
                 sum(costs[edge] for edge in itertools.pairwise(("start", *route[:split], hotel, *route[split:], "end")))
+                + penalty(route[:split], route[split:], hotel)
                 for route in itertools.permutations(stops)
                 for split in (1, 2, 3)
                 for hotel in (["other"] if lock else ["home", "other"])
@@ -558,8 +581,16 @@ def test_four_visits_two_hotels_and_locked_nights_against_all_paths():
                     days=2,
                     map_replan=use_map,
                     locked_nights=lock,
+                    parent_plan=parent if revision else None,
                 )
                 assert output["objective_value"] == pytest.approx(best)
+                assert output["best_bound"] == pytest.approx(best)
+                assert output["solver_backend"] == ("daily_path_dp" if use_map else "scipy_highs_milp")
+                if revision:
+                    first, second = output["days"]
+                    assert output["preservation_penalty_minutes"] == penalty(
+                        first["stop_ids"], second["stop_ids"], first["end_anchor_id"]
+                    )
                 if lock:
                     assert output["days"][0]["end_anchor_id"] == output["days"][1]["start_anchor_id"] == "other"
 

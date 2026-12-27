@@ -133,6 +133,19 @@ def test_a_requested_stay_cannot_be_replaced_by_a_preferred_short_outing():
     assert pinned["days"][1]["stop_ids"] == []
 
 
+@pytest.mark.parametrize("compact", [True, False])
+@pytest.mark.parametrize("reservation", [(), (2,)])
+def test_a_stay_prices_the_second_night_without_adding_driving(compact, reservation):
+    parent = {
+        "ordered_days": [{"day": d, "stop_ids": []} for d in range(1, 4)],
+        "lodging_assignments": {"1": "hotel", "2": "other"},
+    }
+    solution, _ = _three_days(map_replan=compact, parent_plan=parent, max_drive=2, stay_days=reservation)
+    assert solution["days"][1]["stop_ids"] == []
+    assert solution["preservation_penalty_minutes"] == 45
+    assert solution["objective_value"] == pytest.approx(4 + 45)
+
+
 def test_stays_match_enumeration_with_two_hotels_day_pins_and_directed_roads():
     stops, matrix = _fixture()
     ids = ("req0", "req1", "req2")
