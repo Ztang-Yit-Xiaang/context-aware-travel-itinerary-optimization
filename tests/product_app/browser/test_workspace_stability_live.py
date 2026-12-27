@@ -18,6 +18,7 @@ from test_e2e1_live_copilot_chat import (
     _http_record,
     _map_ack,
     _map_overlay_reachability,
+    _open_visit_details,
     _preserve_browser_evidence,
     _write_json,
     expect,
@@ -57,7 +58,7 @@ VISIBILITY = r"""selectors => {
           unoccluded:!!hit&&(hit===e||e.contains(hit)||hit.contains(e))};
       });
       const style=getComputedStyle(e);
-      return {selector,present:true,text:e.textContent,disabled:e.disabled??null,rect:rect(r),clip,
+      return {selector,present:true,text:e.textContent.trim() || e.getAttribute('aria-label') || '',disabled:e.disabled??null,rect:rect(r),clip,
         display:style.display,visibility:style.visibility,opacity:Number(style.opacity),
         visible_ratio:r.width*r.height>0?area/(r.width*r.height):0,points,ancestors};
     })};
@@ -79,6 +80,8 @@ METRIC_SCROLL_STATE = r"""() => {
 def metric_footer_reachability(page, root, initial, *, capture_end=False):
     """Native wheel reachability with explicit setup/restoration."""
     root.mkdir(parents=True, exist_ok=True)
+    page.keyboard.press("Control+Home")
+    page.wait_for_function("() => document.scrollingElement.scrollTop === 0")
     record = {
         "schema_version": "workspace-metric-scroll-v1",
         "before": page.evaluate(METRIC_SCROLL_STATE),
@@ -114,9 +117,16 @@ def metric_footer_reachability(page, root, initial, *, capture_end=False):
         page.wait_for_function("""() => {const e=document.querySelector('#metric-strip');
           return Math.abs(e.scrollLeft-(e.scrollWidth-e.clientWidth))<=1 && Math.abs(e.scrollTop-(e.scrollHeight-e.clientHeight))<=1;}""")
         record["end"] = page.evaluate(METRIC_SCROLL_STATE)
+        summary = page.locator("#metric-strip .metric:last-child details > summary")
+        summary.click()
+        note = page.locator("#metric-strip .metric:last-child small")
+        expect(note).to_be_visible()
+        note.scroll_into_view_if_needed()
         record["detail_visibility"] = page.evaluate(VISIBILITY, ["#metric-strip .metric:last-child small"])
         if capture_end:
             _capture_ready(page, root / "metric_end.png")
+        summary.click()
+        _map_ack(page)
     finally:
         view = page.evaluate(METRIC_SCROLL_STATE)
         if view["scroll_left"] or view["scroll_top"]:
@@ -214,8 +224,69 @@ def test_workspace_navigation_focus_and_map_identity(tmp_path: Path, width: int,
                 activate(page.locator(f'{nav} [data-route="/app/{route}"]'))
                 expect(page).to_have_url(f"{BASE_URL}/app/{route}")
 
+            def check_map_detail():
+                view = page.locator("#geographic-map")
+                status = page.locator("#map-render-status")
+                expect(status).to_have_attribute("data-map-status-code", "geographic_map_v2_ready")
+                if view.get_attribute("data-basemap-detail") == "overview":
+                    expect(status).to_have_class("map-render-status is-info")
+                    expect(status).to_have_text(
+                        "Overview map: street detail is limited here. Roads and stops are verified."
+                    )
+                    expect(status).to_be_visible()
+                    return "#map-render-status"
+                expect(view).to_have_attribute("data-basemap-detail", "detailed")
+                expect(status).to_have_class("map-render-status")
+                expect(status).to_have_text("Map ready with loaded local tiles and road-validated route layers.")
+                expect(status).to_be_hidden()
+                return ".textual-map-alternative > summary"
+
+            def show_nearby_places():
+                activate(page.locator("#map-interest-button"))
+                expect(page.locator(".interest-map-summary")).to_be_visible()
+                expect(page.locator("#interest-radius")).to_be_visible(timeout=30_000)
+                # Explore can reveal the list below the canvas. Return to the
+                # map once the actual results have taken their final space.
+                page.locator(".geographic-canvas").evaluate(
+                    "canvas => canvas.scrollIntoView({block:'center',behavior:'instant'})"
+                )
+                return _map_ack(page)
+
+            def stage_visit():
+                # The action bar is intentionally absent from an untouched trip.
+                # Exercise its actual hit targets with an unsaved visit change.
+                for control in ("#inline-undo", "#inline-preview"):
+                    expect(page.locator(control)).to_be_hidden()
+                    expect(page.locator(control)).to_be_disabled()
+                activate(page.locator("#map-edit-button"))
+                _open_visit_details(page)
+                activate(page.locator("#inspect-edit-stop"))
+                form = page.locator('#map-edit-dialog form[data-typed-operation="set_stop_duration"]')
+                minutes = form.locator('input[name="duration-preferred"]')
+                if not minutes.is_visible():
+                    activate(
+                        page.locator("#map-edit-dialog details", has_text="Duration and time window").locator("summary")
+                    )
+                minutes.fill("75")
+                with page.expect_response(
+                    lambda res: res.url.endswith("/draft/operations") and res.request.method == "POST"
+                ) as added:
+                    activate(form.locator('button[type="submit"]'))
+                assert added.value.status == 200
+                expect(page.locator("#toast-region")).to_contain_text("Change added to draft.")
+                activate(page.locator("#close-map-edit"))
+                activate(page.locator("#map-select-button"))
+                expect(page.locator("#inline-undo")).to_be_enabled()
+                expect(page.locator("#inline-preview")).to_be_enabled()
+                assert _map_ack(page) == initial
+
+            def discard_visit():
+                activate(page.locator("#inline-undo"))
+                expect(page.locator("#inline-undo")).to_be_hidden()
+                assert _map_ack(page) == initial
+
             def capture(label):
-                _capture_ready(page, root / f"{label}.png")
+                _capture_ready(page, root / f"{label}.png", full_page=not mobile)
                 value = page.evaluate("""() => ({
                   route:location.pathname, captured_at:new Date().toISOString(),
                   document_width:document.documentElement.scrollWidth, viewport_width:innerWidth,
@@ -318,10 +389,21 @@ def test_workspace_navigation_focus_and_map_identity(tmp_path: Path, width: int,
                 try:
                     page.goto(f"{BASE_URL}/app/itinerary", wait_until="domcontentloaded")
                     initial = _map_ack(page)
+                    activate(page.locator('.day-card[data-day="1"]'))
+                    expect(page.locator("#map-context-title")).to_contain_text("Golden Gate Bridge")
+                    if mobile:
+                        # Day selection navigates to the map on phones. Let its
+                        # first nearby search finish before changing the day.
+                        expect(page.locator("#interest-radius")).to_be_visible(timeout=30_000)
+                    stage_visit()
+                    if not mobile:
+                        navigate("map")
+                        _map_ack(page)
+                    page.locator("#inline-preview").evaluate(
+                        "button => button.scrollIntoView({block:'nearest',behavior:'instant'})"
+                    )
                     initial_ready = capture("initial_trip")
-                    metric_footer_reachability(page, root, initial)
                     map_view = page.locator("#geographic-map")
-                    map_status = page.locator("#map-render-status")
                     expect(map_view).to_have_attribute("data-map-ready", "true")
                     expect(map_view).to_have_attribute(
                         "data-map-coverage-method", "loaded_tile_projected_union_area_v1"
@@ -332,18 +414,7 @@ def test_workspace_navigation_focus_and_map_identity(tmp_path: Path, width: int,
                         "data-rendered-plan-content-hash", initial["active_plan_content_hash"]
                     )
                     expect(map_view).to_have_attribute("data-rendered-geometry-hash", initial["rendered_geometry_hash"])
-                    expect(map_status).to_have_attribute("data-map-status-code", "geographic_map_v2_ready")
-                    if map_view.get_attribute("data-basemap-detail") == "overview":
-                        expect(map_status).to_have_class("map-render-status is-warning")
-                        expect(map_status).to_have_text(
-                            "Overview basemap: this route extends beyond local detailed map coverage. "
-                            "Roads and stop positions are verified; local street detail is limited."
-                        )
-                        expect(map_status).to_be_visible()
-                    else:
-                        expect(map_view).to_have_attribute("data-basemap-detail", "detailed")
-                        expect(map_status).to_have_class("map-render-status")
-                        expect(map_status).to_be_hidden()
+                    check_map_detail()
                     if not mobile:
                         assert 500 <= initial_ready["container"]["height"] <= 760
                     assert page.locator(".map-mode-switch").count() == 0
@@ -361,12 +432,20 @@ def test_workspace_navigation_focus_and_map_identity(tmp_path: Path, width: int,
                                     or right["bottom"] <= left["y"]
                                 )
                         expect(page.locator(".map-context-card.guidance")).to_be_hidden()
+                    activate(page.locator("#toggle-checks"))
+                    capture("checks_open")
+                    metric_footer_reachability(page, root, initial)
+                    activate(page.locator("#toggle-checks"))
+                    discard_visit()
+                    if not mobile:
+                        navigate("itinerary")
                     for reload_index in range(3):
                         page.reload(wait_until="domcontentloaded")
                         assert _map_ack(page)["rendered_map_plan_id"] == initial["rendered_map_plan_id"]
                         capture("after_reload" if reload_index == 0 else f"after_reload_{reload_index + 1}")
 
                     activate(page.locator(".textual-map-alternative > summary"))
+                    activate(page.locator(".full-route > summary"))
                     expect(page.locator(".text-route-summary")).to_be_visible()
                     _write_json(
                         root / "text_route_before_selection.visibility.json",
@@ -406,8 +485,21 @@ def test_workspace_navigation_focus_and_map_identity(tmp_path: Path, width: int,
                     expect(page.locator(".text-route-summary")).to_have_attribute(
                         "data-plan-id", initial["rendered_map_plan_id"]
                     )
+                    activate(page.locator(".textual-map-alternative > summary"))
+                    stage_visit()
+                    activate(page.locator(".textual-map-alternative > summary"))
+                    if mobile:
+                        # Read the route above the sticky action bar, as on a phone.
+                        page.locator(".textual-map-alternative > summary").evaluate(
+                            "panel => panel.scrollIntoView({block:'center',behavior:'instant'})"
+                        )
+                        page.wait_for_function(
+                            "() => {const top = document.querySelector('.textual-map-alternative > summary').getBoundingClientRect().top; return top > 70 && top < 460;}"
+                        )
+                    check_map_detail()
                     capture("text_route_day5")
                     activate(page.locator(".textual-map-alternative > summary"))
+                    discard_visit()
                     activate(page.locator("#map-edit-button"))
                     _map_ack(page)
                     assert page.locator(".textual-map-alternative").get_attribute("open") is None
@@ -435,10 +527,15 @@ def test_workspace_navigation_focus_and_map_identity(tmp_path: Path, width: int,
                         },
                     )
                     navigate("itinerary")
+                    stage_visit()
                     capture("after_module_switching")
 
                     opener = page.locator("#open-copilot")
                     activate(opener)
+                    if mobile:
+                        # The drawer opens without summoning a software keyboard.
+                        expect(page.locator("#close-copilot")).to_be_focused()
+                        activate(page.locator("#copilot-input"))
                     expect(page.locator("#copilot-input")).to_be_focused()
                     page.locator("#copilot-input").fill("Unsaved UI test text; do not send.")
                     if mobile:
@@ -474,6 +571,10 @@ def test_workspace_navigation_focus_and_map_identity(tmp_path: Path, width: int,
                                     "at": datetime.now(UTC).isoformat(),
                                 }
                             )
+                            if width in (1024, 1440) and target_width == 560:
+                                if not page.locator("#metric-strip").is_visible():
+                                    activate(page.locator("#toggle-checks"))
+                                    _map_ack(page)
                             capture(f"copilot_width_{target_width}")
                             if width in (1024, 1440) and target_width == 560:
                                 before_reading = _map_ack(page)
@@ -484,6 +585,12 @@ def test_workspace_navigation_focus_and_map_identity(tmp_path: Path, width: int,
                                   })""")
                                 _write_json(root / "dock560_metric_word_lines.json", word_lines)
                                 assert word_lines and all(row["line_count"] == 1 for row in word_lines), word_lines
+                                page.locator("#main-workspace").focus()
+                                metric_footer_reachability(
+                                    page, root / "dock560_metrics", before_reading, capture_end=True
+                                )
+                                activate(page.locator("#toggle-checks"))
+                                assert show_nearby_places() == before_reading
                                 camera_state = (
                                     """() => {const m="""
                                     + CURRENT_MAP
@@ -492,10 +599,6 @@ def test_workspace_navigation_focus_and_map_identity(tmp_path: Path, width: int,
                                     bearing:m.getBearing(),pitch:m.getPitch()};}"""
                                 )
                                 camera_before = page.evaluate(camera_state)
-                                page.locator("#main-workspace").focus()
-                                metric_footer_reachability(
-                                    page, root / "dock560_metrics", before_reading, capture_end=True
-                                )
                                 page.evaluate("""() => {
                                   window.__compactNoticeScroll=[];
                                   const e=document.querySelector('.map-stage');
@@ -505,20 +608,38 @@ def test_workspace_navigation_focus_and_map_identity(tmp_path: Path, width: int,
                                 }""")
                                 stage = page.locator(".map-stage")
                                 stage_height = stage.evaluate("e=>e.scrollHeight")
-                                warning = page.evaluate(VISIBILITY, ["#map-render-status"])
+                                detail_selector = check_map_detail()
+                                summary = page.locator(detail_selector)
+                                summary.scroll_into_view_if_needed()
+                                warning = page.evaluate(VISIBILITY, [detail_selector])
+                                _write_json(root / "compact_notice.visibility.json", warning)
                                 assert warning["elements"][0]["visible_ratio"] >= 0.98
                                 assert all(point["unoccluded"] for point in warning["elements"][0]["points"])
-                                page.locator("#map-render-status").hover()
+                                nearby = page.locator(".interest-map-summary")
+                                scrolls = nearby.evaluate("panel => panel.scrollHeight > panel.clientHeight")
+                                nearby.hover()
                                 page.mouse.wheel(0, stage_height)
-                                expect(page.locator(".interest-map-summary")).to_be_in_viewport(ratio=0.98)
+                                if scrolls:
+                                    page.wait_for_function(
+                                        "() => document.querySelector('.interest-map-summary').scrollTop > 0"
+                                    )
+                                else:
+                                    # A short card lets the wheel reveal the list below the map.
+                                    expect(page.locator("#refresh-interest-regions")).to_be_in_viewport()
+                                    page.mouse.wheel(0, -stage_height)
+                                expect(nearby).to_be_in_viewport(ratio=0.98)
                                 notice = page.evaluate(VISIBILITY, [".interest-map-summary"])
                                 element = notice["elements"][0]
                                 assert element["visible_ratio"] >= 0.98
                                 assert all(point["unoccluded"] for point in element["points"])
                                 _capture_ready(page, root / "compact_interest_notice.png")
-                                page.locator(".interest-map-summary").hover()
-                                page.mouse.wheel(0, -stage_height)
-                                page.wait_for_function("() => document.querySelector('.map-stage').scrollTop===0")
+                                if scrolls:
+                                    nearby.hover()
+                                    page.mouse.wheel(0, -stage_height)
+                                page.wait_for_function(
+                                    "() => document.querySelector('.map-stage').scrollTop === 0 "
+                                    "&& document.querySelector('.interest-map-summary').scrollTop === 0"
+                                )
                                 _capture_ready(page, root / "compact_notice_restored.png")
                                 reading = {
                                     "map_before": before_reading,
@@ -538,6 +659,10 @@ def test_workspace_navigation_focus_and_map_identity(tmp_path: Path, width: int,
                                     root / "dock560_legend_attribution",
                                     expected_selected_id="bixby_creek_bridge_viewpoint",
                                 )
+                                activate(page.locator("#map-interest-button"))
+                                expect(page.locator(".interest-map-summary")).to_be_hidden()
+                                navigate("itinerary")
+                                _map_ack(page)
                         if width == 1440:
                             for resized_width in (1024, 1440):
                                 page.set_viewport_size({"width": resized_width, "height": height})
@@ -556,7 +681,9 @@ def test_workspace_navigation_focus_and_map_identity(tmp_path: Path, width: int,
                     expect(page.locator("#copilot-dock")).to_be_hidden()
                     expect(opener).to_be_focused()
                     capture("copilot_closed")
+                    discard_visit()
                     if mobile:
+                        show_nearby_places()
                         _map_overlay_reachability(
                             page,
                             root / "selected_stop_notices",
