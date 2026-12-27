@@ -196,7 +196,9 @@ def _pool(compiler, bundle, profile, target):
                 # day. Road minutes come from the independently evaluated trip.
                 key = point["place_id"]
                 if (point["km"] <= 65 or key == target) and (key not in nearest or point["km"] < nearest[key]["km"]):
-                    nearest[key] = dict(point, day=d)
+                    # Day comparisons distinguish explicit interests from the
+                    # choice model. A stop counts once if either supports it.
+                    nearest[key] = dict(point, day=d, fit=point["fit"] or bool(point.get("choice_fit")))
         choices.extend(nearest.values())
     choices.sort(key=lambda p: (p["place_id"] != target, not p["fit"], -p["score"], p["day"], p["place_id"]))
     return choices
@@ -348,7 +350,10 @@ def suggest_routes(compiler, session, profile, request, zh):
             "I couldn’t verify an extra stop with these dates and limits. Try a different stop or swap an existing one.",
             "按当前日期和限制，没找到核实可行的加站方案。可以换个地点，或改成替换一站。",
         ), None
-    personalized = len(cards) > 1 and any(row.active for row in profile.route_choices)
+    # A learned stop present in every option cannot distinguish their order.
+    learned = {p["place_id"] for p in pool if p.get("choice_fit")}
+    varies = len({len(learned.intersection(card.added_ids)) for card in cards}) > 1
+    personalized = len(cards) > 1 and (varies or any(row.active for row in profile.route_choices))
     warning = ""
     try:
         weights = route_weights(profile.route_choices if personalized else [])

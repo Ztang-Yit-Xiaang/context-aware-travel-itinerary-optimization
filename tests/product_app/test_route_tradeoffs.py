@@ -9,7 +9,8 @@ import numpy as np
 import pytest
 from pydantic import ValidationError
 from test_conversations import session
-from test_trip_choices import action, message
+from test_trip_choices import MOXI, SBMA, action, message
+from test_trip_choices import offer as day_offer
 
 from itinerary_system.product_app import indoor_options, route_options
 from itinerary_system.product_app.conversations import ConversationRepository
@@ -330,8 +331,61 @@ def test_keep_budget_scope_when_a_new_visit_is_on_a_different_day():
     assert all(p.visit_minutes[k] == v for k, v in old["visit_minutes"].items())
 
 
-@pytest.mark.parametrize("length", [1, 3])
-def test_every_whole_route_card_replays_with_the_real_evaluator(tmp_path, monkeypatch, length):
+def test_whole_route_counts_a_learned_theme_without_a_rating(tmp_path, monkeypatch):
+    current, _, _ = _personal_trip(tmp_path, monkeypatch, 3)
+    owner = replace(session(), accepted_plan_id=current.parent_plan_id)
+
+    def compare(profile, prefix=""):
+        query = route_options.route_request(prefix + "Compare routes with Point Lobos.")
+        _, event = route_options.suggest_routes(current, owner, profile, query, False)
+        return event.routes
+
+    def choose(index, *, under_pressure=False):
+        profile = TravelProfile()
+        menu = day_offer()
+        if under_pressure:
+            menu.alternatives[index].active = 235  # Five minutes to spare.
+        profile.observe(message(PreferenceEvent(indoor=menu)))
+        assert profile.record_pick(index)
+        assert not profile.ratings and not profile.signals and not profile.interests
+        return profile
+
+    # The earlier comparison was in Berkeley. The whole route can now add MOXI
+    # in Santa Barbara. The same trip without history supplies the control.
+    profile = choose(2)
+    before = compare(profile, "Just this once, ")
+    after = compare(profile)
+    assert not before.personalized and not any(c.matches for c in before.alternatives)
+    assert {c.signature for c in after.alternatives} == {c.signature for c in before.alternatives}
+    museum, direct = sorted(after.alternatives, key=lambda c: -len(c.added_ids))
+    assert MOXI in museum.added_ids and museum.matches == 1 and direct.matches == 0
+    assert before.alternatives[0] == direct
+    assert after.personalized and after.alternatives[0] == museum
+    assert museum.against(direct).extra_matches == 1
+    assert not profile.route_choices
+    limited = compare(choose(2, under_pressure=True))
+    assert not limited.personalized and limited.alternatives == before.alternatives
+    art = compare(choose(0)).alternatives[0]
+    assert SBMA in art.added_ids and MOXI not in art.added_ids and art.matches == 1
+
+    # The straight-road fixture rounds both routes to the same minute. It
+    # cannot teach a driving tradeoff. Use previous choices where there was one.
+    assert not direct.against(museum).informative()
+    profile.route_choices = [
+        RouteChoice(
+            source="copilot_turn_" + uuid4().hex,
+            decision="decision_" + uuid4().hex,
+            pairs=[RouteContrast(nights_kept=0, minutes_saved=2, extra_visits=-1, extra_matches=-1)],
+        )
+        for _ in range(3)
+    ]
+    assert compare(profile).alternatives == [direct, museum]
+    for row in profile.route_choices:
+        row.undone = True
+    assert compare(profile) == after
+
+
+def _personal_trip(tmp_path, monkeypatch, length):
     import test_accepted_plan_rules as accepted
 
     from itinerary_system.product_app import trip_replanner
@@ -354,6 +408,14 @@ def test_every_whole_route_card_replays_with_the_real_evaluator(tmp_path, monkey
         pace="active",
     )
     current, bundle = accepted._replan(compiler, request)
+    return current, bundle, pins
+
+
+@pytest.mark.parametrize("length", [1, 3])
+def test_every_whole_route_card_replays_with_the_real_evaluator(tmp_path, monkeypatch, length):
+    from itinerary_system.product_app import trip_replanner
+
+    current, bundle, pins = _personal_trip(tmp_path, monkeypatch, length)
     original = deepcopy(bundle["plan"])
     owner = replace(session(), accepted_plan_id=current.parent_plan_id)
     query = route_options.route_request("Compare routes with more stops").model_copy(
