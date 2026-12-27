@@ -19,27 +19,33 @@ from ..evaluation import PlanEvaluator, PlanEvaluatorConfig
 from ..plans.diff import PlanDiffBuilder
 from ..research_artifacts import PlanArtifactV2, PlannerRun, stable_content_hash
 from ..routing import RouteLegRequest, RouteMatrix, RouteMatrixCell, RouteMatrixRequest
+from .california_places import (
+    BIXBY,
+    CATALOG_VERSION,
+    CITY_ANCHORS,
+    CITY_VISITS,
+    COAST_VISITS,
+    DATED_ACCESS_POINTS,
+    GRANT_GROVE_DISPLAY,
+    GRANT_GROVE_NAME,
+    INDOOR_VISITS,
+    INLAND,
+    OPEN_DAY_STOPS,
+    PARKING,
+    POINT_LOBOS,
+    REDWOOD_TRAILHEAD,
+    SF_ACADEMY,
+)
 from .candidate_discovery import _haversine_m
 from .island_excursion import CHANNEL_ISLANDS, CHANNEL_URLS, EXCURSION, NOTICE, PORT
 from .official_travel import OFFICIAL_URLS, REDWOOD_URLS, VISITOR_ACCESS_URLS, read_official_sources
 from .official_visit_hours import (
-    GOLDEN_GATE_PARKING,
-    GOLDEN_GATE_PARKING_URL,
-    GRANT_GROVE_PARKING,
-    GRANT_GROVE_VISIT,
     VISIT_SOURCES,
     california_visit_access,
 )
 from .persistence import LocalStateLayout
 from .routing_runtime import RuntimeRoutingError, RuntimeRoutingService, route_endpoint_matches_snap
 from .trip_planning import (
-    BIXBY,
-    CITY_ANCHORS,
-    CITY_VISITS,
-    INDOOR_VISITS,
-    OPEN_DAY_STOPS,
-    POINT_LOBOS,
-    SF_ACADEMY,
     CheckedTripParameters,
     DatedBigSurParameters,
     IndividualizedTripParameters,
@@ -56,24 +62,7 @@ from .workspace import WorkspaceError
 from .yosemite_extension import NOTICE as YOSEMITE_NOTICE
 from .yosemite_extension import YOSEMITE_POIS, YOSEMITE_URLS, extend_yosemite_solution, validate_yosemite_extension
 
-INLAND = {
-    "yosemite_national_park",
-    "sequoia_national_park",
-    "kings_canyon_national_park",
-    "best_western_yosemite_way_station",
-    "yosemite_southgate_hotel",
-    "comfort_inn_sequoia_kings_canyon",
-}
 MAX_EVIDENCE_AGE_SECONDS = 1800
-STEARNS_PARKING_URL = "https://santabarbaraca.gov/getting-around/parking/maps-parking-lots"
-GRIFFITH_ACCESS_URL = "https://griffithobservatory.lacity.gov/visit/getting-here/"
-LAX_PARKING_URL = "https://www.lawa.org/transforminglax/projects/lax-economy-parking"
-STEARNS_ACCESS = "Drive to the Garden Street public parking lot, then walk to Stearns Wharf."
-GRIFFITH_ACCESS = "Drive to the public parking area near the Greek Theatre, then take DASH or walk uphill to the Observatory. Check event parking restrictions."
-LAX_ACCESS = "The driving route ends at the LAX Economy Parking entrance on W 94th Street. Take the airport shuttle to the terminal."
-DATED_ACCESS_POINTS = {"golden_gate_bridge": GOLDEN_GATE_PARKING, "kings_canyon_national_park": GRANT_GROVE_PARKING}
-GRANT_GROVE_DISPLAY = (36.7399374, -118.9633894)
-GRANT_GROVE_NAME = "Kings Canyon National Park (Grant Grove)"
 
 
 def _fixed_replacement(parameters, parent):
@@ -204,10 +193,9 @@ def _worship_fields(visit):
 
 def _personal_places(compiler, parameters, stops, points, names, access_sources):
     """Resolve extra pins from the same map inventory. Never route to model coordinates."""
-    from .service_places import COAST_VISITS
 
     wanted = set(parameters.required_place_ids) | set(parameters.excluded_place_ids)
-    for key in wanted & {"uc_berkeley", "elephant_seal", "santa_barbara"}:
+    for key in wanted & (COAST_VISITS.keys() - {"hearst_castle", CHANNEL_ISLANDS}):
         pin = COAST_VISITS[key]
         points[key] = pin["latitude"], pin["longitude"]
         names[key] = pin["name"]
@@ -333,36 +321,24 @@ def _catalog(compiler, parameters):
             {str(p.get("poi_id") or p.get("stop_id")): deepcopy(p) for p in compiler.parent_plan["selected_stops"]}
         )
     access_sources = {}
+    parking = {"stearns_wharf"} & stops.keys()
     if isinstance(parameters, DatedBigSurParameters) and DATED_ACCESS_POINTS.keys() <= stops.keys():
-        # OSM ways 91814413 (visitor lot aisle) and 112654674 (village parking).
-        points.update(DATED_ACCESS_POINTS)
-        access_sources.update(golden_gate_bridge=GOLDEN_GATE_PARKING_URL, kings_canyon_national_park=GRANT_GROVE_VISIT)
-        stops["golden_gate_bridge"].update(
-            access_note="Drive to the southeast visitor parking lot by the Welcome Center, then walk to the east sidewalk.",
-            official_url=GOLDEN_GATE_PARKING_URL,
-        )
+        parking.update(DATED_ACCESS_POINTS)
         names["kings_canyon_national_park"] = GRANT_GROVE_NAME
         stops["kings_canyon_national_park"].update(
             attraction_name=GRANT_GROVE_NAME,
             latitude=GRANT_GROVE_DISPLAY[0],
             longitude=GRANT_GROVE_DISPLAY[1],
-            access_note="Use Grant Grove Village parking for the Kings Canyon Visitor Center on Highway 180.",
-            official_url=GRANT_GROVE_VISIT,
         )
-    if "stearns_wharf" in stops:
-        # City of Santa Barbara GIS layer 353, public lot OBJECTID 57.
-        points["stearns_wharf"] = (34.41433, -119.68766)
-        stops["stearns_wharf"].update(access_note=STEARNS_ACCESS, official_url=STEARNS_PARKING_URL)
-        access_sources["stearns_wharf"] = STEARNS_PARKING_URL
     if fresh or _fixed_replacement(parameters, compiler.parent_plan) is not None:
-        if "griffith_observatory" in stops:
-            # Public parking polygon OpenStreetMap way 721668058.
-            points["griffith_observatory"] = (34.120747, -118.296812)
-            stops["griffith_observatory"].update(access_note=GRIFFITH_ACCESS, official_url=GRIFFITH_ACCESS_URL)
-            access_sources["griffith_observatory"] = GRIFFITH_ACCESS_URL
-        # Use the public 94th Street approach instead of the restricted terminal loop.
-        points["los_angeles_international_airport"] = (33.951264, -118.390012)
-        access_sources["los_angeles_international_airport"] = LAX_PARKING_URL
+        parking.update({"griffith_observatory"} & stops.keys())
+        parking.add(CITY_ANCHORS["Los Angeles"])
+    for key in sorted(parking):
+        access = PARKING[key]
+        points[key] = access.parking
+        access_sources[key] = access.source
+        if key in stops:
+            stops[key].update(access_note=access.note, official_url=access.source)
     for item in compiler._build_candidates(compiler._bundles_by_plan).values():
         stops.setdefault(
             item.candidate_id,
@@ -392,15 +368,16 @@ def _catalog(compiler, parameters):
             "visit_duration_minutes": 45,
             "source_list": "repository_curated_social_places",
         }
-    points["hearst_castle"] = (35.65082726, -121.18603425666667)
-    names["hearst_castle"] = "Hearst Castle · Visitor Center"
+    castle = COAST_VISITS["hearst_castle"]
+    points["hearst_castle"] = castle["latitude"], castle["longitude"]
+    names["hearst_castle"] = castle["name"]
     stops["hearst_castle"] = {
         "poi_id": "hearst_castle",
         "attraction_name": names["hearst_castle"],
         "city": "San Simeon",
         "latitude": points["hearst_castle"][0],
         "longitude": points["hearst_castle"][1],
-        "visit_duration_minutes": 180,
+        "visit_duration_minutes": castle["minutes"],
         "source_list": "OSM way 90955598; official Hearst Castle visitor-center access",
         "official_url": "https://hearstcastle.org/plan/faqs/",
         "tour_reservation_status": "not_verified",
@@ -421,14 +398,14 @@ def _catalog(compiler, parameters):
         "access_note": NOTICE,
     }
     # NPS REDW trailhead feature 30580, not the park's discovery/display centroid.
-    points["redwood_national_park"] = (41.304183, -124.018552)
+    points["redwood_national_park"] = REDWOOD_TRAILHEAD
     names["redwood_national_park"] = "Redwood National Park · Lady Bird Johnson Grove"
     stops["redwood_national_park"] = {
         "poi_id": "redwood_national_park",
         "attraction_name": names["redwood_national_park"],
         "city": "Orick",
-        "latitude": 41.304183,
-        "longitude": -124.018552,
+        "latitude": REDWOOD_TRAILHEAD[0],
+        "longitude": REDWOOD_TRAILHEAD[1],
         "visit_duration_minutes": 90,
         "source_list": "NPS REDW trailhead feature 30580; Lady Bird Johnson Grove walking guide",
         "official_url": REDWOOD_URLS["redwood_walk"],
@@ -1052,7 +1029,7 @@ def validate_planning_bundle(parent, bundle, *, check_age=True, restoring_accept
     if redwood_stops and (
         len(redwood_stops) != 1
         or redwood_stops[0].get("visit_duration_minutes") != 90
-        or (redwood_stops[0].get("latitude"), redwood_stops[0].get("longitude")) != (41.304183, -124.018552)
+        or (redwood_stops[0].get("latitude"), redwood_stops[0].get("longitude")) != REDWOOD_TRAILHEAD
         or next(row["park_access"] for row in sources if row["source_id"] == "redwood_conditions")
         not in {"open", "open_with_hazards"}
     ):
@@ -1379,6 +1356,7 @@ def compile_trip_replan(compiler, operations, *, read_only=False, refresh_expire
                     if p not in required
                 )
             solution["candidate_stop_ids"] = sorted(stops)
+            solution["place_catalog_version"] = CATALOG_VERSION
             matrix = replace(matrix, cells=cells)
             matrix_record = _matrix_record(matrix)
             request_id = "trip_request_" + identity
@@ -1482,10 +1460,10 @@ def compile_trip_replan(compiler, operations, *, read_only=False, refresh_expire
                 ],
                 "notices": [
                     "Road times exclude live traffic. Hotel availability is not booked or verified.",
-                    *([STEARNS_ACCESS] if "stearns_wharf" in plan.sequence else []),
+                    *([PARKING["stearns_wharf"].note] if "stearns_wharf" in plan.sequence else []),
                     *([stops[SF_ACADEMY]["access_note"]] if SF_ACADEMY in plan.sequence else []),
-                    *([GRIFFITH_ACCESS] if "griffith_observatory" in access_sources else []),
-                    *([LAX_ACCESS] if end in access_sources and end == "los_angeles_international_airport" else []),
+                    *([PARKING["griffith_observatory"].note] if "griffith_observatory" in access_sources else []),
+                    *([PARKING[end].note] if end in access_sources and end == CITY_ANCHORS["Los Angeles"] else []),
                     *(
                         [
                             f"Personalized profile: {parameters.total_days} days, {parameters.pace} pace, {pace_limits(parameters)[0]:g} driving minutes/day maximum; interests: {', '.join(parameters.interests) or 'existing trip'}. Rest days can stay at the same hotel with no scheduled visits or driving.",

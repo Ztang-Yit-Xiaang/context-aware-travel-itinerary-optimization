@@ -13,10 +13,10 @@ import numpy as np
 import requests
 
 from ..blueprint_core import SOCIAL_MUST_GO_PLACES
-from .service_places import COAST_VISITS
+from .california_places import COAST_VISITS, INDOOR_VISITS, PERSONAL_VISITS
+from .california_places import FORECAST_TAGS as TAGS
 from .travel_preferences import LABELS
 from .trip_planning import (
-    PERSONAL_VISITS,
     DayFitParameters,
     IndoorTripParameters,
     PersonalTripParameters,
@@ -39,21 +39,6 @@ UNITS = {
     "temperature_2m_min": "°C",
 }
 # Tags for public places already present in the planner's road catalogue.
-TAGS = {
-    "golden_gate_bridge": ["coast", "scenic_stop"],
-    "stanford_university_main_quad": ["culture"],
-    "uc_berkeley": ["culture"],
-    "stearns_wharf": ["coast"],
-    "santa_barbara_county_courthouse": ["historical", "architecture", "culture"],
-    "santa_barbara": ["culture", "downtown"],
-    "hearst_castle": ["historical"],
-    "elephant_seal": ["coast", "nature"],
-    "point_lobos_state_natural_reserve": ["coast", "nature", "hiking"],
-    "pfeiffer_big_sur_state_park": ["nature", "hiking"],
-    "griffith_observatory": ["museum"],
-    "hollywood_walk_of_fame": ["culture"],
-    "tcl_chinese_theatre": ["culture"],
-}
 
 
 def _reading(daily, index):
@@ -170,7 +155,6 @@ def _forecast(points, *, wait_after_failure=False):
 
 def suggestion_contexts(root, departure, days, candidates):
     """Batch public candidate locations only. Never send an account or its choices."""
-    from .trip_planning import INDOOR_VISITS
     from .trip_replanner import discovery_places
 
     today = datetime.now(ZoneInfo(ZONE)).date()
@@ -351,7 +335,7 @@ def _alternatives(bundle, places, profile, grids, start, today, visits):
                 )
             )
     swaps = []
-    for _, choice in sorted(choices, key=lambda row: -row[0]):
+    for _, choice in sorted(choices, key=lambda row: (-row[0], row[1]["day"], row[1]["place_id"])):
         if all(other["name"] != choice["name"] for other in swaps):
             swaps.append(choice)
     if swaps:

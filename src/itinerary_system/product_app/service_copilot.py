@@ -1062,19 +1062,11 @@ class CopilotServiceMixin:
     @staticmethod
     def _visit_offer(context, view, message):
         """Only resolve a single local visit. Complex constraints stay with the trip planner."""
+        from .california_places import COAST_VISITS, VISIT_ALIASES
         from .copilot_answers import _question_day
-        from .service_places import COAST_VISITS
-        from .trip_planning import PLACE_ALIASES
 
-        aliases = {
-            "uc_berkeley": COAST_VISITS["uc_berkeley"]["aliases"],
-            "hearst_castle": (*PLACE_ALIASES["hearst_castle"], "赫氏城堡"),
-            "elephant_seal": ("elephant seal", "piedras blancas", "象海豹", "海象", "walrus"),
-            "santa_barbara": ("santa barbara", "聖塔芭芭拉", "圣塔芭芭拉", "聖巴巴拉", "圣巴巴拉"),
-            "channel_islands": (*PLACE_ALIASES["channel_islands"], "channel island"),
-        }
         matches = [
-            key for key, names in aliases.items() if any(name.casefold() in message.casefold() for name in names)
+            key for key, names in VISIT_ALIASES.items() if any(name.casefold() in message.casefold() for name in names)
         ]
         if (
             len(matches) != 1

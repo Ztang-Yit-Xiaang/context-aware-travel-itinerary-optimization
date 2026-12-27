@@ -7,10 +7,10 @@ from datetime import UTC, datetime
 from difflib import SequenceMatcher
 from typing import Any
 
+from .california_places import COAST_VISITS, DRIVING_ACCESS
 from .candidate_discovery import _haversine_m, discover_poi_candidates
 from .conversations import ConversationError
 from .interest_regions import discover_interest_regions
-from .island_excursion import PORT
 from .map_interactions import SnapPreviewV1
 from .models import (
     DraftOperationV1,
@@ -60,7 +60,6 @@ from .proposal_integrity import (  # noqa: F401  (re-exported: callers import th
     _replay_role_certificate_with_persisted_timestamp,
     _verify_role_proposal_integrity,
 )
-from .route_delta import DRIVING_ACCESS
 from .service_support import (  # noqa: F401  (re-exported: callers import these from here)
     CopilotServiceError,
     _ineligible_message,
@@ -76,64 +75,6 @@ from .service_support import (  # noqa: F401  (re-exported: callers import these
 )
 from .travel_preferences import TravelProfile
 from .workspace import WorkspaceError
-
-# Map entries are access points. Use the same coordinates in chat and the pin editor.
-# Sources: visitor-center access in trip_replanner, elephantseal.org/plan-your-visit/,
-# ca_gateway_santa_barbara in the statewide catalog, and the port in island_excursion.
-COAST_VISITS = {
-    # Visitor Center directions: https://visit.berkeley.edu/map-directions/directions-parking
-    "uc_berkeley": dict(
-        place_categories=["culture", "campus", "architecture", "campus_architecture"],
-        name="UC Berkeley campus via Stadium Parking Garage",
-        latitude=37.8718797,
-        longitude=-122.2528939,
-        minutes=60,
-        aliases=(
-            "UC Berkeley",
-            "University of California Berkeley",
-            "加州大學柏克萊分校",
-            "加州大学伯克利分校",
-            "伯克利大学",
-            "伯克利大學",
-            "柏克萊大學",
-            "伯克利分校",
-            "柏克萊分校",
-        ),
-        note="Drive to 2175 Piedmont Ave and walk to campus. Check event restrictions and parking availability.",
-    ),
-    "hearst_castle": dict(
-        place_categories=["culture", "historical", "architecture"],
-        name="Hearst Castle · Visitor Center",
-        latitude=35.65082726,
-        longitude=-121.18603425666667,
-        minutes=180,
-        note="Check tour times, tickets and the shuttle before you go.",
-    ),
-    "elephant_seal": dict(
-        place_categories=["nature", "coast", "wildlife"],
-        name="Elephant Seal Vista Point",
-        latitude=35.66293,
-        longitude=-121.25706,
-        minutes=30,
-        note="Elephant seals, not walruses. Wildlife sightings vary.",
-    ),
-    "santa_barbara": dict(
-        place_categories=["culture", "downtown"],
-        name="Santa Barbara · Downtown",
-        latitude=34.4208,
-        longitude=-119.6982,
-        minutes=60,
-        note="This is a downtown stop. Pick another point for a specific address.",
-    ),
-    "channel_islands": dict(
-        place_categories=["nature", "coast", "ferry"],
-        name="Channel Islands · Ventura Harbor ferry",
-        latitude=PORT[1],
-        longitude=PORT[0],
-        minutes=480,
-        note="480 min for check-in, ferry both ways and Santa Cruz Island. Verify tickets and sailings separately.",
-    ),
-}
 
 
 def map_visit_minutes(key, point, target):

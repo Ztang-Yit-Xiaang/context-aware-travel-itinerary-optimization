@@ -16,19 +16,10 @@ from typing import Any
 from ..routing import ROAD_ROUTE_CACHE_FILENAME, freeze_route_evidence_bundle
 from ..routing.matrix import load_route_matrix_from_cache, validate_route_matrix
 from ..routing.road_cache_builder import ROAD_ROUTE_CACHE_AUDIT_FILENAME, ROAD_ROUTE_REQUESTS_FILENAME
+from .california_places import DRIVING_ACCESS
 from .workspace import WorkspaceError
 
 _MAP_STOP_NODE = re.compile(r"waypoint_[0-9a-f]{32}")
-
-
-# The original pier and observatory lie outside the road provider's 350 m
-# radius. Use trip_replanner's existing public parking approaches for new legs.
-DRIVING_ACCESS = {
-    "stearns_wharf": ((34.410121, -119.685609), (34.41433, -119.68766)),
-    "griffith_observatory": ((34.119175, -118.300375), (34.120747, -118.296812)),
-    # The terminal loop returns an access restriction. Use the economy lot.
-    "los_angeles_international_airport": ((33.942502, -118.407858), (33.951264, -118.390012)),
-}
 
 
 # A road re-fetched for the same place may snap a few metres away; about 28 m, the same

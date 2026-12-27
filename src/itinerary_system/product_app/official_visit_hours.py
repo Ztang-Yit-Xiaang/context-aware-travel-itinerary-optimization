@@ -2,16 +2,18 @@
 
 from datetime import date, timedelta
 
+from .california_places import PARKING
+
+GOLDEN_GATE_PARKING = PARKING["golden_gate_bridge"].parking
+GOLDEN_GATE_PARKING_URL = PARKING["golden_gate_bridge"].source
+GRANT_GROVE_PARKING = PARKING["kings_canyon_national_park"].parking
+
 REVIEWED_ON = "2026-11-12"
 CEDAR_GROVE_CLOSURE = date(2026, 11, 13)
 SEKI_HOURS = "https://www.nps.gov/seki/planyourvisit/hours.htm"
 SEKI_CLOSURE = "https://www.nps.gov/seki/planyourvisit/conditions.htm"
-GOLDEN_GATE_PARKING = (37.807517, -122.474537)
-GRANT_GROVE_PARKING = (36.740050, -118.962787)
-GOLDEN_GATE_PARKING_URL = "https://www.goldengate.org/bridge/visiting-the-bridge/directions-parking/"
 GRANT_GROVE_ROADS = "https://www.nps.gov/seki/planyourvisit/road-conditions.htm"
 GRANT_GROVE_HOURS = "https://www.nps.gov/seki/planyourvisit/visitorcenters.htm"
-GRANT_GROVE_VISIT = "https://www.nps.gov/thingstodo/visit-kings-canyon-visitor-center.htm"
 VISIT_SOURCES = {
     "golden_gate_bridge": "https://www.goldengate.org/bridge/visiting-the-bridge/bikes-pedestrians/",
     "stanford_university_main_quad": "https://osep.stanford.edu/policies/policy-regarding-use-main-quadrangle-memorial-court",
@@ -20,7 +22,7 @@ VISIT_SOURCES = {
     "kings_canyon_national_park": SEKI_HOURS,
     "point_lobos_state_natural_reserve": "https://www.parks.ca.gov/?page_id=571",
     "stearns_wharf": "https://santabarbaraca.gov/things-do/waterfront/about-stearns-wharf",
-    "griffith_observatory": "https://griffithobservatory.lacity.gov/visit/getting-here/",
+    "griffith_observatory": PARKING["griffith_observatory"].source,
 }
 
 

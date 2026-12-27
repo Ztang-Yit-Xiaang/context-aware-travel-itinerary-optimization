@@ -11,44 +11,16 @@ from zoneinfo import ZoneInfo
 import numpy as np
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
+from .california_places import BRIEF_ALIASES as PLACES
+from .california_places import INDOOR_VISITS, OPEN_DAY_STOPS
+from .california_places import PLACES as CATALOG
 from .choice_learning import THEMES, TOPIC_LABELS, weather_scenario
 from .copilot_answers import TasteEvidence
 from .models import CopilotIntentV1, CopilotIntentV2, CopilotInterpretationV1, CopilotInterpretationV2
 from .persistence import run_blocking_to_completion
 from .travel_preferences import _SITUATIONAL, PreferenceEvent, TravelProfile, _local_signals, dialogue_evidence
-from .trip_planning import CITY_VISITS, INDOOR_VISITS, OPEN_DAY_STOPS, PLACE_ALIASES, PersonalTripParameters
+from .trip_planning import PersonalTripParameters
 
-PLACES = {
-    **PLACE_ALIASES,
-    **{key: (key.removeprefix("ca_gateway_").replace("_", " ").title(),) for key in CITY_VISITS},
-    "interest_poi_681c39995fa57dba": ("MOXI - The Wolf Museum Of Exploration + Innovation",),
-    "interest_poi_b53e3ac3f32496d4": ("Santa Barbara Historical Museum",),
-    "interest_poi_628faa9a926ed7e1": ("Santa Barbara Museum of Art",),
-    "interest_poi_f563b1efe55e2763": ("Santa Barbara Museum of Natural History",),
-    "osm_way_132666336": ("Museum of American Heritage",),
-    "osm_way_275865140": ("Santa Barbara Maritime Museum",),
-    "osm_way_288340246": ("Walt Disney Family Museum",),
-    "osm_relation_12236339": ("Cantor Arts Center",),
-    "ucb_berkeley_art_museum_and_pacific_film_archive": ("Berkeley Art Museum and Pacific Film Archive",),
-    "ucb_lawrence_hall_of_science": ("Lawrence Hall of Science",),
-    "sf_museum_of_modern_art": (
-        "San Francisco Museum of Modern Art",
-        "SFMOMA",
-        "旧金山现代艺术博物馆",
-        "舊金山現代藝術博物館",
-    ),
-    "sf_california_academy_of_sciences": ("California Academy of Sciences", "Cal Academy", "加州科学院", "加州科學院"),
-    "golden_gate_bridge": ("Golden Gate Bridge", "Golden Gate", "金门大桥", "金門大橋"),
-    "stanford_university_main_quad": ("Stanford", "斯坦福", "史丹佛"),
-    "stearns_wharf": ("Stearns Wharf", "斯特恩码头", "斯特恩碼頭"),
-    "griffith_observatory": ("Griffith Observatory", "Griffith", "格里菲斯天文台"),
-    "hollywood_walk_of_fame": ("Hollywood Walk of Fame", "星光大道"),
-    "tcl_chinese_theatre": ("TCL Chinese Theatre", "Chinese Theatre"),
-    "santa_barbara_county_courthouse": ("Santa Barbara County Courthouse",),
-    "uc_berkeley": ("UC Berkeley", "University of California, Berkeley", "伯克利", "柏克萊"),
-    "elephant_seal": ("Elephant Seal Vista Point", "Piedras Blancas Elephant Seal Rookery", "elephant seal", "象海豹"),
-    "santa_barbara": ("Santa Barbara", "圣巴巴拉", "聖塔芭芭拉"),
-}
 # Pasted schedules often use bulleted or numbered days. Recognize the same
 # rows when verifying pinned stops and when excluding copied prose from memory.
 DAY = re.compile(r"(?:[-*•]\s*|\d{1,2}[.)]\s+)?(?:\bday\s*(\d+)\b|第\s*(\d+)\s*天)", re.I)
@@ -205,11 +177,10 @@ def _open_day_weights(profile, params, weather=None):
     for key in sorted(
         (OPEN_DAY_STOPS.keys() | INDOOR_VISITS.keys()) - set(params.required_place_ids) - set(params.excluded_place_ids)
     ):
+        theme = CATALOG[key].theme
         if key in INDOOR_VISITS:
-            theme = INDOOR_VISITS[key][0]
             tags = [theme, "indoor", "museum", "博物馆", "博物館", *THEMES.get(theme, ())]
         else:
-            theme = OPEN_DAY_STOPS[key]
             tags = [theme]
         pool.append(dict(place_id=key, name=PLACES[key][0], theme=theme, place_categories=tags))
     # Use fit without the exploration bonus. Repeated previews of one proposal
@@ -507,7 +478,7 @@ async def trip_proposal(profile, text, brief, *, online, root):
         )
     elif favored:
         best = max(favored, key=params.preference_minutes.get)
-        theme = INDOOR_VISITS[best][0] if best in INDOOR_VISITS else OPEN_DAY_STOPS[best]
+        theme = CATALOG[best].theme
         en, cn = TOPIC_LABELS[theme]
         message += (
             f" 我会根据你的偏好，在留白的日子优先考虑{cn}，路线和时间合适才会加入。"

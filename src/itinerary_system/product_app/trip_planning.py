@@ -12,87 +12,25 @@ from typing import Any, ClassVar, Literal
 from pydantic import BaseModel, ConfigDict, Field, model_serializer, model_validator
 
 from ..daily_limits import REST_DAY_MAX_DRIVING_MINUTES, daily_limits_for_pace, required_rest_days
+from .california_places import (
+    BIXBY,
+    CITY_ANCHORS,
+    INDOOR_VISITS,
+    OPEN_DAY_STOPS,
+    PERSONAL_VISITS,
+    PLACE_ALIASES,
+    POINT_LOBOS,
+    TRIP_PLACE_IDS,
+)
+from .california_places import (
+    CITY_VISITS as CITY_VISITS,
+)
 from .models import CopilotContextV2, CopilotIntentV1, CopilotIntentV2, CopilotInterpretationV1, CopilotInterpretationV2
 
 TRIP_REPLAN = "replan_trip"
-BIXBY = "bixby_creek_bridge_viewpoint"
-POINT_LOBOS = "point_lobos_state_natural_reserve"
 _DATE_RANGE_JOINER = r"(?:[-–—]|至|到|\b(?:through|to)\b)"
 _MONTH_NUMBERS = {alias.lower(): number for number, name in enumerate(month_name) if name for alias in (name, name[:3])}
 _MONTH_NAMES = "|".join(sorted(_MONTH_NUMBERS, key=len, reverse=True))
-CITY_ANCHORS = {
-    "San Francisco": "san_francisco_international_airport",
-    "Los Angeles": "los_angeles_international_airport",
-}
-PLACE_ALIASES = {
-    "redwood_national_park": (
-        "Redwood National Park",
-        "Red Wood National Park",
-        "Redwoods National Park",
-        "Redwood National and State Parks",
-        "紅木國家公園",
-        "红木国家公园",
-    ),
-    "channel_islands": ("Channel Islands", "海峽群島", "海峡群岛"),
-    "hearst_castle": ("Hearst Castle", "赫斯特城堡", "赫氏古堡", "赫斯特古堡"),
-    "kings_canyon_national_park": ("Kings Canyon", "國王峽谷", "国王峡谷"),
-    "yosemite_national_park": ("Yosemite", "優勝美地", "优胜美地"),
-    "sequoia_national_park": ("Sequoia", "紅杉國家公園", "红杉国家公园"),
-    BIXBY: ("Bixby", "比克斯比大橋", "比克斯比大桥"),
-    POINT_LOBOS: ("Point Lobos", "羅伯斯角", "罗伯斯角"),
-    "pfeiffer_big_sur_state_park": ("Pfeiffer Big Sur",),
-}
-TRIP_PLACE_IDS = frozenset(PLACE_ALIASES) | {
-    "golden_gate_bridge",
-    "stanford_university_main_quad",
-    "stearns_wharf",
-    "griffith_observatory",
-    "hollywood_walk_of_fame",
-    "tcl_chinese_theatre",
-    "santa_barbara_county_courthouse",
-}
-
-
-CITY_VISITS = frozenset(
-    {
-        "ca_gateway_monterey",
-        "ca_gateway_santa_cruz",
-        "ca_gateway_san_luis_obispo",
-        "ca_gateway_sacramento",
-        "ca_gateway_san_diego",
-        "ca_gateway_palm_springs",
-    }
-)
-# Reviewed indoor galleries in the hash-pinned discovery catalogue. Weekday
-# exclusions are a coarse filter only. No ticket or opening time is guaranteed.
-SF_ACADEMY = "sf_california_academy_of_sciences"
-INDOOR_VISITS = {
-    "interest_poi_628faa9a926ed7e1": ("art", {0}),  # Santa Barbara Museum of Art
-    "interest_poi_b53e3ac3f32496d4": ("history", {0, 1}),
-    "interest_poi_f563b1efe55e2763": ("nature", set()),
-    "interest_poi_681c39995fa57dba": ("science", set()),  # MOXI exhibit floors
-    "osm_way_275865140": ("maritime", {2}),
-    "osm_way_288340246": ("animation", {0, 1, 2}),
-    "osm_way_132666336": ("history", {0, 1, 2, 3}),
-    "ucb_berkeley_art_museum_and_pacific_film_archive": ("art", {0, 1}),
-    "ucb_lawrence_hall_of_science": ("science", {0, 1}),
-    "osm_relation_12236339": ("art", {0, 1}),
-    "sf_museum_of_modern_art": ("art", {2}),
-    SF_ACADEMY: ("science", set()),
-}
-
-# The original open-day pool. Extra indoor candidates need a positive match.
-OPEN_DAY_STOPS = {
-    "golden_gate_bridge": "coast",
-    "stanford_university_main_quad": "culture",
-    POINT_LOBOS: "coast",
-    "stearns_wharf": "coast",
-    "griffith_observatory": "science",
-    "santa_barbara_county_courthouse": "history",
-    "hollywood_walk_of_fame": "culture",
-    "tcl_chinese_theatre": "culture",
-    "yosemite_national_park": "nature",
-}
 
 
 def indoor_closed(stamp, theme, weekdays):
@@ -102,11 +40,6 @@ def indoor_closed(stamp, theme, weekdays):
         or (stamp.month, stamp.day) in {(12, 25), (1, 1)}
         or (theme == "nature" and (stamp.month, stamp.day) == (12, 24))
     )
-
-
-PERSONAL_VISITS = (
-    TRIP_PLACE_IDS | CITY_VISITS | frozenset(INDOOR_VISITS) | {"uc_berkeley", "elephant_seal", "santa_barbara"}
-)
 
 
 class TripPlanParameters(BaseModel):
