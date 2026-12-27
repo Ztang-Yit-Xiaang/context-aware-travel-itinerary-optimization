@@ -151,9 +151,13 @@ def test_a_stop_moved_onto_its_weekly_closing_day_is_refused_and_cannot_be_saved
     trip.service.workspace.clear_draft(session)
 
 
-def test_moving_a_visit_into_a_reserved_stay_is_explained_and_cannot_be_saved(monkeypatch, tmp_path):
+@pytest.mark.parametrize("consecutive", [False, True], ids=["new-road", "reused-roads"])
+def test_moving_a_visit_into_a_reserved_stay_is_explained_and_cannot_be_saved(monkeypatch, tmp_path, consecutive):
     monkeypatch.setattr(replanner, "read_official_sources", _official)
-    pins = {GOLDEN_GATE: 1, "uc_berkeley": 3, "stanford_university_main_quad": 4}
+    stays = [2, 3] if consecutive else [2]
+    outing = "sf_california_academy_of_sciences" if consecutive else "uc_berkeley"
+    last = "stanford_university_main_quad"
+    pins = {GOLDEN_GATE: 1, outing: stays[-1] + 1, last: stays[-1] + 2}
     # The browser checks geometric length. Use exact straight-line lengths
     # in this fixture, without the storage stress fixture's detour factor.
     roads = _StraightRoads()
@@ -162,8 +166,8 @@ def test_moving_a_visit_into_a_reserved_stay_is_explained_and_cannot_be_saved(mo
         PersonalTripParameters(
             start_city="San Francisco",
             end_city="San Francisco",
-            total_days=4,
-            stay_days=[2],
+            total_days=pins[last],
+            stay_days=stays,
             required_place_ids=list(pins),
             visit_days=pins,
             visit_minutes={},
@@ -171,7 +175,12 @@ def test_moving_a_visit_into_a_reserved_stay_is_explained_and_cannot_be_saved(mo
         )
     )
     original = trip.plan["content_hash"]
-    refused = trip.preview(move("stanford_university_main_quad", 2))
+    # Moving the entire round trip to the previous day can reuse every
+    # directed road. The reason it fails must still reach the traveler.
+    refused = trip.preview(move(outing if consecutive else last, stays[-1]))
+    assert f"Day {stays[-1]} was reserved" in refused["message"]
+    if consecutive:
+        assert refused["route_validation"]["matrix_id"] == trip.compiler._base_bundle.route_matrix["matrix_id"]
     assert refused["state"] == "ineligible"
     assert "hotel_stay_changed" in failure_codes(refused)
     session = trip._refresh().public_dict()
@@ -184,7 +193,8 @@ def test_moving_a_visit_into_a_reserved_stay_is_explained_and_cannot_be_saved(mo
                 before_session=before,
                 expected={**before, "parent_plan_content_hash": original},
                 preview={"proposal": refused, "session": session},
-                reserved_stay=2,
+                reserved_stay=stays[-1],
+                reused_roads=consecutive,
             )
         ),
         encoding="utf8",
@@ -202,7 +212,7 @@ def test_moving_a_visit_into_a_reserved_stay_is_explained_and_cannot_be_saved(mo
         trip.accept()
     assert trip.plan["content_hash"] == original
     trip.service.workspace.clear_draft(trip._refresh())
-    assert trip.preview(move("stanford_university_main_quad", 3))["state"] == "eligible"
+    assert trip.preview(move(last, pins[outing]))["state"] == "eligible"
     trip.accept()
     assert trip.plan["ordered_days"][1]["stop_ids"] == []
 
