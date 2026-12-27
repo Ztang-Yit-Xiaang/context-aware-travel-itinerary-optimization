@@ -1402,10 +1402,11 @@ def test_cleanup_accepts_only_actual_known_evidence_route_views(mode):
     import subprocess
     from html.parser import HTMLParser
 
-    app = core.ROOT / "src/itinerary_system/product_app/static/js/app.js"
+    client = core.ROOT / "tests/product_app/client-source.mjs"
     node = r"""
-      const fs=require('node:fs');const source=fs.readFileSync(process.argv[1],'utf8');
-      const code=source.slice(source.indexOf('function visitChecksHtml('),source.indexOf('function renderRepairHistory()'));
+      import { pathToFileURL } from "node:url";
+      const { declarations } = await import(pathToFileURL(process.argv[1]));
+      const code = declarations("trip-checks", "visitChecksHtml", "renderEvidence");
       const content={innerHTML:''};const back={addEventListener(){}};
       const normal=process.argv[2]==='eligible';
       const resolution=normal?{state:'selected',evidenceExact:true,option:{method_label:'Selected fixture'},
@@ -1420,7 +1421,11 @@ def test_cleanup_accepts_only_actual_known_evidence_route_views(mode):
     """
     branch = "eligible" if mode in {"eligible", "missing_lineage"} else "ineligible"
     rendered = subprocess.run(
-        ["node", "-e", node, str(app), branch], capture_output=True, text=True, encoding="utf-8", check=True
+        ["node", "--input-type=module", "-e", node, str(client), branch],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=True,
     ).stdout
     if mode == "unknown_view":
         rendered = rendered.replace("Evidence unavailable", "Unexpected route")
