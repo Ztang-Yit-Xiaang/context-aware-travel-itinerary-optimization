@@ -429,6 +429,18 @@ def accepted_restore_fixture():
     return deepcopy(accepted), transition
 
 
+def test_restored_line_reference_does_not_mask_changed_coordinates():
+    payload, transition = accepted_restore_fixture()
+    for response in (payload, transition["accept_response"]):
+        plan = response["workspace"]["geography"]["plans"][0]
+        plan["validated_legs"] = {"features": [{"geometry": {"type": "LineString", "line_index": 0}}]}
+        response["map_lines_v1"] = [{"coordinates": [[1, 2], [3, 4]]}]
+    verifier.restored_acceptance(payload, transition)
+    payload["map_lines_v1"][0]["coordinates"][1][0] = 9
+    with pytest.raises(core.E2E1VerificationError, match="accepted_geography_not_exact"):
+        verifier.restored_acceptance(payload, transition)
+
+
 @pytest.mark.parametrize(
     "fault",
     [

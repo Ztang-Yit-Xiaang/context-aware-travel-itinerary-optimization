@@ -155,6 +155,20 @@ def test_workspace_controls_require_visible_canonical_text_and_real_hit_testing(
         verifier._verify_workspace_visibility(value, checkpoint, completed, texts)
 
 
+@pytest.mark.parametrize("disabled", [None, "#inline-undo", "#inline-preview"])
+def test_visible_staged_visit_needs_both_controls_enabled(disabled):
+    value, checkpoint, completed, texts = visibility_case()
+    texts.update({"#inline-undo": "Discard change", "#inline-preview": "Preview route"})
+    for row in value["elements"][:2]:
+        row["text"] = texts[row["selector"]]
+        row["disabled"] = row["selector"] == disabled
+    if disabled:
+        with pytest.raises(verifier.E2E1VerificationError):
+            verifier._verify_workspace_visibility(value, checkpoint, completed, texts, draft_active=True)
+    else:
+        verifier._verify_workspace_visibility(value, checkpoint, completed, texts, draft_active=True)
+
+
 def wire(payload, url, request):
     row = {
         "schema_version": "e2e1-product-http-io-v1",
@@ -173,6 +187,60 @@ def wire(payload, url, request):
         row[side + "_body_utf8"] = body
         row[side + "_body_sha256"] = row[side + "_original_body_sha256"] = hashlib.sha256(body.encode()).hexdigest()
     return row
+
+
+@pytest.mark.parametrize("fault", [None, "missing", "wrong_target", "saved", "early_undo", "not_undone", "stale"])
+def test_workspace_evidence_links_each_preview_button_to_a_reversible_visit(fault):
+    parent = {"session_id": "session_test", "accepted_plan_id": "plan_1"}
+    records, checkpoints = [], []
+    for start, end, stop in (
+        ("initial_trip", "checks_open", "golden_gate_bridge"),
+        ("text_route_day5", "text_route_day5", "bixby_creek_bridge_viewpoint"),
+        ("after_module_switching", "copilot_closed", "bixby_creek_bridge_viewpoint"),
+    ):
+        stamp = f"2026-12-27T10:0{len(records)}:"
+        change = {
+            "type": "set_stop_duration",
+            "target": stop,
+            "source": "map",
+            "parameters": {
+                "duration": {"mode": "exact", "minimum_minutes": 75, "preferred_minutes": 75, "maximum_minutes": 75}
+            },
+        }
+        for label in dict.fromkeys([start, end]):
+            checkpoints.append({"label": label, "captured_at": stamp + "15Z"})
+        for verb, second in (("operations", "10Z"), ("undo", "20Z")):
+            request = {"expected_revision": len(records)}
+            active = verb == "operations"
+            if active:
+                request.update(change)
+            session = {
+                **parent,
+                "revision": len(records) + 1,
+                "selected_stop_id": stop,
+                "draft": [change] if active else [],
+            }
+            if len(records) == 5:
+                if fault == "wrong_target":
+                    session["selected_stop_id"] = "golden_gate_bridge"
+                if fault == "saved":
+                    session["accepted_plan_id"] = "plan_2"
+                if fault == "early_undo":
+                    second = "14Z"
+                if fault == "not_undone":
+                    session["draft"] = [change]
+                if fault == "stale":
+                    request["expected_revision"] -= 1
+                    session["revision"] -= 1
+            row = wire({"session": session}, f"/api/sessions/session_test/draft/{verb}", request)
+            records.append({**row, "observed_at": stamp + second})
+    if fault == "missing":
+        records.pop()
+    if fault:
+        with pytest.raises(verifier.E2E1VerificationError, match="workspace_draft_not_reversible"):
+            verifier._verify_workspace_drafts(records, parent, checkpoints)
+    else:
+        verifier._verify_workspace_drafts(records, parent, checkpoints)
 
 
 def selection_case():
@@ -299,7 +367,7 @@ def metric_scroll_case(axis="y"):
             "value": "Unavailable",
             "note": "Exact displayed-plan evidence",
         }
-        for label in ("Route time", "Contextual risk", "Preservation", "Edit cost", "Certificate")
+        for label in ("Route time", "Weather exposure", "Stop preservation", "Edit cost", "Certificate")
     ]
 
     def at(second):

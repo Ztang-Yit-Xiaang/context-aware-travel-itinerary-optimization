@@ -158,8 +158,8 @@ def test_completed_older_child_response_cannot_replace_distinct_newer_child(tmp_
                 "data-preview-state", "PREVIEW_RENDERED", timeout=40_000
             )
             before_release = _map_ack(page)
-            expected_geometry = _independent_geometry_hash(page, proposal["geography_plan"])
-            a_geometry = _independent_geometry_hash(page, a["proposal"]["geography_plan"])
+            expected_geometry = _independent_geometry_hash(page, proposal["geography_plan"], b)
+            a_geometry = _independent_geometry_hash(page, a["proposal"]["geography_plan"], a)
             assert before_release["rendered_geometry_hash"] == expected_geometry != a_geometry
             assert before_release["rendered_map_plan_id"] == proposal["child_plan_id"]
             assert "point_lobos_state_natural_reserve" in before_release["rendered_marker_ids"]

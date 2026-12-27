@@ -39,8 +39,8 @@ from test_e2e1_live_copilot_chat import (
     sync_playwright,
 )
 from waypoint_ui_fixture import (
-    CURRENT_MAP,
     OBSERVE_REAL_MAPS,
+    active_map_assets,
     browser_network_record,
     classify_browser_network,
     map_cancellation_policy,
@@ -165,9 +165,11 @@ def test_cached_page_requires_reload_and_preserves_active_plan_across_real_resta
             page.locator("#map-edit-button").click()
             _open_visit_details(page)
             page.locator("#inspect-edit-stop").click()
-            page.locator("#typed-edit-surface summary").filter(has_text="Duration and time window").click()
-            form = page.locator('[data-typed-operation="set_stop_duration"]')
-            form.locator('[name="duration-preferred"]').fill("60")
+            form = page.locator('#map-edit-dialog [data-typed-operation="set_stop_duration"]')
+            minutes = form.locator('[name="duration-preferred"]')
+            # The editor waits for the selected stop, then opens the time section itself.
+            expect(minutes).to_be_visible()
+            minutes.fill("60")
             expect(form.locator('button[type="submit"]')).to_be_enabled()
             # Day selection also mounts a new map behind the editor. Do not
             # terminate or deliberately invalidate its server mid-request.
@@ -223,7 +225,7 @@ def test_cached_page_requires_reload_and_preserves_active_plan_across_real_resta
                             page.locator("#accept-repair").click()
                             expect(page.get_by_role("dialog", name="Confirm trip decision", exact=True)).to_be_visible()
                             expect(page.locator("#acceptance-message")).to_have_text(
-                                "Accept this independently evaluated repair as the durable trip plan?"
+                                "Save this route as your current itinerary?"
                             )
                             page.get_by_role("dialog", name="Confirm trip decision", exact=True).get_by_role(
                                 "button", name="Save changes", exact=True
@@ -273,14 +275,7 @@ def test_cached_page_requires_reload_and_preserves_active_plan_across_real_resta
                     assert pointer.get("decision_id") == (decision["decision_id"] if decision else None)
                     after_reload = capture("active_plan_after_update")
                     assert after_reload == accepted_ack
-                    network_assets = page.evaluate(
-                        """() => {const map="""
-                        + CURRENT_MAP
-                        + """,style=map.getStyle();
-                        return {observed_at:new Date().toISOString(),container_id:map.getContainer().id,
-                          map_dataset:{...map.getContainer().dataset},sprite:style.sprite??null,
-                          vector_sources:Object.fromEntries(Object.entries(style.sources).filter(([,s])=>s.type==='vector'))};}"""
-                    )
+                    network_assets = active_map_assets(page)
                     configuration_file = next(
                         row["file"]
                         for row in reversed(http_index)

@@ -34,6 +34,7 @@ from test_e2e1_vertical_slice_live import _cohort_capture_network, _cohort_close
 from waypoint_ui_fixture import (
     CURRENT_MAP,
     OBSERVE_REAL_MAPS,
+    active_map_assets,
     browser_network_record,
     classify_browser_network,
     map_cancellation_policy,
@@ -360,7 +361,7 @@ def test_active_map_reload_recovers_without_replacing_session_or_plan(tmp_path: 
                     accepted = accept_info.value.json()
                     _write_json(evidence / "accept_response.json", accepted)
                     active_response = geography_source = accepted
-                    assert dialogs == ["Accept this independently evaluated repair as the durable trip plan?"]
+                    assert dialogs == ["Save this route as your current itinerary?"]
                     assert accepted["session"]["accepted_plan_id"] == proposal["child_plan_id"]
                 session = active_response["session"]
                 session_id = session["session_id"]
@@ -377,7 +378,10 @@ def test_active_map_reload_recovers_without_replacing_session_or_plan(tmp_path: 
                     if plan["plan_id"] == session["accepted_plan_id"]
                 )
                 assert geography["role"] == ("accepted" if proposal else "original")
-                assert _independent_geometry_hash(page, geography) == accepted_ack["rendered_geometry_hash"]
+                assert (
+                    _independent_geometry_hash(page, geography, geography_source)
+                    == accepted_ack["rendered_geometry_hash"]
+                )
                 expected_markers = sorted(
                     feature["properties"]["stop_id"] for feature in geography["stops"]["features"]
                 )
@@ -451,7 +455,8 @@ def test_active_map_reload_recovers_without_replacing_session_or_plan(tmp_path: 
                 blocked = diagnostics("persistent_failure_no_ready_claim")
                 assert blocked["map_stage"].get("renderedMapPlanId") is None
                 assert blocked["geographic_map"].get("mapReady") != "true"
-                assert "could not be verified" in blocked["map_status"]
+                assert blocked["map_status"] == "Showing the saved route while the map is offline."
+                expect(page.locator(".textual-map-alternative[open] .day-journey")).to_be_visible()
                 # Intentionally no screenshot: the map-ready condition is false.
                 before_retry_posts = [row for row in request_log if row["method"] == "POST"]
 
@@ -511,14 +516,7 @@ def test_active_map_reload_recovers_without_replacing_session_or_plan(tmp_path: 
                 )
                 assert not any("/copilot/messages" in row["url"] for row in request_log)
                 assert console_errors == []
-                network_assets = page.evaluate(
-                    """() => {const map="""
-                    + CURRENT_MAP
-                    + """,style=map.getStyle();
-                    return {observed_at:new Date().toISOString(),container_id:map.getContainer().id,
-                      map_dataset:{...map.getContainer().dataset},sprite:style.sprite??null,
-                      vector_sources:Object.fromEntries(Object.entries(style.sources).filter(([,s])=>s.type==='vector'))};}"""
-                )
+                network_assets = active_map_assets(page)
                 configuration_file = next(
                     row["file"]
                     for row in reversed(response_log)
@@ -642,26 +640,7 @@ def test_active_map_reload_recovers_without_replacing_session_or_plan(tmp_path: 
 def test_loaded_source_cannot_acknowledge_a_viewport_without_renderable_tiles(tmp_path: Path) -> None:
     evidence = Path(os.environ.get("PRODUCT_E2E_MAP_RECOVERY_EVIDENCE_DIR", tmp_path)) / "tile_coverage"
     evidence.mkdir(parents=True, exist_ok=True)
-    instrumentation = """(() => {
-      window.__coverageMaps = [];
-      Object.defineProperty(window, '__e2eObservedMaps', {value:window.__coverageMaps});
-      const constructors = new WeakMap();
-      let api;
-      Object.defineProperty(window, 'maplibregl', {configurable: true,
-        get: () => api,
-        set: value => { api = new Proxy(value, {get(target, key, receiver) {
-          const original = Reflect.get(target, key, receiver);
-          if (key !== 'Map' || typeof original !== 'function') return original;
-          if (!constructors.has(original)) constructors.set(original, new Proxy(original, {
-            construct(constructor, args, newTarget) {
-              const map = Reflect.construct(constructor, args, newTarget);
-              window.__coverageMaps.push(map); return map;
-            }
-          }));
-          return constructors.get(original);
-        }}); }
-      });
-    })();"""
+    instrumentation = OBSERVE_REAL_MAPS
     (evidence / "browser_instrumentation.js").write_text(instrumentation, encoding="utf-8")
     errors: list[str] = []
     failures: list[str] = []
@@ -688,9 +667,11 @@ def test_loaded_source_cannot_acknowledge_a_viewport_without_renderable_tiles(tm
                 before = _map_ack(page)
                 _capture_ready(page, evidence / "before_tile_fault.png")
                 initial_posts = list(posts)
-                fault = page.evaluate("""() => {
-                  const map = window.__coverageMaps.findLast(item => item.getContainer().isConnected
-                    && item.getContainer().id === 'geographic-map');
+                fault = page.evaluate(
+                    """() => {
+                  const map = """
+                    + CURRENT_MAP
+                    + """;
                   if (!map) throw new Error('instrumented_runtime_map_missing');
                   const sourceId = Object.keys(map.getStyle().sources).find(id => map.getStyle().sources[id].type === 'vector');
                   const manager = map.style.tileManagers[sourceId];
@@ -702,7 +683,8 @@ def test_loaded_source_cannot_acknowledge_a_viewport_without_renderable_tiles(tm
                   return {classification:'explicit_renderer_tile_visibility_fault', source_id:sourceId,
                     tile_ids:ids.map(id => ({canonical:id.canonical,wrap:id.wrap})),
                     aggregate_tiles_loaded:map.areTilesLoaded(), observed_at:new Date().toISOString()};
-                }""")
+                }"""
+                )
                 _write_json(evidence / "fault_input.json", fault)
                 expect(page.locator("#geographic-map")).to_have_attribute("data-map-ready", "false", timeout=20_000)
                 expect(page.locator("#map-render-status")).to_have_attribute(
@@ -711,10 +693,17 @@ def test_loaded_source_cannot_acknowledge_a_viewport_without_renderable_tiles(tm
                 blocked = page.evaluate("""async () => {
                   const script = document.querySelector('script[type="module"]').src;
                   const module = await import(new URL('map-controller-v2.js', script).href);
+                  const owner = document.querySelector('#geographic-map');
+                  // The text fallback must not collapse its map and start another resize cycle.
+                  await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
                   return {readiness:module.mapTileReadiness(window.__coverageFault.map),
-                    map:{...document.querySelector('#geographic-map').dataset}, observed_at:new Date().toISOString()};
+                    width:owner.clientWidth, height:owner.clientHeight,
+                    status:document.querySelector('#map-render-status').dataset.mapStatusCode,
+                    map:{...owner.dataset}, observed_at:new Date().toISOString()};
                 }""")
                 _write_json(evidence / "blocked_output_no_screenshot.json", blocked)
+                assert blocked["status"] == "map_tile_coverage_incomplete"
+                assert min(blocked["width"], blocked["height"]) > 0
                 assert blocked["readiness"]["tileCoverageRatio"] == 0
                 assert blocked["readiness"]["tilesLoaded"] is False
                 assert not blocked["map"].get("renderedMapPlanId")

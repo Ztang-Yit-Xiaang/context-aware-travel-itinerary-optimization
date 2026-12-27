@@ -279,7 +279,7 @@ def _verify(root, base_url):
         payload["proposal"] == proposal and payload["session"]["accepted_plan_id"] == proposal["parent_plan_id"],
         "preview_http_unbound",
     )
-    _proposal(proposal, ack)
+    _proposal(proposal, ack, payload=payload)
     staged = json.loads(stages[0]["response_body_utf8"])
     operation = json.loads(stages[0]["request_body_utf8"])
     require(
@@ -295,7 +295,7 @@ def _verify(root, base_url):
     evaluation = core._load(base / "evaluation_summary.json")
     diff = core._load(base / "plan_diff.json")
     require(
-        geo == proposal["geography_plan"]
+        geo == core.expanded_geography(proposal["geography_plan"], payload)
         and evaluation == execution["evaluation_certificate"]
         and diff == execution["plan_diff"]
         and evaluation["eligible"] is True

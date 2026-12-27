@@ -30,7 +30,7 @@ from test_e2e1_live_copilot_chat import (
     sync_playwright,
 )
 from test_e2e1_vertical_slice_live import _cohort_capture_network, _cohort_close_network, _cohort_observe_network
-from waypoint_ui_fixture import OBSERVE_REAL_MAPS
+from waypoint_ui_fixture import CURRENT_MAP, OBSERVE_REAL_MAPS
 
 ROOT = Path(__file__).resolve().parents[3]
 BASE_URL = os.environ.get("PRODUCT_E2E_BASE_URL")
@@ -46,7 +46,7 @@ SOURCE_PATHS = (
 # Observation only: getStyle/queryRenderedFeatures read the actual renderer.
 OBSERVE_GRAPHICS = """() => {
   const {map,gl,events}=window.__e2eWebglRecovery;
-  const container=map.getContainer(),lost=gl.isContextLost();
+  const container=map.getContainer().closest('#geographic-map'),lost=gl.isContextLost();
   const style=lost ? null : map.getStyle();
   return {observed_at:new Date().toISOString(),context_lost:lost,
     map_dataset:{...container.dataset},stage_dataset:{...document.querySelector('.map-stage').dataset},
@@ -257,7 +257,9 @@ def test_real_webgl_loss_withdraws_ack_and_restores_exact_evaluated_child(tmp_pa
                     proposal = response["proposal"]
                     execution = proposal["runtime_execution"]
                     evaluation = execution["evaluation_certificate"]
-                    geography = proposal["geography_plan"]
+                    from scripts.verify_e2e1_vertical_slice import expanded_geography
+
+                    geography = expanded_geography(proposal["geography_plan"], response)
                     _write_json(evidence / "preview_response.json", proposal)
                     _write_json(evidence / "plan_diff.json", execution["plan_diff"])
                     _write_json(evidence / "evaluation_summary.json", evaluation)
@@ -314,17 +316,22 @@ def test_real_webgl_loss_withdraws_ack_and_restores_exact_evaluated_child(tmp_pa
                     assert child["rendered_geometry_hash"] == expected_hash != parent["rendered_geometry_hash"]
                     assert child["rendered_marker_ids"] == expected_markers
 
-                    installed = page.evaluate("""() => {
-                      const map=[...window.__e2eObservedMaps].reverse().find(value=>value.getContainer().id==='geographic-map'&&value.getContainer().isConnected);
+                    installed = page.evaluate(
+                        """() => {
+                      const map="""
+                        + CURRENT_MAP
+                        + """;
+                      const owner=map.getContainer().closest('#geographic-map');
                       const gl=map.painter.context.gl,extension=gl.getExtension('WEBGL_lose_context'),events=[];
-                      window.__e2eWebglRecovery={map,gl,extension,events};
+                      window.__e2eWebglRecovery={map,gl,extension,events,owner};
                       for(const type of ['webglcontextlost','webglcontextrestored']) map.on(type,event=>{
                         events.push({type,at:new Date().toISOString(),trusted:event.originalEvent.isTrusted,
-                          context_lost:gl.isContextLost(),map_dataset:{...map.getContainer().dataset},
+                          context_lost:gl.isContextLost(),map_dataset:{...owner.dataset},
                           stage_dataset:{...document.querySelector('.map-stage').dataset}});
                       });
                       return {extension_available:!!extension,context_lost:gl.isContextLost()};
-                    }""")
+                    }"""
+                    )
                     assert installed == {"extension_available": True, "context_lost": False}, (
                         "A real working WEBGL_lose_context extension is required, not a skipped graphics gate"
                     )
@@ -379,10 +386,10 @@ def test_real_webgl_loss_withdraws_ack_and_restores_exact_evaluated_child(tmp_pa
                     _assert_withdrawn(restored_event, context_lost=False, preview_state="PREVIEW_DATA_READY")
                     page.wait_for_function(
                         """() => {
-                      const {map,gl}=window.__e2eWebglRecovery;
+                      const {map,gl,owner}=window.__e2eWebglRecovery;
                       return !gl.isContextLost() && map.loaded() && map.areTilesLoaded()
-                        && map.getContainer().dataset.mapReady==='true'
-                        && Number(map.getContainer().dataset.mapTileCoverage)>=.95;
+                        && owner.isConnected && owner.contains(map.getContainer()) && !map.getContainer().inert
+                        && owner.dataset.mapReady==='true' && Number(owner.dataset.mapTileCoverage)>=.95;
                     }""",
                         timeout=40_000,
                     )

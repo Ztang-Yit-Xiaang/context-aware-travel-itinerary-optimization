@@ -198,7 +198,7 @@ def test_optional_evidence_projection_fault_preserves_accepted_child_and_back_na
                         page.locator("#accept-repair").click()
                         expect(page.get_by_role("dialog", name="Confirm trip decision", exact=True)).to_be_visible()
                         expect(page.locator("#acceptance-message")).to_have_text(
-                            "Accept this independently evaluated repair as the durable trip plan?"
+                            "Save this route as your current itinerary?"
                         )
                         page.get_by_role("dialog", name="Confirm trip decision", exact=True).get_by_role(
                             "button", name="Save changes", exact=True
@@ -287,6 +287,8 @@ def test_optional_evidence_projection_fault_preserves_accepted_child_and_back_na
                     phase = "evidence_unavailable"
                     page.locator('.nav-item[data-route="/app/evidence"]').click()
                     expect(page.locator("#workspace-content h2")).to_have_text("Evidence unavailable")
+                    page.locator("#workspace-content details summary").click()
+                    expect(page.locator("#workspace-content code")).to_be_visible()
                     expect(page.locator("#workspace-content code")).to_have_text("compare_option_evidence_unavailable")
                     unavailable = {
                         "path": page.url,
@@ -305,10 +307,13 @@ def test_optional_evidence_projection_fault_preserves_accepted_child_and_back_na
                         "elements=>elements.map(e=>({...e.dataset}))"
                     )
                     expect(page.locator('[data-compare-map-pane="baseline"] h3')).to_have_text("Current trip route")
-                    expect(page.locator(".alternative-card").first.locator("h3")).to_have_text("Current accepted trip")
+                    page.locator(".compare-explanation summary").click()
+                    baseline = page.locator(".compare-explanation h3")
+                    expect(baseline).to_be_visible()
+                    expect(baseline).to_have_text("Current accepted trip")
                     compare_labels = {
                         "baseline_heading": page.locator('[data-compare-map-pane="baseline"] h3').inner_text(),
-                        "baseline_card": page.locator(".alternative-card").first.locator("h3").inner_text(),
+                        "baseline_card": baseline.inner_text(),
                         "baseline_plan_id": compare[0]["renderedMapPlanId"],
                         "original_plan_id": acceptance["result"]["pointer"]["original_plan_id"],
                     }

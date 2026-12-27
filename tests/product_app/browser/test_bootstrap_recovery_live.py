@@ -12,8 +12,8 @@ from unittest.mock import patch
 
 import pytest
 from waypoint_ui_fixture import (
-    CURRENT_MAP,
     OBSERVE_REAL_MAPS,
+    active_map_assets,
     browser_network_record,
     classify_browser_network,
     map_cancellation_policy,
@@ -273,7 +273,7 @@ def test_actual_bootstrap_fault_retry_renders_ready_parent(tmp_path, case_name):
                                     page.get_by_role("dialog", name="Confirm trip decision", exact=True)
                                 ).to_be_visible()
                                 expect(page.locator("#acceptance-message")).to_have_text(
-                                    "Accept this independently evaluated repair as the durable trip plan?"
+                                    "Save this route as your current itinerary?"
                                 )
                                 page.get_by_role("dialog", name="Confirm trip decision", exact=True).get_by_role(
                                     "button", name="Save changes", exact=True
@@ -297,14 +297,7 @@ def test_actual_bootstrap_fault_retry_renders_ready_parent(tmp_path, case_name):
                         idle_at = now()
                         expected_map = accepted_map if plan_context == "original" else parent
                         assert capture("network_settled", run_id) == expected_map
-                        assets = page.evaluate(
-                            """() => {const map="""
-                            + CURRENT_MAP
-                            + """,style=map.getStyle();
-                            return {observed_at:new Date().toISOString(),container_id:map.getContainer().id,
-                              map_dataset:{...map.getContainer().dataset},sprite:style.sprite??null,
-                              vector_sources:Object.fromEntries(Object.entries(style.sources).filter(([,s])=>s.type==='vector'))};}"""
-                        )
+                        assets = active_map_assets(page)
                         configuration_file = next(
                             row["file"]
                             for row in reversed(http)

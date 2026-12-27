@@ -68,7 +68,8 @@ def restored_acceptance(payload, transition):
     plans = payload["workspace"]["geography"]["plans"]
     require(
         len(plans) == len({plan["plan_id"] for plan in plans})
-        and payload["workspace"]["geography"] == accepted["workspace"]["geography"],
+        and payload["workspace"]["geography"] == accepted["workspace"]["geography"]
+        and payload.get("map_lines_v1") == accepted.get("map_lines_v1"),
         "accepted_geography_not_exact",
     )
     matches = [plan for plan in plans if plan["plan_id"] == full_pointer["accepted_plan_id"]]
@@ -448,8 +449,8 @@ def accepted_transition(value, records):
         "accepted_setup_http_unbound",
     )
     proposal = value["proposal"]
-    _proposal(proposal, value["preview_map"])
-    core._verify_plan_ack(value["accepted_map"], proposal)
+    _proposal(proposal, value["preview_map"], payload=previews[0])
+    core._verify_plan_ack(value["accepted_map"], proposal, previews[0])
     decision = accepts[0]["result"]["decision"]
     pointer = accepts[0]["result"]["pointer"]
     accept_record = next(row for row in records if row["url"].endswith("/accept"))
@@ -629,7 +630,7 @@ def verify_scenarios(root, run_id, process, nodes):
         require(len(plans) == len({plan["plan_id"] for plan in plans}), "recovered_geography_duplicate_plans")
         matching = [plan for plan in plans if plan["plan_id"] == payload["session"]["accepted_plan_id"]]
         require(len(matching) == 1, "recovered_active_plan_missing")
-        plan = matching[0]
+        plan = core.expanded_geography(matching[0], payload)
         marker_ids = [feature["properties"]["stop_id"] for feature in plan["stops"]["features"]]
         require(
             parent["preview_state"] == "PARENT_RENDERED"

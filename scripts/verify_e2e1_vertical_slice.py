@@ -1724,7 +1724,8 @@ def _verify_map_recovery_case(base: Path, base_url: str, context: str) -> None:
         and trace["active_plan_id"] == session["accepted_plan_id"] == child_id
         and trace["active_plan_content_hash"] == child_hash
         and trace["rendered_map_plan_id"] == child_id
-        and trace["rendered_geometry_hash"] == _completed_race_geometry_hash(geography)
+        and trace["rendered_geometry_hash"]
+        == _completed_race_geometry_hash(expanded_geography(geography, geography_source))
         and (
             trace["child_plan_id"] == child_id
             if context == "accepted_child"
@@ -1830,7 +1831,12 @@ def _verify_map_recovery_case(base: Path, base_url: str, context: str) -> None:
             restored_plans = [
                 plan for plan in restored_payload["workspace"]["geography"]["plans"] if plan["plan_id"] == child_id
             ]
-            _require(restored_plans == [geography], "e2e1_recovery_restored_geography_mismatch")
+            _require(
+                restored_plans == [geography]
+                and expanded_geography(restored_plans[0], restored_payload)
+                == expanded_geography(geography, geography_source),
+                "e2e1_recovery_restored_geography_mismatch",
+            )
             observed_sessions.append(row["phase"])
     created_records = [row for row in records if row["method"] == "POST" and row["url"] == base_url + "/api/sessions"]
     active_path = "/accept" if context == "accepted_child" else "/selection"
@@ -2202,7 +2208,8 @@ def _verify_completed_race(root: Path, base_url: str) -> None:
             and execution["repair_request"]["confirmed_constraints"]["must_delete"] == [TARGET]
             and proposal["expected_revision"] == request["expected_revision"]
             and response["session"]["revision"] == request["expected_revision"] + 1
-            and _completed_race_geometry_hash(proposal["geography_plan"]) == trace[f"{label}_geometry_hash"],
+            and _completed_race_geometry_hash(expanded_geography(proposal["geography_plan"], response))
+            == trace[f"{label}_geometry_hash"],
             "e2e1_completed_race_artifacts_invalid",
         )
     _require(
@@ -2279,7 +2286,7 @@ def _verify_completed_race(root: Path, base_url: str) -> None:
     _require(re.search(r"\b1 passed in \d+\.\d+s", output) is not None, "e2e1_completed_race_pytest_invalid")
 
 
-def _verify_workspace_visibility(value, checkpoint, completed_at, expected_text):
+def _verify_workspace_visibility(value, checkpoint, completed_at, expected_text, *, draft_active=False):
     """Recompute clipping from raw DOM geometry; do not trust a reported ratio."""
     code = "e2e1_workspace_visible_controls_invalid"
     _require(
@@ -2322,7 +2329,7 @@ def _verify_workspace_visibility(value, checkpoint, completed_at, expected_text)
     for row in value["elements"]:
         selector = row["selector"]
         disabled = (
-            True
+            not draft_active
             if selector.startswith("#inline-")
             else (False if selector in {"#copilot-submit", "#close-copilot"} else None)
         )
@@ -2506,7 +2513,7 @@ def _verify_workspace_metric_scroll(value, checkpoint, initial, plan, completed_
         and scope["planId"] == plan["plan_id"]
         and scope["planContentHash"] == plan["content_hash"]
         and [row["label"] for row in before["metrics"]]
-        == ["Route time", "Contextual risk", "Preservation", "Edit cost", "Certificate"],
+        == ["Route time", "Weather exposure", "Stop preservation", "Edit cost", "Certificate"],
         code,
     )
     for row in before["metrics"]:
@@ -2649,6 +2656,55 @@ def _verify_workspace_selected_marker(value: dict, checkpoint: dict, plan: dict,
         )
 
 
+def _verify_workspace_drafts(records, parent, checkpoints):
+    """Bind the visible actions to the staged visit and its actual discard."""
+    code = "e2e1_workspace_draft_not_reversible"
+    actions = [r for r in records if r["url"].endswith(("/draft/operations", "/draft/undo"))]
+    _require(len(actions) == 6, code)
+    captured = {c["label"]: datetime.fromisoformat(c["captured_at"]) for c in checkpoints}
+    for start, end, target, first, last in (
+        (*actions[:2], "golden_gate_bridge", "initial_trip", "checks_open"),
+        (*actions[2:4], "bixby_creek_bridge_viewpoint", "text_route_day5", "text_route_day5"),
+        (*actions[4:], "bixby_creek_bridge_viewpoint", "after_module_switching", "copilot_closed"),
+    ):
+        _require(
+            datetime.fromisoformat(start["observed_at"])
+            <= captured[first]
+            <= captured[last]
+            <= datetime.fromisoformat(end["observed_at"]),
+            code,
+        )
+        change = {
+            "type": "set_stop_duration",
+            "source": "map",
+            "target": target,
+            "parameters": {
+                "duration": {"mode": "exact", "preferred_minutes": 75, "minimum_minutes": 75, "maximum_minutes": 75}
+            },
+        }
+        for row, verb in ((start, "operations"), (end, "undo")):
+            request = json.loads(row["request_body_utf8"])
+            session = json.loads(row["response_body_utf8"])["session"]
+            _require(
+                row["method"] == "POST"
+                and row["url"].endswith(f"/api/sessions/{parent['session_id']}/draft/{verb}")
+                and session["session_id"] == parent["session_id"]
+                and session["accepted_plan_id"] == parent["accepted_plan_id"]
+                and session["revision"] == request["expected_revision"] + 1
+                and session["selected_stop_id"] == target,
+                code,
+            )
+            if verb == "operations":
+                _require(
+                    len(session["draft"]) == 1
+                    and all(request[k] == session["draft"][0][k] == v for k, v in change.items()),
+                    code,
+                )
+                revision = session["revision"]
+            else:
+                _require(request["expected_revision"] == revision and not session["draft"], code)
+
+
 def _verify_workspace_stability(root: Path, base_url: str) -> None:
     evidence_root = root / "workspace_stability"
     _require(
@@ -2700,13 +2756,16 @@ def _verify_workspace_stability(root: Path, base_url: str) -> None:
         creations = [row for row in records if row["method"] == "POST" and row["url"] == base_url + "/api/sessions"]
         _require(len(creations) == 1, "e2e1_workspace_session_replaced")
         created = json.loads(creations[0]["response_body_utf8"])
-        plans = {plan["plan_id"]: plan for plan in created["workspace"]["geography"]["plans"]}
+        plans = {
+            plan["plan_id"]: expanded_geography(plan, created) for plan in created["workspace"]["geography"]["plans"]
+        }
         parent_id = created["session"]["accepted_plan_id"]
         _require(trace["initial"]["rendered_map_plan_id"] == parent_id, "e2e1_workspace_initial_plan_invalid")
         checkpoints = json.loads((base / "checkpoints.json").read_text(encoding="utf-8"))
         _require(checkpoints == trace["checkpoints"], "e2e1_workspace_checkpoint_projection_invalid")
         expected_labels = [
             "initial_trip",
+            "checks_open",
             "after_reload",
             "after_reload_2",
             "after_reload_3",
@@ -2717,7 +2776,7 @@ def _verify_workspace_stability(root: Path, base_url: str) -> None:
             "copilot_closed",
         ]
         if width == 390:
-            expected_labels.insert(7, "reduced_keyboard_viewport")
+            expected_labels.insert(expected_labels.index("copilot_open"), "reduced_keyboard_viewport")
         else:
             inserted = ["copilot_width_560", "copilot_width_320", "copilot_width_440"]
             if width == 1440:
@@ -2728,6 +2787,7 @@ def _verify_workspace_stability(root: Path, base_url: str) -> None:
         if width == 1440:
             expected_labels += ["resized_1024", "resized_1440"]
         _require([row["label"] for row in checkpoints] == expected_labels, "e2e1_workspace_checkpoint_universe_invalid")
+        _verify_workspace_drafts(records, created["session"], checkpoints)
         _verify_cohort_map_network(base, base_url, {"main": trace["initial"]})
         compare_option = None
         for checkpoint in checkpoints:
@@ -2821,7 +2881,7 @@ def _verify_workspace_stability(root: Path, base_url: str) -> None:
             if label in {"initial_trip", "text_route_day5", "after_module_switching"} or (
                 width != 390 and label.startswith("copilot_")
             ):
-                expected_text = {"#inline-undo": "Undo latest draft", "#inline-preview": "Preview repair"}
+                expected_text = {"#inline-undo": "Discard change", "#inline-preview": "Preview route"}
                 if label.startswith("copilot_"):
                     selected_stop = next(
                         row["properties"]
@@ -2830,7 +2890,7 @@ def _verify_workspace_stability(root: Path, base_url: str) -> None:
                     )
                     expected_text["#map-context-title"] = selected_stop.get("name") or selected_stop["stop_id"]
                     if label != "copilot_closed":
-                        expected_text.update({"#copilot-submit": "→", "#close-copilot": "×"})
+                        expected_text.update({"#copilot-submit": "Send message", "#close-copilot": "Close Copilot"})
                 if label == "text_route_day5":
                     stops = sorted(
                         (
@@ -2875,7 +2935,11 @@ def _verify_workspace_stability(root: Path, base_url: str) -> None:
                         before["at"],
                     )
                 _verify_workspace_visibility(
-                    _load(base / f"{label}.visibility.json"), checkpoint, trace["completed_at"], expected_text
+                    _load(base / f"{label}.visibility.json"),
+                    checkpoint,
+                    trace["completed_at"],
+                    expected_text,
+                    draft_active=True,
                 )
         if width != 390:
             commands = json.loads((base / "dock_resize_commands.json").read_text(encoding="utf-8"))
@@ -2907,7 +2971,7 @@ def _verify_workspace_stability(root: Path, base_url: str) -> None:
             _require(abs(large - small - 240) <= 2, "e2e1_workspace_dock_resize_not_connected")
         _verify_workspace_metric_scroll(
             _load(base / "metric_footer_scroll.json"),
-            checkpoints[0],
+            checkpoints[1],
             trace["initial"],
             plans[parent_id],
             trace["completed_at"],
@@ -3097,7 +3161,7 @@ def _verify_direct_edits(root, base_url):
             and _artifact_content_hash(diff) == proposal["diff_content_hash"],
             "e2e1_direct_edit_evaluation_invalid",
         )
-        _verify_plan_ack(trace["rendered"], proposal)
+        _verify_plan_ack(trace["rendered"], proposal, payload)
         _require(
             trace["reloaded"] == trace["rendered"]
             and all(
@@ -3189,7 +3253,7 @@ def _verify_direct_edits(root, base_url):
                 "e2e1_combined_semantics_invalid",
             )
         previous_decision = decision
-        _verify_plan_ack(trace["accepted"], proposal)
+        _verify_plan_ack(trace["accepted"], proposal, payload)
         _require(
             trace["accepted"]["preview_state"] == "PARENT_RENDERED"
             and trace["rendered"]["preview_state"] == "PREVIEW_RENDERED"

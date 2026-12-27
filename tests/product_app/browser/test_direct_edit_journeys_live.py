@@ -11,8 +11,8 @@ from urllib.parse import urlsplit
 
 import pytest
 from waypoint_ui_fixture import (
-    CURRENT_MAP,
     OBSERVE_REAL_MAPS,
+    active_map_assets,
     browser_network_record,
     classify_browser_network,
     map_cancellation_policy,
@@ -86,11 +86,16 @@ def test_direct_edit_browser_renders_exact_evaluated_child(tmp_path: Path, kind:
 
         page.on("response", record)
 
-        def open_edit(selected_day):
+        def open_edit(selected_day, operation=None):
             page.locator(f'.day-card[data-day="{selected_day}"]').click()
             page.locator("#map-edit-button").click()
             _open_visit_details(page)
             page.locator("#inspect-edit-stop").click()
+            # “Edit this stop” focuses the time editor. Toggling it again hides
+            # the very fields this journey is meant to exercise.
+            expect(page.locator('#typed-edit-surface [name="duration-preferred"]')).to_be_visible()
+            if operation in {"role", "order"}:
+                page.get_by_text("Role, day, and order", exact=True).click()
 
         def preview():
             expect(page.locator("#inline-preview")).to_be_enabled(timeout=15_000)
@@ -128,7 +133,7 @@ def test_direct_edit_browser_renders_exact_evaluated_child(tmp_path: Path, kind:
                         page.locator("#accept-repair").click()
                         expect(page.get_by_role("dialog", name="Confirm trip decision", exact=True)).to_be_visible()
                         expect(page.locator("#acceptance-message")).to_have_text(
-                            "Accept this independently evaluated repair as the durable trip plan?"
+                            "Save this route as your current itinerary?"
                         )
                         page.get_by_role("dialog", name="Confirm trip decision", exact=True).get_by_role(
                             "button", name="Save changes", exact=True
@@ -144,7 +149,7 @@ def test_direct_edit_browser_renders_exact_evaluated_child(tmp_path: Path, kind:
                     assert "pfeiffer_big_sur_state_park" in parent["rendered_marker_ids"]
                     assert "bixby_creek_bridge_viewpoint" not in parent["rendered_marker_ids"]
                 _capture_ready(page, evidence / "screenshot_before.png")
-                open_edit(day)
+                open_edit(day, kind)
                 form = page.locator(f'[data-typed-operation="set_stop_{kind}"]')
                 operation_inputs = []
                 if kind == "combined":
@@ -161,11 +166,7 @@ def test_direct_edit_browser_renders_exact_evaluated_child(tmp_path: Path, kind:
                         ("role", 1, "role", "scenic_stop"),
                         ("order", 4, "sequence_position", "2"),
                     ):
-                        open_edit(edit_day)
-                        if edit_kind in {"duration", "time_window"}:
-                            page.locator("#typed-edit-surface summary").filter(
-                                has_text="Duration and time window"
-                            ).click()
+                        open_edit(edit_day, edit_kind)
                         edit_form = page.locator(f'[data-typed-operation="set_stop_{edit_kind}"]')
                         control = edit_form.locator(f'[name="{field}"]')
                         if edit_kind in {"role", "order"}:
@@ -181,8 +182,6 @@ def test_direct_edit_browser_renders_exact_evaluated_child(tmp_path: Path, kind:
                         if edit_kind != "order":
                             page.locator("#close-map-edit").click()
                     actual_input = operation_inputs
-                if kind in {"duration", "time_window"}:
-                    page.locator("#typed-edit-surface summary").filter(has_text="Duration and time window").click()
                 if kind == "duration":
                     form.locator('[name="duration-preferred"]').fill("60")
                     expected_parameters = {
@@ -288,7 +287,7 @@ def test_direct_edit_browser_renders_exact_evaluated_child(tmp_path: Path, kind:
                         "sequoia_national_park",
                     ]
                 rendered = _map_ack(page)
-                geometry_hash = _independent_geometry_hash(page, proposal["geography_plan"])
+                geometry_hash = _independent_geometry_hash(page, proposal["geography_plan"], payload)
                 assert rendered["rendered_geometry_hash"] == geometry_hash
                 expected_markers = set(parent["rendered_marker_ids"])
                 if kind == "combined":
@@ -333,7 +332,7 @@ def test_direct_edit_browser_renders_exact_evaluated_child(tmp_path: Path, kind:
                     page.locator("#accept-repair").click()
                     expect(page.get_by_role("dialog", name="Confirm trip decision", exact=True)).to_be_visible()
                     expect(page.locator("#acceptance-message")).to_have_text(
-                        "Accept this independently evaluated repair as the durable trip plan?"
+                        "Save this route as your current itinerary?"
                     )
                     page.get_by_role("dialog", name="Confirm trip decision", exact=True).get_by_role(
                         "button", name="Save changes", exact=True
@@ -371,17 +370,7 @@ def test_direct_edit_browser_renders_exact_evaluated_child(tmp_path: Path, kind:
                 assert settled == accepted_ack
                 _capture_ready(page, evidence / "network_settled.png")
                 ready = json.loads((evidence / "network_settled.readiness.json").read_text(encoding="utf-8"))
-                assets = page.evaluate(
-                    """() => {
-                  const map = """
-                    + CURRENT_MAP
-                    + """,style=map.getStyle();
-                  return {observed_at:new Date().toISOString(),container_id:map.getContainer().id,
-                    map_dataset:{...map.getContainer().dataset},sprite:style.sprite??null,
-                    vector_sources:Object.fromEntries(Object.entries(style.sources)
-                      .filter(([,source])=>source.type==='vector'))};
-                }"""
-                )
+                assets = active_map_assets(page)
                 config_file = [
                     row["file"]
                     for row in responses

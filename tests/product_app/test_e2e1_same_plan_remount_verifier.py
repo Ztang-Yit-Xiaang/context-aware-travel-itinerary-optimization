@@ -80,6 +80,24 @@ def fixture():
     )
     rows[3]["reason"] = "stopped"
     rows[3]["current_map"]["mapReadyAt"] = time(3.5)
+    leave, back = deepcopy(rows[1]), deepcopy(rows[1])
+    leave.update(detail={"trusted": True, "target_id": "/app/evidence"}, observed_at=time(2.2), performance_ms=2.2)
+    back.update(
+        detail={"trusted": True, "target_id": "/app/itinerary"},
+        observed_at=time(2.7),
+        performance_ms=2.7,
+        path="/app/evidence",
+        current_map=None,
+        current_map_id=None,
+        current_connected=False,
+        previous_connected=False,
+        previous_map={"mapReady": "false"},
+        stage=None,
+        accept={"present": False, "disabled": None, "visible": False},
+    )
+    rows[2:2] = [leave, back]
+    for index, row in enumerate(rows, 1):
+        row["sequence"] = index
     return {"label": "select_remount", "rows": rows, "overflow": False}, ack
 
 
@@ -99,6 +117,9 @@ def test_real_loading_interval_precedes_same_child_readiness():
         "not_replaced",
         "old_map_connected",
         "synthetic_click",
+        "off_map_accept",
+        "off_map_stale",
+        "missing_trip_checks",
         "no_loading",
         "wrong_request",
         "wrong_hash",
@@ -115,43 +136,50 @@ def test_remount_counterexamples_are_rejected_after_valid_baseline(fault):
     observation, ack = fixture()
     assert verifier.verify_observation(observation, "select_remount", "#map-select-button", ack, "request") == 1
     rows = observation["rows"]
+    pending, ready = rows[-2:]
     if fault == "enabled_while_pending":
-        rows[2]["accept"]["disabled"] = False
+        pending["accept"]["disabled"] = False
     elif fault == "old_ack":
-        rows[2]["previous_map"]["renderedMapPlanId"] = "child"
+        pending["previous_map"]["renderedMapPlanId"] = "child"
     elif fault == "new_ack":
-        rows[2]["current_map"]["mapReadyAt"] = rows[0]["observed_at"]
+        pending["current_map"]["mapReadyAt"] = rows[0]["observed_at"]
     elif fault == "stage_ack":
-        rows[2]["stage"]["renderedGeometryHash"] = "geometry"
+        pending["stage"]["renderedGeometryHash"] = "geometry"
     elif fault == "wrong_state":
-        rows[2]["stage"]["previewState"] = "PREVIEW_RENDERED"
+        pending["stage"]["previewState"] = "PREVIEW_RENDERED"
     elif fault == "not_replaced":
         for row in rows:
             row["current_map_id"] = 1
     elif fault == "old_map_connected":
-        rows[2]["previous_connected"] = True
+        pending["previous_connected"] = True
     elif fault == "synthetic_click":
         rows[1]["detail"]["trusted"] = False
+    elif fault == "off_map_accept":
+        rows[3]["accept"] = deepcopy(ready["accept"])
+    elif fault == "off_map_stale":
+        rows[3]["previous_map"] = deepcopy(rows[0]["current_map"])
+    elif fault == "missing_trip_checks":
+        rows[2]["detail"]["target_id"] = "/app/map"
     elif fault == "no_loading":
-        rows[2]["current_map"] = deepcopy(rows[3]["current_map"])
+        pending["current_map"] = deepcopy(ready["current_map"])
     elif fault == "wrong_request":
-        rows[2]["stage"]["previewRequestId"] = "other"
+        pending["stage"]["previewRequestId"] = "other"
     elif fault == "wrong_hash":
-        rows[3]["current_map"]["renderedPlanContentHash"] = "other"
+        ready["current_map"]["renderedPlanContentHash"] = "other"
     elif fault == "wrong_marker":
-        rows[3]["current_map"]["renderedMarkerIds"] = '["bixby"]'
+        ready["current_map"]["renderedMarkerIds"] = '["bixby"]'
     elif fault == "nan_coverage":
-        rows[3]["current_map"]["mapTileCoverage"] = "nan"
+        ready["current_map"]["mapTileCoverage"] = "nan"
     elif fault == "low_coverage":
-        rows[3]["current_map"]["mapTileCoverage"] = "0.94"
+        ready["current_map"]["mapTileCoverage"] = "0.94"
     elif fault == "stale_ready_time":
-        rows[3]["current_map"]["mapReadyAt"] = rows[0]["observed_at"]
+        ready["current_map"]["mapReadyAt"] = rows[0]["observed_at"]
     elif fault == "future_ready_time":
-        rows[3]["current_map"]["mapReadyAt"] = "2026-09-08T12:05:00+00:00"
+        ready["current_map"]["mapReadyAt"] = "2026-09-08T12:05:00+00:00"
     elif fault == "overflow":
         observation["overflow"] = True
     elif fault == "out_of_order":
-        rows[2]["performance_ms"] = 0
+        pending["performance_ms"] = 0
     with pytest.raises(core.E2E1VerificationError, match="e2e1_remount_"):
         verifier.verify_observation(observation, "select_remount", "#map-select-button", ack, "request")
 

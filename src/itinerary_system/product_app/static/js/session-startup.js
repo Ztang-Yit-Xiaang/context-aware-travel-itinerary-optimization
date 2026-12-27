@@ -56,7 +56,7 @@ export function createSessionStartup({
       if (defaultCompareId) await selectContext({ selected_alternative_id: defaultCompareId });
       else renderAll();
       if (mutationRecovery.pending) await recoverPendingMutation(false);
-      else await copilot.restore();
+      else await copilot.restore({startup: true});
       if (state.sessionRecoveryNotice) toast(state.sessionRecoveryNotice, true);
       if ($("#loading-screen").dataset?.planTrip === "yes") openTripBrief();
     } catch (error) {

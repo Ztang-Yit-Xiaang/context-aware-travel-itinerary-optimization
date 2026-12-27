@@ -42,6 +42,28 @@ function harness(api, streamMessage, map = {}) {
     text: () => descendants(element("#conversation")).map(node => node.textContent).join(" ") };
 }
 
+test("the initial chat snapshot does not restart nearby and dated requests, later changes do", async () => {
+  let changes = 0, version = "first";
+  const h = harness(() => ({ session: session(), conversation: conversation("current"), preferences: {version} }),
+    undefined, { onPreferenceChange() { changes++; } });
+  assert.ok(await h.controller.restore({startup: true}));
+  assert.ok(await h.controller.restore());
+  assert.equal(changes, 0);
+  version = "second";
+  assert.ok(await h.controller.restore());
+  assert.equal(changes, 1);
+  assert.ok(await h.controller.restore());
+  assert.equal(changes, 1);
+});
+
+test("startup with a newer revision still refreshes preference-dependent data", async () => {
+  let changes = 0;
+  const h = harness(() => ({ session: session(25), conversation: conversation("current"), preferences: {version:"new"} }),
+    undefined, { onPreferenceChange() { changes++; } });
+  assert.ok(await h.controller.restore({startup: true}));
+  assert.equal(changes, 1);
+});
+
 test("late conversation snapshot cannot resurrect a draft already undone at a newer revision", async () => {
   const reply = deferred();
   const h = harness(() => reply.promise);
@@ -388,6 +410,30 @@ test("a comparison reply leaves a checked map in place unless the trip revision 
     assert.match(h.text(), /take route 2/);
     assert.equal(h.state.session.revision, revision);
     assert.equal(renders, revision === 24 ? 0 : 1);
+  }
+});
+
+test("an unavailable route comparison keeps a verified preview mounted only when still current", async () => {
+  for (const [revision, keepPreview] of [[24, true], [24, false], [25, false], [null, true]]) {
+    const thread = conversation("Compare routes with Point Lobos.");
+    const turn = thread.turns[0];
+    turn.interpretation.state = "answered";
+    turn.assistant_message = "I couldn’t check the roads or access just now.";
+    turn.preference_event = null;
+    const preview = {state: "eligible", child_plan_id: "trip-preview"};
+    let renders = 0;
+    const h = harness(() => {
+      if (revision === null) throw new Error("transcript unavailable");
+      return {session: {...session(revision), proposal: keepPreview ? preview : null}, conversation: thread};
+    }, async (_url, {body}) => {
+      turn.client_message_id = body.client_message_id;
+      return {session: {...session(), proposal: preview}, turn};
+    }, {renderAll: () => { renders++; }});
+    h.state.session.proposal = preview;
+    await h.controller.startMessage(turn.user_message);
+    assert.match(h.text(), /check the roads or access/);
+    assert.equal(h.state.session.proposal, keepPreview ? preview : null);
+    assert.equal(renders, revision === 24 && keepPreview ? 0 : 1);
   }
 });
 

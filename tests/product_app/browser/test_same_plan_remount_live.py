@@ -43,13 +43,17 @@ OBSERVE_REMOUNT = r"""(() => {
     if (active.rows.length >= 5000) { active.overflow = true; return; }
     const map = document.querySelector('#geographic-map');
     const stage = document.querySelector('.map-stage');
-    const accept = document.querySelector('#accept-repair');
+    const buttons = [...document.querySelectorAll('#accept-repair, #inline-accept')];
+    // Select presents a panel and a toolbar action. Edit keeps the toolbar.
+    // A disagreement must fail both the ready and the pending assertions.
+    const agree = buttons.length && buttons.every(item => item.disabled === buttons[0].disabled);
     active.rows.push({reason, detail, sequence:active.rows.length+1,
       observed_at:new Date().toISOString(), performance_ms:performance.now(), path:location.pathname,
       previous_map_id:id(active.previous), previous_connected:active.previous?.isConnected ?? false,
       previous_map:data(active.previous), current_map_id:id(map), current_connected:map?.isConnected ?? false,
       current_map:data(map), stage:data(stage),
-      accept:{present:!!accept, disabled:accept?.disabled ?? null, visible:!!accept?.getClientRects().length},
+      accept:{present:!!buttons.length, disabled:agree ? buttons[0].disabled : null,
+        visible:buttons.some(item => item.getClientRects().length)},
       status_code:document.querySelector('#map-render-status')?.dataset.mapStatusCode ?? null});
   }
   new MutationObserver(records => sample('mutation', {
@@ -60,7 +64,8 @@ OBSERVE_REMOUNT = r"""(() => {
     'data-rendered-map-plan-id','data-rendered-plan-content-hash','data-rendered-geometry-hash','data-rendered-marker-ids',
   ]});
   document.addEventListener('click', event => {
-    if (active) sample('trusted_control_event', {trusted:event.isTrusted, target_id:event.target?.closest('button')?.id ?? null});
+    const target = event.target?.closest('button');
+    if (active) sample('trusted_control_event', {trusted:event.isTrusted, target_id:target?.id || target?.dataset.route || null});
   }, true);
   window.__samePlanRemountObserver = {
     arm(label) {
@@ -201,7 +206,7 @@ def test_ui_remount_withdraws_acceptance_until_same_plan_is_ready(tmp_path: Path
                     ready = _map_ack(page)
                     assert ready["rendered_map_plan_id"] == proposal["child_plan_id"]
                     assert ready["rendered_geometry_hash"] == _independent_geometry_hash(
-                        page, proposal["geography_plan"]
+                        page, proposal["geography_plan"], payload
                     )
                     assert set(ready["rendered_marker_ids"]) == (
                         set(parent["rendered_marker_ids"]) - {"bixby_creek_bridge_viewpoint"}
@@ -220,24 +225,31 @@ def test_ui_remount_withdraws_acceptance_until_same_plan_is_ready(tmp_path: Path
                         mutation_count = len(mutations())
                         page.evaluate("label => window.__samePlanRemountObserver.arm(label)", label)
                         page.locator(selector).click()
+                        # Mode changes now preserve the canvas. Exercise a real
+                        # disconnect and remount in each mode via Trip checks.
+                        expect(page.locator(selector)).to_have_attribute("aria-pressed", "true")
+                        assert _map_ack(page) == ready
+                        page.locator('.nav-item[data-route="/app/evidence"]').click()
+                        expect(page.locator("#geographic-map")).to_have_count(0)
+                        page.locator('.nav-item[data-route="/app/itinerary"]').click()
                         expect(page.locator("#geographic-map")).to_have_attribute(
                             "data-map-ready", "true", timeout=45_000
                         )
                         expect(page.locator(".map-stage")).to_have_attribute("data-preview-state", "PREVIEW_RENDERED")
-                        expect(page.locator("#accept-repair")).to_be_enabled()
+                        expect(page.locator("#inline-accept")).to_be_visible()
+                        expect(page.locator("#inline-accept")).to_be_enabled()
+                        if selector == "#map-select-button":
+                            expect(page.locator("#accept-repair")).to_be_enabled()
                         after = _map_ack(page)
                         _capture_ready(page, evidence / f"{label}_ready.png")
                         observation = page.evaluate("window.__samePlanRemountObserver.stop()")
                         _write_json(evidence / f"{label}_observer.json", observation)
                         assert observation and not observation["overflow"]
                         rows = observation["rows"]
-                        trusted = [
-                            row
-                            for row in rows
-                            if row["reason"] == "trusted_control_event"
-                            and row["detail"]["target_id"] == selector.removeprefix("#")
+                        assert [row["detail"] for row in rows if row["reason"] == "trusted_control_event"] == [
+                            {"trusted": True, "target_id": target}
+                            for target in (selector.removeprefix("#"), "/app/evidence", "/app/itinerary")
                         ]
-                        assert len(trusted) == 1 and trusted[0]["detail"]["trusted"] is True
                         replaced = [
                             row
                             for row in rows
