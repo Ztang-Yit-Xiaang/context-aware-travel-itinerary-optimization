@@ -2208,7 +2208,8 @@ def _verify_completed_race(root: Path, base_url: str) -> None:
             and execution["repair_request"]["confirmed_constraints"]["must_delete"] == [TARGET]
             and proposal["expected_revision"] == request["expected_revision"]
             and response["session"]["revision"] == request["expected_revision"] + 1
-            and _completed_race_geometry_hash(proposal["geography_plan"]) == trace[f"{label}_geometry_hash"],
+            and _completed_race_geometry_hash(expanded_geography(proposal["geography_plan"], response))
+            == trace[f"{label}_geometry_hash"],
             "e2e1_completed_race_artifacts_invalid",
         )
     _require(
@@ -3160,7 +3161,7 @@ def _verify_direct_edits(root, base_url):
             and _artifact_content_hash(diff) == proposal["diff_content_hash"],
             "e2e1_direct_edit_evaluation_invalid",
         )
-        _verify_plan_ack(trace["rendered"], proposal)
+        _verify_plan_ack(trace["rendered"], proposal, payload)
         _require(
             trace["reloaded"] == trace["rendered"]
             and all(
@@ -3252,7 +3253,7 @@ def _verify_direct_edits(root, base_url):
                 "e2e1_combined_semantics_invalid",
             )
         previous_decision = decision
-        _verify_plan_ack(trace["accepted"], proposal)
+        _verify_plan_ack(trace["accepted"], proposal, payload)
         _require(
             trace["accepted"]["preview_state"] == "PARENT_RENDERED"
             and trace["rendered"]["preview_state"] == "PREVIEW_RENDERED"
