@@ -1,4 +1,5 @@
 import { browserCode, declarations } from "./client-source.mjs";
+import { validYosemiteGuide } from "../../src/itinerary_system/product_app/static/js/planning-validation.js";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 
@@ -13,13 +14,13 @@ const helper = new Function(declarations("dom", "escapeHtml", "unavailable")
 const findSelectedStop = new Function("state", "activeGeography", "activeRenderPlan",
   declarations("plan-view", "findSelectedStop") + "return findSelectedStop;")(state, () => input.geography, () => plan);
 const render = new Function("state","findSelectedStop","escapeHtml","unavailable","formatMetric","humanLabel",
-  "safeExternalLink","sourceFreshnessHtml","stopDraftOperations","draftStateHtml","TYPED_EDIT_VOCABULARIES",
+  "safeExternalLink","sourceFreshnessHtml","stopDraftOperations","draftStateHtml","TYPED_EDIT_VOCABULARIES","validYosemiteGuide",
   declarations("edit-labels", "formatDurationConstraint") + browserCode("map-inspector", "map-summary")
     + "return mapInspectorHtml;")(
     state, findSelectedStop,
     helper.escapeHtml, helper.unavailable, String, helper.humanLabel,
     () => "Unavailable", () => "Unavailable · Unavailable", () => [], () => "No draft",
-    {duration_modes:["exact","preferred","minimum","maximum","range"]},
+    {duration_modes:["exact","preferred","minimum","maximum","range"]}, validYosemiteGuide,
   );
 const html = render(input.geography, plan);
 assert.match(html, /Day 7 · position 1 in day/);

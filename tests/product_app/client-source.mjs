@@ -28,7 +28,9 @@ export function clientSourcesAt(entryPath = entry) {
 
   function declarations(module, ...names) {
     const text = body(module);
-    const matches = [...text.matchAll(/^(?:(?:async )?function|let|const) ([\w$]+)\b/gm)];
+    // Destructured module bindings also end the previous declaration. Do not
+    // execute the next factory when a test requests only the preceding binding.
+    const matches = [...text.matchAll(/^(?:(?:async )?function|let|const) (?:([\w$]+)\b|[{[])/gm)];
     return names.map(name => {
       const index = matches.findIndex(match => match[1] === name);
       if (index < 0) throw new Error(module + ".js has no declaration of " + name);
