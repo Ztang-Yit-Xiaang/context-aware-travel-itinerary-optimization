@@ -330,7 +330,7 @@ function route(name, drive, values = {}, limits = {}) {
       departure_date: "2026-12-22", day_time_limit: 240, overnight_ids: ["bay"], ...limits } };
 }
 
-async function compareRoutes(alternatives, { text = "Compare", preview, picked } = {}) {
+async function compareRoutes(alternatives, { text = "Compare", preview, picked, whole = false } = {}) {
   const current = session(25);
   if (preview != null) {
     current.draft = [{ type: "replan_trip", operation_id: "replace-this", parameters: alternatives[preview].parameters }];
@@ -338,7 +338,7 @@ async function compareRoutes(alternatives, { text = "Compare", preview, picked }
   }
   const offer = { parent_id: "parent", plan_id: "parent", original: "Bridge", alternatives };
   const thread = conversation(text);
-  const turn = { ...thread.turns[0], turn_id: "offer", preference_event: {indoor: offer},
+  const turn = { ...thread.turns[0], turn_id: "offer", preference_event: whole ? {routes: offer} : {indoor: offer},
     interpretation: {state: "answered", intents: []} };
   thread.turns = [turn];
   if (picked != null) thread.turns.push({...turn, turn_id: "pick",
@@ -371,6 +371,27 @@ async function compareRoutes(alternatives, { text = "Compare", preview, picked }
   calls.length = 0;
   return {...h, find, calls, modal, comparison: () => descendants(modal()).map(n => n.textContent).join(" ")};
 }
+
+test("a numbered route answer survives a map redraw but retires when the trip changes", async () => {
+  const cards = ["Park", "Wharf"].map((name, i) => ({
+    added: [name], added_ids: [name], changed_nights: i ? ["1 · A → B"] : [],
+    days: [name, "Airport"], drive: 75 - i * 15, parameters: {timed_id: name, visit_days: {[name]: 1}},
+  }));
+  const h = await compareRoutes(cards, {whole: true, picked: 1});
+  const container = h.element("#conversation");
+  container.querySelector = selector => selector === ".indoor-choices" ? container : null;
+  assert.match(h.text(), /Route 2 · Your pick · Least driving/);
+  const label = "Preview trip · Route 2 · Wharf";
+  const button = h.find(label);
+  assert.ok(button);
+  h.controller.previewStateChanged();
+  assert.equal(h.find(label), button);
+  h.state.session = {...session(26), accepted_plan_id:"other"};
+  h.controller.previewStateChanged();
+  assert.equal(h.find(label), undefined);
+  await button.click();
+  assert.deepEqual(h.calls, []);
+});
 
 test("comparing both routes and closing never requests a turn, changes a trip or counts a pick", async () => {
   const h = await compareRoutes([route("Randall", 36), route("Academy", 45, {chance:null})], {text:"看一下"});

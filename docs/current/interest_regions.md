@@ -44,6 +44,16 @@ For a signed-in traveler, a verified taste can inform later suggestions, even in
 
 ### Learning from route choices
 
+**Whole-trip comparisons.** After previewing or saving a personal California trip, open **Copilot → Compare routes** or ask “Compare routes with Point Lobos.” The comparison starts from the displayed itinerary. Each card identifies its added stops, total driving, changed nights and full daily itinerary. The final save dialog always compares with the previously saved trip. “Just this once, compare routes with more stops” uses the default order and skips learning for that comparison.
+
+The planner checks up to six candidate variations, with one or two added 60-minute visits within the eight-stop limit. The search covers supported nearby stops and can end early. Only eligible, distinct plans appear. A single feasible result earns no credit. A request to keep hotels binds the overnight stops. Existing dates, visit days, visit lengths, driving limits and time budgets carry through to the independent check. A preview rechecks the actual roads. Forecast gaps remain visible in **Trip checks**.
+
+In `route_learning.py`, a regularized pairwise logistic model compares the selected route with other feasible routes from the same offer. Its inputs are differences in unchanged nights, driving minutes saved, extra visits and visits matching existing interests. Only tradeoffs with both gains and losses count. The starting weights value an overnight change at 45 minutes and charge 15 minutes per added visit, in line with the planning objective. A match adds one unit of preference. These ranking units never change road minutes or the evaluator's decision.
+
+Each offer contributes at most one observation. An individual preview has weight 0.15, an unambiguous choice in chat 0.4, and a save 1. Switching between previews withdraws the tentative signal until the traveler chooses. Discard and Undo remove the corresponding contribution. Each account keeps at most 64 route observations with a 20-choice half-life. The account's route history contains the differences, choice state and identifiers needed for reversal. The full cards stay with the conversation. This is an online preference model for route ordering. It does not update OpenAI weights or override a hard constraint.
+
+**Day comparisons.**
+
 When Copilot offers two or three checked routes, use **Compare options** to see driving, visit time, the day total, precipitation and overnight stops side by side. A total time limit also shows how much time is left. Open **All days & overnight stops** to see the rest of the trip. Reading or closing this view sends no chat message and carries no preference weight.
 
 You can still ask “How much longer is the third one?” or say “Let’s go with the third one” to highlight it. The comparison keeps the same numbering as the chat. **Preview** checks the route again and opens it on the map. You can switch between these options while reviewing the same trip. **Review & save** requires a separate confirmation.

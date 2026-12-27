@@ -354,28 +354,36 @@ class TravelProfile:
         source, offer = self.routes
         if offer.parent_id != parent_id or offer.temporary:
             return False
-        selected = next(
-            (
-                card
-                for card in offer.alternatives
-                if card.signature == signature and card.parameters.model_dump() == operation.parameters
-            ),
-            None,
-        )
-        if selected is None:
-            return False
+        for index, card in enumerate(offer.alternatives):
+            if card.signature == signature and card.parameters.model_dump() == operation.parameters:
+                return self._record_route(source, offer, index, operation.operation_id)
+        return False
+
+    def _record_route(self, source, offer, index, operation=None):
+        selected = offer.alternatives[index]
         prior = next((c for c in self.route_choices if c.source == source), None)
-        if prior and ((prior.decision and not prior.undone) or prior.operation == operation.operation_id):
+        if prior and ((prior.decision and not prior.undone) or (operation and prior.operation == operation)):
             return False
         # Compare only genuine tradeoffs. A forced option or a clear win on all
         # dimensions tells us nothing about how the traveler weighs them.
         pairs = [pair for card in offer.alternatives if (pair := selected.against(card)).informative()]
+        if not operation and prior and prior.operation:
+            # A chat reply does not replace the draft. Preserve its identity
+            # so saving the displayed trip still credits the actual route.
+            prior.browsing = pairs != prior.pairs
+            prior.pick = None if prior.browsing else index
+            return True
         if prior:
             self.route_choices.remove(prior)
         if not pairs:
             return prior is not None
+        explicit = not operation or (prior and prior.pick == index)
         row = RouteChoice(
-            source=source, operation=operation.operation_id, pairs=pairs, browsing=bool(prior and not prior.undone)
+            source=source,
+            operation=operation,
+            pairs=pairs,
+            pick=index if explicit else None,
+            browsing=bool(prior and not prior.undone and not explicit),
         )
         self.route_choices = [*self.route_choices, row][-HISTORY_LIMIT:]
         self.version = self.version or source
@@ -422,16 +430,27 @@ class TravelProfile:
         """Only the previous answer in this chat is eligible for a rating."""
         previous = self.latest or self.web_pick
         self.latest = None
-        self.routes = None
+        previous_routes, self.routes = self.routes, None
         prior, self.comparison = self.comparison, None
         temporary_pick, self.temporary_pick = self.temporary_pick, None
         self.web_pick = None
         if turn.state != "completed" or not turn.preference_event:
             return False
         event = PreferenceEvent.model_validate(turn.preference_event)
+        selected = False
         if event.routes:
             self.routes = (turn.turn_id, event.routes)
-        selected = False
+        elif previous_routes and event.comparison_ref == previous_routes[0]:
+            source, offer = previous_routes
+            self.routes = previous_routes
+            if event.temporary_choice or offer.temporary:
+                self.routes = (source, offer.model_copy(update={"temporary": True}))
+                if learn:
+                    keep = [r for r in self.route_choices if r.source != source or r.decision]
+                    selected = len(keep) != len(self.route_choices)
+                    self.route_choices = keep
+            elif learn and event.choice_index is not None and event.choice_index < len(offer.alternatives):
+                selected = self._record_route(source, offer, event.choice_index)
         if event.indoor:
             scope = event.indoor.scope
             if not (prior and scope and scope.continued and prior[1].parent_id == event.indoor.parent_id):
@@ -593,6 +612,7 @@ class TravelProfile:
                     "route_choices": {
                         "saved": sum(bool(c.decision) and not c.undone for c in self.route_choices),
                         "previewed": sum(bool(c.operation) and c.active for c in self.route_choices),
+                        "picked": sum(c.pick is not None and not c.operation for c in self.route_choices),
                     }
                 }
                 if self.route_choices

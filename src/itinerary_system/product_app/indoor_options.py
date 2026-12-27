@@ -77,13 +77,10 @@ def matches_revision(bundle, params):
     )
 
 
-def current_options(session, profile):
-    """Expose only a still-previewable comparison from this conversation."""
-    if not profile.comparison:
-        return []
-    source, offer = profile.comparison
+def offer_current(session, offer):
+    """Only the displayed trip and its checked sibling options can be selected."""
     if offer.parent_id != session.accepted_plan_id:
-        return []
+        return False
     if session.draft:
         proposal = session.proposal or {}
         if (
@@ -94,8 +91,18 @@ def current_options(session, profile):
                 and not any(session.draft[0].parameters == c.parameters.model_dump() for c in offer.alternatives)
             )
         ):
-            return []
+            return False
     elif offer.plan_id != session.accepted_plan_id:
+        return False
+    return True
+
+
+def current_options(session, profile):
+    """Expose only a still-previewable comparison from this conversation."""
+    if not profile.comparison:
+        return []
+    source, offer = profile.comparison
+    if not offer_current(session, offer):
         return []
     pick = next(
         (r.pick for r in profile.choices if r.source == source and not r.undone and not r.decision),
@@ -382,7 +389,10 @@ def require_sourced_offer(service, session, parameters):
     turns = service.read_conversation(session).turns
     for turn in reversed(turns):
         event = turn.preference_event or {}
-        offer = event.get("indoor") or (event.get("routes") if turn is turns[-1] else None)
+        linked = turn is turns[-1] or (
+            event.get("routes") and (turns[-1].preference_event or {}).get("comparison_ref") == turn.turn_id
+        )
+        offer = event.get("indoor") or (event.get("routes") if linked else None)
         if not offer or offer["parent_id"] != session.accepted_plan_id:
             continue
         options = [row["parameters"] for row in offer["alternatives"]]

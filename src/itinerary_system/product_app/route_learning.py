@@ -38,6 +38,7 @@ class RouteChoice(BaseModel):
     pairs: list[RouteContrast] = Field(min_length=1, max_length=2)
     operation: str | None = Field(default=None, pattern=r"^operation_[a-f0-9]{32}$")
     decision: str | None = Field(default=None, pattern=r"^decision_[a-f0-9]{32}$")
+    pick: int | None = Field(default=None, ge=0, le=2)
     undone: bool = False
     browsing: bool = False
 
@@ -48,7 +49,8 @@ class RouteChoice(BaseModel):
     @model_validator(mode="after")
     def check_action(self):
         if (
-            bool(self.operation) == bool(self.decision)
+            (self.decision and (self.operation or self.pick is not None))
+            or (not self.operation and not self.decision and self.pick is None)
             or (self.undone and not self.decision)
             or (self.browsing and self.decision)
             or not all(pair.informative() for pair in self.pairs)
@@ -67,7 +69,8 @@ def route_weights(history):
     rows, strengths = [], []
     live = [row for row in history if row.active]
     for age, row in enumerate(reversed(live)):
-        mass = (1.0 if row.decision else 0.15) * 2 ** (-age / HALF_LIFE)
+        strength = 1.0 if row.decision else 0.4 if row.pick is not None else 0.15
+        mass = strength * 2 ** (-age / HALF_LIFE)
         for contrast in row.pairs:
             rows.append(contrast.features())
             strengths.append(mass / len(row.pairs))

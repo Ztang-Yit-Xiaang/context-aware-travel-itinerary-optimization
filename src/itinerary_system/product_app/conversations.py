@@ -178,6 +178,7 @@ class ConversationRepository:
                 elif action == "save":
                     route.decision = decision
                     route.operation = None
+                    route.pick = None
                     route.browsing = False
                 else:
                     return False

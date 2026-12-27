@@ -23,7 +23,32 @@ def _preview(page, places):
     brief += "\n".join(f"Day {i}: {p}" for i, p in enumerate(places, 1))
     page.locator("#brief-text").fill(brief)
     page.get_by_role("button", name="Review with Copilot").click()
-    page.get_by_role("button", name="Preview my trip", exact=True).click()
+    sent = []
+
+    def audit(request):
+        if request.method == "POST" and urlparse(request.url).path.endswith("/copilot/messages"):
+            sent.append(request.method)
+
+    def preview_response(response):
+        return response.request.method == "POST" and urlparse(response.url).path.endswith("/preview")
+
+    button = page.get_by_role("button", name="Preview my trip", exact=True)
+    expect(button).to_be_visible(timeout=35000)
+    page.on("request", audit)
+    with page.expect_response(preview_response, timeout=60000) as preview:
+        button.click()
+    response = preview.value
+    if response.status == 409 and response.json().get("detail") == "official_source_unavailable":
+        # A temporary bulletin failure must leave the existing trip active.
+        # Retry only the actual road check of that draft, with no new message.
+        expect(page.locator("#inline-accept")).to_have_count(0)
+        expect(page.locator("#copilot-lifecycle")).to_contain_text("official road or park bulletin")
+        with page.expect_response(preview_response, timeout=60000) as retry:
+            page.locator("#inline-preview").click()
+        response = retry.value
+    assert response.ok, response.status
+    page.remove_listener("request", audit)
+    assert not sent, "Road verification must not repeat the paid trip request"
     expect(page.locator("#inline-accept")).to_be_enabled(timeout=60000)
     page.get_by_role("button", name="Itinerary", exact=True).click()
     expect(page.locator("#trip-kind")).to_have_text("Trip preview")
@@ -91,7 +116,10 @@ def test_route_picks_transfer_to_other_itineraries_and_undo(tmp_path, criterion)
                 )
                 assert first_night
                 neutral = _menu(page, "Just this once, compare routes with Point Lobos.")
-                ranked = _menu(page, ASK)
+                ranked = _menu(
+                    page,
+                    "What different routes could we take if we included Point Lobos on this trip?" if i == 0 else ASK,
+                )
 
                 # Remove only the heading with its rank and personalization label.
                 def contents(items):
@@ -103,6 +131,11 @@ def test_route_picks_transfer_to_other_itineraries_and_undo(tmp_path, criterion)
                 (evidence / "choices.json").write_text(json.dumps(rows, indent=2, ensure_ascii=False), "utf-8")
                 if i == 0:
                     assert neutral == ranked
+                    picked = _menu(page, f"I'll take route {pick}")
+                    assert contents(picked) == contents(ranked)
+                    assert "Your pick" in picked[pick - 1]
+                    expect(page.locator("#tastes-summary")).to_contain_text("1 picked in chat")
+                    expect(page.locator("#day-list")).not_to_contain_text("Point Lobos")
                 else:
                     assert "Based on your choices" in ranked[0]
                 if i == 1:

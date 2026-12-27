@@ -53,10 +53,51 @@ def route_request(message):
         return None
     return RouteInquiry(
         place_quote=None if generic else name,
-        temporary=temporary,
+        temporary_quote=re.split(r"[,，]", message, maxsplit=1)[0] if temporary else None,
         stay_quote=None,
         only_quote=name if name in {"another stop", "an extra stop", "一站"} else None,
     )
+
+
+def route_pick(session, profile, message):
+    """Pin a complete numbered reply to the most recent live comparison only."""
+    if not profile.routes:
+        return None
+    source, offer = profile.routes
+    if not checked.offer_current(session, offer):
+        return None
+    text = message.strip().casefold().rstrip(".!。！")
+    pick = re.fullmatch(
+        r"(?:(?:just this once|this time|for this trip)[, ]+)?"
+        r"(?:(?:i(?:['’]ll| will)? )?(?:take|choose|pick|go with) (?:the )?)?"
+        r"(?:(?:option|route|plan|choice)\s*)?#?([123]|first|second|third)(?: one| route| option)?(?:,? please)?"
+        r"|(?:(?:[这這]次|[仅僅]限本次)[，, ]*)?(?:我)?(?:就)?(?:[选選]|用)?(?:方案|路[线線])?第?\s*([123一二三])\s*[个個]?[吧了]?",
+        text,
+    )
+    if not pick:
+        return None
+    token = pick[1] or pick[2]
+    index = next(
+        i for i, names in enumerate(zip("123", "一二三", ("first", "second", "third"), strict=True)) if token in names
+    )
+    zh = bool(re.search(r"[一-鿿]", message))
+    event = PreferenceEvent(comparison_ref=source)
+    if index >= len(offer.alternatives):
+        return ("请从下方已核对的路线里选择。" if zh else "Choose one of the checked routes below."), event
+    temporary = (
+        offer.temporary
+        or bool(_SITUATIONAL.search(message))
+        or text.startswith(("just this once", "仅限本次", "僅限本次"))
+    )
+    names = " + ".join(offer.alternatives[index].added)
+    note = (
+        f"选中方案 {index + 1}，{names}。预览路线后再决定是否保存。"
+        if zh
+        else f"Route {index + 1} adds {names}. Preview it before deciding whether to save."
+    )
+    if temporary:
+        note += " 这次选择不计入偏好。" if zh else " This choice won’t affect future suggestions."
+    return note, event.model_copy(update={"temporary_choice": temporary, "choice_index": index})
 
 
 def grounded_request(reading, message):
@@ -92,10 +133,23 @@ def grounded_request(reading, message):
             return phrase
         return None
 
+    # The previous message can be an explicitly unpersonalized comparison.
+    # Never let an earlier exception silently switch off a later decision.
+    exception = _SITUATIONAL.search(message) or re.search(
+        r"\bjust this once\b|\b(?:skip|ignore|without|do not use|don['’]t use)\b.{0,30}\b(?:preferences?|history|choices|memory)\b"
+        r"|[仅僅只][这這]一次|(?:不用|忽略|不[参參]考|不[记記]住).{0,12}(?:偏好|[历歷]史|[选選][择擇]|[记記][忆憶])",
+        message,
+        re.I,
+    )
+    temporary = (
+        exception[0]
+        if exception
+        else quoted(query.temporary_quote, r"^(?!(?:(?:on|during|in) )?(?:this|the) (?:trip|itinerary|route)$).+")
+    )
     return query.model_copy(
         update={
             "place_quote": name,
-            "temporary": query.temporary or bool(_SITUATIONAL.search(message)),
+            "temporary_quote": temporary,
             "stay_quote": quoted(
                 query.stay_quote,
                 r"\b(?:hotels?|lodging|accommodations?|overnights?|stays?|nights?|bookings?|motels?)\b|住宿|酒店|旅[馆館]|[饭飯]店|民宿|住[处處]",

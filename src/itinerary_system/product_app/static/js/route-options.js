@@ -1,14 +1,15 @@
 // Display only the server-checked choices. The shared preview action rechecks
 // the parent and revision at click time and never accepts a plan.
-export function appendRouteCards(group, offer, selected, zh, line, duration, previewButton) {
+export function appendRouteCards(group, offer, selected, chosen, zh, line, duration, previewButton) {
   const say = (en, cn) => zh ? cn : en;
   const cards = offer.alternatives;
   const least = Math.min(...cards.map(card => card.drive));
   const most = Math.max(...cards.map(card => card.added.length));
   for (const [index, item] of cards.entries()) {
     const card = document.createElement("div");
-    card.className = "indoor-option" + (item === selected ? " picked" : "");
+    card.className = "indoor-option" + (index === chosen || (!Number.isInteger(chosen) && item === selected) ? " picked" : "");
     const labels = [say("Route ", "方案 ") + (index + 1)];
+    if (index === chosen) labels.push(say("Your pick", "你选的路线"));
     if (item.drive === least && cards.some(other => other.drive > least)) labels.push(say("Least driving", "开车最少"));
     if (item.added.length === most && most > 1) labels.push(say("Two extra stops", "多去两站"));
     if (index === 0 && offer.personalized && cards.length > 1) labels.push(say("Based on your choices", "参考之前的选择"));

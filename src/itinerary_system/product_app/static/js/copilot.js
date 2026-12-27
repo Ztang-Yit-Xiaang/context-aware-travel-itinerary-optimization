@@ -606,7 +606,7 @@ export function createCopilotController({
       return action;
     }
     if (offer.alternatives[0]?.added) {
-      appendRouteCards(group, offer, target.selected, zh, line, duration, previewButton);
+      appendRouteCards(group, offer, target.selected, chosen, zh, line, duration, previewButton);
       copy.append(group);
       return;
     }
@@ -876,8 +876,9 @@ export function createCopilotController({
         const send = text => () => {
           if (lastConversation?.turns?.at(-1)?.turn_id === turn.turn_id) void startMessage(text);
         };
-        const options = event.routes || event.indoor || (event.comparison_ref
-          && lastConversation.turns.find(row => row.turn_id === event.comparison_ref)?.preference_event?.indoor);
+        const source = event.comparison_ref
+          ? lastConversation.turns.find(row => row.turn_id === event.comparison_ref)?.preference_event : event;
+        const options = source?.routes || source?.indoor;
         if (options) {
           const pick = event.comparison_ref && lastConversation.turns.findLast(row =>
             row.preference_event?.comparison_ref === event.comparison_ref && Number.isInteger(row.preference_event.choice_index));
@@ -996,9 +997,10 @@ export function createCopilotController({
       if (recent) parts.push(`You ${recent.reward === 1 ? "liked" : "disliked"} ${recent.place}.`);
     }
     const routes = profile?.route_choices;
-    if (routes?.saved || routes?.previewed) {
+    if (routes?.saved || routes?.previewed || routes?.picked) {
       parts.push("Route comparisons · " + routes.saved + " saved, " + routes.previewed
-        + " in preview. I use these to balance driving, overnight changes and extra stops. Undo removes the choice.");
+        + " in preview" + (routes.picked ? ", " + routes.picked + " picked in chat" : "")
+        + ". I use these to balance driving, overnight changes and extra stops. Undo removes the choice.");
     }
     const choices = profile?.trip_choices;
     if (choices?.counts) {

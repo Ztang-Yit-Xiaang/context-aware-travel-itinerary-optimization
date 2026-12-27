@@ -120,7 +120,7 @@ def test_one_comparison_switch_save_restart_and_nested_undo(tmp_path):
     repo.record_choice(owner, "save", final, decision=decision)
     repo.record_choice(owner, "save", final, decision=decision)
     saved = load()
-    assert saved.summary()["route_choices"] == {"saved": 1, "previewed": 0}
+    assert saved.summary()["route_choices"] == {"saved": 1, "previewed": 0, "picked": 0}
     assert not (saved.choices or saved.ratings or saved.signals or saved.interests or saved.routes)
     assert len(saved.route_choices) == 1
     strong = route_weights(saved.route_choices)
@@ -293,6 +293,11 @@ def test_quoted_destination_cannot_come_from_another_trip_or_drop_the_current_re
         assert route_options.grounded_request(reading.model_copy(update={field: value}), text) is None
 
     free = "What different routes could we take if we included Point Lobos on this trip?"
+    for quote in ("on this trip", "Just this once"):
+        spill = reading.model_copy(update={"routes": request.model_copy(update={"temporary_quote": quote})})
+        assert not route_options.grounded_request(spill, free).temporary
+    for cue in ("Just this once", "Don't use my saved preferences", "请忽略历史偏好"):
+        assert route_options.grounded_request(reading, cue + ", " + free).temporary
     imagined = request.model_copy(update={"stay_quote": "keep our hotels", "only_quote": "Point Lobos"})
     reading = reading.model_copy(update={"routes": imagined})
     grounded = route_options.grounded_request(reading, free)
@@ -377,3 +382,61 @@ def test_every_whole_route_card_replays_with_the_real_evaluator(tmp_path, monkey
         assert set(child["plan"]["sequence"]) == set(params.required_place_ids)
     owner.draft = [SimpleNamespace(type="set_stop_duration")]
     assert route_options.suggest_routes(current, owner, TravelProfile(), query, False)[1] is None
+
+
+def test_numbered_chat_reply_uses_current_route_and_does_not_double_learn(tmp_path):
+    repo, owner, offer, bundles = setup(tmp_path)
+    chat = repo.get_or_create(owner)
+    profile = repo.travel_profile(owner.session_id, chat)
+    for ambiguous in (
+        "What about route 2?",
+        "Don't choose route 2",
+        "我不选第二个",
+        "第二天",
+        "2 hours",
+        "第二个和第三个",
+    ):
+        assert route_options.route_pick(owner, profile, ambiguous) is None
+    stale = replace(owner, accepted_plan_id="other")
+    assert route_options.route_pick(stale, profile, "Route 2") is None
+    assert route_options.route_pick(owner, profile, "我选第二个")[1].choice_index == 1
+    _, event = route_options.route_pick(owner, profile, "I'll take route 2")
+    assert event.choice_index == 1
+    assert not owner.draft and owner.proposal is None
+    reply = message(event, 2)
+    repo.append_turn(chat.conversation_id, owner.session_id, reply)
+    fresh = repo.get_or_create(owner)
+    profile = repo.travel_profile(owner.session_id, fresh)
+    assert profile.summary()["route_choices"] == {"picked": 1, "previewed": 0, "saved": 0}
+    ranking = route_weights(profile.route_choices)
+    assert ranking[0] > route_weights([])[0]
+    # Only this checked offer can still be staged, never a rewritten operation.
+    owner.draft = [action(0, offer)]
+    owner.proposal = dict(state="eligible", child_plan_id="child", runtime_execution=dict(planning_bundle=bundles[0]))
+    service = SimpleNamespace(read_conversation=lambda _: fresh)
+    assert indoor_options.require_sourced_offer(service, owner, bundles[1]["parameters"])
+    op = preview(repo, owner, offer, bundles, 1)
+    profile = repo.travel_profile(owner.session_id, fresh)
+    assert np.array_equal(route_weights(profile.route_choices), ranking)
+    assert profile.summary()["route_choices"] == {"picked": 0, "previewed": 1, "saved": 0}
+    decision = "decision_" + uuid4().hex
+    repo.record_choice(owner, "save", op, decision=decision)
+    saved = repo.travel_profile(owner.session_id, fresh)
+    assert len(saved.route_choices) == 1 and saved.route_choices[0].decision == decision
+    assert route_weights(saved.route_choices)[0] > ranking[0]
+
+
+def test_one_off_pick_withdraws_preview_and_stays_out_of_followups(tmp_path):
+    repo, owner, offer, bundles = setup(tmp_path)
+    chat = repo.get_or_create(owner)
+    profile = repo.travel_profile(owner.session_id, chat)
+    preview(repo, owner, offer, bundles, 1)
+    owner.draft = [action(1, offer)]
+    _, event = route_options.route_pick(owner, profile, "这次我选第二个")
+    assert event.temporary_choice
+    repo.append_turn(chat.conversation_id, owner.session_id, message(event, 2))
+    profile = repo.travel_profile(owner.session_id, repo.get_or_create(owner))
+    assert not profile.route_choices and profile.routes[1].temporary
+    assert route_options.route_pick(owner, profile, "Route 1")[1].temporary_choice
+    preview(repo, owner, offer, bundles, 0)
+    assert not repo.travel_profile(owner.session_id).route_choices

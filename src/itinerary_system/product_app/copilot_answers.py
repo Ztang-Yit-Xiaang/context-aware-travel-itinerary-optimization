@@ -389,7 +389,14 @@ class RouteInquiry(_StrictModel):
     only_quote: str | None = Field(
         description="Verbatim restriction to one extra stop only. A named destination alone is NOT a limit. Default null."
     )
-    temporary: bool = Field(description="A one-off comparison, someone's needs or the traveler asks to skip history.")
+    temporary_quote: str | None = Field(
+        description="Verbatim exception in this message only, e.g. someone's needs, just this once or skip history. "
+        "Never carry over a previous exception. On this trip by itself is not an exception. Default null."
+    )
+
+    @property
+    def temporary(self):
+        return bool(self.temporary_quote)
 
 
 class TravelTurn(_StrictModel):
