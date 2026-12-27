@@ -18,20 +18,20 @@ def check_result(stdout: str = "", stderr: str = "", *, exit_code: int = 1, time
     )
 
 
-def test_parallel_pytest_startup_uses_separate_probe_files(monkeypatch):
-    from conftest import _configure_workspace_temp
-
+def test_parallel_pytest_startup_uses_separate_probe_files(pytestconfig, monkeypatch):
+    # Nested suites also register a module named conftest.
+    workspace = pytestconfig.pluginmanager.get_plugin(str(pytestconfig.rootpath / "tests" / "conftest.py"))
     read = Path.read_text
     probes = []
 
     def read_during_another_startup(path, *args, **kwargs):
         probes.append(path)
         if len(probes) == 1:
-            _configure_workspace_temp()
+            workspace._configure_workspace_temp()
         return read(path, *args, **kwargs)
 
     monkeypatch.setattr(Path, "read_text", read_during_another_startup)
-    root = _configure_workspace_temp()
+    root = workspace._configure_workspace_temp()
     assert len(set(probes)) == 2
     assert all(path.parent == root for path in probes)
 
