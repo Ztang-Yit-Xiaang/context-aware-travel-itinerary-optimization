@@ -488,7 +488,12 @@ for (const interruption of ["none", "same_revision_recheck", "undo_then_resolve"
     h.runtime.session.draft = structuredClone(h.committed.draft);
     const editingPin = interruption === "same_revision_recheck";
     h.runtime.mapInteraction.mode = "edit";
-    if (editingPin) h.runtime.mapInteraction.exploratoryPin = { label: "Still placing this point" };
+    if (editingPin) {
+      h.runtime.session.draft[0].source = "copilot";
+      h.runtime.interestRegions = { enabled: true };
+      h.runtime.mapInteraction.exploratoryPin = { label: "Still placing this point" };
+      h.runtime.mapInteraction.selectionKind = "exploratory";
+    }
     const proposal = { schema_version: "draft-preview-v1", state: "eligible", child_plan_id: "child",
       compiled_request: { source_request_id: "preview_request" } };
     const normalized = { session: { ...structuredClone(h.runtime.session), revision: 7, proposal }, proposal };
@@ -513,6 +518,7 @@ for (const interruption of ["none", "same_revision_recheck", "undo_then_resolve"
     assert.equal(h.runtime.session, normalized.session);
     assert.equal(h.runtime.mapInteraction.mode, editingPin ? "edit" : "select");
     if (editingPin) assert.equal(h.runtime.mapInteraction.exploratoryPin.label, "Still placing this point");
+    assert.equal(h.runtime.mapInteraction.selectionKind, editingPin ? "exploratory" : "stop");
     assert.equal(h.runtime.previewRuntime.status, "PREVIEW_DATA_READY");
     assert.equal(closes, 1);
     assert.equal(renders, 2);
@@ -542,6 +548,12 @@ for (const interruption of ["none", "same_revision_recheck", "undo_then_resolve"
     } else if (interruption === "same_revision_recheck") {
       assert.deepEqual({ closes, renders, notices, session: h.runtime.session }, before);
       assert.equal(h.runtime.session, normalized.session);
+      assert.equal(h.runtime.interestRegions.enabled, false, "a new chat preview focuses on the route");
+      h.runtime.interestRegions.enabled = true;
+      h.runtime.acknowledgedPreviewPlanId = proposal.child_plan_id;
+      assert.equal(await preview(), true);
+      assert.equal(h.runtime.interestRegions.enabled, true, "replaying it keeps Explore open");
+      assert.equal(h.runtime.acknowledgedPreviewPlanId, null, "require a fresh map acknowledgement");
     } else {
       assert.deepEqual({ closes, renders, notices, session: h.runtime.session }, before);
       assert.equal(h.runtime.session.revision, 8);

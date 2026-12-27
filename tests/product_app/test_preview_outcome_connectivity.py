@@ -75,6 +75,15 @@ async function checkReplay() {
   assert.equal(replay.state.acknowledgedPreviewPlanId, null, 'map must acknowledge the preview again');
   assert.equal(replay.previewCanBeAccepted(), false);
 
+  const exploring = repeatPreview();
+  exploring.state.interestRegions = {enabled: true, selectedId: 'selected-after-preview'};
+  exploring.state.mapInteraction = {mode: 'edit', selectionKind: 'moving_waypoint', selectedWaypointId: 'pin'};
+  assert.equal(await exploring.previewDraft(), true);
+  assert.deepEqual(exploring.state.interestRegions, {enabled: true, selectedId: 'selected-after-preview'});
+  assert.deepEqual(exploring.state.mapInteraction, {mode: 'edit', selectionKind: 'moving_waypoint', selectedWaypointId: 'pin'});
+  assert.equal(exploring.state.acknowledgedPreviewPlanId, null);
+  assert.equal(exploring.previewCanBeAccepted(), false);
+
   assert.equal(await normalize(row.replay, {...expected, revision: row.replay.session.revision}), null,
     'reconciliation without a captured proposal still requires a new revision');
   for (const [label, change] of [

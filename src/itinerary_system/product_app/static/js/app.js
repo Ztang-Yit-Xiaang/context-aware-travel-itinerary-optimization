@@ -11080,16 +11080,18 @@ async function previewDraft(options = null) {
       toast("An older preview response was ignored because the workspace changed.");
       return false;
     }
+    // An exact replay still needs a fresh map acknowledgement. It must not
+    // take over the map again after the traveler has resumed exploring.
+    const newPreview = normalized.session.revision !== expected.revision;
     state.session = normalized.session;
-    if (normalized.proposal.state === "eligible" || normalized.proposal.edit_review) {
+    if (newPreview && (normalized.proposal.state === "eligible" || normalized.proposal.edit_review)) {
       resetInterestRegions();
-      state.mapInteraction.selectedStopPlanId = normalized.proposal.child_plan_id;
-      // Give the checked route the map back without dropping an unfinished pin.
       const interaction = state.mapInteraction;
-      if (normalized.proposal.state === "eligible" && interaction.mode === "edit"
-          && !interaction.exploratoryPin && !interaction.pendingVisit
-          && interaction.selectionKind !== "moving_waypoint") {
-        interaction.mode = "select";
+      if (!interaction.exploratoryPin && !interaction.pendingVisit && interaction.selectionKind !== "moving_waypoint") {
+        interaction.selectedStopPlanId = normalized.proposal.child_plan_id;
+        interaction.selectedRouteLeg = null;
+        interaction.selectionKind = state.session.selected_stop_id ? "stop" : null;
+        if (normalized.proposal.state === "eligible" && interaction.mode === "edit") interaction.mode = "select";
       }
       // Show the route first when opening a new trip or reviewing a chat edit.
       // Explore remains one tap away. Leave saved nearby-place settings intact.
@@ -11101,8 +11103,6 @@ async function previewDraft(options = null) {
       const edit = normalized.session.draft[0]?.parameters;
       state.mapInteraction.focusDay = Boolean(edit?.indoor_id || edit?.timed_id
         || normalized.proposal.runtime_execution?.planning_bundle?.parameters?.map_visits);
-      state.mapInteraction.selectedRouteLeg = null;
-      state.mapInteraction.selectionKind = state.session.selected_stop_id ? "stop" : null;
     }
     state.previewRuntime.status = previewStateForSession(normalized.session);
     state.previewRuntime.requestId = normalized.proposal.compiled_request?.source_request_id || null;
@@ -11118,7 +11118,7 @@ async function previewDraft(options = null) {
     state.acknowledgedPreviewPlanId = null;
     // The current draft's controls can refresh independently of the evaluated
     // child. The impact read already guards its own result against replacement.
-    if (normalized.session.revision !== expected.revision) void loadDraftImpactPreview();
+    if (newPreview) void loadDraftImpactPreview();
     const shownInChat = scopedToCopilot && $("#copilot-dock")?.hidden === false;
     if (!shownInChat && state.route !== "/app/map" && normalized.proposal.state !== "eligible" && !normalized.proposal.edit_review) {
       toast(normalized.proposal.message, true);
