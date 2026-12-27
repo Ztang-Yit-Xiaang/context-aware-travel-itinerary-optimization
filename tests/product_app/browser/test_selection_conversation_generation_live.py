@@ -124,10 +124,9 @@ def run_selection_conversation_generation(evidence, run_id, *, state_root=None):
             "service_places.py",
             "service_support.py",
             "workspace.py",
-            "static/js/app.js",
-            "static/js/copilot.js",
         )
     )
+    files.extend(sorted((ROOT / "src/itinerary_system/product_app/static/js").glob("*.js")))
     sources = {str(path.relative_to(ROOT)): hashlib.sha256(path.read_bytes()).hexdigest() for path in files}
     _write_json(evidence / "source_identity_before.json", sources)
     http, errors, failures, checkpoints = [], [], [], {}

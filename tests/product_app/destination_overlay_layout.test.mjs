@@ -1,10 +1,11 @@
+import { browserCode } from "./client-source.mjs";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 
 const staticRoot = new URL("../../src/itinerary_system/product_app/static/", import.meta.url);
 const css = readFileSync(new URL("css/app.css", staticRoot), "utf8");
-const app = readFileSync(new URL("js/app.js", staticRoot), "utf8");
+const app = browserCode("map-panel");
 const stage = ".map-stage:is(:has(> .destination-details):has(.textual-map-alternative[open]), :has(> .destination-details.is-expanded), :has(> .map-context-card #find-route-candidates):is(:has(> .poi-candidate-drawer), :has(.textual-map-alternative[open])))";
 const cards = `${stage} > :is(.map-context-card, .poi-candidate-drawer)`;
 function rule(selector) {

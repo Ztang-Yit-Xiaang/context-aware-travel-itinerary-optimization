@@ -1,16 +1,12 @@
+import { declarations } from "./client-source.mjs";
 // Independent controller checks: real extracted handler, controlled local replies.
 // These are not browser/API journeys and make no server or provider calls.
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import test from "node:test";
 
-const source = readFileSync(new URL("../../src/itinerary_system/product_app/static/js/app.js", import.meta.url), "utf8");
-const start = source.indexOf("async function updateSelection(");
-const end = source.indexOf("function operationEnabled(", start);
-assert.ok(start >= 0 && end > start);
 // mutationRecovery is injected below as a parameter; declaring it here too made every case
 // fail with "already been declared" before any assertion ran.
-const handler = source.slice(start, end);
+const handler = declarations("selection", "updateSelection");
 const session = (conversation_id, revision = 1, extra = {}) => ({
   session_id: "s", trip_id: "t", run_id: "r", revision, conversation_id,
   accepted_plan_id: "parent", selected_day: 5, selected_stop_id: "bixby",

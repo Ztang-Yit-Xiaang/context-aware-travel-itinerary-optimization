@@ -3,9 +3,10 @@ from __future__ import annotations
 import subprocess
 from pathlib import Path
 
+from tests.product_app.client_source import client_source
+
 ROOT = Path(__file__).resolve().parents[2]
 STATIC = ROOT / "src" / "itinerary_system" / "product_app" / "static"
-APP_JS = STATIC / "js" / "app.js"
 COPILOT_JS = STATIC / "js" / "copilot.js"
 INDEX = STATIC / "index.html"
 CSS = STATIC / "css" / "app.css"
@@ -30,7 +31,7 @@ def test_reference_links_are_clickable_without_html_interpretation() -> None:
 
 
 def test_copilot_is_a_focused_controller_restored_during_boot() -> None:
-    app = _read(APP_JS)
+    app = client_source("app", "recovery-panel")
     controller = _read(COPILOT_JS)
 
     assert 'from "./copilot.js?' in app
@@ -60,7 +61,7 @@ def test_provider_labels_and_persistent_disclosures_are_truthful() -> None:
 
 def test_message_submission_is_idempotent_bounded_and_failure_safe() -> None:
     controller = _read(COPILOT_JS)
-    app = _read(APP_JS)
+    app = client_source("client-api", "workspace-sync")
 
     assert "const controller = new AbortController()" in controller
     assert "activeRequest.controller.abort()" in controller
@@ -292,5 +293,5 @@ def test_copilot_layout_remains_responsive_and_utf8_is_valid() -> None:
     assert 'event.key === "Escape"' in _read(COPILOT_JS)
     assert 'dock.setAttribute("aria-modal", "true")' in _read(COPILOT_JS)
     forbidden = ("\ufffd", "\u9225", "\u923b", "\u9241", "\u8113", "\u9451")
-    for source in (markup, stylesheet, _read(APP_JS), _read(COPILOT_JS)):
+    for source in (markup, stylesheet, client_source("controls"), _read(COPILOT_JS)):
         assert all(token not in source for token in forbidden)

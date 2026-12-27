@@ -1,24 +1,11 @@
+import { declarations, previewValidators } from "./client-source.mjs";
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import path from "node:path";
-import { fileURLToPath } from "node:url";
 import test from "node:test";
 
-const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
-const appPath = path.join(root, "src", "itinerary_system", "product_app", "static", "js", "app.js");
-const source = fs.readFileSync(appPath, "utf8");
-const contractCode = source.slice(
-  source.indexOf("const TYPED_EDIT_OPERATIONS"),
-  source.indexOf("function safeExternalLink"),
-);
-const parameterCode = source.slice(
-  source.indexOf("function durationPayload"),
-  source.indexOf("async function submitTypedOperation"),
-);
-const routeMetricCode = source.slice(
-  source.indexOf("function routeDurationLabel"),
-  source.indexOf("function draftTargetLabel"),
-);
+const contractCode = previewValidators();
+const parameterCode = declarations("edit-controls", "durationPayload", "typedOperationParameters");
+const routeMetricCode = declarations("edit-labels", "routeDurationLabel", "routeDistanceLabel");
 const state = {
   workspace: null,
   session: {
@@ -355,11 +342,6 @@ console.log("typed edit frontend adversarial cases passed");
 // Component regression for the real dg1/dg2 failure: the mutation was committed
 // and installed, but no renderer was called until the impact request completed.
 // Only HTTP and DOM adapters are controlled here; browser evidence remains separate.
-function productionSection(start, end) {
-  const first = source.indexOf(start), last = source.indexOf(end, first + start.length);
-  assert.ok(first >= 0 && last > first, `Missing production section ${start}`);
-  return source.slice(first, last);
-}
 
 function stagedImpactHarness(action, { staleMutation = false } = {}) {
   const operation = { operation_id: "operation_order", type: "set_stop_order", target: "stop_one",
@@ -418,13 +400,13 @@ function stagedImpactHarness(action, { staleMutation = false } = {}) {
     humanLabel: value => value,
   };
   const code = "const mutationRecovery = {submit: (action, body) => api(`/api/sessions/${state.session.session_id}/${action === \"selection\" ? \"selection\" : `draft/${action}`}`, {method:\"POST\", body})};\n" + contractCode
-    + productionSection("function escapeHtml(", "function unavailable(")
-    + productionSection("function operationDisplayName(", "function draftStateHtml(")
-    + productionSection("function typedImpactSummaryHtml(", "function stopTypedEditorHtml(")
-    + productionSection("function bindTypedEditSurface(", "async function updateSelection(")
-    + productionSection("function draftImpactRequestIsCurrent(", "function selectContext(")
-    + productionSection("function previewExpectedContext(", "async function addCopilotDraft(")
-    + productionSection("async function undoDraft()", "async function previewDraft(");
+    + declarations("dom", "escapeHtml")
+    + declarations("edit-labels", "operationDisplayName")
+    + declarations("edit-controls", "typedImpactSummaryHtml")
+    + declarations("edit-controls", "bindTypedEditSurface")
+    + declarations("workspace-sync", "draftImpactRequestIsCurrent", "loadDraftImpactPreview") + declarations("plan-view", "canRunEvaluatedPreview")
+    + declarations("draft-preview", "previewExpectedContext", "submitDraftMutation", "addDraft") + declarations("client-api", "quietWorkspaceCheck") + declarations("discovery-state", "installDraftMutationSession")
+    + declarations("draft-preview", "undoDraft", "undoDraftOperations");
   functions = new Function(...Object.keys(dependencies), `${code}\nreturn {addDraft,undoDraft,loadDraftImpactPreview,canRunEvaluatedPreview,typedImpactSummaryHtml,bindTypedEditSurface,draftImpactRequestIsCurrent};`)(...Object.values(dependencies));
   const impactResponse = { schema_version: "product-draft-impact-preview-v1", session_id: committed.session_id,
     session_revision: 7, parent_plan_id: "plan_parent", parent_plan_content_hash: "a".repeat(16),
@@ -498,7 +480,7 @@ for (const interruption of ["none", "same_revision_recheck", "undo_then_resolve"
       compiled_request: { source_request_id: "preview_request" } };
     const normalized = { session: { ...structuredClone(h.runtime.session), revision: 7, proposal }, proposal };
     const guards = new Function("state", `${contractCode}\nreturn {previewRequestIsCurrent,previewStateForSession};`)(h.runtime);
-    const expectedContext = new Function("state", `${productionSection("function previewExpectedContext(", "async function submitDraftMutation(")}\nreturn previewExpectedContext;`)(h.runtime);
+    const expectedContext = new Function("state", `${declarations("draft-preview", "previewExpectedContext")}\nreturn previewExpectedContext;`)(h.runtime);
     let closes = 0, renders = 0, previewUpdates = 0;
     const notices = [];
     // Supply the already-normalized child at this unit boundary. Independent
@@ -511,7 +493,7 @@ for (const interruption of ["none", "same_revision_recheck", "undo_then_resolve"
       ...guards, resetInterestRegions() {}, loadDraftImpactPreview: h.functions.loadDraftImpactPreview,
       $: () => ({ close() { closes++; } }) };
     const preview = new Function(...Object.keys(dependencies),
-      `${productionSection("async function previewDraft(", "function setupDockResize(")}\nreturn previewDraft;`)(...Object.values(dependencies));
+      `${declarations("draft-preview", "previewDraft", "settleIgnoredPreview")}\nreturn previewDraft;`)(...Object.values(dependencies));
     const pending = preview();
     await new Promise(setImmediate);
     assert.equal(await pending, true);
@@ -612,9 +594,9 @@ for (const action of ["map", "copilot", "undo"]) {
 }
 
 test("actual duration evidence renderer distinguishes the request from the solver-selected scalar", () => {
-  const helpers = source.slice(source.indexOf("function escapeHtml("), source.indexOf("const TYPED_EDIT_OPERATIONS"));
-  const formatting = source.slice(source.indexOf("function formatDurationConstraint("), source.indexOf("function stopDraftOperations("));
-  const renderer = source.slice(source.indexOf("function evaluatedEditEvidenceHtml("), source.indexOf("function tripPlanningEvidenceHtml("));
+  const helpers = declarations("dom", "escapeHtml", "unavailable");
+  const formatting = declarations("edit-labels", "formatDurationConstraint");
+  const renderer = declarations("trip-evidence", "evaluatedEditEvidenceHtml");
   const render = new Function("state", "stopNameForId", "acceptedPlan", "activeGeography", "operationDisplayName", "humanLabel", "formatMetric",
     `${contractCode}\n${helpers}\n${formatting}\n${renderer}\nreturn evaluatedEditEvidenceHtml;`)(
     state, () => "<stop>", () => ({}), () => ({}), type => type, value => value, String,

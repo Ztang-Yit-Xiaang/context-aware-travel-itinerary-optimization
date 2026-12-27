@@ -239,6 +239,8 @@ def test_real_control_variants_preserve_draft_only_and_disabled_semantics(tmp_pa
             path = urlsplit(response.url).path
             if path in {
                 "/static/js/app.js",
+                "/static/js/controls.js",
+                "/static/js/map-summary.js",
                 "/static/js/deployment.js",
                 "/static/js/deployment-client.js",
             }:

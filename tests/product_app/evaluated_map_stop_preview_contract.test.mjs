@@ -1,16 +1,10 @@
+import { previewValidators } from "./client-source.mjs";
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import path from "node:path";
 import test from "node:test";
-import { fileURLToPath } from "node:url";
 
 const contractPath = process.env.ACTUAL_MAP_STOP_PREVIEW_CONTRACT_PATH;
-const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
-const source = fs.readFileSync(
-  path.join(root, "src", "itinerary_system", "product_app", "static", "js", "app.js"),
-  "utf8",
-);
-const code = source.slice(source.indexOf("const TYPED_EDIT_OPERATIONS"), source.indexOf("function safeExternalLink"));
+const code = previewValidators();
 
 function load() {
   const actual = JSON.parse(fs.readFileSync(contractPath, "utf8"));

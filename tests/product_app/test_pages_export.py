@@ -53,6 +53,17 @@ def test_pages_export_preserves_subpath_routes_and_public_build_contract(tmp_pat
     modules = tmp_path / "pages/static/js"
     assert 'from "./deployment-client.js?v=build-123"' in (modules / "app.js").read_text(encoding="utf-8")
     assert 'from "./map-controller-v2.js?v=build-123"' in (modules / "map.js").read_text(encoding="utf-8")
+    # A second URL for the store would instantiate an independent session.
+    imports = {
+        name
+        for module in modules.glob("*.js")
+        for name in re.findall(r"""from\s+["']\./([^"']+\.js(?:\?[^"']*)?)["']""", module.read_text(encoding="utf-8"))
+    }
+    assert "client-state.js?v=build-123" in imports
+    for name in imports:
+        filename, _, revision = name.partition("?")
+        assert revision == "v=build-123", name
+        assert (modules / filename).is_file()
     assert "__PRODUCT_BUILD_ID__" not in page
     assert 'name="referrer" content="strict-origin-when-cross-origin"' in page
     assert "connect-src 'self' https://api.example.test https://project.supabase.co" in page

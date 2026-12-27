@@ -412,14 +412,13 @@ def check_browser_edit_review(before, workspace, response):
 const fs = require('node:fs');
 const assert = require('node:assert/strict');
 const {before, workspace, response} = JSON.parse(fs.readFileSync(0, 'utf8'));
-const source = fs.readFileSync('src/itinerary_system/product_app/static/js/app.js', 'utf8');
-const section = (a,b) => source.slice(source.indexOf(a), source.indexOf(b, source.indexOf(a)));
+const {declarations, previewValidators} = require('./tests/product_app/client-source.mjs');
 const state = {session:before, workspace, previewRuntime:{status:'PREVIEW_DATA_READY'}};
-const {normalize, status, canSave, hash} = new Function('state', 'pendingSelection',
-  section('const TYPED_EDIT_OPERATIONS', 'function safeExternalLink')
-  + section('function previewCanBeAccepted(', 'function holdPreviewLayout(')
+const {normalize, status, canSave, hash} = new Function('state',
+  previewValidators()
+  + declarations('acceptance', 'previewCanBeAccepted')
   + 'return {normalize:normalizeEvaluatedPreviewResponse, status:previewStateForSession, canSave:previewCanBeAccepted, hash:computedStableContentHash};'
-)(state, null);
+)(state);
 const expected = {...before, parent_plan_content_hash:response.proposal.parent_plan_content_hash};
 (async () => {
   const result = await normalize(response, expected);

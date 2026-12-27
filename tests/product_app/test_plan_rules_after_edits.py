@@ -449,8 +449,8 @@ def test_evening_breaks_are_separate_from_waiting_in_the_evaluator_and_browser()
     script = """
     const {readFileSync} = require('node:fs');
     const assert = require('node:assert/strict');
-    const source = readFileSync('src/itinerary_system/product_app/static/js/app.js','utf8');
-    const code = source.slice(source.indexOf("const TYPED_EDIT_OPERATIONS"),source.indexOf("function safeExternalLink"));
+    const {previewValidators} = require('./tests/product_app/client-source.mjs');
+    const code = previewValidators();
     const {schedule:s, route:r} = JSON.parse(readFileSync(0,'utf8'));
     const plan = {plan_id:s.plan_id, stops:{features:[{properties:{day:3,evening_visit:true}}]}};
     const state = {session:{accepted_plan_id:s.plan_id},workspace:{trip:{day_count:4}, geography:{plans:[plan]}}};

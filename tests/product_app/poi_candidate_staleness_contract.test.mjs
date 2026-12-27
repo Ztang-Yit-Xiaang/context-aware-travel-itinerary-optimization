@@ -1,14 +1,12 @@
+import { declarations } from "./client-source.mjs";
 // Regression for the 2026-12-03 frontend review item "candidate replies overwrite
 // current discovery": a reply must be dropped once the filters, the drawer or the
 // selected route leg changed after its request was sent.
 import assert from "node:assert/strict";
-import {readFileSync} from "node:fs";
 import {test} from "node:test";
 
-const app = readFileSync(new URL("../../src/itinerary_system/product_app/static/js/app.js", import.meta.url), "utf8");
-const section = (start, end) => app.slice(app.indexOf(start), app.indexOf(end, app.indexOf(start)));
-const fetchBody = section("async function fetchPoiCandidates(", "function refreshPoiCandidateFilters(");
-const resetBody = section("function resetPoiDiscovery(", "function resetInterestRegions(");
+const fetchBody = declarations("nearby-search", "fetchPoiCandidates");
+const resetBody = declarations("discovery-state", "resetPoiDiscovery");
 
 function harness() {
   const legA = {route_leg_id: "leg_A", day: 1};

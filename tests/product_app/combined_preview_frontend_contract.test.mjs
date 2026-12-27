@@ -1,3 +1,4 @@
+import { previewValidators } from "./client-source.mjs";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import test from "node:test";
@@ -7,8 +8,7 @@ import test from "node:test";
 const contractPath = process.env.ACTUAL_COMBINED_PREVIEW_CONTRACT_PATH;
 assert.ok(contractPath, "ACTUAL_COMBINED_PREVIEW_CONTRACT_PATH is required");
 const actual = JSON.parse(fs.readFileSync(contractPath, "utf8"));
-const source = fs.readFileSync(new URL("../../src/itinerary_system/product_app/static/js/app.js", import.meta.url), "utf8");
-const code = source.slice(source.indexOf("const TYPED_EDIT_OPERATIONS"), source.indexOf("function safeExternalLink"));
+const code = previewValidators();
 const normalizers = new Function("state", `${code}\nreturn {
   normalizeEvaluatedPreviewResponse, normalizeTypedEditCapabilities, normalizeDraftImpactPreview,
   draftCombinationBlocker, computedStableContentHash, normalizeCombinedAttributeOwnership,

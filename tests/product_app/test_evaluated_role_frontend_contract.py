@@ -15,10 +15,10 @@ from itinerary_system.product_app.runtime import ProductRuntime
 from itinerary_system.product_app.service import _replay_role_certificate_with_persisted_timestamp
 from itinerary_system.product_app.workspace import WorkspaceError
 from itinerary_system.research_artifacts import stable_content_hash
+from tests.product_app.client_source import client_source
 
 ROOT = Path(__file__).resolve().parents[2]
 STATIC = ROOT / "src" / "itinerary_system" / "product_app" / "static"
-APP = STATIC / "js" / "app.js"
 CSS = STATIC / "css" / "app.css"
 INDEX = STATIC / "index.html"
 NODE_TEST = Path(__file__).with_name("evaluated_role_frontend_contract.test.mjs")
@@ -65,7 +65,7 @@ def _expected(session: dict, impact: dict) -> dict:
 
 
 def test_role_editor_separates_trip_role_from_place_identity_and_categories() -> None:
-    source = APP.read_text(encoding="utf-8")
+    source = client_source("edit-controls", "map-inspector")
     css = CSS.read_text(encoding="utf-8")
 
     assert "properties.itinerary_role" in source

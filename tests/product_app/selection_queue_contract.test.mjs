@@ -1,9 +1,8 @@
+import { declarations } from "./client-source.mjs";
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import { fileURLToPath } from "node:url";
 
-const source = fs.readFileSync(fileURLToPath(new URL("../../src/itinerary_system/product_app/static/js/app.js", import.meta.url)), "utf8");
-const code = source.slice(source.indexOf("function selectContext("), source.indexOf("function resetPoiDiscovery("));
+const code = declarations("selection", "selectContext");
 const state = {session:{session_id:"same-session", revision:0, selected_stop_id:null}};
 const calls = [];
 let release;
@@ -36,7 +35,6 @@ console.log("Selection writes serialize current revisions and preserve the selec
 import {test} from "node:test";
 import {createHash, randomUUID} from "node:crypto";
 
-const section = (start, end) => source.slice(source.indexOf(start), source.indexOf(end, source.indexOf(start)));
 const recoverySource = fs.readFileSync(new URL("../../src/itinerary_system/product_app/static/js/mutation-recovery.js", import.meta.url), "utf8");
 const createRecovery = new Function("crypto", recoverySource.replace("export function createMutationRecovery", "function createMutationRecovery") + ";return createMutationRecovery;")({randomUUID});
 const deferred = () => {let resolve, reject; const promise = new Promise((a,b) => {resolve=a;reject=b;}); return {promise,resolve,reject};};
@@ -84,10 +82,10 @@ function discoveryFixture({holdRead=false, failSelection=false, failRead=false}=
   const make=new Function("state","mutationRecovery","api","normalizePoiCandidateResponse","toast","renderMap","renderAll",
     "loadDraftImpactPreview","syncPreviewRuntimeFromSession","refreshStaleWorkspace","scheduleInterestRefresh","resetInterestRegions",
     "let pendingSelection=null; function updateAcceptanceControl() {}"+
-    section("async function updateSelection(","function operationEnabled(")+
-    section("function selectContext(","function resetPoiDiscovery(")+
-    section("function resetPoiDiscovery(","function resetInterestRegions(")+
-    section("async function fetchPoiCandidates(","function refreshPoiCandidateFilters(")+
+    declarations("selection", "updateSelection")+
+    declarations("selection", "selectContext")+
+    declarations("discovery-state", "resetPoiDiscovery")+
+    declarations("nearby-search", "fetchPoiCandidates")+
     ";return {selectContext,fetchPoiCandidates,resetPoiDiscovery};");
   const controls=make(runtime,recovery,api,(payload,expected)=>{assert.equal(payload.session_revision,expected.revision);return payload;},
     message=>messages.push(message),()=>{paints++;},()=>{paints++;},async()=>null,()=>{},async()=>false,()=>{},()=>{});

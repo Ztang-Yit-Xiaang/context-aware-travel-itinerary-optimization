@@ -1,20 +1,13 @@
+import { previewValidators } from "./client-source.mjs";
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import path from "node:path";
-import { fileURLToPath } from "node:url";
 
 const contractPath = process.env.ACTUAL_EVALUATED_ROLE_CONTRACT_PATH;
 assert.ok(contractPath, "ACTUAL_EVALUATED_ROLE_CONTRACT_PATH is required");
 const mutationToken = process.env.ACTUAL_EVALUATED_ROLE_TOKEN;
 assert.ok(mutationToken, "ACTUAL_EVALUATED_ROLE_TOKEN is required");
 const actual = JSON.parse(fs.readFileSync(contractPath, "utf8"));
-const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
-const appPath = path.join(root, "src", "itinerary_system", "product_app", "static", "js", "app.js");
-const source = fs.readFileSync(appPath, "utf8");
-const contractCode = source.slice(
-  source.indexOf("const TYPED_EDIT_OPERATIONS"),
-  source.indexOf("function safeExternalLink"),
-);
+const contractCode = previewValidators();
 const state = {
   workspace: actual.workspace,
   session: actual.eligible.before_session,

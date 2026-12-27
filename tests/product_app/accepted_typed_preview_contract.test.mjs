@@ -1,3 +1,4 @@
+import { previewValidators } from "./client-source.mjs";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync, readdirSync } from "node:fs";
@@ -21,8 +22,7 @@ function captures(kind) {
 }
 const durationRows = captures("duration");
 const accepted = durationRows.find(row => row.record.url.endsWith("/accept") && row.payload.workspace).payload;
-const source = readFileSync(new URL("../../src/itinerary_system/product_app/static/js/app.js", import.meta.url), "utf8");
-const code = source.slice(source.indexOf("const TYPED_EDIT_OPERATIONS"), source.indexOf("function safeExternalLink"));
+const code = previewValidators();
 const make = new Function("state", `${code}; return { normalizeEvaluatedPreviewResponse, sameJson, computedRoleProposalIntegrityDigest, diffChangedDays };`);
 
 test("JSON object key order is not artifact identity; sequence, types, and values remain strict", () => {

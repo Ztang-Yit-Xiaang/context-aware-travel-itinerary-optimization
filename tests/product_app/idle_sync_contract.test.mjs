@@ -1,10 +1,12 @@
+import { clientSourcesAt } from "./client-source.mjs";
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import fs from 'node:fs';
 import vm from 'node:vm';
 
 const root=process.env.IDLE_SYNC_CANDIDATE;assert.ok(root);
-const source=fs.readFileSync(`${root}/src/itinerary_system/product_app/static/js/app.js`,'utf8');
+const { browserCode } = clientSourcesAt(root + "/src/itinerary_system/product_app/static/js/app.js");
+const source=browserCode("workspace-sync", "client-api", "draft-preview", "acceptance", "plan-view", "recovery-panel");
 const copilotSource=fs.readFileSync(`${root}/src/itinerary_system/product_app/static/js/copilot.js`,'utf8');
 const extract=(name,code=source)=>{
  const start=code.search(new RegExp(`(?:async )?function ${name}\\(`));assert.ok(start>=0,name);
@@ -14,12 +16,12 @@ const extract=(name,code=source)=>{
 const microtasks=async()=>{for(let i=0;i<40;i++)await Promise.resolve();};
 function fixture({channelUnavailable=false}={}){
  const session={session_id:'one',trip_id:'trip',run_id:'run',revision:5,conversation_id:'chat',accepted_plan_id:'parent',draft:[{operation_id:'op'}],proposal:{state:'eligible',acceptance_eligible:true,child_plan_id:'child'}};
- const state={session:structuredClone(session),workspace:{},registry:{},token:'synthetic-not-a-real-token',clientBuildId:'test',workspaceConflict:null,workspaceSyncPending:false,
+ const state={workspaceChannel:null,workspaceCheck:null,pendingSelection:null,session:structuredClone(session),workspace:{},registry:{},token:'synthetic-not-a-real-token',clientBuildId:'test',workspaceConflict:null,workspaceSyncPending:false,
   mutationRecovery:{blocked:false},undoPending:false,mapInteraction:{},previewRuntime:{epoch:3,status:'PREVIEW_RENDERED'},acknowledgedPreviewPlanId:'child',tripPreviewPlanId:'child'};
  const current={session:{...structuredClone(session),revision:6,draft:[],proposal:null},workspace:{accepted_plan_pointer:{accepted_plan_id:'parent'}},registry:{run_id:'run'}};
  const calls=[],renders=[],notices=[],sent=[],listeners={window:{},document:{}},timers=new Map();let timerId=0,read=async()=>structuredClone(current),busy=false,restores=0,impacts=0,poiResets=0,receive=null,channelThrows=false;
  class Channel{constructor(name){if(channelUnavailable)throw new Error('Channel denied');this.name=name;}addEventListener(name,fn){assert.equal(name,'message');receive=fn;}postMessage(value){if(channelThrows)throw new Error('Channel closed');sent.push(structuredClone(value));}}
- const context={state,console,AbortController,structuredClone,encodeURIComponent,BroadcastChannel:Channel,workspaceChannel:null,workspaceRefreshQueued:false,workspaceRefreshTimer:null,workspaceNoticeEpoch:0,workspaceCheck:null,pendingSelection:null,
+ const context={state,console,AbortController,structuredClone,encodeURIComponent,BroadcastChannel:Channel,workspaceRefreshQueued:false,workspaceRefreshTimer:null,workspaceNoticeEpoch:0,
   window:{addEventListener:(name,fn)=>{listeners.window[name]=fn;}},document:{visibilityState:'visible',addEventListener:(name,fn)=>{listeners.document[name]=fn;}},
   setTimeout:(fn,delay)=>{timers.set(++timerId,{fn,delay});return timerId;},clearTimeout:id=>timers.delete(id),
   fetch:async(path,options)=>{calls.push({path,method:options.method,body:options.body});const value=await read(path,options);return {ok:true,headers:{get:()=> 'application/json'},json:async()=>value};},
@@ -84,7 +86,7 @@ test('visibility checks only when the document becomes visible',async()=>{
  f.context.document.visibilityState='visible';f.listeners.document.visibilitychange();await f.drain();assert.equal(f.state.session.revision,6);
 });
 test('focus recovery remains usable when BroadcastChannel is unavailable',async()=>{
- const f=fixture({channelUnavailable:true});assert.equal(f.context.workspaceChannel,null);f.listeners.window.focus();await f.drain();assert.equal(f.state.session.revision,6);
+ const f=fixture({channelUnavailable:true});assert.equal(f.state.workspaceChannel,null);f.listeners.window.focus();await f.drain();assert.equal(f.state.session.revision,6);
 });
 test('an unresolved saved action keeps precedence and the queued read resumes after settlement',async()=>{
  const f=fixture();f.state.mutationRecovery.blocked=true;f.deliver(notice());await f.drain();assert.equal(f.calls.length,0);assert.equal(f.state.workspaceSyncPending,true);
@@ -96,9 +98,9 @@ test('active chat defers refresh while immediately disabling stale acceptance',a
 });
 test('selection, Undo and running Preview each defer the queued read',async()=>{
  for(const kind of ['selection','undo','preview']){
-  const f=fixture();if(kind==='selection')f.context.pendingSelection=Promise.resolve();if(kind==='undo')f.state.undoPending=true;if(kind==='preview')f.state.previewRuntime.status='PREVIEW_RUNNING';
+  const f=fixture();if(kind==='selection')f.state.pendingSelection=Promise.resolve();if(kind==='undo')f.state.undoPending=true;if(kind==='preview')f.state.previewRuntime.status='PREVIEW_RUNNING';
   f.deliver(notice());await f.drain();assert.equal(f.calls.length,0,kind);
-  f.context.pendingSelection=null;f.state.undoPending=false;f.state.previewRuntime.status='PARENT_RENDERED';f.context.flushQueuedWorkspaceRefresh();await f.drain();assert.equal(f.calls.length,1,kind);
+  f.state.pendingSelection=null;f.state.undoPending=false;f.state.previewRuntime.status='PARENT_RENDERED';f.context.flushQueuedWorkspaceRefresh();await f.drain();assert.equal(f.calls.length,1,kind);
  }
 });
 test('an automatic read failure retains the barrier and manual retry does not claim a rejected action',async()=>{
@@ -129,7 +131,7 @@ test('a write announces only the bounded invalidation fields; reads never announ
 });
 test('notification failure never turns a committed response into an action failure',async()=>{
  const f=fixture();f.setChannelThrows();assert.equal((await f.context.api('/api/sessions/one/selection',{method:'POST',body:{}})).session.revision,6);
- assert.equal(f.context.workspaceChannel,null);f.listeners.window.focus();await f.drain();assert.equal(f.state.session.revision,6);
+ assert.equal(f.state.workspaceChannel,null);f.listeners.window.focus();await f.drain();assert.equal(f.state.session.revision,6);
 });
 test('actual controller idle callback fires only when chat and preview actions are idle',()=>{
  let idle=0;const node={disabled:false,dataset:{},setAttribute(){}};
@@ -151,7 +153,7 @@ test('recovery barrier disables inline Undo, Preview and Accept while preserving
  const controls=new Map(['#inline-undo','#inline-preview','#accept-repair','#copilot-submit[data-mode=send]'].map(id=>[id,{disabled:false,dataset:{}}]));
  const check={disabled:false};const banner={hidden:true,innerHTML:'',querySelector:()=>({addEventListener(){}})};
  const shell={classList:{toggle(){}}};
- const state={mutationRecovery:{blocked:false},workspaceConflict:{refreshing:false,message:'Check current workspace'},workspaceSyncPending:true};
+ const state={workspaceChannel:null,workspaceCheck:null,pendingSelection:null,mutationRecovery:{blocked:false},workspaceConflict:{refreshing:false,message:'Check current workspace'},workspaceSyncPending:true};
  const ctx={state,$:selector=>selector==='#mutation-recovery-banner'?banner:shell,
   $$:selector=>[...controls].filter(([id])=>selector.split(', ').includes(id)).map(([,control])=>control),
   updateMutationRecoveryLayout(){},escapeHtml:value=>value,refreshStaleWorkspace(){}};
@@ -205,7 +207,7 @@ test('a write sent while a focus check reads the workspace waits for that read i
 });
 test('a write sent after the focus check finished is not delayed',async()=>{
  const f=fixture();Object.assign(f.current.session,structuredClone(f.state.session));
- f.listeners.window.focus();await f.drain();assert.equal(f.context.workspaceCheck,null);
+ f.listeners.window.focus();await f.drain();assert.equal(f.state.workspaceCheck,null);
  f.setRead(async()=>({session:structuredClone(f.state.session)}));
  await f.context.api('/api/sessions/one/draft/undo',{method:'POST',body:{expected_revision:5}});
  assert.deepEqual(f.calls.map(c=>c.method),['GET','POST']);

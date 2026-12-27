@@ -1,15 +1,13 @@
+import { declarations } from "./client-source.mjs";
 import assert from "node:assert/strict";
-import {readFileSync} from "node:fs";
 import {test} from "node:test";
-const app = readFileSync(new URL("../../src/itinerary_system/product_app/static/js/app.js", import.meta.url), "utf8");
-const section = (start, end) => app.slice(app.indexOf(start), app.indexOf(end, app.indexOf(start)));
-const reset = section("function resetInterestRegions(", "async function fetchInterestRegions(");
+const reset = declarations("discovery-state", "resetInterestRegions");
 test("skipping the last visit clears nearby picks without querying a removed stop", async () => {
   const state = {route: "/app/map", session: {selected_day: 2}, interestRegions: {
     enabled: true, generation: 1, radiusKm: 5, response: {old: true}, focusStopId: "stanford", selectedId: "poi",
   }};
   const displayed = {stops: {features: [{properties: {day: 1, stop_id: "bridge"}}]}};
-  const body = section("async function loadInterestRegions(", "function interestRouteForDay(");
+  const body = declarations("nearby-search", "loadInterestRegions");
   let renders = 0;
   const load = new Function("state", "activeRenderPlan", "acceptedPlan", "activeGeography", "renderMap",
     "let pendingSelection=null;" + reset + body + ";return loadInterestRegions;")(
@@ -38,7 +36,7 @@ test("changing a day invalidates estimates while retaining enabled interest and 
   assert.equal(saved, 1);
 });
 test("day selection completes before the enabled layer refreshes automatically", async () => {
-  const body = section("function selectContext(", "function resetPoiDiscovery(");
+  const body = declarations("selection", "selectContext");
   let pendingSelection = null, finish, refreshes = 0;
   const state = {session: {session_id: "saved"}};
   const select = new Function("state", "updateSelection", "scheduleInterestRefresh", "let pendingSelection=null; function updateAcceptanceControl() {}" + body + ";return selectContext;")(
@@ -51,7 +49,7 @@ test("day selection completes before the enabled layer refreshes automatically",
   assert.equal(refreshes, 1);
 });
 test("a day change during an old request schedules the new context instead of leaving an error", async () => {
-  const body = section("async function fetchInterestRegions(", "async function loadInterestRegions(");
+  const body = declarations("nearby-search", "fetchInterestRegions");
   const state = {session: {session_id: "saved", revision: 1}, interestRegions: {enabled: true, status: "loading"}};
   let finish, refreshes = 0;
   const explore = new Function("state", "loadInterestRegions", "scheduleInterestRefresh", "renderMap",
@@ -67,7 +65,7 @@ test("a day change during an old request schedules the new context instead of le
   assert.equal(refreshes, 1);
 });
 test("a setting changed during a running request replaces it with the latest settings", async () => {
-  const body = section("async function fetchInterestRegions(", "async function loadInterestRegions(");
+  const body = declarations("nearby-search", "fetchInterestRegions");
   let aborted = 0;
   const state = {route: "/app/map", session: {session_id: "saved", revision: 1},
     interestRegions: {enabled: true, status: "idle", radiusKm: 5, generation: 0, controller: {abort() {aborted++;}}}};
@@ -100,7 +98,7 @@ test("a setting changed during a running request replaces it with the latest set
 });
 
 function queuedHarness() {
-  const body = section("async function fetchInterestRegions(", "async function loadInterestRegions(");
+  const body = declarations("nearby-search", "fetchInterestRegions");
   const state = {route: "/app/map", session: {session_id: "saved", revision: 1},
     interestRegions: {enabled: true, status: "idle", radiusKm: 5, generation: 0, controller: {abort() {}}}};
   const loads = [], finishers = [];

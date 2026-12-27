@@ -1,11 +1,9 @@
+import { declarations } from "./client-source.mjs";
 // Actual app selection handler; controlled reply timing only, no server/provider.
 import assert from "node:assert/strict";
-import fs from "node:fs";
 import test from "node:test";
-import { fileURLToPath } from "node:url";
 
-const source = fs.readFileSync(fileURLToPath(new URL("../../src/itinerary_system/product_app/static/js/app.js", import.meta.url)), "utf8");
-const code = "const mutationRecovery = {submit: (action, body) => api(`/api/sessions/${state.session.session_id}/${action === \"selection\" ? \"selection\" : `draft/${action}`}`, {method:\"POST\", body})};\n" + source.slice(source.indexOf("async function updateSelection("), source.indexOf("function operationEnabled("));
+const code = "const mutationRecovery = {submit: (action, body) => api(`/api/sessions/${state.session.session_id}/${action === \"selection\" ? \"selection\" : `draft/${action}`}`, {method:\"POST\", body})};\n" + declarations("selection", "updateSelection");
 const deferred = () => { let resolve; const promise = new Promise(done => { resolve = done; }); return { promise, resolve }; };
 const session = (conversation_id = "C", revision = 0, extra = {}) => ({
   session_id: "session", trip_id: "trip", run_id: "run", conversation_id, revision,

@@ -1,12 +1,11 @@
+import { browserCode, declarations } from "./client-source.mjs";
 // Regression for the 2026-12-03 frontend review item "preview copy says the change
 // is shown on the map before rendering is confirmed".
 import assert from "node:assert/strict";
-import {readFileSync} from "node:fs";
 import {test} from "node:test";
 
-const app = readFileSync(new URL("../../src/itinerary_system/product_app/static/js/app.js", import.meta.url), "utf8");
-const section = (start, end) => app.slice(app.indexOf(start), app.indexOf(end, app.indexOf(start)));
-const claimText = new Function("state", section("function previewClaimText(", "function updateAcceptanceControl(") + ";return previewClaimText;");
+const app = browserCode("map-panel", "map-summary", "changes-panel", "save-trip", "acceptance", "side-panel");
+const claimText = new Function("state", browserCode("acceptance") + ";return previewClaimText;");
 
 const eligible = {child_plan_id: "child", acceptance_eligible: true};
 const claim = (status, acknowledged, proposal = eligible) => claimText({
@@ -37,11 +36,11 @@ test("a later edit keeps partial weather visible in the route preview and confir
   const proposal = {...warning, geography_plan: {plan_id: "child"}, repair: {plan_assessment: {}}};
   const state = {session: {proposal}, previewRuntime: {status: "PREVIEW_RENDERED"}, acknowledgedPreviewPlanId: "child"};
   const render = new Function("state", "planPresentationEvidence",
-    section("function previewClaimText(", "function updateAcceptanceControl(") + ";return previewClaimText();");
+    browserCode("acceptance") + ";return previewClaimText();");
   const notice = render(state, () => ({assessment: {weather: {known_stop_count: 8, stop_count: 9}}}));
   assert.match(notice, /Saved weather covers 8 of 9 stops/);
   assert.doesNotMatch(notice, /every check/);
-  assert.match(section("async function submitAcceptance(", "function renderRepair("), /previewCaution\(state.session.proposal\)/);
+  assert.match(declarations("save-trip", "submitAcceptance"), /previewCaution\(state.session.proposal\)/);
 });
 
 test("a failed or unverified map render says so instead of claiming the change is shown", () => {
@@ -62,11 +61,11 @@ test("a failed preview never says the change is being drawn", () => {
 test("the Trip changes panel uses the same map claim instead of a fixed sentence", () => {
   assert.doesNotMatch(app, /The map shows it now\./);
   assert.match(app, /<p data-panel-preview-claim>\$\{escapeHtml\(previewClaimText\(\)\)\}<\/p>/);
-  assert.match(section("function updateAcceptanceControl(", "async function submitAcceptance("), /\[data-panel-preview-claim\]/);
+  assert.match(declarations("acceptance", "updateAcceptanceControl"), /\[data-panel-preview-claim\]/);
 });
 
 test("the claim is refreshed by the same control update the map status runs", () => {
-  const update = section("function updateAcceptanceControl(", "async function submitAcceptance(");
+  const update = declarations("acceptance", "updateAcceptanceControl");
   assert.match(update, /\[data-preview-claim\]/);
   assert.match(update, /previewClaimText\(\)/);
   assert.match(app, /<span data-preview-claim>\$\{escapeHtml\(previewClaimText\(\)\)\}<\/span>/);

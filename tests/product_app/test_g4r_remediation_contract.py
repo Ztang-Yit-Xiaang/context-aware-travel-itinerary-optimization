@@ -3,13 +3,15 @@ from __future__ import annotations
 import subprocess
 from pathlib import Path
 
+from tests.product_app.client_source import client_source
+
 ROOT = Path(__file__).resolve().parents[2]
 STATIC = ROOT / "src" / "itinerary_system" / "product_app" / "static"
 
 
 def test_g4r_product_content_remediation_is_fail_closed_and_user_facing() -> None:
     markup = (STATIC / "index.html").read_text(encoding="utf-8")
-    app = (STATIC / "js" / "app.js").read_text(encoding="utf-8")
+    app = client_source("app", "plan-view", "side-panel", "trip-checks")
     compare = (STATIC / "js" / "compare.js").read_text(encoding="utf-8")
     copilot = (STATIC / "js" / "copilot.js").read_text(encoding="utf-8")
     controller = (STATIC / "js" / "map-controller-v2.js").read_text(encoding="utf-8")

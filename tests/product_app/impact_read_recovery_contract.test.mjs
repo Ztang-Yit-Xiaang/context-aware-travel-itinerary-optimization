@@ -1,18 +1,14 @@
+import { clientSourcesAt } from "./client-source.mjs";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import {fileURLToPath} from "node:url";
 
+const { declarations, previewValidators } = clientSourcesAt(process.argv[2]);
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
-const source = fs.readFileSync(process.argv[2] || path.join(root, "src/itinerary_system/product_app/static/js/app.js"), "utf8");
 const fixture = fs.readFileSync(path.join(root, "tests/product_app/typed_edit_frontend_contract.test.mjs"), "utf8");
 const capabilities = new Function(fixture.slice(fixture.indexOf("const common ="), fixture.indexOf("state.workspace =")) + "return capabilities;")();
-function section(start, end) {
-  const first = source.indexOf(start), last = source.indexOf(end, first + start.length);
-  assert.ok(first >= 0 && last > first, start);
-  return source.slice(first, last);
-}
 const deferred = () => {
   let resolve, reject;
   const promise = new Promise((yes, no) => {resolve = yes; reject = no;});
@@ -55,11 +51,11 @@ function harness() {
     installDraftMutationSession:session=>{state.session=session;}, syncPreviewRuntimeFromSession:()=>{},
     resetPoiDiscovery:()=>{}, selectedDraftWaypoint:()=>null, toast:message=>messages.push(message),
   };
-  const code = section("const TYPED_EDIT_OPERATIONS", "function safeExternalLink")
-    + section("async function api(", "function copilotStreamError(")
-    + section("function draftImpactRequestIsCurrent(", "function selectContext(")
-    + section("function bindTypedEditSurface(", "async function updateSelection(")
-    + section("async function undoDraft()", "async function previewDraft(");
+  const code = previewValidators()
+    + declarations("client-api", "api")
+    + declarations("workspace-sync", "draftImpactRequestIsCurrent", "loadDraftImpactPreview") + declarations("plan-view", "canRunEvaluatedPreview")
+    + declarations("edit-controls", "bindTypedEditSurface")
+    + declarations("draft-preview", "undoDraft", "undoDraftOperations");
   functions = new Function(...Object.keys(dependencies),code+"return {loadDraftImpactPreview,canRunEvaluatedPreview,bindTypedEditSurface,undoDraft};")(...Object.values(dependencies));
   const payload = () => ({schema_version:"product-draft-impact-preview-v1", session_id:state.session.session_id,
     session_revision:state.session.revision, parent_plan_id:state.session.accepted_plan_id, parent_plan_content_hash:"a".repeat(16),

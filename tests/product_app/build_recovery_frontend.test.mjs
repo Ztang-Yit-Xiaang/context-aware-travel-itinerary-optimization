@@ -1,10 +1,6 @@
+import { declarations } from "./client-source.mjs";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 
-const source = readFileSync(new URL("../../src/itinerary_system/product_app/static/js/app.js", import.meta.url), "utf8");
-const start = source.indexOf("function renderBuildRecovery(");
-const end = source.indexOf("async function api(", start);
-assert.ok(start >= 0 && end > start);
 for (const code of ["product_client_build_mismatch", "product_server_build_changed"]) {
   const state = {previewRuntime:{epoch:2},session:{draft:[{id:"retained"}]},token:"retained-in-memory"};
   const events = [];
@@ -14,7 +10,7 @@ for (const code of ["product_client_build_mismatch", "product_server_build_chang
     "#reload-current-build":{addEventListener:(event,fn) => events.push([event,fn]),focus:() => events.push("focus")},
   };
   let closed = 0;
-  const recover = new Function("state", "$", "$$", "location", `${source.slice(start,end)};return renderBuildRecovery;`)(
+  const recover = new Function("state", "$", "$$", "location", `${declarations("client-api", "renderBuildRecovery")};return renderBuildRecovery;`)(
     state, selector => elements[selector], selector => {
       assert.equal(selector,"dialog[open]");
       return [{close:() => closed++},{close:() => closed++}];

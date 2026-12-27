@@ -1,11 +1,12 @@
+import { clientSourcesAt } from "./client-source.mjs";
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import fs from 'node:fs';
 import vm from 'node:vm';
 
 const root=process.env.TWO_TAB_CANDIDATE;
 assert.ok(root);
-const source=fs.readFileSync(`${root}/src/itinerary_system/product_app/static/js/app.js`,'utf8');
+const { browserCode } = clientSourcesAt(root + "/src/itinerary_system/product_app/static/js/app.js");
+const source=browserCode("workspace-sync", "client-api", "draft-preview", "selection", "recovery-panel");
 const names=['refreshStaleWorkspace','api','updateSelection','undoDraft','undoDraftOperations','quietWorkspaceCheck','submitDraftMutation'];
 const extract=name=>{
  const start=source.search(new RegExp(`(?:async )?function ${name}\\(`));
@@ -17,11 +18,11 @@ const stale=()=>Object.assign(new Error('stale'),{status:409,code:'stale_session
 const flush=async()=>{for(let i=0;i<30;i++)await Promise.resolve();};
 function fixture(){
  const origin={session_id:'one',trip_id:'trip',run_id:'run',accepted_plan_id:'parent',conversation_id:'chat',revision:5,draft:[{operation_id:'op'}],proposal:{state:'eligible'},selected_day:5};
- const state={session:structuredClone(origin),workspace:{},registry:{},token:'synthetic',clientBuildId:'test',workspaceConflict:null,
+ const state={workspaceChannel:null,workspaceCheck:null,pendingSelection:null,session:structuredClone(origin),workspace:{},registry:{},token:'synthetic',clientBuildId:'test',workspaceConflict:null,
   mutationRecovery:{blocked:false},previewRuntime:{epoch:3,status:'PREVIEW_RENDERED'},tripPreviewPlanId:'child',acknowledgedPreviewPlanId:'child',mapInteraction:{},undoPending:false};
  const current={session:{...structuredClone(origin),revision:6,draft:[],proposal:null},workspace:{accepted_plan_pointer:{accepted_plan_id:'parent'}},registry:{run_id:'run'}};
  const calls=[],renders=[],notices=[],timers=new Map();let reads=async()=>structuredClone(current),submitError=stale(),submits=0,id=0;
- const context={workspaceNoticeEpoch:0,workspaceCheck:null,state,console,AbortController,structuredClone,encodeURIComponent,pendingSelection:null,
+ const context={workspaceNoticeEpoch:0,state,console,AbortController,structuredClone,encodeURIComponent,
   setTimeout:fn=>{timers.set(++id,fn);return id;},clearTimeout:id=>timers.delete(id),
   fetch:async(path,options)=>{calls.push({path,method:options.method});const payload=await reads(path,options);return {ok:true,headers:{get:()=> 'application/json'},json:async()=>payload};},
   renderAll:()=>renders.push({conflict:structuredClone(state.workspaceConflict),status:state.previewRuntime.status}),
@@ -105,7 +106,7 @@ test('a different trip selected during the read is never overwritten',async()=>{
 // the click then lands while that check is in flight (2026-12-07 live repro).
 function quietCheckFixture(){
  const f=fixture();let finish;
- f.context.workspaceCheck=new Promise(resolve=>{finish=resolve;});
+ f.state.workspaceCheck=new Promise(resolve=>{finish=resolve;});
  f.state.workspaceConflict={refreshing:true,automatic:true,message:'Checking the saved workspace for changes.'};
  f.state.workspaceSyncPending=false;f.state.typedImpact={};
  f.context.previewRequestIsCurrent=()=>true;

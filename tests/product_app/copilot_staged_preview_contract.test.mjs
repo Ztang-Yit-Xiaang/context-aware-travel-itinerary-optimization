@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { declarations } from "./client-source.mjs";
 import assert from "node:assert/strict";
 import { createCopilotController, copilotOperationForIntent } from "../../src/itinerary_system/product_app/static/js/copilot.js";
 
@@ -391,10 +391,9 @@ console.log("64 deferred Add/restore cases preserve newer single/batch Preview a
 // A revision-safe chat must also wait for the outer app's Undo operation.
 // Use the actual Undo function and controller with controlled asynchronous boundaries.
 {
-const appCode = readFileSync(new URL("../../src/itinerary_system/product_app/static/js/app.js", import.meta.url), "utf8");
-const undoCode = appCode.slice(appCode.indexOf("async function undoDraft() {"), appCode.indexOf("async function previewDraft("));
+const undoCode = declarations("draft-preview", "undoDraft", "undoDraftOperations");
 assert.ok(undoCode.startsWith("async function undoDraft() {"));
-const makeUndo = new Function("state", "copilot", "pendingSelection", "submitDraftMutation", "installDraftMutationSession",
+const makeUndo = new Function("state", "copilot", "submitDraftMutation", "installDraftMutationSession",
   "syncPreviewRuntimeFromSession", "resetPoiDiscovery", "selectedDraftWaypoint", "loadDraftImpactPreview",
   "draftImpactRequestIsCurrent", "renderAll", "refreshMapEditDialog", "toast", "$", `${undoCode}\nreturn undoDraft;`);
 const deferred = () => { let resolve, reject; const promise = new Promise((a, b) => { resolve = a; reject = b; }); return { promise, resolve, reject }; };
@@ -424,7 +423,8 @@ function harness(boundary, holdChat = false) {
     toast: text => messages.push(text), renderAll() {}, navigate() {} });
   controller.bind();
   element("#copilot-form").requestSubmit = () => { pendingSubmit = element("#copilot-form").listeners.submit({ preventDefault() {} }); };
-  const undo = makeUndo(state, controller, boundary === "selection" ? gate.promise : null,
+  state.pendingSelection = boundary === "selection" ? gate.promise : null;
+  const undo = makeUndo(state, controller,
     async () => { undoDispatches++; if (boundary === "request") await gate.promise; return { session: { ...structuredClone(state.session), revision: state.session.revision + 1, draft: [], proposal: null } }; },
     incoming => { state.session = incoming; }, () => {}, () => {}, () => null,
     async () => { if (boundary === "impact") await gate.promise; }, () => true,

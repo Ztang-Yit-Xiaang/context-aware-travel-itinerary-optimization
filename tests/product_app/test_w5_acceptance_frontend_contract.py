@@ -5,13 +5,15 @@ from __future__ import annotations
 import subprocess
 from pathlib import Path
 
+from tests.product_app.client_source import client_source
+
 ROOT = Path(__file__).resolve().parents[2]
 APP = ROOT / "src" / "itinerary_system" / "product_app" / "static" / "js" / "app.js"
 INDEX = ROOT / "src" / "itinerary_system" / "product_app" / "static" / "index.html"
 
 
 def test_w5_controls_are_confirmed_enabled_and_server_bound() -> None:
-    source = APP.read_text(encoding="utf-8")
+    source = client_source("acceptance", "changes-panel", "save-trip")
 
     assert 'id="accept-repair" ${canAccept ? "" : "disabled"}' in source
     assert '<button id="keep-original">Keep original</button>' in source

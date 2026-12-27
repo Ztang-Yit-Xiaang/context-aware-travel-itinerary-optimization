@@ -1,3 +1,4 @@
+import { previewValidators } from "./client-source.mjs";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -44,11 +45,7 @@ const expected = {
   permission_decisions: before.permission_decisions,
   conversation_id: before.conversation_id,
 };
-const source = readFileSync(new URL("../../src/itinerary_system/product_app/static/js/app.js", import.meta.url), "utf8");
-const start = source.indexOf("const TYPED_EDIT_OPERATIONS");
-const end = source.indexOf("function safeExternalLink");
-assert.ok(start >= 0 && end > start);
-const normalize = new Function("state", `${source.slice(start, end)}\nreturn normalizeEvaluatedPreviewResponse;`)(
+const normalize = new Function("state", `${previewValidators()}\nreturn normalizeEvaluatedPreviewResponse;`)(
   { workspace: workspace.payload.workspace, session: before },
 );
 assert.ok(await normalize(structuredClone(actual), structuredClone(expected)), "Actual website preview must pass the complete production normalizer before adversarial checks");

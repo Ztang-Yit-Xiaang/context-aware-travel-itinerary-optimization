@@ -1,3 +1,4 @@
+import { browserModule, browserCode, declarations } from "./client-source.mjs";
 import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
 import {test} from "node:test";
@@ -5,7 +6,7 @@ import {createDeploymentClient} from "../../src/itinerary_system/product_app/sta
 import {createForecast} from "../../src/itinerary_system/product_app/static/js/trip-forecast.js";
 import {dayDriving, durationLabel, stayDays} from "../../src/itinerary_system/product_app/static/js/trip-summary.js";
 
-const source = readFileSync(new URL("../../src/itinerary_system/product_app/static/js/app.js", import.meta.url), "utf8").replace(/\r\n/g, "\n");
+const source = browserCode("acceptance", "client-api", "controls", "day-actions", "edit-controls", "edit-labels", "itinerary", "plan-view", "session-startup", "trip-checks");
 const html = readFileSync(new URL("../../src/itinerary_system/product_app/static/index.html", import.meta.url), "utf8");
 const config = {api_origin: "https://api.example.test", supabase_url: "https://project.supabase.co",
   supabase_publishable_key: "sb_publishable_test", static_frontend: true};
@@ -53,7 +54,8 @@ test("The checked map slot identifies a skipped neighbor before the combined pre
 
 test("Sign out is initially hidden, hosted-only, and returns to the itinerary after clearing auth", async () => {
   assert.match(html, /<button[^>]*id="hosted-sign-out"[^>]*hidden[^>]*>Sign out<\/button>/);
-  assert.match(source, /import \{[^}]*productFetch as fetch[^}]*signOutHosted[^}]*\} from "\.\/deployment-client\.js"/);
+  assert.match(browserModule("client-api"), /import \{[^}]*productFetch as fetch[^}]*\} from "\.\/deployment-client\.js"/);
+  assert.match(browserModule("controls"), /import \{[^}]*signOutHosted[^}]*\} from "\.\/deployment-client\.js"/);
   const start = source.indexOf("function bindEvents()");
   const end = source.indexOf('  $$("[data-route]")', start);
   assert.ok(start >= 0 && end > start);
@@ -473,7 +475,7 @@ test("startup failure preserves the accessible sign-in form already mounted by a
   recover(Object.assign(new Error("Please sign in again"), {status: 401}));
 });
 
-const messageSource = source.slice(source.indexOf("const API_ERROR_COPY ="), source.indexOf("function isBuildMismatch("));
+const messageSource = declarations("client-api", "API_ERROR_COPY", "apiErrorMessage");
 const apiErrorMessage = new Function(`${messageSource};return apiErrorMessage;`)();
 function stream(fetch, recover = () => {}) {
   return new Function("state", "fetch", "apiErrorMessage", "isBuildMismatch", "renderBuildRecovery",

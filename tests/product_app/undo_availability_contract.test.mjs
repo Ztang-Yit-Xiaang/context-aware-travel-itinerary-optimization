@@ -1,12 +1,13 @@
+import { clientSourcesAt } from "./client-source.mjs";
 import assert from "node:assert/strict";
 import {createHash} from "node:crypto";
-import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import {fileURLToPath, pathToFileURL} from "node:url";
 
+const { browserCode, declarations } = clientSourcesAt(process.argv[2]);
 const root = process.argv[3] || path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
-const source = fs.readFileSync(process.argv[2] || path.join(root, "src/itinerary_system/product_app/static/js/app.js"), "utf8");
+const source = browserCode("map-panel", "side-panel", "edit-controls", "draft-preview", "acceptance", "changes-panel");
 const {createMutationRecovery} = await import(pathToFileURL(path.join(root, "src/itinerary_system/product_app/static/js/mutation-recovery.js")));
 const keep = {operation_id: "keep_fixture", type: "keep_stop", target: "golden_gate_bridge", parameters: {}, source: "map"};
 const replace = {operation_id: "replace_fixture", type: "replace_nearby", target: "bixby_creek_bridge_viewpoint",
@@ -18,11 +19,6 @@ const committed = {session: {...structuredClone(receipt.before_session), revisio
   selected_stop_id: null, draft: [keep], proposal: null}, undone: replace};
 const flush = async () => {for (let i = 0; i < 40; i++) await Promise.resolve();};
 const deferred = () => {let resolve; const promise = new Promise(yes => {resolve = yes;}); return {promise, resolve};};
-function section(start, end) {
-  const first = source.indexOf(start), last = source.indexOf(end, first + start.length);
-  assert.ok(first >= 0 && last > first, start);
-  return source.slice(first, last);
-}
 const canonical = value => Array.isArray(value) ? value.map(canonical) : value && typeof value === "object"
   ? Object.fromEntries(Object.keys(value).sort().map(key => [key, canonical(value[key])])) : value;
 
@@ -39,7 +35,7 @@ function harness({uncertain = false, rejection = null, locks = {}} = {}) {
   };
   // Exercise the whole edit footer so Undo shares the same busy state as Preview.
   const review = new Function("state", "$", "hasRouteCheckedOnlyDraft", "canRunEvaluatedPreview", "operationDisplayName",
-    section("function renderEditReview()", "function refreshCandidateAdditionAvailability()") + ";return renderEditReview;")(
+    declarations("edit-controls", "renderEditReview") + ";return renderEditReview;")(
     state, key => controls[key] ||= {}, () => false, () => true, String);
   const refreshMapEditDialog = () => {
     review();
@@ -88,7 +84,7 @@ function harness({uncertain = false, rejection = null, locks = {}} = {}) {
       return true;
     },
   };
-  functions = new Function(...Object.keys(dependencies), section("async function undoDraft()", "async function previewDraft(") + ";return {undoDraft};")(...Object.values(dependencies));
+  functions = new Function(...Object.keys(dependencies), declarations("draft-preview", "undoDraft", "undoDraftOperations") + ";return {undoDraft};")(...Object.values(dependencies));
   renderAll(); refreshMapEditDialog();
   return {state, calls, views, controls, journal, held, functions, values, renderAll};
 }

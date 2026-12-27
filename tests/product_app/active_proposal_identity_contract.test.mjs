@@ -1,29 +1,13 @@
+import { declarations } from "./client-source.mjs";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 
-const source = readFileSync(
-  new URL("../../src/itinerary_system/product_app/static/js/app.js", import.meta.url),
-  "utf8",
-);
-const start = source.indexOf("function activeProposalPlan()");
-const end = source.indexOf("\nfunction activeGeography()", start);
-assert.ok(start >= 0 && end > start, "activeProposalPlan source must be extractable");
-const exactKeysStart = source.indexOf("function exactKeys(");
-const exactKeysEnd = source.indexOf("\nfunction ", exactKeysStart + 10);
-const routeValidationStart = source.indexOf("function normalizeRouteValidation(");
-const routeValidationEnd = source.indexOf("\nfunction ", routeValidationStart + 10);
-assert.ok(
-  exactKeysStart >= 0 && exactKeysEnd > exactKeysStart
-  && routeValidationStart >= 0 && routeValidationEnd > routeValidationStart,
-  "active proposal dependencies must be extractable",
-);
 
 const state = { session: { proposal: null } };
 const activeProposalPlan = new Function(
   "state",
-  source.slice(exactKeysStart, exactKeysEnd)
-    + "\n" + source.slice(routeValidationStart, routeValidationEnd)
-    + "\n" + source.slice(start, end)
+  declarations("draft-rules", "exactKeys")
+    + "\n" + declarations("route-validation", "normalizeRouteValidation")
+    + "\n" + declarations("plan-view", "activeProposalPlan", "copilotPreviewState")
     + "\nreturn activeProposalPlan;",
 )(state);
 const childPlanId = "plan_1111111111111111";

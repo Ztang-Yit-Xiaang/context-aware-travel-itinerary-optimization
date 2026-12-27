@@ -1,10 +1,9 @@
+import { previewValidators } from "./client-source.mjs";
 // The frontend accepts an evaluated preview that combines lock, cross-day move or removal with
 // direct edits, and rejects one whose child does not match the draft. Captured by
 // test_structural_direct_frontend_contract.py; skipped when run without that capture.
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import path from "node:path";
-import { fileURLToPath } from "node:url";
 
 const contractPath = process.env.ACTUAL_STRUCTURAL_DIRECT_CONTRACT_PATH;
 if (!contractPath) {
@@ -12,9 +11,7 @@ if (!contractPath) {
   process.exit(0);
 }
 const cases = JSON.parse(fs.readFileSync(contractPath, "utf8"));
-const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
-const source = fs.readFileSync(path.join(root, "src", "itinerary_system", "product_app", "static", "js", "app.js"), "utf8");
-const contractCode = source.slice(source.indexOf("const TYPED_EDIT_OPERATIONS"), source.indexOf("function safeExternalLink"));
+const contractCode = previewValidators();
 
 function load(capture) {
   return new Function("state", `${contractCode}\nreturn {normalizeEvaluatedPreviewResponse};`)({

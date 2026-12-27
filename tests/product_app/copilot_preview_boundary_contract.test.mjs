@@ -1,15 +1,11 @@
+import { declarations } from "./client-source.mjs";
 import assert from "node:assert/strict";
-import fs from "node:fs";
 import { sameCopilotDraftOperation } from "../../src/itinerary_system/product_app/static/js/copilot.js";
 
 // Execute the actual submission function, controlling only its asynchronous
 // selection boundary. API/renderer stubs stop the test after the request decision.
-const source = fs.readFileSync(new URL("../../src/itinerary_system/product_app/static/js/app.js", import.meta.url), "utf8");
-const start = source.indexOf("async function previewDraft(");
-const end = source.indexOf("\nfunction setupDockResize()", start);
-assert.ok(start >= 0 && end > start);
-const actual = source.slice(start, end);
-const errorCopy = source.slice(source.indexOf("const API_ERROR_COPY = {"), source.indexOf("\nfunction apiErrorMessage("));
+const actual = declarations("draft-preview", "previewDraft", "settleIgnoredPreview");
+const errorCopy = declarations("client-api", "API_ERROR_COPY");
 const operation = {type:"set_stop_duration",target:"griffith_observatory",parameters:{duration:{
   mode:"exact",preferred_minutes:60,minimum_minutes:60,maximum_minutes:60,
 }}};
@@ -27,11 +23,12 @@ async function exercise({after,options,mutateOptions,selection=true,unscoped=fal
     session: {...state.session, revision:3},
     proposal: {state:"ineligible", certificate_id:"evaluated-certificate", message:"Weather limit"},
   };
-  const run = new Function("pendingSelection","state","toast","hasRouteCheckedOnlyDraft","canRunEvaluatedPreview",
+  const run = new Function("state","toast","hasRouteCheckedOnlyDraft","canRunEvaluatedPreview",
     "renderAll","copilot","previewExpectedContext","api","sameCopilotDraftOperation","options",
     "previewRequestIsCurrent","normalizeEvaluatedPreviewResponse","previewStateForSession","loadDraftImpactPreview","$",
     errorCopy + "\n" + actual + "\nreturn previewDraft(options);");
-  const pending = run(pendingSelection,state,(message)=>messages.push(message),()=>false,()=>true,()=>{},
+  state.pendingSelection = pendingSelection;
+  const pending = run(state,(message)=>messages.push(message),()=>false,()=>true,()=>{},
     {previewStateChanged(){}},()=>{contextReads++;return structuredClone(state.session);},
     async (url,request)=>{
       requests.push({url,request,draft:structuredClone(state.session.draft)});

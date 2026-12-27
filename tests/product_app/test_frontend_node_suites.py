@@ -17,6 +17,7 @@ import pytest
 HERE = Path(__file__).parent
 SUITES = (
     "changed_day_summary_contract",
+    "client_modules",
     "copilot_context_actions_contract",
     "copilot_interrupted_message_contract",
     "copilot_retry_contract",

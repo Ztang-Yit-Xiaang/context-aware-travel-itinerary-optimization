@@ -29,6 +29,7 @@ from itinerary_system.product_app.trip_solver import solve_trip
 from itinerary_system.product_app.workspace import WorkspaceError
 from itinerary_system.research_artifacts import PlanArtifactV2
 from itinerary_system.routing import RouteMatrix, RouteMatrixCell
+from tests.product_app.client_source import client_source
 
 ROOT = Path(__file__).resolve().parents[2]
 # Original human review inputs; now development regressions, not an unseen benchmark.
@@ -649,7 +650,7 @@ def test_planning_hash_matches_actual_frontend_for_mixed_numbers_and_unicode():
 
     from itinerary_system.product_app.trip_replanner import _hash
 
-    source = (ROOT / "src/itinerary_system/product_app/static/js/app.js").read_text(encoding="utf-8")
+    source = client_source("data-integrity", "planning-validation")
     function = source[
         source.index("function planningCanonicalText(") : source.index("async function normalizeTripPlanningExecution(")
     ]

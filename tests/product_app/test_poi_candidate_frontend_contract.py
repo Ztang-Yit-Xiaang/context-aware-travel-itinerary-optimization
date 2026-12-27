@@ -7,18 +7,18 @@ from pathlib import Path
 from fastapi.testclient import TestClient
 
 from itinerary_system.product_app.api import create_product_app
+from tests.product_app.client_source import client_source
 
 ROOT = Path(__file__).resolve().parents[2]
 REGISTRY = ROOT / "configs" / "product_app_registry.json"
 STATIC = ROOT / "src" / "itinerary_system" / "product_app" / "static"
-APP = STATIC / "js" / "app.js"
 MAP = STATIC / "js" / "map.js"
 CONTROLLER = STATIC / "js" / "map-controller-v2.js"
 CSS = STATIC / "css" / "app.css"
 
 
 def test_candidate_discovery_uses_exact_route_context_and_bounded_filters() -> None:
-    source = APP.read_text(encoding="utf-8")
+    source = client_source("nearby-search")
 
     assert "/map/poi-candidates?${query.toString()}" in source
     assert "expected_revision: String(expected.revision)" in source
@@ -30,7 +30,7 @@ def test_candidate_discovery_uses_exact_route_context_and_bounded_filters() -> N
 
 
 def test_candidate_selection_has_no_fallback_and_replacement_is_explicitly_mapped() -> None:
-    source = APP.read_text(encoding="utf-8")
+    source = client_source("changes-panel", "nearby-search")
     selection = source[source.index("async function selectPoiCandidate") :]
     selection = selection[: selection.index("async function useSelectedCandidateReplacement")]
     replacement = source[source.index("async function useSelectedCandidateReplacement") :]
@@ -49,7 +49,7 @@ def test_candidate_selection_has_no_fallback_and_replacement_is_explicitly_mappe
 
 
 def test_null_metrics_and_distinct_candidate_states_are_rendered_truthfully() -> None:
-    source = APP.read_text(encoding="utf-8")
+    source = client_source("dom", "place-cards")
 
     assert 'return value === null || value === undefined || value === "" ? "Unavailable"' in source
     for label in (
@@ -77,7 +77,7 @@ def test_null_metrics_and_distinct_candidate_states_are_rendered_truthfully() ->
 
 
 def test_external_links_are_scheme_checked_noopener_and_host_visible() -> None:
-    source = APP.read_text(encoding="utf-8")
+    source = client_source("dom")
     helper = source[source.index("function safeExternalLink") :]
     helper = helper[: helper.index("function candidateStateLabel")]
 
@@ -88,7 +88,7 @@ def test_external_links_are_scheme_checked_noopener_and_host_visible() -> None:
 
 
 def test_candidate_layer_is_separate_bounded_and_has_keyboard_equivalent() -> None:
-    app = APP.read_text(encoding="utf-8")
+    app = client_source("place-cards")
     controller = CONTROLLER.read_text(encoding="utf-8")
     css = CSS.read_text(encoding="utf-8")
 

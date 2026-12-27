@@ -1,9 +1,8 @@
+import { browserCode, declarations } from "./client-source.mjs";
 import assert from "node:assert/strict";
-import fs from "node:fs";
 import test from "node:test";
 
-const source=fs.readFileSync(new URL("../../src/itinerary_system/product_app/static/js/app.js",import.meta.url),"utf8");
-const code=source.slice(source.indexOf("function acceptedStopOrderByDay()"),source.indexOf("function normalizePreviewGeography("));
+const code=browserCode("day-order") + declarations("preview-validation", "normalizeDayPlanDiff");
 function order(count, change=()=>{}) {
   const features=Array.from({length:count},(_,i)=>({properties:{day:i+1,stop_id:`stop-${i+1}`,sequence_index:i}}));
   change(features);
