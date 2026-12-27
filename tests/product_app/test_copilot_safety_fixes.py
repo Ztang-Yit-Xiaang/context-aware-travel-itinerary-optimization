@@ -154,6 +154,21 @@ def _accept_synthetic_ten_day_plan(service, session, monkeypatch) -> dict:
     return accepted
 
 
+def test_new_session_and_copilot_start_on_a_day_of_the_saved_trip(tmp_path, monkeypatch):
+    service, old = _service(tmp_path / "state")
+    assert old.selected_day == 5
+    accepted = _accept_synthetic_ten_day_plan(service, old, monkeypatch)
+    accepted["ordered_days"] = accepted["ordered_days"][:1]
+
+    new, token, view = service.create_session(old.run_id)
+    assert new.session_id != old.session_id
+    assert new.revision == 0
+    assert new.selected_day == view["trip"]["selected_day"] == view["trip"]["day_count"] == 1
+    assert service.workspace.authenticate(new.session_id, token).selected_day == 1
+    assert service.copilot_context(new, view=view).selected_day == 1
+    assert service.load(old.run_id)[1]["trip"]["selected_day"] == 5
+
+
 def test_an_accepted_ten_day_plan_allows_day_nine_moves_and_map_selection(tmp_path, monkeypatch):
     service, session = _service(tmp_path / "state")
     _accept_synthetic_ten_day_plan(service, session, monkeypatch)

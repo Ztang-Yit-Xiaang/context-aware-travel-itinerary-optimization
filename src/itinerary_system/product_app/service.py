@@ -314,7 +314,7 @@ class ProductService(PlacesServiceMixin, CopilotServiceMixin):
         return self.acceptance.load_pointer(trip_id)
 
     def _load_accepted_selection(self, trip_id: str) -> dict[str, Any]:
-        """Resolve canonical selection only when a preview is withdrawn."""
+        """Resolve canonical selection when returning to a saved itinerary."""
 
         pointer = self._load_acceptance_pointer(trip_id)
         self._load_bundle(pointer["run_id"])
@@ -335,7 +335,11 @@ class ProductService(PlacesServiceMixin, CopilotServiceMixin):
             or geography.get("content_hash") != pointer["accepted_plan_content_hash"]
         ):
             raise WorkspaceError("accepted_selection_context_unavailable", 409)
-        return {**pointer, "selection_geography": geography}
+        return {
+            **pointer,
+            "day_count": self._plan_day_count(pointer["accepted_plan_id"]),
+            "selection_geography": geography,
+        }
 
     def evidence_bundle(self, run_id: str, plan_id: str | None) -> Any:
         bundle = self._load_bundle(run_id)
@@ -538,6 +542,8 @@ class ProductService(PlacesServiceMixin, CopilotServiceMixin):
         # The registered view counts the run's original timeline; an accepted plan of another
         # length (a ten-day replan) bounds every day a request on this session may name.
         view["trip"]["day_count"] = self.accepted_day_count(session)
+        if view["trip"]["selected_day"] > view["trip"]["day_count"]:
+            view["trip"]["selected_day"] = 1
         return view
 
     def accepted_day_count(self, session: ProductSession) -> int:
@@ -547,7 +553,10 @@ class ProductService(PlacesServiceMixin, CopilotServiceMixin):
         at the original plan's length after a plan with more or fewer days is accepted.
         """
 
-        accepted = self.acceptance.plan_repository.load(session.accepted_plan_id).to_record()
+        return self._plan_day_count(session.accepted_plan_id)
+
+    def _plan_day_count(self, plan_id: str) -> int:
+        accepted = self.acceptance.plan_repository.load(plan_id).to_record()
         days = accepted.get("ordered_days")
         if not isinstance(days, list) or not days:
             raise WorkspaceError("accepted_plan_days_unavailable", 409)
@@ -910,10 +919,15 @@ class ProductService(PlacesServiceMixin, CopilotServiceMixin):
             trip_id = f"{record.trip_id}{VISITOR_TRIP_MARKER}{uuid4().hex[:20]}"
             self.acceptance.ensure_pointer(trip_id=trip_id, run_id=run_id, original_plan=bundle.parent_plan)
         pointer = self.acceptance.load_pointer(trip_id)
+        # The registered weather alert may be on Day 5 of a now one-day trip.
+        # Bind the correct selection in the first persisted session revision.
+        day = int(view["trip"]["selected_day"])
+        if day > self._plan_day_count(pointer["accepted_plan_id"]):
+            day = 1
         session, mutation_token = self.workspace.create_session(
             run_id,
             pointer["accepted_plan_id"],
-            int(view["trip"]["selected_day"]),
+            day,
             trip_id=trip_id,
         )
         self._conversation_for(session)
