@@ -77,6 +77,7 @@ jobs:
             tests/product_app/test_map_trip_planning.py \
             tests/product_app/test_trip_forecast.py \
             tests/product_app/test_trip_choices.py \
+            tests/product_app/test_route_tradeoffs.py \
             tests/product_app/test_choice_prediction.py \
             tests/product_app/test_choice_transfer.py \
             tests/product_app/test_worship.py \

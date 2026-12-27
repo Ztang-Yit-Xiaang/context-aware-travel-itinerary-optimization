@@ -178,7 +178,7 @@ const nearby = createNearbySearch({
 });
 const { scheduleInterestRefresh, fetchInterestRegions } = nearby;
 const { mapVisitEditorHtml, bindMapVisitEditor, planMapVisit, previewMapPlan } = createMapVisits({
-  navigate, addDraft, previewDraft, selectMapStop, setMapInteractionMode,
+  navigate, addDraft, previewDraft, selectMapStop, setMapInteractionMode, renderAll,
 });
 const { renderTrip } = createItinerary({ navigate, selectMapStop });
 const {
@@ -249,6 +249,16 @@ function navigate(route, showingPreview = false) {
 }
 
 function renderAll() {
+  // Revising a checked option clears the server proposal until the next
+  // road check. Keep the previous view read-only during this one transition.
+  const switching = state.planningVisit?.switching;
+  if (switching && switching.session === state.session?.session_id && !state.session.proposal
+      && state.session.draft[0]?.type === "replan_trip" && state.previewRuntime.status !== "PREVIEW_FAILED"
+      && !state.workspaceConflict && !state.mutationRecovery?.blocked) {
+    switching.hold();
+    return;
+  }
+  switching?.release();
   restoreMutationControls();
   renderTrip();
   renderWorkspace();

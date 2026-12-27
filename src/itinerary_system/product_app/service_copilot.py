@@ -417,6 +417,7 @@ class CopilotServiceMixin:
                 refined = self._refine_visit_time(context, history, message)
                 direct = explicit_visit_change(context, message) or replacement_question(context, message)
                 brief = personal_brief(message)
+                from .route_options import route_pick, route_request, suggest_routes
                 from .worship import asks_about_worship, worship_reply
 
                 if refused := forged_request(message):
@@ -429,6 +430,15 @@ class CopilotServiceMixin:
                     interpretation, preference_event = await plan_from_text(
                         self.copilot, profile, brief, root=self.registry.repository_root
                     )
+                elif route_reply := route_pick(session, profile, message):
+                    note, preference_event = route_reply
+                    interpretation = answered(context, note)
+                elif (route_query := route_request(message)) is not None:
+                    compiler = await run_blocking_to_completion(self.compiler_for_session, session)
+                    note, preference_event = await run_blocking_to_completion(
+                        suggest_routes, compiler, session, profile, route_query, bool(re.search(r"[一-鿿]", message))
+                    )
+                    interpretation = answered(context, note)
                 elif refined is not None:
                     interpretation, preference_event = refined
                 elif direct is not None and (
@@ -636,6 +646,15 @@ class CopilotServiceMixin:
             instruction = request
             facts["answered_trip_question"] = lead.assistant_message
         reading = await read_travel_turn(self.copilot, context, history, instruction, facts, profile)
+        if reading and getattr(reading, "routes", None) and not clarification and not question:
+            from .route_options import grounded_request, suggest_routes
+
+            if route_query := grounded_request(reading, message):
+                compiler = await run_blocking_to_completion(self.compiler_for_session, session)
+                note, event = await run_blocking_to_completion(
+                    suggest_routes, compiler, session, profile, route_query, bool(re.search(r"[一-鿿]", message))
+                )
+                return answered(context, note), event
         if (
             options
             and reading

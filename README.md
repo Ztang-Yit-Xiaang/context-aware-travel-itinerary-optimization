@@ -74,6 +74,8 @@ Supported requests can open a preview automatically. If a draft is already in pr
 <details>
 <summary>Accounts and saved preferences</summary>
 
+After previewing your own trip, open **Copilot → Compare routes** or ask “What different routes could we take if we included Point Lobos?” Compare total driving, added visits and each night that would change. Say “I’ll take route 2” or choose **Preview trip**. **Review & save** is a separate step.
+
 Select **Create an account** to save a trip and preferences across sessions. Choose a username of 3–32 characters and a password of 15–128 characters. Username accounts have no email recovery. Guest sessions do not have account memory.
 
 Registered travelers have separate PostgreSQL workspaces. Compare a few options and say “Let’s go with the third one” or preview one on the map. Your choices can guide the next recommendation across chats and sign-ins. Ratings are optional. Saving carries the most weight and undoing a change retracts its contribution. See or clear what the app learned under **Copilot → Travel preferences**. [How choices influence ranking](docs/current/interest_regions.md#learning-from-route-choices)

@@ -1,3 +1,4 @@
+import { appendRouteCards } from "./route-options.js";
 import { showTripOptionComparison } from "./trip-option-comparison.js";
 
 const TYPED_EDIT_INTENT_TYPES = new Set(["set_stop_duration", "set_stop_order", "set_stop_time_window", "set_stop_role"]);
@@ -554,7 +555,7 @@ export function createCopilotController({
     $$(".quick-prompts button").forEach((control) => { control.disabled = active || previewActionActive || !available() || Boolean(pendingConversationReset) || Boolean((getState().undoPending || getState().mutationRecovery?.blocked || getState().workspaceConflict || getState().workspaceSyncPending)); });
   }
 
-  function appendIndoorOptions(copy, offer, zh, chosen) {
+  function appendCheckedOptions(copy, offer, zh, chosen) {
     const say = (en, cn) => zh ? cn : en;
     const duration = n => n < 60 ? say(n + " min", n + " 分钟")
       : Math.floor(n / 60) + say(" h", " 小时") + (n % 60 ? " " + n % 60 + say(" min", " 分钟") : "");
@@ -569,6 +570,43 @@ export function createCopilotController({
     };
     if (!target) {
       line(group, "small", say("The trip changed. Ask again to compare the current route.", "行程已更新，请按新路线重新询问。"));
+      copy.append(group);
+      return;
+    }
+    const dayLabel = d => say("Day " + d, "第 " + d + " 天");
+    function previewButton(item, key, name) {
+      const p = item.parameters;
+      const day = p.visit_days[key];
+      const selected = target.selected === item;
+      const action = button("preview", selected ? say("In preview", "正在预览")
+        : say("Preview trip", "预览行程"), async () => {
+        const now = indoorPreviewTarget(offer, getState().session);
+        if (!now || now.revise !== target.revise || now.selected === item || requestActive || previewActionActive
+            || getState().mutationRecovery?.blocked || getState().workspaceConflict || getState().workspaceSyncPending
+            || getState().undoPending || pendingConversationReset || !group.isConnected) return;
+        previewActionActive = true;
+        action.disabled = true;
+        setSubmitting(false);
+        close();
+        try {
+          await previewWithMapVisits(p, now.revise, {
+            place_id: key, day, label: dayLabel(day) + " · " + name,
+            ...(item.added ? { switching: say(
+              "Checking roads and stays for " + item.added.join(" + ") + ". Your previous preview is still on screen.",
+              "正在核对" + item.added.join("和") + "的路线和住宿。暂时保留上一次的预览。",
+            ) } : {}),
+          });
+        } finally {
+          previewActionActive = false;
+          setSubmitting(false);
+          renderConversation(lastConversation);
+        }
+      }, selected || !previewWithMapVisits);
+      action.className = "secondary";
+      return action;
+    }
+    if (offer.alternatives[0]?.added) {
+      appendRouteCards(group, offer, target.selected, chosen, zh, line, duration, previewButton);
       copy.append(group);
       return;
     }
@@ -599,7 +637,6 @@ export function createCopilotController({
       const publicStops = item.theme === "worship"
         ? p.web_visits.filter(v => v.worship).sort((a, b) => a.worship.day - b.worship.day) : [];
       const multiple = publicStops.length > 1;
-      const dayLabel = d => say("Day " + d, "第 " + d + " 天");
       const venueType = place => {
         const kind = place.categories?.[1];
         const types = {
@@ -671,25 +708,7 @@ export function createCopilotController({
       line(details, "summary", say("All days & stays", "查看每日行程与住宿"));
       item.days.forEach((dayText, i) => line(details, "p", say("Day " + (i + 1), "第 " + (i + 1) + " 天") + " · " + dayText));
       card.append(details);
-      const action = button("preview", selected ? say("In preview", "正在预览")
-        : say("Preview trip", "预览行程"), async () => {
-        const now = indoorPreviewTarget(offer, getState().session);
-        if (!now || now.revise !== target.revise || now.selected === item || requestActive || previewActionActive
-            || getState().mutationRecovery?.blocked || getState().workspaceConflict || getState().workspaceSyncPending
-            || getState().undoPending || pendingConversationReset || !group.isConnected) return;
-        previewActionActive = true;
-        action.disabled = true;
-        setSubmitting(false);
-        close();
-        try {
-          await previewWithMapVisits(p, now.revise, { place_id: key, day, label: dayLabel(day) + " · " + item.name });
-        } finally {
-          previewActionActive = false;
-          setSubmitting(false);
-          renderConversation(lastConversation);
-        }
-      }, selected || !previewWithMapVisits);
-      action.className = "secondary";
+      const action = previewButton(item, key, item.name);
       action.setAttribute("aria-label", action.textContent + " · " + item.name
         + (multiple ? " · " + say("Option ", "方案 ") + number : "")
         + (item.moved_to ? say(" · Day ", " · 第 ") + item.moved_to + say("", " 天") : ""));
@@ -838,7 +857,7 @@ export function createCopilotController({
     }
     if (role === "assistant" && turn?.interpretation?.state === "answered") {
       article.classList.add("message-answer");
-      const answerActions = turn.preference_event?.listings?.length || turn.preference_event?.indoor || turn.preference_event?.comparison_ref || turn.preference_event?.visit || (turn.preference_event?.offer && showNearbyPick)
+      const answerActions = turn.preference_event?.listings?.length || turn.preference_event?.indoor || turn.preference_event?.routes || turn.preference_event?.comparison_ref || turn.preference_event?.visit || (turn.preference_event?.offer && showNearbyPick)
         ? null : buildAnswerActions(turn.interpretation, text);
       const event = turn.preference_event;
       for (const listing of event?.listings || []) appendResearch(copy, listing, /[\u3400-\u9fff]/.test(turn.user_message));
@@ -857,12 +876,13 @@ export function createCopilotController({
         const send = text => () => {
           if (lastConversation?.turns?.at(-1)?.turn_id === turn.turn_id) void startMessage(text);
         };
-        const options = event.indoor || (event.comparison_ref
-          && lastConversation.turns.find(row => row.turn_id === event.comparison_ref)?.preference_event?.indoor);
+        const source = event.comparison_ref
+          ? lastConversation.turns.find(row => row.turn_id === event.comparison_ref)?.preference_event : event;
+        const options = source?.routes || source?.indoor;
         if (options) {
           const pick = event.comparison_ref && lastConversation.turns.findLast(row =>
             row.preference_event?.comparison_ref === event.comparison_ref && Number.isInteger(row.preference_event.choice_index));
-          appendIndoorOptions(copy, options, zh, pick?.preference_event?.choice_index);
+          appendCheckedOptions(copy, options, zh, pick?.preference_event?.choice_index);
         } else if (event.visit?.nearby && showNearbyPick) {
           actions.append(button("map", zh ? "在地圖確認停留" : "Review visit on map",
             () => showNearbyPick(event.visit.nearby, event.visit), event.visit.plan_id !== getState().session?.accepted_plan_id));
@@ -928,6 +948,8 @@ export function createCopilotController({
     if (weather) {
       const own = getState().session?.proposal?.runtime_execution?.planning_bundle?.parameters?.end_city
         || getState().workspace?.draft_capabilities?.operations?.replan_trip?.accepted_profile?.end_city;
+      const routes = $("#ask-routes");
+      if (routes) routes.hidden = !own;
       const worship = $("#ask-worship");
       if (worship) worship.hidden = !own || interaction().provider !== "openai";
       weather.textContent = own ? "Rainy-day options" : "Review risk repair";
@@ -973,6 +995,12 @@ export function createCopilotController({
     if (count && !parts.length) {
       const recent = profile.recent_ratings?.at(-1);
       if (recent) parts.push(`You ${recent.reward === 1 ? "liked" : "disliked"} ${recent.place}.`);
+    }
+    const routes = profile?.route_choices;
+    if (routes?.saved || routes?.previewed || routes?.picked) {
+      parts.push("Route comparisons · " + routes.saved + " saved, " + routes.previewed
+        + " in preview" + (routes.picked ? ", " + routes.picked + " picked in chat" : "")
+        + ". I use these to balance driving, overnight changes and extra stops. Undo removes the choice.");
     }
     const choices = profile?.trip_choices;
     if (choices?.counts) {
@@ -1042,7 +1070,7 @@ export function createCopilotController({
     lastInterpretation = null;
     const turns = conversation?.turns || [];
     const version = conversation?.preferences
-      ? JSON.stringify([conversation.preferences.version, conversation.preferences.trip_choices])
+      ? JSON.stringify([conversation.preferences.version, conversation.preferences.trip_choices, conversation.preferences.route_choices])
       : turns.findLast(turn => turn.preference_event)?.turn_id ?? null;
     renderPreferences(conversation?.preferences);
     if (version !== preferenceVersion) {
@@ -1052,7 +1080,7 @@ export function createCopilotController({
     let interactiveIndex = -1;
     for (let index = turns.length - 1; index >= 0; index -= 1) {
       const turn = turns[index];
-      if (turn.preference_event?.indoor || turn.preference_event?.comparison_ref) break;
+      if (turn.preference_event?.indoor || turn.preference_event?.routes || turn.preference_event?.comparison_ref) break;
       if (turn.state === "failed" || turn.interpretation?.state === "proposal_ready"
           || (turn.interpretation?.state === "clarification_required" && turn.user_message?.startsWith("Plan my California trip\n"))) {
         interactiveIndex = index;
@@ -1886,8 +1914,9 @@ export function createCopilotController({
     conversationOrigin();
     // Resizing the map changes its render status. Let the reader finish
     // comparing this same offer, but retire it on a new session revision.
-    if (getState().session?.revision !== lastRenderedRevision
-        || !$("#conversation").querySelector?.(".trip-options[open]")) {
+    const transcript = $("#conversation");
+    const comparing = transcript.querySelector?.(".trip-options[open]") || transcript.querySelector?.(".indoor-choices");
+    if (getState().session?.revision !== lastRenderedRevision || !comparing) {
       renderConversation(lastConversation);
     }
     syncPreviewLifecycle();
@@ -2293,10 +2322,14 @@ export function createCopilotController({
       }
       const lifecycle = payload.turn.interpretation?.state || payload.turn.state;
       setLifecycle(lifecycle, lifecycle === "answered"
-        ? (payload.turn.preference_event?.indoor ? "Preview an option to see it on your trip"
+        ? ((payload.turn.preference_event?.indoor || payload.turn.preference_event?.routes) ? "Preview an option to see it on your trip"
           : payload.turn.preference_event?.research ? "Web sources attached · Trip unchanged" : "Your trip is unchanged")
         : payload.turn.assistant_message);
-      renderAll();
+      // Comparing routes only updates the transcript. Remounting the same
+      // checked map here temporarily disables Save and moves the camera.
+      const comparison = payload.turn.preference_event?.routes || payload.turn.preference_event?.comparison_ref;
+      if (lifecycle !== "answered" || !comparison || refreshed.status !== "restored"
+          || getState().session.revision !== envelope.expected_revision) renderAll();
       // Only a turn confirmed by a fresh transcript may start an evaluated preview.
       if (refreshed.status === "restored" && payload.turn.interpretation?.state === "proposal_ready") pendingAutoPreview = payload.turn;
     } catch (error) {

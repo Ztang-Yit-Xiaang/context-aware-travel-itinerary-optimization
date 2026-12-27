@@ -1,0 +1,379 @@
+"""Compare whole routes for one or two added visits, preserving existing commitments."""
+
+from __future__ import annotations
+
+import math
+import re
+import time
+from copy import copy
+from datetime import date, timedelta
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from ..research_artifacts import stable_content_hash
+from . import indoor_options as checked
+from . import trip_forecast as weather
+from .california_places import BRIEF_ALIASES, OPEN_DAY_STOPS
+from .copilot_answers import _DURATION, RouteInquiry
+from .route_learning import route_score, route_weights
+from .travel_preferences import _SITUATIONAL, PreferenceEvent, RouteOption, RouteOptions, TravelProfile
+from .trip_planning import (
+    STOPS_PER_DAY,
+    DayFitParameters,
+    PersonalTripParameters,
+    pace_limits,
+    validate_trip_parameters,
+)
+from .workspace import WorkspaceError
+
+
+def _alias(name):
+    hits = {
+        key for key, labels in BRIEF_ALIASES.items() if any(name.casefold() == label.casefold() for label in labels)
+    }
+    return hits.pop() if len(hits) == 1 else None
+
+
+def route_request(message):
+    """A shortcut or a complete request only. Leave extra constraints to dialogue."""
+    text = message.strip().rstrip("。.!！?？").casefold()
+    temporary = text.startswith(("just this once, ", "仅这一次，", "僅這一次，"))
+    if temporary:
+        text = re.split(r"[,，]", text, maxsplit=1)[1].strip()
+    match = re.fullmatch(
+        r"(?:please )?compare (?:routes|options|ways) (?:to add|with|adding|to fit in) (.+)"
+        r"|(?:帮我|幫我)?(?:比较|比較)(?:一下)?(?:加[上入]?|多去)(.+?)的(?:路线|路線|方案)",
+        text,
+    )
+    if not match:
+        return None
+    name = match[1] or match[2]
+    generic = name in {"more stops", "another stop", "an extra stop", "extra stops", "一站", "几个景点", "幾個景點"}
+    if not generic and not _alias(name):
+        return None
+    return RouteInquiry(
+        place_quote=None if generic else name,
+        temporary_quote=re.split(r"[,，]", message, maxsplit=1)[0] if temporary else None,
+        stay_quote=None,
+        only_quote=name if name in {"another stop", "an extra stop", "一站"} else None,
+    )
+
+
+def route_pick(session, profile, message):
+    """Pin a complete numbered reply to the most recent live comparison only."""
+    if not profile.routes:
+        return None
+    source, offer = profile.routes
+    if not checked.offer_current(session, offer):
+        return None
+    text = message.strip().casefold().rstrip(".!。！")
+    pick = re.fullmatch(
+        r"(?:(?:just this once|this time|for this trip)[, ]+)?"
+        r"(?:(?:i(?:['’]ll| will)? )?(?:take|choose|pick|go with) (?:the )?)?"
+        r"(?:(?:option|route|plan|choice)\s*)?#?([123]|first|second|third)(?: one| route| option)?(?:,? please)?"
+        r"|(?:(?:[这這]次|[仅僅]限本次)[，, ]*)?(?:我)?(?:就)?(?:[选選]|用)?(?:方案|路[线線])?第?\s*([123一二三])\s*[个個]?[吧了]?",
+        text,
+    )
+    if not pick:
+        return None
+    token = pick[1] or pick[2]
+    index = next(
+        i for i, names in enumerate(zip("123", "一二三", ("first", "second", "third"), strict=True)) if token in names
+    )
+    zh = bool(re.search(r"[一-鿿]", message))
+    event = PreferenceEvent(comparison_ref=source)
+    if index >= len(offer.alternatives):
+        return ("请从下方已核对的路线里选择。" if zh else "Choose one of the checked routes below."), event
+    temporary = (
+        offer.temporary
+        or bool(_SITUATIONAL.search(message))
+        or text.startswith(("just this once", "仅限本次", "僅限本次"))
+    )
+    names = " + ".join(offer.alternatives[index].added)
+    note = (
+        f"选中方案 {index + 1}，{names}。预览路线后再决定是否保存。"
+        if zh
+        else f"Route {index + 1} adds {names}. Preview it before deciding whether to save."
+    )
+    if temporary:
+        note += " 这次选择不计入偏好。" if zh else " This choice won’t affect future suggestions."
+    return note, event.model_copy(update={"temporary_choice": temporary, "choice_index": index})
+
+
+def grounded_request(reading, message):
+    """Resolve a place only from the traveler's own words and our catalog."""
+    query = reading.routes
+    if (
+        not query
+        or reading.action != "discuss"
+        or _DURATION.search(message)
+        or re.search(r"\bday\s*\d+\b|第\s*[一二三四五六七\d]\s*天", message, re.I)
+        or any(
+            (
+                reading.indoor,
+                reading.option_reply,
+                reading.separate_question,
+                reading.public_search,
+                reading.offline_only,
+                reading.minutes,
+                reading.destination_day,
+                reading.visit_split,
+            )
+        )
+    ):
+        return None
+    name = query.place_quote or reading.place_name
+    if name and (not _alias(name) or name.casefold() not in message.casefold()):
+        return None
+
+    # The model can infer "keep hotels" and "only one" simply from the
+    # previous cards. Require evidence in this request for both restrictions.
+    def quoted(phrase, cue):
+        if phrase and phrase.casefold() in message.casefold() and re.search(cue, phrase, re.I):
+            return phrase
+        return None
+
+    # The previous message can be an explicitly unpersonalized comparison.
+    # Never let an earlier exception silently switch off a later decision.
+    exception = _SITUATIONAL.search(message) or re.search(
+        r"\bjust this once\b|\b(?:skip|ignore|without|do not use|don['’]t use)\b.{0,30}\b(?:preferences?|history|choices|memory)\b"
+        r"|[仅僅只][这這]一次|(?:不用|忽略|不[参參]考|不[记記]住).{0,12}(?:偏好|[历歷]史|[选選][择擇]|[记記][忆憶])",
+        message,
+        re.I,
+    )
+    temporary = (
+        exception[0]
+        if exception
+        else quoted(query.temporary_quote, r"^(?!(?:(?:on|during|in) )?(?:this|the) (?:trip|itinerary|route)$).+")
+    )
+    return query.model_copy(
+        update={
+            "place_quote": name,
+            "temporary_quote": temporary,
+            "stay_quote": quoted(
+                query.stay_quote,
+                r"\b(?:hotels?|lodging|accommodations?|overnights?|stays?|nights?|bookings?|motels?)\b|住宿|酒店|旅[馆館]|[饭飯]店|民宿|住[处處]",
+            ),
+            "only_quote": quoted(
+                query.only_quote,
+                r"\b(?:only|just|one|single|solely|nothing else|no other|1)\b|[只仅僅]|一[站个個]|別再|别再",
+            ),
+        }
+    )
+
+
+def _drive(bundle):
+    total = sum(checked._drive(bundle, day["day"]) for day in bundle["days"])
+    return math.floor(total + 0.5)
+
+
+def route_signature(bundle):
+    # A refreshed route can have the same parameters but a different road or
+    # overnight stop. Only learn the comparison the traveler actually saw.
+    return stable_content_hash({"days": bundle["days"], "drive": _drive(bundle)})
+
+
+def _pool(compiler, bundle, profile, target):
+    base = bundle["parameters"]
+    # Only an explicit request can add a scenic stop tagged for hiking.
+    # Take its point from the same verified catalog the road compiler reads.
+    named = None
+    if target in OPEN_DAY_STOPS:
+        catalog = next(iter(compiler._bundles_by_plan.values())).run_manifest["scenario"]
+        named = next((row for row in catalog["place_sources"] if row["entity_id"] == target), None)
+    start = date.fromisoformat(base["departure_date"]) if base.get("departure_date") else None
+    choices = []
+    for row in bundle["days"]:
+        d = row["day"]
+        if not row["stop_ids"] or len(row["stop_ids"]) >= STOPS_PER_DAY[base["pace"]]:
+            continue
+        stamp = start + timedelta(days=d - 1) if start else None
+        nearest = {}
+        for stop in row["stop_ids"]:
+            ranked, _ = checked._ranked(compiler.repository_root, bundle, stop, stamp, profile, named=named)
+            for point in ranked:
+                # Search around every stop, but check a venue only once per
+                # day. Road minutes come from the independently evaluated trip.
+                key = point["place_id"]
+                if (point["km"] <= 65 or key == target) and (key not in nearest or point["km"] < nearest[key]["km"]):
+                    nearest[key] = dict(point, day=d)
+        choices.extend(nearest.values())
+    choices.sort(key=lambda p: (p["place_id"] != target, not p["fit"], -p["score"], p["day"], p["place_id"]))
+    return choices
+
+
+def _parameters(bundle, visits, lock):
+    old = bundle["parameters"]
+    pinned = weather._change(bundle, old.get("departure_date"))
+    base = {k: v for k, v in pinned.items() if k in PersonalTripParameters.model_fields}
+    for visit in visits:
+        key = visit["place_id"]
+        base["required_place_ids"].append(key)
+        base["visit_days"][key] = visit["day"]
+        base["visit_minutes"][key] = 60
+    # Preserve the scope of an existing time limit, even when the new
+    # stop is on a different day. Otherwise use the current pace's cap.
+    drive = old.get("day_drive_limit")
+    total = old.get("day_time_limit")
+    limited = drive is not None or total is not None
+    focus = (old.get("timed_id") or old.get("indoor_id")) if limited else visits[0]["place_id"]
+    return DayFitParameters(
+        **base,
+        timed_id=focus,
+        overnight_ids=checked._nights(bundle) if lock else [],
+        day_drive_limit=drive if limited else int(pace_limits(validate_trip_parameters(old))[0]),
+        day_time_limit=total,
+        every_day=old["every_day"] if limited else True,
+    )
+
+
+def _describe(base, child, params, visits):
+    names = {p["entity_id"]: p["name"] for p in child["place_sources"]}
+    before = {p["entity_id"]: p["name"] for p in base["place_sources"]}
+    changed = [
+        f"{i} · {before[old]} → {names[key]}"
+        for i, (old, key) in enumerate(zip(checked._nights(base), checked._nights(child), strict=True), 1)
+        if key != old
+    ]
+    return RouteOption(
+        parameters=params,
+        added=[names[v["place_id"]] for v in visits],
+        added_ids=[v["place_id"] for v in visits],
+        matches=sum(v["fit"] for v in visits),
+        drive=_drive(child),
+        changed_nights=changed,
+        days=[" → ".join(names[k] for k in [*day["stop_ids"], day["end_anchor_id"]]) for day in child["days"]],
+        signature=route_signature(child),
+    )
+
+
+def _compare(compiler, bundle, pool, target, keep, one_only):
+    cards = []
+    seen = set()
+    start = time.monotonic()
+    room = 8 - len(bundle["plan"]["sequence"])
+    if room <= 0:
+        return cards, None
+    with TemporaryDirectory(prefix="route-choices-") as scratch:
+        probe = copy(compiler)
+        probe.planning_state_root = Path(scratch)
+        probe.official_source_batch = {}
+        reason = None
+
+        def check(visits, lock):
+            nonlocal reason
+            identity = tuple((v["day"], v["place_id"]) for v in visits), lock
+            if identity in seen or len(seen) >= 6 or time.monotonic() - start > 40:
+                return None
+            seen.add(identity)
+            params = _parameters(bundle, visits, lock)
+            try:
+                result = checked._evaluate(probe, params)
+            except WorkspaceError as exc:
+                if checked.routing_paused(exc):
+                    raise
+                reason = exc.code
+                return None
+            if result.state != "eligible":
+                return None
+            child = result.runtime_execution["planning_bundle"]
+            card = _describe(bundle, child, params, visits)
+            if all(prior.signature != card.signature for prior in cards):
+                cards.append(card)
+            return card
+
+        for first in pool:
+            if target and first["place_id"] != target:
+                break
+            if len(cards) == 3 or len(seen) >= 6:
+                break
+            visits = [first]
+            single = check(visits, keep)
+            if not single:
+                continue
+            if single.changed_nights and len(cards) < 3:
+                check(visits, True)
+            if not one_only and room > 1 and len(cards) < 3:
+                for other in sorted(pool, key=lambda point: point["day"] == first["day"]):
+                    if other["place_id"] == first["place_id"]:
+                        continue
+                    if other["day"] == first["day"]:
+                        limit = STOPS_PER_DAY[bundle["parameters"]["pace"]]
+                        if len(bundle["days"][first["day"] - 1]["stop_ids"]) + 2 > limit:
+                            continue
+                    if check([first, other], keep):
+                        break
+                    if len(seen) >= 4:
+                        break
+    return cards, reason
+
+
+def suggest_routes(compiler, session, profile, request, zh):
+    def say(en, cn):
+        return cn if zh else en
+
+    bundle = checked.displayed_trip(compiler, session, zh)
+    if isinstance(bundle, str):
+        if session.draft and (
+            len(session.draft) != 1 or not session.proposal or session.proposal.get("state") != "eligible"
+        ):
+            return bundle, None
+        return say(
+            "Preview your own California trip first. I can compare extra stops against its actual days and hotels.",
+            "先预览自己的加州行程，我就能按每天的景点和住宿比较加站方案。",
+        ), None
+    target = _alias(request.place_quote) if request.place_quote else ""
+    if target in bundle["plan"]["sequence"]:
+        return say("That stop is already on the displayed trip.", "这个地点已经在当前行程里了。"), None
+    if len(bundle["plan"]["sequence"]) >= 8:
+        return say(
+            "This trip already has eight stops. Try replacing one instead.",
+            "当前行程已有八个景点，可以改成替换其中一站。",
+        ), None
+    if request.temporary:
+        profile = TravelProfile()
+    keep = bool(request.stay_quote or bundle["parameters"].get("overnight_ids"))
+    try:
+        pool = _pool(compiler, bundle, profile, target)
+        cards, reason = _compare(compiler, bundle, pool, target, keep, bool(request.only_quote))
+    except WorkspaceError as exc:
+        cards, reason = [], exc.code
+    if not cards:
+        if reason and ("routing" in reason or "unavailable" in reason):
+            return say(
+                "I couldn’t check the roads or access just now. Please try again later. Your trip is unchanged.",
+                "暂时无法核实路线或通行情况。请稍后重试，当前行程已保留。",
+            ), None
+        return say(
+            "I couldn’t verify an extra stop with these dates and limits. Try a different stop or swap an existing one.",
+            "按当前日期和限制，没找到核实可行的加站方案。可以换个地点，或改成替换一站。",
+        ), None
+    personalized = len(cards) > 1 and any(row.active for row in profile.route_choices)
+    warning = ""
+    try:
+        weights = route_weights(profile.route_choices if personalized else [])
+    except ArithmeticError:
+        # Ranking can fail independently of the road and schedule checks.
+        weights = route_weights([])
+        personalized = False
+        warning = say(
+            " I couldn’t apply your past route choices, so these use the default order.",
+            " 暂时无法根据之前的路线选择排序，以下采用默认顺序。",
+        )
+    cards.sort(key=lambda card: -route_score(card, weights))
+    routes = RouteOptions(
+        parent_id=session.accepted_plan_id,
+        plan_id=bundle["plan"]["plan_id"],
+        drive=_drive(bundle),
+        alternatives=cards,
+        temporary=request.temporary,
+        personalized=personalized,
+    )
+    basis = say("your current preview", "当前预览") if session.draft else say("your saved trip", "已保存的行程")
+    note = say(
+        f"I compared these routes with {basis}. Your stops stay on their original days. Each new visit gets an hour.",
+        f"以下方案和{basis}相比，保留原有的景点和日期，每个新景点安排一小时。",
+    )
+    if request.temporary:
+        note += say(" This comparison won’t affect future suggestions.", " 这次选择不会影响日后的建议。")
+    return note + warning, PreferenceEvent(routes=routes)

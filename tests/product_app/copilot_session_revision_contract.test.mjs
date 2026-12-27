@@ -37,7 +37,7 @@ function harness(api, streamMessage, map = {}) {
   const state = { session: session(), workspace: { interaction: { enabled: true, provider: "deterministic" } } };
   const messages = [];
   const controller = createCopilotController({ getState: () => state, ...map,
-    api: (...args) => api(state, ...args), streamMessage, toast: text => messages.push(text), renderAll() {} });
+    api: (...args) => api(state, ...args), streamMessage, toast: text => messages.push(text), renderAll: map.renderAll ?? (() => {}) });
   return { state, controller, element, messages,
     text: () => descendants(element("#conversation")).map(node => node.textContent).join(" ") };
 }
@@ -330,7 +330,7 @@ function route(name, drive, values = {}, limits = {}) {
       departure_date: "2026-12-22", day_time_limit: 240, overnight_ids: ["bay"], ...limits } };
 }
 
-async function compareRoutes(alternatives, { text = "Compare", preview, picked } = {}) {
+async function compareRoutes(alternatives, { text = "Compare", preview, picked, whole = false } = {}) {
   const current = session(25);
   if (preview != null) {
     current.draft = [{ type: "replan_trip", operation_id: "replace-this", parameters: alternatives[preview].parameters }];
@@ -338,7 +338,7 @@ async function compareRoutes(alternatives, { text = "Compare", preview, picked }
   }
   const offer = { parent_id: "parent", plan_id: "parent", original: "Bridge", alternatives };
   const thread = conversation(text);
-  const turn = { ...thread.turns[0], turn_id: "offer", preference_event: {indoor: offer},
+  const turn = { ...thread.turns[0], turn_id: "offer", preference_event: whole ? {routes: offer} : {indoor: offer},
     interpretation: {state: "answered", intents: []} };
   thread.turns = [turn];
   if (picked != null) thread.turns.push({...turn, turn_id: "pick",
@@ -371,6 +371,46 @@ async function compareRoutes(alternatives, { text = "Compare", preview, picked }
   calls.length = 0;
   return {...h, find, calls, modal, comparison: () => descendants(modal()).map(n => n.textContent).join(" ")};
 }
+
+test("a comparison reply leaves a checked map in place unless the trip revision changed", async () => {
+  for (const revision of [24, 25]) {
+    const thread = conversation("I'll take route 2");
+    const turn = thread.turns[0];
+    turn.interpretation.state = "answered";
+    turn.preference_event = {comparison_ref: "offer", choice_index: 1};
+    let renders = 0;
+    const h = harness(() => ({session: session(revision), conversation: thread}),
+      async (_url, {body}) => {
+        turn.client_message_id = body.client_message_id;
+        return {session: session(), turn};
+      }, {renderAll: () => { renders++; }});
+    await h.controller.startMessage(turn.user_message);
+    assert.match(h.text(), /take route 2/);
+    assert.equal(h.state.session.revision, revision);
+    assert.equal(renders, revision === 24 ? 0 : 1);
+  }
+});
+
+test("a numbered route answer survives a map redraw but retires when the trip changes", async () => {
+  const cards = ["Park", "Wharf"].map((name, i) => ({
+    added: [name], added_ids: [name], changed_nights: i ? ["1 · A → B"] : [],
+    days: [name, "Airport"], drive: 75 - i * 15, parameters: {timed_id: name, visit_days: {[name]: 1}},
+  }));
+  const h = await compareRoutes(cards, {whole: true, picked: 1});
+  const container = h.element("#conversation");
+  container.querySelector = selector => selector === ".indoor-choices" ? container : null;
+  assert.match(h.text(), /Route 2 · Your pick · Least driving/);
+  const label = "Preview trip · Route 2 · Wharf";
+  const button = h.find(label);
+  assert.ok(button);
+  h.controller.previewStateChanged();
+  assert.equal(h.find(label), button);
+  h.state.session = {...session(26), accepted_plan_id:"other"};
+  h.controller.previewStateChanged();
+  assert.equal(h.find(label), undefined);
+  await button.click();
+  assert.deepEqual(h.calls, []);
+});
 
 test("comparing both routes and closing never requests a turn, changes a trip or counts a pick", async () => {
   const h = await compareRoutes([route("Randall", 36), route("Academy", 45, {chance:null})], {text:"看一下"});
