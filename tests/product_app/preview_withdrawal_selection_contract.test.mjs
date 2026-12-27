@@ -1,13 +1,8 @@
+import { browserCode, declarations } from "./client-source.mjs";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import test from "node:test";
 
-const source = readFileSync(new URL("../../src/itinerary_system/product_app/static/js/app.js", import.meta.url), "utf8");
-function section(start, end) {
-  const first = source.indexOf(start), last = source.indexOf(end, first + start.length);
-  assert.ok(first >= 0 && last > first, `${start} must be extracted from production`);
-  return source.slice(first, last);
-}
+const source = browserCode("discovery-state");
 
 test("a road-access result for a changed map point cannot replace the current view", async () => {
   const pin = { intent: "explore_only", longitude: -121.89, latitude: 37.34 };
@@ -18,7 +13,7 @@ test("a road-access result for a changed map point cannot replace the current vi
   };
   let resolve, request, renders = 0;
   const result = { schema_version: "map-snap-preview-v1", persisted: false, validation_state: "snap_only" };
-  const sourceSection = section("function snapOperationIntent(", "function durationFromConfirmationForm(");
+  const sourceSection = declarations("edit-labels", "snapOperationIntent") + declarations("map-pins", "requestExploratorySnapPreview");
   const check = new Function("state", "api", "renderMap", "toast",
     `${sourceSection}\nreturn requestExploratorySnapPreview;`)(state, (_url, options) => {
       request = options.body;
@@ -94,15 +89,15 @@ function harness(action, { stop = "shared", segment = null, proposal = "eligible
     activeGeography: () => state.workspace.geography, activeRenderPlan: () => parent,
     $: () => ({ open: true }) };
   const helper = source.includes("function installDraftMutationSession(")
-    ? section("function installDraftMutationSession(", "async function addDraft(") : "";
-  const code = section("function acceptedPlan(", "function selectedAcceptedRouteFeature(")
-    + section("function selectedAcceptedRouteFeature(", "function ")
-    + section("function findRouteLeg(", "function mapEditCapability(")
-    + section("function findSelectedStop()", "function metricCell(") + helper
-    + section("function resetInterestRegions(", "async function fetchInterestRegions(")
-    + section("function draftImpactRequestIsCurrent(", "async function loadDraftImpactPreview(")
-    + section("async function addDraft(", "async function addCopilotDraft(")
-    + section("async function undoDraft()", "async function previewDraft(");
+    ? declarations("discovery-state", "installDraftMutationSession") : "";
+  const code = declarations("plan-view", "acceptedPlan", "selectedAcceptedStopFeature", "insertionSlotLabel")
+    + declarations("plan-view", "selectedAcceptedRouteFeature")
+    + declarations("plan-view", "findRouteLeg")
+    + declarations("plan-view", "findSelectedStop") + helper
+    + declarations("discovery-state", "resetInterestRegions")
+    + declarations("workspace-sync", "draftImpactRequestIsCurrent")
+    + declarations("draft-preview", "addDraft")
+    + declarations("draft-preview", "undoDraft", "undoDraftOperations");
   const functions = new Function(...Object.keys(dependencies), `${code}\nreturn {addDraft, undoDraft, installDraftMutationSession, selectedAcceptedStopFeature, selectedAcceptedRouteFeature, findSelectedStop};`)(...Object.values(dependencies));
   return { state, before, next, parent, errors, impact, renders, functions, dependencies,
     run: async () => {
@@ -142,7 +137,7 @@ for (const stop of ["shared", "child-only"]) {
       api: async () => ({ session: confirmed, operation: { target: "waypoint" } }),
       requestAnimationFrame: callback => callback(),
       $: () => ({ value: "Route waypoint", open: false, focus() {} }) };
-    const confirm = new Function(...Object.keys(dependencies), `${section("function draftImpactRequestIsCurrent(", "async function loadDraftImpactPreview(")}${section("async function confirmMapWaypoint(", "function refreshMapEditDialog(")}\nreturn confirmMapWaypoint;`)(...Object.values(dependencies));
+    const confirm = new Function(...Object.keys(dependencies), `${declarations("workspace-sync", "draftImpactRequestIsCurrent")}${declarations("map-pins", "confirmMapWaypoint")}\nreturn confirmMapWaypoint;`)(...Object.values(dependencies));
     let prevented = 0;
     const impactBefore = h.impact.length, rendersBefore = h.renders.length;
     await confirm({ preventDefault() { prevented++; } });
@@ -211,9 +206,9 @@ test("the pin editor offers draft confirmation only for a road-checked position"
   const pin = {intent: "possible_stop", longitude: -122.4, latitude: 37.75};
   const state = {mapInteraction: {mode: "edit", selectionKind: "exploratory", exploratoryPin: pin}};
   const render = new Function("state", "escapeHtml", "humanLabel", "insertionSlotLabel", "mapEditCapability",
-    section("function durationInputRows(", "function selectedPoiCandidate(")
-    + section("function snapOperationIntent(", "async function requestExploratorySnapPreview(")
-    + section("function mapInspectorHtml(", "const YOSEMITE_SOURCE_URLS") + "\nreturn mapInspectorHtml;")(
+    declarations("plan-view", "durationInputRows", "roadCheckedPreviewCanConfirm")
+    + declarations("edit-labels", "snapOperationIntent")
+    + declarations("map-inspector", "mapInspectorHtml") + declarations("map-summary", "overnightOptions") + "\nreturn mapInspectorHtml;")(
       state, String, String, () => "between A and B", () => true);
   assert.doesNotMatch(render(), /Add to draft/);
   const preview = state.mapInteraction.snapPreview = {
@@ -259,8 +254,8 @@ test("a saved stop replacement carries the same driving and night comparison thr
   const proposal = {parent_plan_id: "before", parent_plan_content_hash: "original", child_plan_id: "after",
     child_plan_content_hash: "changed", diff_id: "swap", geography_plan: child, runtime_execution: {plan_diff: diff}};
   const summarize = new Function("state", "acceptedPlan", "planRouteMinutes", "dayDriving", "durationLabel",
-    section("function mapVisitImpact(", "function mapPreviewSummaryHtml(")
-    + section("function previewRouteSummary(", "function previewCaution(") + "\nreturn previewRouteSummary;")(
+    declarations("map-summary", "mapVisitImpact", "personalDays")
+    + declarations("acceptance", "previewRouteSummary") + "\nreturn previewRouteSummary;")(
     {workspace: {}}, () => parent, p => p.minutes, () => new Map([[1, 85], [2, 5]]), n => n + " min");
   assert.equal(summarize(proposal), "41 min more driving than your saved trip. Same overnight stays.");
   for (const key of ["parent_plan_id", "parent_plan_content_hash", "child_plan_id", "child_plan_content_hash", "diff_id"]) {
@@ -270,12 +265,12 @@ test("a saved stop replacement carries the same driving and night comparison thr
     "Driving time unavailable. Check overnight stays.");
   diff.lodging_changes.push({day: 1});
   assert.match(summarize(proposal), /1 overnight stay changes/);
-  assert.match(section("async function submitAcceptance(", "function renderRepair("), /previewRouteSummary\(state.session.proposal\)/);
+  assert.match(declarations("save-trip", "submitAcceptance"), /previewRouteSummary\(state.session.proposal\)/);
 });
 
 test("map review and confirmation compare drive, omitted stops and nights to the saved trip", () => {
   const impact = new Function("planRouteMinutes", "stopNameForId", "durationLabel", "dayDriving",
-    section("function mapVisitImpact(", "function mapPreviewSummaryHtml(") + "\nreturn mapVisitImpact;")(
+    declarations("map-summary", "mapVisitImpact", "personalDays") + "\nreturn mapVisitImpact;")(
     plan => plan.minutes, (id, plan) => plan.names[id], minutes => String(minutes) + " min",
     () => new Map([[1, 60], [2, 200]]));
   const saved = {minutes: 200, names: {bridge: "Bridge"}};
@@ -316,7 +311,7 @@ test("new pins start with the accepted hotel nights and driving limit, then use 
   const state = {session: {draft: []}, workspace: {draft_capabilities: {operations: {
     replan_trip: {preview_executable: true, accepted_profile: profile},
   }}}};
-  const base = new Function("state", section("function mapPlanBase(", "function plannedVisits(") + "\nreturn mapPlanBase;")(state);
+  const base = new Function("state", declarations("map-summary", "mapPlanBase") + "\nreturn mapPlanBase;")(state);
   assert.deepEqual(base().locked_nights, [2]);
   assert.equal(base().max_daily_drive_minutes, 360);
   state.session.draft = [{type: "replan_trip", parameters: {locked_nights: [1], max_daily_drive_minutes: 240}}];
@@ -334,7 +329,7 @@ test("one primary pin action keeps the day unless the traveler chooses the whole
   }};
   const render = new Function("state", "escapeHtml", "humanLabel", "insertionSlotLabel",
     "mapEditCapability", "roadCheckedPreviewCanConfirm", "mapPlanBase", "durationInputRows",
-    section("function mapInspectorHtml(", "const YOSEMITE_SOURCE_URLS") + "\nreturn mapInspectorHtml;")(
+    declarations("map-inspector", "mapInspectorHtml") + declarations("map-summary", "overnightOptions") + "\nreturn mapInspectorHtml;")(
     state, String, String, () => "between A and B", () => true, () => true, () => ({}), () => "");
   const initial = render();
   assert.equal((initial.match(/type="submit"/g) || []).length, 1);
@@ -357,7 +352,7 @@ test("a relocated draft shows the retained visit and offers undo before removal"
   const state = {session:{draft:[op]}, mapInteraction:{mode:"edit", selectionKind:"custom_waypoint"}};
   const render = new Function("state","selectedDraftWaypoint","mapEditCapability","MAP_DRAFT_OPERATION_TYPES",
     "humanLabel","escapeHtml","acceptedPlan","stopNameForId",
-    section("function mapInspectorHtml(", "const YOSEMITE_SOURCE_URLS") + "\nreturn mapInspectorHtml;")(
+    declarations("map-inspector", "mapInspectorHtml") + declarations("map-summary", "overnightOptions") + "\nreturn mapInspectorHtml;")(
       state, () => waypoint, () => true, new Set(["add_custom_waypoint","relocate_custom_waypoint"]),
       String, String, () => null, () => "A");
   assert.match(render(), /Remove this draft waypoint/);

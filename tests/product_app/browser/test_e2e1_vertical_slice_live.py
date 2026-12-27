@@ -15,6 +15,8 @@ from test_e2e1_live_copilot_chat import (
     _capture_ready,
     _hide_interest_layer,
     _http_record,
+    _independent_geometry_hash,
+    _manual_preview_state,
     _open_visit_details,
     _preserve_browser_evidence,
     _wait_evidence_route,
@@ -362,7 +364,7 @@ def test_registered_replacement_renders_the_exact_evaluated_child(tmp_path: Path
         if CHROME.is_file():
             launch["executable_path"] = str(CHROME)
         browser = runtime.chromium.launch(**launch)
-        context = browser.new_context(viewport={"width": 1440, "height": 900})
+        context = browser.new_context(viewport={"width": 1440, "height": 900}, storage_state=_manual_preview_state())
         context.add_init_script(OBSERVE_REAL_MAPS)
         page = context.new_page()
         network_evidence = evidence_dir / "network_evaluated"
@@ -632,7 +634,7 @@ def test_copilot_one_click_preview_from_empty_draft_renders_exact_child(
         if CHROME.is_file():
             launch["executable_path"] = str(CHROME)
         browser = runtime.chromium.launch(**launch)
-        context = browser.new_context(viewport={"width": 1440, "height": 900})
+        context = browser.new_context(viewport={"width": 1440, "height": 900}, storage_state=_manual_preview_state())
         context.add_init_script(OBSERVE_REAL_MAPS)
         page = context.new_page()
         network_evidence = evidence_dir / "network_one_click"
@@ -711,7 +713,7 @@ def test_copilot_one_click_preview_from_empty_draft_renders_exact_child(
                 }
             ]
             expect(page.locator("#copilot-lifecycle")).to_have_attribute("data-state", "proposal_ready", timeout=15_000)
-            expect(page.locator(".draft-bar")).to_contain_text("0 draft changes")
+            expect(page.locator(".draft-bar")).to_contain_text("0 unsaved changes")
             expect(page.locator("#inline-preview")).to_be_disabled()
 
             page.evaluate(
@@ -1164,7 +1166,7 @@ def test_route_aware_candidate_discovery_stages_and_renders_exact_child(
                     _capture_ready(page, evidence_dir / "candidate_discovery.png")
 
                     page.locator("#use-candidate-replacement").click()
-                    expect(page.locator("#toast-region")).to_contain_text("Draft operation added", timeout=15_000)
+                    expect(page.locator("#toast-region")).to_contain_text("Change added to draft.", timeout=15_000)
                     expect(page.locator("#draft-preview")).to_be_enabled(timeout=15_000)
                     expect(stage).to_have_attribute("data-preview-state", "PARENT_RENDERED", timeout=30_000)
                     expect(stage).to_have_attribute(
@@ -1347,6 +1349,50 @@ def test_route_aware_candidate_discovery_stages_and_renders_exact_child(
 
 
 @pytest.mark.skipif(not BASE_URL, reason="Set PRODUCT_E2E_BASE_URL to the live loopback app")
+def test_default_auto_preview_stages_both_edits_without_saving() -> None:
+    """The same compound request as the refusal case, with a real destination day."""
+    with sync_playwright() as runtime:
+        browser = runtime.chromium.launch(**({"executable_path": str(CHROME)} if CHROME.is_file() else {}))
+        page = browser.new_page(viewport={"width": 1440, "height": 900})
+        errors, saves = [], []
+        page.on("pageerror", lambda error: errors.append(str(error)))
+        page.on("request", lambda request: saves.append(request.url) if request.url.endswith("/accept") else None)
+        try:
+            page.goto(f"{BASE_URL}/app/itinerary", wait_until="domcontentloaded")
+            initial = _map_ack(page)
+            page.locator('.day-card[data-day="6"]').click()
+            expect(page.locator("#map-context-title")).to_contain_text("Stearns Wharf")
+            page.locator("#open-copilot").click()
+            page.locator("#copilot-input").fill("Skip Stearns Wharf and move Yosemite to Day 2.")
+            with page.expect_response(
+                lambda response: response.url.endswith("/preview") and response.request.method == "POST", timeout=40_000
+            ) as preview:
+                page.locator("#copilot-submit").click()
+            assert preview.value.status == 200
+            payload = preview.value.json()
+            session = payload["session"]
+            proposal = session["proposal"]
+            assert sorted(op["type"] for op in session["draft"]) == ["move_day", "remove_stop"]
+            assert session["accepted_plan_id"] == proposal["parent_plan_id"] == initial["rendered_map_plan_id"]
+            expect(page.locator(".map-stage")).to_have_attribute(
+                "data-preview-state", "PREVIEW_RENDERED", timeout=40_000
+            )
+            rendered = _map_ack(page)
+            assert rendered["rendered_map_plan_id"] == proposal["child_plan_id"] != proposal["parent_plan_id"]
+            assert rendered["active_plan_content_hash"] == proposal["child_plan_content_hash"]
+            assert rendered["rendered_geometry_hash"] == _independent_geometry_hash(
+                page, proposal["geography_plan"], payload
+            )
+            assert "stearns_wharf" in initial["rendered_marker_ids"]
+            assert "stearns_wharf" not in rendered["rendered_marker_ids"]
+            expect(page.locator('.day-card[data-day="2"]')).to_contain_text("Yosemite")
+            expect(page.locator('.day-card[data-day="5"]')).to_contain_text("Weather")
+            assert not saves and not errors
+        finally:
+            browser.close()
+
+
+@pytest.mark.skipif(not BASE_URL, reason="Requires local product server")
 def test_unsupported_removal_never_stages_or_changes_the_map(tmp_path: Path) -> None:
     evidence_dir = Path(os.environ.get("PRODUCT_E2E_GUARD_EVIDENCE_DIR", tmp_path))
     evidence_dir.mkdir(parents=True, exist_ok=True)
@@ -1389,7 +1435,8 @@ def test_unsupported_removal_never_stages_or_changes_the_map(tmp_path: Path) -> 
                   };
                 }"""
             )
-            message = "Skip Stearns Wharf and move Yosemite to Day 2."
+            # Day 2 is now supported. An out-of-trip day must block BOTH edits.
+            message = "Skip Stearns Wharf and move Yosemite to Day 10."
             page.locator("#copilot-input").fill(message)
             with page.expect_response(
                 lambda response: response.url.endswith("/copilot/messages") and response.request.method == "POST"
@@ -1416,7 +1463,9 @@ def test_unsupported_removal_never_stages_or_changes_the_map(tmp_path: Path) -> 
             assert [row["type"] for row in interpretation["intents"]] == ["unsupported_request"]
             assert payload["session"]["draft"] == []
             expect(page.locator("#copilot-lifecycle")).to_have_attribute("data-state", "unsupported")
-            expect(page.locator(".message-assistant").last).to_contain_text("Removing or excluding")
+            expect(page.locator(".message-assistant").last).to_contain_text(
+                "That destination day is not in the accepted itinerary"
+            )
             expect(page.locator(".copilot-proposal-actions")).to_have_count(0)
             after = _map_ack(page)
             assert after["rendered_map_plan_id"] == initial["rendered_map_plan_id"]
@@ -1454,7 +1503,7 @@ def test_unsupported_removal_never_stages_or_changes_the_map(tmp_path: Path) -> 
                         "provider_call_count": 0,
                         "llm_input": None,
                         "llm_output": None,
-                        "reason": "unsupported removal is rejected before the provider boundary",
+                        "reason": "the out-of-trip destination day blocks the entire compound edit locally",
                         "verification_test": (
                             "tests/product_app/test_openai_copilot.py::"
                             "test_removal_language_is_rejected_before_provider_call"
@@ -1510,7 +1559,9 @@ def test_ineligible_duration_keeps_parent_map_and_drafts(tmp_path: Path) -> None
                 page.locator("#inspect-edit-stop").click()
                 dialog = page.locator("#map-edit-dialog")
                 expect(dialog).to_be_visible(timeout=15_000)
-                dialog.locator("details", has_text="Duration and time window").locator("summary").click()
+                duration = dialog.locator("details", has_text="Duration and time window")
+                if not duration.locator('[name="duration-preferred"]').is_visible():
+                    duration.locator("summary").click()
                 form = dialog.locator('form[data-typed-operation="set_stop_duration"]')
                 form.locator('input[name="duration-preferred"]').fill("480")
                 with page.expect_response(
@@ -1518,7 +1569,7 @@ def test_ineligible_duration_keeps_parent_map_and_drafts(tmp_path: Path) -> None
                 ) as draft_response_info:
                     form.locator('button[type="submit"]').click()
                 assert draft_response_info.value.status == 200, draft_response_info.value.text()
-                expect(page.locator("#toast-region")).to_contain_text("Draft operation added", timeout=15_000)
+                expect(page.locator("#toast-region")).to_contain_text("Change added to draft.", timeout=15_000)
                 page.locator("#close-map-edit").click()
 
             staged = _map_ack(page)
@@ -1546,7 +1597,7 @@ def test_ineligible_duration_keeps_parent_map_and_drafts(tmp_path: Path) -> None
             assert after["rendered_map_plan_id"] == initial["rendered_map_plan_id"]
             assert after["rendered_geometry_hash"] == initial["rendered_geometry_hash"]
             assert after["rendered_marker_ids"] == initial["rendered_marker_ids"]
-            expect(page.locator(".draft-bar")).to_contain_text("2 draft changes")
+            expect(page.locator(".draft-bar")).to_contain_text("2 unsaved changes")
 
             request = response.request
             (evidence_dir / "preview_request.json").write_text(
@@ -1637,7 +1688,8 @@ def test_older_preview_response_cannot_overwrite_newer_preview(tmp_path: Path) -
             page.locator("#map-edit-button").click()
             _open_visit_details(page)
             page.locator("#inspect-edit-stop").click()
-            page.locator(".legacy-edit-controls summary").click()
+            if not page.locator("#registered-candidate").is_visible():
+                page.locator(".legacy-edit-controls summary").click()
             page.locator("#registered-candidate").select_option("pfeiffer_big_sur_state_park")
             with page.expect_response(
                 lambda response: response.url.endswith("/draft/operations") and response.request.method == "POST"
@@ -1882,7 +1934,8 @@ def test_accepted_replacement_survives_reload_with_exact_map_identity(tmp_path: 
             page.locator("#map-edit-button").click()
             _open_visit_details(page)
             page.locator("#inspect-edit-stop").click()
-            page.locator(".legacy-edit-controls summary").click()
+            if not page.locator("#registered-candidate").is_visible():
+                page.locator(".legacy-edit-controls summary").click()
             page.locator("#registered-candidate").select_option("pfeiffer_big_sur_state_park")
             with page.expect_response(
                 lambda response: response.url.endswith("/draft/operations") and response.request.method == "POST"
@@ -1973,7 +2026,7 @@ def test_accepted_replacement_survives_reload_with_exact_map_identity(tmp_path: 
             capture_diagnostics("accept_response_received")
             assert accept_response.status == 200, accept_response.text()
             accept_payload = accept_response.json()
-            assert confirmation_messages == ["Accept this independently evaluated repair as the durable trip plan?"]
+            assert confirmation_messages == ["Save this route as your current itinerary?"]
             assert accept_payload["session"]["accepted_plan_id"] == proposal["child_plan_id"]
             try:
                 accepted_ack = _map_ack(page)

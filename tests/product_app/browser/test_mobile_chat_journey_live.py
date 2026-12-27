@@ -16,6 +16,7 @@ from test_e2e1_live_copilot_chat import (
     _capture_ready,
     _http_record,
     _independent_geometry_hash,
+    _manual_preview_state,
     _map_ack,
     _map_overlay_reachability,
     _preserve_browser_evidence,
@@ -38,7 +39,7 @@ def test_mobile_chat_preserves_semantics_and_accepts_exact_rendered_child(tmp_pa
     evidence.mkdir(parents=True, exist_ok=True)
     errors, failures, http, turns = [], [], [], []
     keyboard = {
-        "schema_version": "mobile-keyboard-browser-v1",
+        "schema_version": "mobile-keyboard-browser-v2",
         "typing": [],
         "focus": {},
         "os_virtual_keyboard_tested": False,
@@ -48,7 +49,12 @@ def test_mobile_chat_preserves_semantics_and_accepts_exact_rendered_child(tmp_pa
         browser = runtime.chromium.launch(
             headless=True, **({"executable_path": str(CHROME)} if CHROME.is_file() else {})
         )
-        context = browser.new_context(viewport={"width": 390, "height": 844}, is_mobile=True, has_touch=True)
+        context = browser.new_context(
+            viewport={"width": 390, "height": 844},
+            is_mobile=True,
+            has_touch=True,
+            storage_state=_manual_preview_state(),
+        )
         context.add_init_script(OVERLAY_MAP_OBSERVER)
         page = context.new_page()
         network_evidence = evidence
@@ -173,14 +179,23 @@ def test_mobile_chat_preserves_semantics_and_accepts_exact_rendered_child(tmp_pa
                     _capture_ready(page, evidence / "initial_mobile.png")
                     expect(page.locator("#copilot-dock")).to_be_hidden()
                     expect(page.locator(".destination-details")).to_have_count(0)
-                    expect(page.locator("#map-render-status")).to_have_class("map-render-status is-warning")
+                    expect(page.locator("#map-render-status")).to_have_class("map-render-status is-info")
+                    touch(page.locator("#map-interest-button"))
+                    expect(page).to_have_url(f"{BASE_URL}/app/map")
+                    expect(page.locator(".interest-map-summary > strong")).to_contain_text(
+                        " nearby place", timeout=30_000
+                    )
                     _map_overlay_reachability(
                         page, evidence / "initial_notice_layout", expected_selected_id=None, mobile_notices=True
                     )
                     touch(page.locator("#open-copilot"))
                     composer = page.locator("#copilot-input")
-                    expect(composer).to_be_focused()
+                    # Opening the drawer must not summon the on-screen keyboard.
+                    expect(page.locator("#close-copilot")).to_be_focused()
                     keyboard["focus"]["opened"] = page.evaluate("document.activeElement.id")
+                    touch(composer)
+                    expect(composer).to_be_focused()
+                    keyboard["focus"]["after_tap"] = page.evaluate("document.activeElement.id")
                     composer.press("Shift+Enter")
                     expect(composer).to_have_value("\n")
                     keyboard["newline"] = {
@@ -208,7 +223,7 @@ def test_mobile_chat_preserves_semantics_and_accepts_exact_rendered_child(tmp_pa
                     ] == [("keep_stop", "stearns_wharf")]
                     assert preserve["session"]["draft"] == []
                     mixed = send(
-                        "Replace Bixby Creek Bridge with Pfeiffer Big Sur State Park and remove Stearns Wharf."
+                        "Replace Bixby Creek Bridge with Pfeiffer Big Sur State Park and move Stearns Wharf to Day 10."
                     )
                     assert mixed["turn"]["interpretation"]["state"] == "unsupported"
                     assert mixed["session"]["draft"] == []
@@ -302,7 +317,7 @@ def test_mobile_chat_preserves_semantics_and_accepts_exact_rendered_child(tmp_pa
                     assert rendered["rendered_map_plan_id"] == proposal["child_plan_id"]
                     assert rendered["active_plan_content_hash"] == proposal["child_plan_content_hash"]
                     assert rendered["rendered_geometry_hash"] == _independent_geometry_hash(
-                        page, proposal["geography_plan"]
+                        page, proposal["geography_plan"], preview.value.json()
                     )
                     assert "pfeiffer_big_sur_state_park" in rendered["rendered_marker_ids"]
                     assert "bixby_creek_bridge_viewpoint" not in rendered["rendered_marker_ids"]
@@ -316,6 +331,8 @@ def test_mobile_chat_preserves_semantics_and_accepts_exact_rendered_child(tmp_pa
                     expect(summary).to_contain_text("Bixby Creek Bridge Viewpoint → Pfeiffer Big Sur State Park")
                     expect(page.locator("#mutation-recovery-banner")).to_be_hidden(timeout=40_000)
                     rendered = _map_ack(page)
+                    expect(page.locator("#map-interest-button")).to_have_attribute("aria-pressed", "false")
+                    touch(page.locator("#map-interest-button"))
                     expect(page.locator(".interest-map-summary > strong")).to_contain_text(
                         " nearby place", timeout=30_000
                     )
@@ -351,16 +368,16 @@ def test_mobile_chat_preserves_semantics_and_accepts_exact_rendered_child(tmp_pa
                     touch(page.locator(".textual-map-alternative > summary"))
                     touch(page.locator('.mobile-nav [data-route="/app/itinerary"]'))
                     page.wait_for_load_state("networkidle")
-                    page.locator("#accept-repair").evaluate("e=>e.scrollIntoView({block:'center'})")
+                    expect(page.locator("#inline-accept")).to_be_visible()
                     assert _map_ack(page)["rendered_map_plan_id"] == proposal["child_plan_id"]
                     expect(page.locator("#accept-repair")).to_be_enabled(timeout=40_000)
                     with page.expect_response(
                         lambda response: response.url.endswith("/accept"), timeout=60_000
                     ) as accepted:
-                        touch(page.locator("#accept-repair"))
+                        touch(page.locator("#inline-accept"))
                         expect(page.get_by_role("dialog", name="Confirm trip decision", exact=True)).to_be_visible()
                         expect(page.locator("#acceptance-message")).to_have_text(
-                            "Accept this independently evaluated repair as the durable trip plan?"
+                            "Save this route as your current itinerary?"
                         )
                         touch(
                             page.get_by_role("dialog", name="Confirm trip decision", exact=True).get_by_role(
@@ -380,9 +397,22 @@ def test_mobile_chat_preserves_semantics_and_accepts_exact_rendered_child(tmp_pa
                     }
                     _capture_ready(page, evidence / "accepted_reload_mobile.png")
                     expect(page.locator("#copilot-dock")).to_be_hidden()
-                    expect(page.locator(".destination-details")).to_have_count(0)
+                    expect(page.locator(".destination-details")).to_have_count(1)
+                    expect(page.locator("#map-context-title")).to_contain_text("Pfeiffer Big Sur State Park")
+                    expect(page.locator("#collapse-destination-details")).to_have_attribute("aria-expanded", "false")
+                    touch(page.locator("#map-interest-button"))
+                    expect(page).to_have_url(f"{BASE_URL}/app/map")
+                    expect(page.locator(".interest-map-summary > strong")).to_contain_text(
+                        " nearby place", timeout=30_000
+                    )
+                    expect(page.locator(".map-legend")).to_be_visible()
+                    # Explore scrolls to the results. Bring the canvas back on screen to test marker hit targets.
+                    page.locator("#geographic-map").scroll_into_view_if_needed()
                     _map_overlay_reachability(
-                        page, evidence / "accepted_notice_layout", expected_selected_id=None, mobile_notices=True
+                        page,
+                        evidence / "accepted_notice_layout",
+                        expected_selected_id="pfeiffer_big_sur_state_park",
+                        mobile_notices=True,
                     )
                     touch(page.locator('.mobile-nav [data-route="/app/evidence"]'))
                     panel = page.locator("[data-evidence-plan-id]")

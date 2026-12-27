@@ -3,9 +3,10 @@ from __future__ import annotations
 import subprocess
 from pathlib import Path
 
+from tests.product_app.client_source import client_source
+
 ROOT = Path(__file__).resolve().parents[2]
 STATIC = ROOT / "src" / "itinerary_system" / "product_app" / "static"
-APP_JS = STATIC / "js" / "app.js"
 MAP_JS = STATIC / "js" / "map.js"
 MAP_CONTROLLER_JS = STATIC / "js" / "map-controller-v2.js"
 COMPARE_JS = STATIC / "js" / "compare.js"
@@ -14,7 +15,7 @@ APP_CSS = STATIC / "css" / "app.css"
 
 
 def test_app_delegates_to_the_focused_geographic_renderer() -> None:
-    source = APP_JS.read_text(encoding="utf-8")
+    source = client_source("acceptance", "directions", "map-panel", "side-panel")
 
     assert '} from "./map.js?v=20260817-e2e3";' in source
     assert "renderGeographicMap" in source
@@ -58,8 +59,8 @@ def test_renderer_uses_distinct_route_styles_and_linked_attribution() -> None:
     assert 'id: "v2-route-active"' in source
     assert 'id: "v2-route-selected"' in source
     assert "line-dasharray" in source
-    assert "attribution.url" in APP_JS.read_text(encoding="utf-8")
-    assert 'class="map-attribution"' in APP_JS.read_text(encoding="utf-8")
+    assert "attribution.url" in client_source("map-panel")
+    assert 'class="map-attribution"' in client_source("map-panel")
     assert "selectedRouteLegId" in source
 
 
@@ -94,7 +95,7 @@ def test_route_trial_keeps_route_anchors_and_stops_as_distinct_evidence_layers()
 
 def test_renderer_rejects_non_loopback_assets_and_preserves_text_fallback() -> None:
     renderer = MAP_CONTROLLER_JS.read_text(encoding="utf-8")
-    app = APP_JS.read_text(encoding="utf-8")
+    app = client_source("directions", "map-panel")
 
     assert 'const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost"])' in renderer
     assert "candidate.origin !== base.origin" in renderer
@@ -106,7 +107,7 @@ def test_renderer_rejects_non_loopback_assets_and_preserves_text_fallback() -> N
 
 
 def test_compare_selection_preserves_context_and_drives_alternative_evidence() -> None:
-    source = APP_JS.read_text(encoding="utf-8")
+    source = client_source("compare-panel", "map-inspector", "map-panel", "selection")
     compare = COMPARE_JS.read_text(encoding="utf-8")
 
     assert "onSelectAlternative: context" in source
@@ -122,7 +123,7 @@ def test_compare_selection_preserves_context_and_drives_alternative_evidence() -
 
 
 def test_w3_exposes_every_stop_and_enables_typed_draft_controls() -> None:
-    app = APP_JS.read_text(encoding="utf-8")
+    app = client_source("draft-preview", "edit-controls", "map-panel", "plan-view", "selection", "trip-evidence")
     index = INDEX.read_text(encoding="utf-8")
 
     assert "Original only; removed by" in app
@@ -140,8 +141,8 @@ def test_w3_exposes_every_stop_and_enables_typed_draft_controls() -> None:
     assert 'operationEnabled("add_candidate")' in app
     assert "The selected marker belongs to a repair preview" in app
     assert "Drafts edit the accepted plan" in index
-    assert "pendingSelection = request" in app
-    assert "if (pendingSelection && !(await pendingSelection))" in app
+    assert "state.pendingSelection = request" in app
+    assert "if (state.pendingSelection && !(await state.pendingSelection))" in app
     assert "Selection could not be updated. No draft was added." in app
     assert "Selection could not be updated. No preview was sent." in app
     assert "selectedCandidate.replaces_stop_id !== selectedStopId" in app
@@ -156,7 +157,7 @@ def test_w3_exposes_every_stop_and_enables_typed_draft_controls() -> None:
 
 
 def test_map_candidate_and_full_selection_context_are_synchronized_to_copilot() -> None:
-    app = APP_JS.read_text(encoding="utf-8")
+    app = client_source("app", "compare-panel", "controls", "map-panel")
     copilot = (STATIC / "js" / "copilot.js").read_text(encoding="utf-8")
 
     assert '$("#registered-candidate").addEventListener("change"' in app
@@ -167,7 +168,7 @@ def test_map_candidate_and_full_selection_context_are_synchronized_to_copilot() 
 
 
 def test_custom_waypoint_exposes_safe_latest_draft_removal() -> None:
-    source = APP_JS.read_text(encoding="utf-8")
+    source = client_source("map-inspector", "map-panel")
 
     assert 'id="remove-custom-waypoint"' in source
     assert "Remove this draft waypoint" in source
@@ -203,7 +204,7 @@ def test_control_layout_preserves_comfort_and_map_clearance_across_breakpoints()
     assert "#geographic-map.geographic-map { position: absolute; inset: 0; width: 100%; height: 100%;" in css
     assert "gap: 8px; pointer-events: none; }" in css
     assert ".map-accessibility-panel > * { pointer-events: auto; }" in css
-    source = APP_JS.read_text(encoding="utf-8")
+    source = client_source("map-pins")
     interaction_mode = source.split("function setMapInteractionMode", 1)[1].split("function selectMapStop", 1)[0]
     route_leg = source.split("function selectRouteLeg", 1)[1].split("function selectCustomWaypoint", 1)[0]
     assert 'if (mode === "edit") {' in interaction_mode
@@ -240,12 +241,12 @@ def test_map_runtime_removes_failed_assets_and_reports_late_errors() -> None:
     assert "script.remove();" in source
     assert 'nextMap.on("error"' in source
     assert 'code: "map_render_failed"' in source
-    assert "element.hidden = false;" in APP_JS.read_text(encoding="utf-8")
+    assert "element.hidden = false;" in client_source("map-panel")
 
 
 def test_selected_alternative_drives_its_own_markers_and_text_route() -> None:
     renderer = MAP_JS.read_text(encoding="utf-8")
-    app = APP_JS.read_text(encoding="utf-8")
+    app = client_source("directions", "map-panel")
 
     assert "requestedPlanId" in renderer
     assert "activePlanId: planId" in renderer
@@ -255,7 +256,7 @@ def test_selected_alternative_drives_its_own_markers_and_text_route() -> None:
 
 
 def test_compare_and_evidence_preserve_nulls_and_selected_plan_ownership() -> None:
-    app = APP_JS.read_text(encoding="utf-8")
+    app = client_source("dom", "side-panel", "trip-checks")
     compare = (STATIC / "js" / "compare.js").read_text(encoding="utf-8")
     index = INDEX.read_text(encoding="utf-8")
 
@@ -277,7 +278,7 @@ def test_compare_and_evidence_preserve_nulls_and_selected_plan_ownership() -> No
 
 
 def test_w3_restores_session_without_putting_the_mutation_token_in_a_url() -> None:
-    source = APP_JS.read_text(encoding="utf-8")
+    source = client_source("client-api", "client-state", "session-startup")
 
     assert 'const SESSION_STORAGE_KEY = "itinerary-repair-copilot.session.v1"' in source
     assert "workspaceStorage.setItem" in source
@@ -289,7 +290,7 @@ def test_w3_restores_session_without_putting_the_mutation_token_in_a_url() -> No
 
 
 def test_w3_renders_evaluated_preview_state_and_metrics_without_registered_fallback() -> None:
-    app = APP_JS.read_text(encoding="utf-8")
+    app = client_source("changes-panel", "compare-panel", "map-panel", "plan-view", "side-panel", "trip-checks")
     index = INDEX.read_text(encoding="utf-8")
     css = APP_CSS.read_text(encoding="utf-8")
 
@@ -318,7 +319,7 @@ def test_w3_renders_evaluated_preview_state_and_metrics_without_registered_fallb
 
 
 def test_e2e1_active_plan_and_map_acknowledgement_contract() -> None:
-    app = APP_JS.read_text(encoding="utf-8")
+    app = client_source("itinerary", "map-panel", "plan-view", "side-panel")
     renderer = MAP_JS.read_text(encoding="utf-8")
     controller = MAP_CONTROLLER_JS.read_text(encoding="utf-8")
 

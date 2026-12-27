@@ -24,9 +24,8 @@ KINGS_CANYON = "kings_canyon_national_park"
 NODE = r"""
 const fs = require('node:fs'); const assert = require('node:assert/strict');
 const row = JSON.parse(fs.readFileSync(process.argv[1], 'utf8'));
-const source = fs.readFileSync('src/itinerary_system/product_app/static/js/app.js', 'utf8');
-const part = source.slice(source.indexOf('const TYPED_EDIT_OPERATIONS'), source.indexOf('function safeExternalLink'));
-const section = (start, end) => source.slice(source.indexOf(start), source.indexOf(end, source.indexOf(start)));
+const {declarations, previewValidators} = require('./tests/product_app/client-source.mjs');
+const part = previewValidators();
 const bind = workspace => new Function('state', part + '\nreturn normalizeEvaluatedPreviewResponse;')({session:row.before,workspace});
 const normalize = bind(row.workspace);
 const expected = {...row.before, parent_plan_content_hash:row.response.proposal.parent_plan_content_hash};
@@ -47,7 +46,6 @@ function repeatPreview(payload = row.replay, changeWhileWaiting = () => {}) {
     return structuredClone(payload);
   };
   const build = new Function('state', 'api', 'assert', `
-    const pendingSelection = null;
     const toast = () => {}, renderAll = () => {}, resetInterestRegions = () => {};
     const copilot = {previewStateChanged() {}}, $ = () => ({close() {}});
     const hasRouteCheckedOnlyDraft = () => false, canRunEvaluatedPreview = () => true;
@@ -55,9 +53,9 @@ function repeatPreview(payload = row.replay, changeWhileWaiting = () => {}) {
     const API_ERROR_COPY = {invalid_evaluated_preview: apiErrorMessage('invalid_evaluated_preview')};
     const loadDraftImpactPreview = () => assert.fail('same revision keeps the current draft impact');
     ${part}
-    ${section('function previewExpectedContext(', 'async function submitDraftMutation(')}
-    ${section('async function previewDraft(', 'function setupDockResize(')}
-    ${section('function previewCanBeAccepted(', 'function updateAcceptanceControl(')}
+    ${declarations('draft-preview', 'previewExpectedContext')}
+    ${declarations('draft-preview', 'previewDraft', 'settleIgnoredPreview')}
+    ${declarations('acceptance', 'previewCanBeAccepted')}
     return {previewDraft, previewCanBeAccepted};
   `);
   return {state, calls, ...build(state, api, assert)};

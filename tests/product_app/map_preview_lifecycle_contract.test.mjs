@@ -1,3 +1,4 @@
+import { clientSourcesAt } from "./client-source.mjs";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
@@ -7,7 +8,7 @@ import { loadTripHealth } from "../../src/itinerary_system/product_app/static/js
 import { checkedDayBudget } from "../../src/itinerary_system/product_app/static/js/trip-forecast.js";
 import { restoreInterestPreferences } from "../../src/itinerary_system/product_app/static/js/workspace-storage.js";
 
-const appSource = readFileSync(process.argv[2] || new URL("../../src/itinerary_system/product_app/static/js/app.js", import.meta.url), "utf8");
+const { browserCode, declarations, previewValidators } = clientSourcesAt(process.argv[2]);
 const mapSource = readFileSync(new URL("../../src/itinerary_system/product_app/static/js/map-controller-v2.js", import.meta.url), "utf8");
 
 function sourceSection(source, startMarker, endMarker) {
@@ -29,7 +30,7 @@ test("a hotel keeps its sourced label through preview and save, never borrowing 
     session: {proposal: {state: "eligible", child_plan_id: "preview", child_plan_content_hash: "second",
       runtime_execution: {planning_bundle: {place_sources: [{entity_id: id, name: "Preview hotel"}]}}}},
   };
-  const label = loadFunction(sourceSection(appSource, "function readableRouteAnchor(", "function proposalCertificate("),
+  const label = loadFunction(declarations("plan-view", "readableRouteAnchor", "tripProfileForPlan"),
     "readableRouteAnchor", {state});
   assert.equal(label(id, {plan_id: "preview", content_hash: "second"}), "Preview hotel");
   assert.equal(label(id, {plan_id: "saved", content_hash: "first"}), name);
@@ -47,7 +48,7 @@ test("only a direct edit of this trip keeps its title, date and sourced hotel na
     child_plan_id:"preview", child_plan_content_hash:"second"};
   const state = {workspace, session:{proposal, accepted_plan_id:"saved", draft:[{type:"set_stop_duration"}]}};
   const plan = {plan_id:"preview", content_hash:"second"};
-  const section = sourceSection(appSource, "function readableRouteAnchor(", "function proposalCertificate(");
+  const section = declarations("plan-view", "readableRouteAnchor", "tripProfileForPlan");
   const label = loadFunction(section, "readableRouteAnchor", {state});
   assert.equal(label(id, plan), name);
   const tripProfile = loadFunction(section, "tripProfileForPlan", {state});
@@ -65,7 +66,7 @@ test("only a direct edit of this trip keeps its title, date and sourced hotel na
 });
 
 test("mobile preview summary uses the current evaluated diff and never a stale or ineligible child", () => {
-  const summarize = loadFunction(sourceSection(appSource, "function mapPreviewSummaryHtml(", "function renderMap()"), "mapPreviewSummaryHtml", {
+  const summarize = loadFunction(declarations("map-inspector", "mapPreviewSummaryHtml"), "mapPreviewSummaryHtml", {
     diffChangedDays: () => [5],
     checkedDayBudget,
     escapeHtml: value => String(value).replaceAll("<", "&lt;"),
@@ -103,7 +104,7 @@ test("mobile preview summary uses the current evaluated diff and never a stale o
 test("historical edit-disabled accepted-plan capabilities cannot enable a mutation", () => {
   const accepted = recordedJson("results/e2e/runtime_optimizer_repair_deterministic_20260905_v2/accepted_reload/accept_response.json");
   const capabilities = accepted.workspace.typed_edit_capabilities;
-  const contractSource = sourceSection(appSource, "const TYPED_EDIT_OPERATIONS", "function safeExternalLink");
+  const contractSource = previewValidators();
   const normalize = loadFunction(contractSource, "normalizeTypedEditCapabilities", { state: {} });
   assert.equal(normalize(capabilities), capabilities);
   for (const [name, capability] of Object.entries(capabilities.operations)) {
@@ -202,11 +203,11 @@ function lifecycleHarness(parent = false) {
   const previewClaim = { textContent: "" };
   const panelClaim = { textContent: "" };
   const observed = { notifications: [], contexts: 0, toasts: [] };
-  const source = "let pendingSelection = null;\n" + sourceSection(appSource, "function updateGeographicMapStatus(", "\nfunction timeWindowLabel(")
-    + sourceSection(appSource, "function previewCanBeAccepted()", "\nasync function submitAcceptance(")
-    + sourceSection(appSource, "function copilotPreviewState()", "\nfunction activeGeography()");
+  const source = declarations("map-panel", "updateGeographicMapStatus")
+    + browserCode("acceptance")
+    + declarations("plan-view", "copilotPreviewState");
   const frames = [];
-  const functions = loadFunction(source + "\nconst exports = { updateGeographicMapStatus, previewCanBeAccepted, holdPreviewLayout, copilotPreviewState, setSelectionPending(value) { pendingSelection = value; updateAcceptanceControl(); } };", "exports", {
+  const functions = loadFunction(source + "\nconst exports = { updateGeographicMapStatus, previewCanBeAccepted, holdPreviewLayout, copilotPreviewState, setSelectionPending(value) { state.pendingSelection = value; updateAcceptanceControl(); } };", "exports", {
     state,
     requestAnimationFrame: callback => frames.push(callback),
     $: selector => selector === "#accept-repair" ? acceptControl : selector === "#inline-accept" ? inlineAccept
@@ -475,7 +476,7 @@ test("acceptance requires a rendered matching eligible child, including handler 
   assert.equal(h.previewCanBeAccepted(), false);
   let requests = 0;
   let confirmations = 0;
-  const submit = loadFunction(sourceSection(appSource, "async function submitAcceptance(", "\nfunction renderRepair("), "submitAcceptance", {
+  const submit = loadFunction(declarations("save-trip", "submitAcceptance"), "submitAcceptance", {
     state: h.state,
     pendingSelection: null,
     previewCanBeAccepted: h.previewCanBeAccepted,
@@ -515,9 +516,9 @@ function acceptanceHarness(extra = {}) {
   const toasts = [];
   let deliver;
   const submit = loadFunction(
-    sourceSection(appSource, "function acceptedPlan(geography)", "function selectedAcceptedStopFeature(")
-    + sourceSection(appSource, "function installDraftMutationSession(", "async function addDraft(")
-    + sourceSection(appSource, "async function submitAcceptance(", "\nfunction renderRepair("), "submitAcceptance", {
+    declarations("plan-view", "acceptedPlan")
+    + declarations("discovery-state", "installDraftMutationSession")
+    + declarations("save-trip", "submitAcceptance"), "submitAcceptance", {
     state, pendingSelection: null,
     $: selector => ({ "#acceptance-dialog": dialog, "#acceptance-message": message, "#acceptance-confirm": confirm, "#decision-status": progress })[selector],
     updateAcceptanceControl() {},
@@ -623,7 +624,7 @@ test("undo reopens the saved stop with its restored duration, never the abandone
   const geography = {plans:[plan("parent",90), plan("restored",60)]};
   h.succeed({accepted_plan_id:"restored",selected_stop_id:"moxi"}, {geography});
   assert.equal(await action, true);
-  const feature = loadFunction(sourceSection(appSource,"function acceptedPlan(geography)", "function insertionSlotLabel("),
+  const feature = loadFunction(declarations("plan-view", "acceptedPlan", "selectedAcceptedStopFeature"),
     "selectedAcceptedStopFeature", {state:h.state});
   assert.equal(h.state.mapInteraction.selectedStopPlanId, "restored");
   assert.equal(feature(geography).properties.visit_duration_minutes, 60);
@@ -749,7 +750,7 @@ test("boot restores the selected child stop inspector before the first render", 
   const selected = { id: "pfeiffer", plan_id: "child", day: 5 };
   let firstRender = null;
   let startupError = null;
-  const boot = loadFunction(sourceSection(appSource, "async function boot()", "\nasync function refreshMapRuntime("), "boot", {
+  const boot = loadFunction(declarations("session-startup", "boot"), "boot", {
     state, loadTripHealth,
     api: async (path) => path === "/api/health"
       ? { schema_version: "product-health-v2", product_id: "itinerary-repair-copilot", core_ready: true }
@@ -778,7 +779,7 @@ test("boot restores the selected child stop inspector before the first render", 
 });
 
 function renderStatusCallback(harness, displayed, options = {}) {
-  const renderSource = sourceSection(appSource, "function renderMap()", "\nfunction mapAttribution(");
+  const renderSource = declarations("map-panel", "renderMap", "bindPinEditor", "refreshPinEditor");
   const callback = renderSource.match(/onStatus: ([^\r\n]+),\r?\n  \}\);/);
   assert.ok(callback, "the actual workspace render must provide its status callback");
   const binding = sourceSection(renderSource, "  let mapAcknowledgementTimer", "  renderGeographicMap({");
@@ -887,9 +888,9 @@ test("opening Trip checks while staging a timed card waits for the new preview",
     $:()=>({focus(){}}), document:{scrollingElement:{}},
     renderAll(){}, window:{matchMedia:()=>({matches:false})}
   };
-  const code = sourceSection(appSource, "function navigate(", "function recommendedAlternativeId(")
-    + sourceSection(appSource, "function previewCanBeAccepted(", "// The draft bar")
-    + sourceSection(appSource, "async function previewMapPlan(", "async function confirmMapWaypoint(");
+  const code = declarations("app", "navigate")
+    + declarations("acceptance", "previewCanBeAccepted", "holdPreviewLayout")
+    + declarations("map-visits", "previewMapPlan");
   const ui = loadFunction(code,"{navigate, previewCanBeAccepted, previewMapPlan}",deps);
   assert.equal(ui.previewCanBeAccepted(),true);
   const done = ui.previewMapPlan({timed_id:"bridge"});
@@ -909,7 +910,7 @@ test("a checked option shows its name in flight and reuses server focus without 
   const session = {session_id:"mine", draft:[], selected_day:3, selected_stop_id:"museum"};
   const state = {session, previewRuntime:{status:"IDLE"}, route:"/app/itinerary"};
   const selections = [], messages = [];
-  const preview = loadFunction(sourceSection(appSource, "async function previewMapPlan(", "async function confirmMapWaypoint("), "previewMapPlan", {
+  const preview = loadFunction(declarations("map-visits", "previewMapPlan"), "previewMapPlan", {
     state, updateAcceptanceControl(){}, toast: text => messages.push(text),
     async addDraft(_, p) {
       assert.equal(state.planningVisit.label, focus.label);
@@ -938,7 +939,7 @@ test("a checked option shows its name in flight and reuses server focus without 
 test("only an intentional tap on the current card's stop carries choice evidence", () => {
   const state = { session: { proposal: { state: "eligible", child_plan_id: "child" },
     draft: [{ operation_id: "selected", parameters: { indoor_id: "gallery" } }] }, mapInteraction: {} };
-  const select = loadFunction(sourceSection(appSource, "function selectMapStop(", "function selectRouteLeg("),
+  const select = loadFunction(declarations("map-pins", "selectMapStop"),
     "selectMapStop", { state, resetPoiDiscovery() {}, selectContext: patch => patch });
   const point = { plan_id: "child", day: 2, stop_id: "gallery" };
   const tap = { ...point, mapTap: true };

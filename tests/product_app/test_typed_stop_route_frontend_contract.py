@@ -8,10 +8,10 @@ from pathlib import Path
 from fastapi.testclient import TestClient
 
 from itinerary_system.product_app.api import create_product_app
+from tests.product_app.client_source import client_source
 
 ROOT = Path(__file__).resolve().parents[2]
 STATIC = ROOT / "src" / "itinerary_system" / "product_app" / "static"
-APP = STATIC / "js" / "app.js"
 CSS = STATIC / "css" / "app.css"
 INDEX = STATIC / "index.html"
 NODE_TEST = Path(__file__).with_name("typed_edit_frontend_contract.test.mjs")
@@ -19,7 +19,7 @@ REGISTRY = ROOT / "configs" / "product_app_registry.json"
 
 
 def test_typed_capabilities_and_impact_are_exact_fail_closed_contracts() -> None:
-    source = APP.read_text(encoding="utf-8")
+    source = client_source("draft-rules", "workspace-sync")
 
     assert 'value.schema_version !== "product-typed-edit-capabilities-v1"' in source
     assert "exactKeys(value.operations, TYPED_EDIT_OPERATIONS)" in source
@@ -34,7 +34,7 @@ def test_typed_capabilities_and_impact_are_exact_fail_closed_contracts() -> None
 
 
 def test_stop_editor_exposes_only_exact_server_typed_operations() -> None:
-    source = APP.read_text(encoding="utf-8")
+    source = client_source("edit-controls")
 
     # The day form stages set_stop_day when the server enables it, else the evaluated move_day.
     assert 'data-typed-operation="${dayEditType()}"' in source
@@ -57,7 +57,7 @@ def test_stop_editor_exposes_only_exact_server_typed_operations() -> None:
 
 
 def test_route_editor_is_human_named_typed_and_never_freehand() -> None:
-    source = APP.read_text(encoding="utf-8")
+    source = client_source("edit-controls", "map-inspector", "map-panel")
 
     assert "routeNamePair(properties, routePlan)" in source
     assert 'data-typed-operation="report_route_issue"' in source
@@ -73,7 +73,7 @@ def test_route_editor_is_human_named_typed_and_never_freehand() -> None:
 
 
 def test_typed_editors_require_exact_accepted_plan_identity() -> None:
-    source = APP.read_text(encoding="utf-8")
+    source = client_source("edit-controls", "map-inspector", "plan-view")
 
     assert "selectedPlanId && selectedPlanId !== state.session.accepted_plan_id" in source
     assert "selected.plan_id !== state.session?.accepted_plan_id" in source
@@ -84,7 +84,7 @@ def test_typed_editors_require_exact_accepted_plan_identity() -> None:
 
 
 def test_stop_inspector_shows_truthful_detail_and_parent_draft_state() -> None:
-    source = APP.read_text(encoding="utf-8")
+    source = client_source("edit-controls", "edit-labels", "map-inspector")
 
     for label in (
         "Itinerary role",
@@ -105,7 +105,7 @@ def test_stop_inspector_shows_truthful_detail_and_parent_draft_state() -> None:
 
 
 def test_primary_draft_and_waypoint_content_uses_human_names() -> None:
-    source = APP.read_text(encoding="utf-8")
+    source = client_source("map-inspector", "map-panel", "trip-checks")
 
     assert "operationDisplayName(op.type)" in source
     assert "draftTargetLabel(op)" in source
@@ -119,7 +119,7 @@ def test_primary_draft_and_waypoint_content_uses_human_names() -> None:
 
 
 def test_impact_controls_evaluation_and_refreshes_after_writes() -> None:
-    source = APP.read_text(encoding="utf-8")
+    source = client_source("client-api", "draft-preview", "map-panel", "session-startup")
 
     assert "await loadDraftImpactPreview({ render: false });" in source
     assert "canRunEvaluatedPreview()" in source

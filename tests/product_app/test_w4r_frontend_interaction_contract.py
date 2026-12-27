@@ -2,16 +2,17 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from tests.product_app.client_source import client_source
+
 ROOT = Path(__file__).resolve().parents[2]
 STATIC = ROOT / "src" / "itinerary_system" / "product_app" / "static"
-APP = STATIC / "js" / "app.js"
 MAP = STATIC / "js" / "map.js"
 CSS = STATIC / "css" / "app.css"
 INDEX = STATIC / "index.html"
 
 
 def test_workspace_consumes_geography_v2_and_exposes_route_gaps() -> None:
-    source = APP.read_text(encoding="utf-8")
+    source = client_source("directions", "map-panel", "plan-view")
 
     assert 'geography?.schema_version === "product-geography-v2"' in source
     assert '["ready", "ready_with_gaps"].includes(geography.status)' in source
@@ -37,7 +38,7 @@ def test_map_lifecycle_is_delegated_to_the_instance_owned_v2_controller() -> Non
 
 
 def test_select_and_edit_modes_have_keyboard_equivalent_controls() -> None:
-    source = APP.read_text(encoding="utf-8")
+    source = client_source("map-panel", "map-pins")
     markup = INDEX.read_text(encoding="utf-8")
 
     assert 'role="toolbar" aria-label="Map actions"' in markup
@@ -52,7 +53,7 @@ def test_select_and_edit_modes_have_keyboard_equivalent_controls() -> None:
 
 
 def test_empty_map_click_is_exploratory_and_never_appends_a_draft() -> None:
-    source = APP.read_text(encoding="utf-8")
+    source = client_source("edit-controls", "map-inspector", "map-pins")
     create_pin = source[source.index("function createExploratoryPin") :]
     create_pin = create_pin[: create_pin.index("function cancelExploratoryPin")]
 
@@ -70,11 +71,11 @@ def test_empty_map_click_is_exploratory_and_never_appends_a_draft() -> None:
 
 
 def test_snap_preview_is_server_owned_non_persistent_and_confirmation_bounded() -> None:
-    source = APP.read_text(encoding="utf-8")
+    source = client_source("map-pins")
     snap = source[source.index("async function requestExploratorySnapPreview") :]
     # Check the actual read-only road lookup. The independent submit handlers
     # below it can stage edits only after the traveler submits the form.
-    snap = snap[: snap.index("function durationFromConfirmationForm")]
+    snap = snap[: snap.index("async function confirmMapWaypoint")]
 
     assert "/map/snap-preview`" in snap
     assert "expected_revision: revision" in snap
@@ -95,7 +96,7 @@ def test_snap_preview_is_server_owned_non_persistent_and_confirmation_bounded() 
 
 
 def test_full_trip_pin_requires_an_explicit_checked_visit():
-    source = APP.read_text(encoding="utf-8")
+    source = client_source("map-panel", "map-visits")
     start = source.index("async function planMapVisit(")
     handler = source[start : source.index("async function previewMapPlan(", start)]
     before_submit = handler[: handler.index("await previewMapPlan(")]
@@ -109,7 +110,7 @@ def test_full_trip_pin_requires_an_explicit_checked_visit():
 
 
 def test_context_inspector_never_claims_freehand_or_automatic_execution() -> None:
-    source = APP.read_text(encoding="utf-8")
+    source = client_source("map-inspector", "plan-view", "controls")
 
     assert "Editing this stop creates a draft for review." in source
     assert "it does not make the polyline freely draggable" in source
@@ -117,7 +118,7 @@ def test_context_inspector_never_claims_freehand_or_automatic_execution() -> Non
     assert "Preview checks the whole trip, including weather." in source
     assert "Open typed stop edits" in source
     assert "Add supported route feedback" in source
-    assert '"route_feedback",\n    { preference: "reduce_contextual_risk" },\n    "selected_route"' in source
+    assert '"route_feedback",\n      { preference: "reduce_contextual_risk" },\n      "selected_route"' in source
     assert "Number.isFinite(preview.snapped_coordinate?.longitude)" in source
     assert "Number.isFinite(preview.snapped_coordinate?.latitude)" in source
 

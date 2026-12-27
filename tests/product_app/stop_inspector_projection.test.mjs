@@ -1,25 +1,21 @@
+import { browserCode, declarations } from "./client-source.mjs";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 
 const input = JSON.parse(readFileSync(process.env.INSPECTOR_INPUT, "utf8"));
-const source = readFileSync(new URL("../../src/itinerary_system/product_app/static/js/app.js", import.meta.url), "utf8");
-const extract = (name, next) => {
-  const begin = source.indexOf(`function ${name}(`);
-  const end = source.indexOf(`\nfunction ${next}(`, begin);
-  assert.ok(begin >= 0 && end > begin);
-  return source.slice(begin, end);
-};
+const source = browserCode("map-panel");
 const plan = input.geography.plans.find(item => item.plan_id === input.plan_id);
 const properties = plan.stops.features.find(item => item.properties.stop_id === "griffith_observatory").properties;
 const state = { session:{accepted_plan_id:plan.plan_id,draft:[],selected_stop_id:properties.stop_id}, mapInteraction:{selectionKind:"stop"},
   workspace:{draft_capabilities:{parent_targets:["griffith_observatory"]}} };
-const helper = new Function(`${extract("escapeHtml", "unavailable")}\n${extract("humanLabel", "stopNameForId")}\n${source.slice(source.indexOf("function unavailable("),source.indexOf("const TYPED_EDIT_OPERATIONS"))}\nreturn {escapeHtml,unavailable,humanLabel};`)();
+const helper = new Function(declarations("dom", "escapeHtml", "unavailable")
+  + declarations("plan-view", "humanLabel") + "return {escapeHtml,unavailable,humanLabel};")();
 const findSelectedStop = new Function("state", "activeGeography", "activeRenderPlan",
-  `${extract("findSelectedStop", "metricCell")}
-return findSelectedStop;`)(state, () => input.geography, () => plan);
+  declarations("plan-view", "findSelectedStop") + "return findSelectedStop;")(state, () => input.geography, () => plan);
 const render = new Function("state","findSelectedStop","escapeHtml","unavailable","formatMetric","humanLabel",
   "safeExternalLink","sourceFreshnessHtml","stopDraftOperations","draftStateHtml","TYPED_EDIT_VOCABULARIES",
-  `${extract("formatDurationConstraint", "stopDraftOperations")}\n${extract("mapInspectorHtml", "renderMap")}\nreturn mapInspectorHtml;`)(
+  declarations("edit-labels", "formatDurationConstraint") + browserCode("map-inspector", "map-summary")
+    + "return mapInspectorHtml;")(
     state, findSelectedStop,
     helper.escapeHtml, helper.unavailable, String, helper.humanLabel,
     () => "Unavailable", () => "Unavailable · Unavailable", () => [], () => "No draft",
@@ -109,12 +105,6 @@ console.log("Actual accepted inspector canonical projection, unknowns, native ma
 // Registered04 editor failures: selection POST commits, but the impact POST is
 // still pending when the user chooses Visit details. Execute the real selection
 // controller, guarded impact loader, inspector renderer and native tab handlers.
-const selectionStart = source.indexOf("async function updateSelection(");
-const selectionEnd = source.indexOf("function operationEnabled(", selectionStart);
-const impactStart = source.indexOf("function draftImpactRequestIsCurrent(");
-const impactEnd = source.indexOf("function canRunEvaluatedPreview(", impactStart);
-assert.ok(selectionStart >= 0 && selectionEnd > selectionStart);
-assert.ok(impactStart >= 0 && impactEnd > impactStart);
 const panelKeys = ["overview", "visit", "photos", "reviews", "sources"];
 let mountedHtml, mountedTabs;
 function mountInspector() {
@@ -153,7 +143,7 @@ for (const targetId of ["griffith_observatory", "golden_gate_bridge"]) {
     const nextSession = {...state.session,revision:6,selected_stop_id:targetId,selected_day:target.day};
     const update = new Function("state", "mutationRecovery", "api", "syncPreviewRuntimeFromSession",
       "normalizeDraftImpactPreview", "renderAll", "toast",
-      `${source.slice(selectionStart,selectionEnd)}\n${source.slice(impactStart,impactEnd)}\nreturn updateSelection;`)(
+      `${declarations("selection", "updateSelection")}\n${declarations("workspace-sync", "draftImpactRequestIsCurrent", "loadDraftImpactPreview")}\nreturn updateSelection;`)(
       state, {submit:async (action, body) => {
         assert.equal(action,"selection"); assert.equal(body.expected_revision,5);
         assert.equal(body.selected_stop_id,targetId); return {session:nextSession};

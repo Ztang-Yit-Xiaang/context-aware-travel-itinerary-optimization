@@ -1,9 +1,8 @@
+import { previewValidators } from "./client-source.mjs";
 import assert from "node:assert/strict";
-import {readFileSync} from "node:fs";
 import test from "node:test";
 
-const source = readFileSync(new URL("../../src/itinerary_system/product_app/static/js/app.js", import.meta.url), "utf8");
-const code = source.slice(source.indexOf("const TYPED_EDIT_OPERATIONS"), source.indexOf("function safeExternalLink"));
+const code = previewValidators();
 const {diffChangedDays, normalizePreviewRepair} = new Function("state", `${code}; return {diffChangedDays, normalizePreviewRepair};`)({});
 function repair(diff, count) {
   const proposal = {plan_diff:diff, certificate_id:"certificate", evaluation_status:"PASSED", state:"eligible"};

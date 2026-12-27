@@ -1,3 +1,4 @@
+import { browserCode, declarations, previewValidators } from "./client-source.mjs";
 // Independent R09/R10 counterexamples. Captured artifacts are real; deliberately
 // changed hashes, missing legs, and crossed certificates are labeled mutations.
 import assert from "node:assert/strict";
@@ -8,7 +9,7 @@ import { durationLabel, stayDays } from "../../src/itinerary_system/product_app/
 import { recordedJson } from "./recorded-runtime-fixture.mjs";
 
 const read = (path) => readFileSync(new URL(`../../${path}`, import.meta.url), "utf8");
-const appSource = read("src/itinerary_system/product_app/static/js/app.js");
+const appSource = browserCode("changes-panel");
 const compareSource = read("src/itinerary_system/product_app/static/js/compare.js");
 const evidenceRoot = "results/e2e/r01_provider_isolation_20260907_v2/accepted_reload";
 const captured = recordedJson(`${evidenceRoot}/reload_response.json`);
@@ -27,7 +28,7 @@ function section(source, from, to) {
 
 function appHarness(workspace = structuredClone(captured.workspace), session = structuredClone(captured.session)) {
   const state = { workspace, session };
-  const source = section(appSource, "function routeSummaryForPlan(", "function activeDisplayedPlan(");
+  const source = browserCode("plan-view", "directions");
   const functions = new Function("state", "formatMetric", "escapeHtml", "routeNamePair", "durationLabel", "stayDays", `${source}
     return {planPresentationEvidence, boundPlanAssessment, textRoutePanelHtml, planRouteMinutes, textualRouteEvidence, routeSummaryForPlan};`)(
     state, String, String, (leg) => ({ origin: leg.origin_id, destination: leg.destination_id }), durationLabel, stayDays,
@@ -186,7 +187,7 @@ test("saved child assessment retains parent comparison, signed exposure change, 
   assert.equal(facts.assessment.edit_cost.weighted, 6);
   const strip = {dataset: {}};
   const render = new Function("state", "$", "activeRenderPlan", "planPresentationEvidence", "planRouteMinutes", "formatMetric", "escapeHtml",
-    `${section(appSource, "function renderMetrics()", "function evaluatedProposalCompareContext()")}; return renderMetrics;`)(
+    `${declarations("side-panel", "renderMetrics")}; return renderMetrics;`)(
     h.state, () => strip, () => accepted, h.planPresentationEvidence, h.planRouteMinutes, String, String);
   render();
   assert.match(strip.innerHTML, /Mean change: -0\.085/);
@@ -257,7 +258,7 @@ test("preview assessments must match the current proposal certificate and diff, 
 });
 
 test("the real extracted preview normalizer preserves optional assessments without a presentation dependency", () => {
-  const code = section(appSource, "const TYPED_EDIT_OPERATIONS", "function safeExternalLink");
+  const code = previewValidators();
   const normalize = new Function("state", `${code}; return normalizePreviewRepair;`)(
     {workspace: structuredClone(captured.workspace), session: structuredClone(captured.session)});
   const proposal = structuredClone(preview);
@@ -321,7 +322,7 @@ test("Compare receives only bound assessments, including exact preview evidence 
   let context = null, options;
   const render = new Function("state", "evaluatedProposalCompareContext", "planPresentationEvidence", "boundPlanAssessment",
     "renderCompareWorkspace", "$", "navigate", "selectContext",
-    `${section(appSource, "function renderCompare()", "async function downloadEvidenceBundle(")}; return renderCompare;`)(
+    `${declarations("compare-panel", "renderCompare")}; return renderCompare;`)(
     h.state, () => context, h.planPresentationEvidence, h.boundPlanAssessment, value => {options = value;},
     () => ({}), () => {}, () => {});
   render();
@@ -355,7 +356,7 @@ test("repair panel uses its bound child assessment, preserves zero, and retains 
   let displayed = proposal.geography_plan;
   const render = new Function("state", "acceptedPlan", "activeRenderPlan", "planPresentationEvidence",
     "previewCanBeAccepted", "escapeHtml", "formatMetric", "evaluatedEditEvidenceHtml", "$", "previewClaimText",
-    `${section(appSource, "function renderRepair()", "function renderContextPanel()")}; return renderRepair;`)(
+    `${declarations("changes-panel", "renderRepair")}; return renderRepair;`)(
     h.state, () => original, () => displayed, h.planPresentationEvidence, () => false, String,
     value => value == null ? "Unavailable" : String(value), () => "", () => panel, () => "Drawing it on the map…");
   render();
@@ -387,7 +388,7 @@ test("repair panel uses its bound child assessment, preserves zero, and retains 
 
 test("role HMAC preserves assessment float tokens and still covers every assessment field", async () => {
   const token = "controlled-role-integrity-regression";
-  const code = section(appSource, "const TYPED_EDIT_OPERATIONS", "function safeExternalLink");
+  const code = previewValidators();
   const normalizers = new Function("state", `${code}; return {pythonStableJson, normalizeRoleProposalIntegrity};`)({token});
   const expected = '{"geography_plan":{"destination_places":[{"visit_duration_minutes":45}]},"repair":{"plan_assessment":{"edit_cost":{"change_count":1,"components":[{"cost":3.0,"count":1,"kind":"role_changes"}],"weighted":3.0},"preservation":{"preserved_stop_count":8,"rate":1.0,"reference_stop_count":8},"schema_version":"plan-assessment-v1","weather":{"known_stop_count":8,"mean":0.0,"mean_change":0.0,"reference_mean":0.0,"stop_count":8,"total":0.0}}}}';
   const proposal = JSON.parse(expected);

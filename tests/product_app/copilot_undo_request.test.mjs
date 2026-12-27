@@ -1,5 +1,5 @@
+import { declarations } from "./client-source.mjs";
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
 import test from 'node:test';
 import { isUndoRequest } from '../../src/itinerary_system/product_app/static/js/copilot.js';
 
@@ -19,16 +19,12 @@ test('an undo inside a larger request, or another request, goes to the Copilot',
   }
 });
 
-const app = fs.readFileSync(new URL('../../src/itinerary_system/product_app/static/js/app.js', import.meta.url), 'utf8');
-const start = app.indexOf('function undoAcceptanceTarget(');
-const end = app.indexOf('// Returns "done", "cancelled" or "nothing".', start);
-const undoAcceptanceTarget = new Function(`${app.slice(start, end)}\nreturn undoAcceptanceTarget;`)();
+const undoAcceptanceTarget = new Function(`${declarations("acceptance", "undoAcceptanceTarget", "acceptedChangeCanBeUndone")}\nreturn undoAcceptanceTarget;`)();
 const pointer = (decisionId, acceptedPlanId) => ({ decision_id: decisionId, accepted_plan_id: acceptedPlanId, original_plan_id: 'plan_original' });
 const decision = (id, previous, selected) => ({ decision_id: id, previous_plan_id: previous, selected_plan_id: selected });
 
 test('undoing the first accepted change keeps the original plan', () => {
-  assert.ok(start >= 0 && end > start, 'undoAcceptanceTarget missing');
-  const history = { pointer: pointer('decision_a', 'plan_a'), decisions: [decision('decision_a', 'plan_original', 'plan_a')] };
+    const history = { pointer: pointer('decision_a', 'plan_a'), decisions: [decision('decision_a', 'plan_original', 'plan_a')] };
   assert.deepEqual(undoAcceptanceTarget(history), { decisionType: 'keep_original', targetDecisionId: null });
 });
 

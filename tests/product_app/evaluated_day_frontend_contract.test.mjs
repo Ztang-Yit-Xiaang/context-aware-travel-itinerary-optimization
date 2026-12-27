@@ -1,10 +1,10 @@
+import { declarations, previewValidators } from "./client-source.mjs";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import test from "node:test";
 import { stayDays } from "../../src/itinerary_system/product_app/static/js/trip-summary.js";
 
-const source = fs.readFileSync(new URL("../../src/itinerary_system/product_app/static/js/app.js", import.meta.url), "utf8");
-const code = source.slice(source.indexOf("const TYPED_EDIT_OPERATIONS"), source.indexOf("function safeExternalLink"));
+const code = previewValidators();
 const normalizers = state => new Function("state", "stayDays", `${code}\nreturn {
   draftStopOrderByDay, normalizeDayMoves, normalizeTypedEditCapabilities,
   draftCombinationBlocker, normalizeDraftImpactPreview, normalizeEvaluatedPreviewResponse,
@@ -62,9 +62,9 @@ test("additive edit matrices bind both IDs to the exact evidence digest and requ
 });
 
 test("actual evidence renderer shows requested and evaluated days without promoting ineligibility", () => {
-  const mapOperations = source.slice(source.indexOf("const MAP_DRAFT_OPERATION_TYPES ="), source.indexOf("]);", source.indexOf("const MAP_DRAFT_OPERATION_TYPES =")) + 3);
-  const renderer = mapOperations + "\n" + source.slice(source.indexOf("function evaluatedEditEvidenceHtml("), source.indexOf("function tripPlanningEvidenceHtml("));
-  const textHelpers = source.slice(source.indexOf("function escapeHtml("), source.indexOf("const TYPED_EDIT_OPERATIONS"));
+  const mapOperations = declarations("draft-rules", "MAP_DRAFT_OPERATION_TYPES");
+  const renderer = mapOperations + "\n" + declarations("trip-evidence", "evaluatedEditEvidenceHtml");
+  const textHelpers = declarations("dom", "escapeHtml", "unavailable");
   const render = new Function("stopNameForId", "acceptedPlan", "activeGeography", "operationDisplayName", "humanLabel", "formatMetric",
     `${textHelpers}\n${renderer}\nreturn evaluatedEditEvidenceHtml;`)(
     () => "<untrusted stop>", () => ({}), () => ({}), type => type, value => value, String,

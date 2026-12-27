@@ -1,3 +1,4 @@
+import { declarations } from "./client-source.mjs";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
@@ -351,7 +352,7 @@ function refreshHarness({ changed = false, failure = false } = {}) {
   const state = { session, mutationRecovery: { blocked: false }, workspaceConflict: null, workspaceSyncPending: false,
     previewRuntime: { epoch: 0, status: "PREVIEW_RENDERED" }, mapInteraction: {} };
   let renders = 0, installs = 0;
-  const refresh = load(section(source("app.js"), "async function refreshStaleWorkspace(", "\nfunction escapeHtml("), "refreshStaleWorkspace", {
+  const refresh = load(declarations("workspace-sync", "refreshStaleWorkspace"), "refreshStaleWorkspace", {
     state, workspaceNoticeEpoch: 0,
     renderAll: () => { renders += 1; }, copilot: { previewStateChanged() {}, async restore() {} },
     api: async () => { if (failure) throw new Error("offline"); return { session: { ...session, revision: changed ? 2 : 1 }, workspace: {}, registry: {} }; },

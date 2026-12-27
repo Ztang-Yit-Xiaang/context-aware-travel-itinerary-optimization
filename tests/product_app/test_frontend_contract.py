@@ -5,6 +5,8 @@ import json
 from pathlib import Path
 from types import SimpleNamespace
 
+from tests.product_app.client_source import client_source
+
 ROOT = Path(__file__).resolve().parents[2]
 STATIC = ROOT / "src" / "itinerary_system" / "product_app" / "static"
 APP_JS = STATIC / "js" / "app.js"
@@ -19,7 +21,7 @@ def test_trip_examples_preserve_stops_without_supplying_personal_preferences() -
     from itinerary_system.product_app.travel_preferences import TravelProfile, dialogue_evidence
     from itinerary_system.product_app.trip_brief import plan_from_text
 
-    source = APP_JS.read_text(encoding="utf-8")
+    source = client_source("controls")
     # Read the exact strings submitted by the example buttons, including newlines.
     examples = [json.JSONDecoder().raw_decode(part)[0] for part in source.split("=> example(")[1:]]
     assert len(examples) == 2
@@ -45,7 +47,7 @@ def test_trip_examples_preserve_stops_without_supplying_personal_preferences() -
 
 
 def test_frontend_checks_health_before_map_configuration_and_session_creation() -> None:
-    source = APP_JS.read_text(encoding="utf-8")
+    source = client_source("session-startup")
 
     # Check the initial read in boot, not the later map retry's health request.
     deployment = (STATIC / "js" / "deployment-client.js").read_text(encoding="utf-8")
@@ -65,7 +67,7 @@ def test_frontend_checks_health_before_map_configuration_and_session_creation() 
 
 
 def test_frontend_exposes_degraded_runtime_and_text_route_fallback() -> None:
-    source = APP_JS.read_text(encoding="utf-8")
+    source = client_source("map-panel", "session-startup")
     markup = INDEX.read_text(encoding="utf-8")
 
     assert 'id="runtime-banner"' in markup
@@ -80,7 +82,7 @@ def test_frontend_exposes_degraded_runtime_and_text_route_fallback() -> None:
 
 def test_frontend_provider_boundary_disables_copilot_without_silent_fallback() -> None:
     source = COPILOT_JS.read_text(encoding="utf-8")
-    app_source = APP_JS.read_text(encoding="utf-8")
+    app_source = client_source("app")
 
     assert 'interaction().provider === "openai"' in source
     assert '"OpenAI Copilot" : "Deterministic demo"' in source
@@ -95,7 +97,7 @@ def test_frontend_provider_boundary_disables_copilot_without_silent_fallback() -
 
 
 def test_acceptance_controls_are_truthfully_gated_by_evaluated_eligibility() -> None:
-    source = APP_JS.read_text(encoding="utf-8")
+    source = client_source("acceptance", "changes-panel", "trip-checks")
 
     assert 'id="accept-repair" ${canAccept ? "" : "disabled"}' in source
     assert '<button id="keep-original">Keep original</button>' in source
@@ -107,7 +109,7 @@ def test_acceptance_controls_are_truthfully_gated_by_evaluated_eligibility() -> 
 
 
 def test_frontend_uses_workspace_context_v1_operation_name_and_no_mapbox_initialization() -> None:
-    source = APP_JS.read_text(encoding="utf-8")
+    source = client_source("controls", "session-startup")
 
     assert 'addDraft("lock_stop"' in source
     assert "mark_locked" not in source
@@ -119,7 +121,7 @@ def test_frontend_uses_workspace_context_v1_operation_name_and_no_mapbox_initial
 
 def test_changed_product_text_is_strict_utf8_without_mojibake() -> None:
     forbidden = ("\ufffd", "\u9225", "\u923b", "\u9241", "\u8113", "\u9451")
-    for path in (APP_JS, INDEX, REGISTRY):
+    for path in (*APP_JS.parent.glob("*.js"), INDEX, REGISTRY):
         text = path.read_bytes().decode("utf-8", errors="strict")
         assert all(token not in text for token in forbidden), path
 

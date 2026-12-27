@@ -212,7 +212,7 @@ def test_copilot_proposal_actions_fit_and_receive_input(layout_browser, width, h
 
 def test_map_visit_checks_keep_weather_and_overnight_readable(layout_browser):
     """Exercise the actual checks markup with a saved pin, without a routing provider."""
-    source = (STATIC / "js/app.js").read_text(encoding="utf-8")
+    source = (STATIC / "js/trip-checks.js").read_text(encoding="utf-8")
     render = source[source.index("function visitChecksHtml(") : source.index("function renderEvidence(")]
     page = layout_browser.new_page(offline=True, viewport={"width": 320, "height": 568})
     try:

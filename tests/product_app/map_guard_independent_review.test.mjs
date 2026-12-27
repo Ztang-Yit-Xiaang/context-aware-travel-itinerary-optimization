@@ -1,3 +1,4 @@
+import { browserCode, declarations } from "./client-source.mjs";
 // Independent lower-layer review only: real controller code with synthetic DOM,
 // map and tile inputs. This is not a browser pointer or WebGL acceptance claim.
 import assert from "node:assert/strict";
@@ -5,7 +6,6 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 
 const mapSource = readFileSync(new URL("../../src/itinerary_system/product_app/static/js/map-controller-v2.js", import.meta.url), "utf8");
-const appSource = readFileSync(new URL("../../src/itinerary_system/product_app/static/js/app.js", import.meta.url), "utf8");
 function section(source, from, to) {
   const start = source.indexOf(from), end = source.indexOf(to, start + from.length);
   assert.ok(start >= 0 && end > start);
@@ -206,9 +206,9 @@ test("real application acceptance gate is revoked throughout an asynchronous sam
   const state = { session: { proposal: { state: "eligible", acceptance_eligible: true, child_plan_id: "child" } },
     previewRuntime: { status: "PREVIEW_DATA_READY", epoch: 1, requestId: "request" }, acknowledgedPreviewPlanId: null };
   const stage = { dataset: {} }, statusElement = { dataset: {}, closest: () => stage, classList: { remove() {}, add() {} } };
-  const actualCode = section(appSource, "function updateGeographicMapStatus(", "function timeWindowLabel(")
-    + section(appSource, "function previewCanBeAccepted()", "async function submitAcceptance(")
-    + section(appSource, "function copilotPreviewState()", "function activeGeography(");
+  const actualCode = declarations("map-panel", "updateGeographicMapStatus")
+    + browserCode("acceptance")
+    + declarations("plan-view", "copilotPreviewState");
   const functions = extract(`${actualCode}\nconst result = { updateGeographicMapStatus, previewCanBeAccepted };`, "result", {
     state, pendingSelection: null, $: () => statusElement, activeRenderPlan: () => plan, activeProposalPlan: () => plan,
     copilot: { previewStateChanged() {} }, toast() {}, renderContextPanel() {},
@@ -231,7 +231,7 @@ test("real application acceptance gate is revoked throughout an asynchronous sam
 test("Trip metrics hide only in Compare/Evidence and return with the same canonical identity", () => {
   const state = { route: "/app/itinerary" }, strip = { dataset: {}, hidden: false };
   const plan = { plan_id: "accepted-child", content_hash: "accepted-hash" };
-  const render = extract(section(appSource, "function renderMetrics()", "function evaluatedProposalCompareContext()"), "renderMetrics", {
+  const render = extract(declarations("side-panel", "renderMetrics"), "renderMetrics", {
     state, $: () => strip, activeRenderPlan: () => plan,
     planPresentationEvidence: () => ({ metrics: {}, eligibility: "eligible", certificateId: "certificate-child" }),
     planRouteMinutes: () => 1992.62, formatMetric: String, escapeHtml: String,

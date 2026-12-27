@@ -1,10 +1,6 @@
+import { declarations } from "./client-source.mjs";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 
-const source = readFileSync(new URL("../../src/itinerary_system/product_app/static/js/app.js", import.meta.url), "utf8");
-const start = source.indexOf("function findSelectedStop()");
-const end = source.indexOf("\nfunction metricCell", start);
-assert.ok(start >= 0 && end > start);
 const stop = (id, name, day) => ({ properties: { stop_id: id, name, day } });
 const parent = { plan_id: "parent", stops: { features: [stop("bixby", "Bixby", 5), stop("stanford", "Old Stanford", 2)] } };
 const child = { plan_id: "child", stops: { features: [stop("pfeiffer", "Pfeiffer", 5), stop("stanford", "Current Stanford", 3)] } };
@@ -14,7 +10,7 @@ const state = {
   workspace: { timeline: [{ stops: [{ id: "pfeiffer", name: "Stale timeline name" }] }] },
 };
 const find = new Function("state", "activeGeography", "activeRenderPlan",
-  source.slice(start, end) + "\nreturn findSelectedStop;")(
+  declarations("plan-view", "findSelectedStop") + "\nreturn findSelectedStop;")(
     state, () => ({ plans: [parent, child] }), () => child,
   );
 assert.deepEqual(find(), { id: "pfeiffer", name: "Pfeiffer", day: 5, plan_id: "child" });

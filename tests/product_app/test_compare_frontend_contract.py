@@ -4,10 +4,11 @@ import json
 import subprocess
 from pathlib import Path
 
+from tests.product_app.client_source import client_source
+
 ROOT = Path(__file__).resolve().parents[2]
 STATIC = ROOT / "src" / "itinerary_system" / "product_app" / "static"
 COMPARE = STATIC / "js" / "compare.js"
-APP = STATIC / "js" / "app.js"
 CSS = STATIC / "css" / "app.css"
 
 
@@ -146,7 +147,7 @@ def test_compare_source_is_strict_utf8_without_replacement_text() -> None:
 
 def test_selection_stays_on_compare_and_evidence_is_explicit() -> None:
     compare_source = COMPARE.read_text(encoding="utf-8")
-    app_source = APP.read_text(encoding="utf-8")
+    app_source = client_source("compare-panel", "trip-checks")
     active_render = app_source[app_source.index("function renderCompare()") :]
     active_render = active_render[: active_render.index("function renderEvidence(")]
 

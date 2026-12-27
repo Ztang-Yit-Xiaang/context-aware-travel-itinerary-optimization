@@ -1,16 +1,10 @@
+import { browserCode, declarations } from "./client-source.mjs";
 // Independent extracted-production-code checks. Synthetic DOM only; these do
 // not claim browser rendering, pointer interaction, or provider connectivity.
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import test from "node:test";
 import { stayDays } from "../../src/itinerary_system/product_app/static/js/trip-summary.js";
 
-const source = readFileSync(new URL("../../src/itinerary_system/product_app/static/js/app.js", import.meta.url), "utf8");
-function section(from, to) {
-  const start = source.indexOf(from), end = source.indexOf(to, start + from.length);
-  assert.ok(start >= 0 && end > start);
-  return source.slice(start, end);
-}
 function extract(code, result, dependencies) {
   return new Function(...Object.keys(dependencies), `${code}\nreturn ${result};`)(...Object.values(dependencies));
 }
@@ -26,7 +20,10 @@ test("actual map markup preserves a native details toggle in either direction wh
     assert.notEqual(attributes, undefined);
     details = { open: /\bopen\b/.test(attributes) };
   } };
-  const code = section("function mapPreviewSummaryHtml(", "  $$('[data-geo-stop]')") + "\n}";
+  const map = declarations("map-panel", "renderMap");
+  const listeners = map.indexOf("  $$('[data-geo-stop]')");
+  assert.ok(listeners > 0, "Render through markup before mounting event listeners");
+  const code = declarations("map-inspector", "mapPreviewSummaryHtml") + map.slice(0, listeners) + "\n}";
   const render = extract(code, "renderMap", {
     $: selector => selector === ".textual-map-alternative" ? details : selector === "#workspace-content" ? workspace : null,
     $$: () => [],
@@ -55,9 +52,9 @@ function statusHarness() {
   const state = { session: { proposal: { state: "eligible", acceptance_eligible: true, child_plan_id: "child" } },
     acknowledgedPreviewPlanId: null, previewRuntime: { status: "PREVIEW_DATA_READY", epoch: 1, requestId: "request" } };
   const stage = { dataset: {} }, element = { dataset: {}, classList: { add() {}, remove() {} }, closest: () => stage };
-  const code = section("function updateGeographicMapStatus(", "function timeWindowLabel(")
-    + section("function previewCanBeAccepted()", "async function submitAcceptance(")
-    + section("function copilotPreviewState()", "function activeGeography(");
+  const code = declarations("map-panel", "updateGeographicMapStatus")
+    + browserCode("acceptance")
+    + declarations("plan-view", "copilotPreviewState");
   const functions = extract(code, "({updateGeographicMapStatus,previewCanBeAccepted})", {
     state, pendingSelection: null, $: () => element, activeRenderPlan: () => current, activeProposalPlan: () => current,
     copilot: { previewStateChanged() {} }, toast() {}, renderContextPanel() {},

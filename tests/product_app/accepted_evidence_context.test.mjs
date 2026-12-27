@@ -1,10 +1,10 @@
+import { browserCode, declarations } from "./client-source.mjs";
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import { fileURLToPath } from "node:url";
 
-const source = fs.readFileSync(fileURLToPath(new URL("../../src/itinerary_system/product_app/static/js/app.js", import.meta.url)), "utf8");
+const source = browserCode("changes-panel", "itinerary", "trip-evidence");
 const actual = JSON.parse(fs.readFileSync(process.argv[2] === "-" ? 0 : process.argv[2], "utf8"));
-const code = source.slice(source.indexOf("function evidencePresentationContext("), source.indexOf("function renderCompare("));
+const code = declarations("compare-panel", "evidencePresentationContext");
 function resolve(input, preview=null) {
   return new Function("state", "evaluatedProposalCompareContext", "activeGeography", `${code}; return evidencePresentationContext();`)(
     input, () => preview, () => input.workspace.geography);
@@ -35,8 +35,8 @@ assert.equal(resolve(actual,livePreview),livePreview);
 console.log("Actual accepted evidence resolves; crossed identities reject; explicit selection and current preview retain precedence.");
 
 // Timeline status uses the exact current diff, including non-geographic edits.
-const timelineCode = source.slice(source.indexOf("function timelineForPlan("), source.indexOf("function renderTrip("));
-const daysCode = source.slice(source.indexOf("function diffChangedDays("), source.indexOf("function normalizePreviewRepair("));
+const timelineCode = declarations("itinerary", "timelineForPlan");
+const daysCode = declarations("route-validation", "diffChangedDays") + declarations("planning-validation", "planningCanonicalText", "normalizeTripPlanningExecution");
 const acceptedPlan = actual.workspace.geography.plans.find(plan => plan.plan_id === actual.session.accepted_plan_id);
 const child = structuredClone(acceptedPlan);
 child.plan_id = "typed-preview";
@@ -66,7 +66,7 @@ assert.ok(source.includes('state.acceptedTimeline = accepted'), "Keep accepted e
 assert.ok(source.includes('<details class="evaluated-edit-evidence">'));
 assert.ok(!source.includes('<details class="evaluated-edit-evidence" open>'));
 
-const repairCode = source.slice(source.indexOf("function renderRepair("), source.indexOf("function renderContextPanel("));
+const repairCode = declarations("changes-panel", "renderRepair");
 const panel = {innerHTML:"",addEventListener() {}};
 const proposal = {schema_version:"draft-preview-v1",state:"eligible",child_plan_id:child.plan_id,
   child_plan_content_hash:child.content_hash,repair:{result:"Exact preview",changed:{affected_day_count:1},
@@ -120,10 +120,7 @@ delete savedTrip.workspace.draft_capabilities.operations.replan_trip.accepted_pr
 renderSaved();
 assert.match(panel.innerHTML,/Original Bixby disruption/,"Preserve the original issue on the sample trip");
 
-const toastStart = source.indexOf("function toast(");
-const startup = source.indexOf("\nensureHostedLogin()", toastStart);
-assert.ok(toastStart >= 0 && startup > toastStart);
-const toastCode = source.slice(toastStart, startup);
+const toastCode = declarations("dom", "toast");
 const items = [];
 const region = {querySelectorAll:() => items.filter(item => !item.className.includes("error")),append:item => items.push(item)};
 const notify = new Function("document","$","setTimeout",`${toastCode};return toast;`)(
@@ -139,7 +136,7 @@ assert.deepEqual(items.map(item => item.textContent),["Retained error","Current 
 
 // Compare/Evidence own their selected-artifact summaries; the Trip strip must
 // not display an unlabeled different plan there, or change Trip selection.
-const metricsCode = source.slice(source.indexOf("function renderMetrics("), source.indexOf("function evaluatedProposalCompareContext("));
+const metricsCode = declarations("side-panel", "renderMetrics");
 const metricsState = {route:"/app/itinerary"};
 const metricsStrip = {dataset:{},hidden:false,innerHTML:""};
 const metricsFacts = {repair:null,metrics:{},certificateId:"exact-certificate",weightedEditCost:6,eligibility:"eligible"};

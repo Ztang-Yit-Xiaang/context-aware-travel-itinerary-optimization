@@ -8,10 +8,10 @@ from pathlib import Path
 from fastapi.testclient import TestClient
 
 from itinerary_system.product_app.api import create_product_app
+from tests.product_app.client_source import client_source
 
 ROOT = Path(__file__).resolve().parents[2]
 STATIC = ROOT / "src" / "itinerary_system" / "product_app" / "static"
-APP = STATIC / "js" / "app.js"
 INDEX = STATIC / "index.html"
 NODE_TEST = Path(__file__).with_name("evaluated_duration_frontend_contract.test.mjs")
 REGISTRY = ROOT / "configs" / "product_app_registry.json"
@@ -27,7 +27,7 @@ def _duration(mode: str, minutes: int) -> dict[str, object]:
 
 
 def test_duration_editor_evaluates_all_five_modes_and_shows_chosen_minutes() -> None:
-    source = APP.read_text(encoding="utf-8")
+    source = client_source("changes-panel", "draft-rules", "edit-controls", "trip-evidence")
 
     assert "exactStringArray(capability.supported_evaluated_modes, TYPED_EDIT_VOCABULARIES.duration_modes)" in source
     assert "exactStringArray(capability.draft_only_modes, [])" in source

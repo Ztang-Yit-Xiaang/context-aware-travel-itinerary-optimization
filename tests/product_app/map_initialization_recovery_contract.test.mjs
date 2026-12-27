@@ -1,14 +1,14 @@
+import { browserCode, declarations } from "./client-source.mjs";
 // Fault injection only: execute the real application functions against local
 // synthetic health/config responses and captured accepted-session artifacts.
 // This does not claim browser tile coverage, real network, or provider testing.
 import assert from "node:assert/strict";
 import { loadTripHealth } from "../../src/itinerary_system/product_app/static/js/deployment-client.js";
-import { readFileSync } from "node:fs";
 import test from "node:test";
 import { recordedJson } from "./recorded-runtime-fixture.mjs";
 import { restoreInterestPreferences } from "../../src/itinerary_system/product_app/static/js/workspace-storage.js";
 
-const appSource = readFileSync(new URL("../../src/itinerary_system/product_app/static/js/app.js", import.meta.url), "utf8");
+const appSource = browserCode("session-startup", "map-panel");
 const capture = (run, name) => recordedJson(`results/e2e/${run}/accepted_reload/${name}`);
 const failedCapture = capture("r01_provider_isolation_20260907_v1", "reload_failure_diagnostics.json");
 const acceptedPayload = capture("r01_provider_isolation_20260907_v2", "reload_response.json");
@@ -125,9 +125,7 @@ function harness({ configs = [readyConfig()], mapHealth = "ready", pendingHealth
     renderCoreRecovery: onRecovery ?? (() => { throw new Error("unexpected core failure in map-only fault injection"); }),
     escapeHtml: (value) => String(value),
   };
-  const copyStart = appSource.indexOf("const COMPONENT_COPY =");
-  const copyEnd = appSource.indexOf("function componentMessage(", copyStart);
-  const implementation = appSource.slice(copyStart, copyEnd) + [
+      const implementation = declarations("session-startup", "COMPONENT_COPY", "STATUS_CODE_COPY") + [
     "componentMessage", "componentEntries", "component", "applyRuntimeAvailability", "updateGeographicMapStatus", "boot",
   ].map((name) => functionSource(name)).join("\n") + functionSource("refreshMapRuntime", false);
   functions = new Function(...Object.keys(dependencies), `${implementation}\nreturn {

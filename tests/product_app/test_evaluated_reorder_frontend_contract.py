@@ -8,10 +8,10 @@ from pathlib import Path
 from fastapi.testclient import TestClient
 
 from itinerary_system.product_app.api import create_product_app
+from tests.product_app.client_source import client_source
 
 ROOT = Path(__file__).resolve().parents[2]
 STATIC = ROOT / "src" / "itinerary_system" / "product_app" / "static"
-APP = STATIC / "js" / "app.js"
 CSS = STATIC / "css" / "app.css"
 INDEX = STATIC / "index.html"
 NODE_TEST = Path(__file__).with_name("evaluated_reorder_frontend_contract.test.mjs")
@@ -19,7 +19,7 @@ REGISTRY = ROOT / "configs" / "product_app_registry.json"
 
 
 def test_reorder_editor_is_same_day_human_position_and_truthful_scope() -> None:
-    source = APP.read_text(encoding="utf-8")
+    source = client_source("draft-rules", "edit-controls", "trip-evidence")
     css = CSS.read_text(encoding="utf-8")
 
     assert '["set_stop_day", "set_stop_order", "set_stop_time_window"].includes(name)' in source
@@ -44,7 +44,7 @@ def test_reorder_editor_is_same_day_human_position_and_truthful_scope() -> None:
 
 
 def test_preview_response_is_normalized_before_session_state_changes() -> None:
-    source = APP.read_text(encoding="utf-8")
+    source = client_source("draft-preview", "geography-validation", "preview-validation")
     preview = source[source.index("async function previewDraft(") :]
 
     assert "await normalizeEvaluatedPreviewResponse(payload, expected)" in preview

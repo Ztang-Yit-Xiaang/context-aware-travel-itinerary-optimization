@@ -8,10 +8,10 @@ from pathlib import Path
 from fastapi.testclient import TestClient
 
 from itinerary_system.product_app.api import create_product_app
+from tests.product_app.client_source import client_source
 
 ROOT = Path(__file__).resolve().parents[2]
 STATIC = ROOT / "src" / "itinerary_system" / "product_app" / "static"
-APP = STATIC / "js" / "app.js"
 CSS = STATIC / "css" / "app.css"
 INDEX = STATIC / "index.html"
 NODE_TEST = Path(__file__).with_name("evaluated_time_window_frontend_contract.test.mjs")
@@ -61,7 +61,7 @@ def _expected(session: dict, impact: dict) -> dict:
 
 
 def test_time_window_editor_discloses_evaluated_semantics_and_accessibility() -> None:
-    source = APP.read_text(encoding="utf-8")
+    source = client_source("draft-rules", "edit-controls", "trip-evidence")
     css = CSS.read_text(encoding="utf-8")
 
     assert 'constraint_schema_version !== "stop-time-window-constraint-v1"' in source

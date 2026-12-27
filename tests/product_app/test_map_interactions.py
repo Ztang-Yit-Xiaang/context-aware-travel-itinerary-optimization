@@ -12,6 +12,7 @@ from itinerary_system.product_app.map_interactions import (
 from itinerary_system.product_app.routing_runtime import RuntimeRoutingError, RuntimeSnapResult
 from itinerary_system.routing.models import RouteLegResult
 from itinerary_system.routing.provider import RouteLegRequest
+from tests.product_app.client_source import client_source
 
 
 class FakeRouter:
@@ -416,11 +417,8 @@ def test_claimed_route_evidence_with_invalid_provenance_fails_closed(
 
 
 def test_map_card_tells_the_user_how_to_recover_from_an_off_road_point() -> None:
-    from pathlib import Path
 
-    app = (Path(__file__).resolve().parents[2] / "src/itinerary_system/product_app/static/js/app.js").read_text(
-        encoding="utf-8"
-    )
+    app = client_source("map-inspector")
     card = app[app.index('interaction.selectionKind === "exploratory"') :]
     card = card[: card.index("</section>`;")]
     assert 'preview?.code === "map_snap_too_far" ? "No road close enough. Pick a point nearer a road."' in card

@@ -1,5 +1,5 @@
+import { browserCode, declarations } from "./client-source.mjs";
 import assert from "node:assert/strict";
-import {readFileSync} from "node:fs";
 import {test} from "node:test";
 import {addInterestAreaLayers, addInterestPointLayers, interestPlacesInRegion, normalizeInterestResponse, REQUIRED_INTEREST_COLOR} from "../../src/itinerary_system/product_app/static/js/interest-regions.js";
 
@@ -21,8 +21,8 @@ function example() {
 const expected={sessionId:"session_test",revision:2,planId:"plan_test",planHash:"abc",explorationPlanId:"plan_test",explorationPlanHash:"abc",day:1,routeLegId:"leg_test",replacementTargetId:null,naturePreference:0};
 
 test("chat can locate one complete nearby name, never a fragment, ambiguous name or raw coordinate", () => {
-  const app = readFileSync(new URL("../../src/itinerary_system/product_app/static/js/app.js", import.meta.url), "utf8");
-  const body = app.slice(app.indexOf("function namedNearbyPlace("), app.indexOf("function selectInterestPlace("));
+  const app = browserCode("map-inspector", "nearby-search", "place-cards", "map-panel", "discovery-state");
+  const body = declarations("place-cards", "namedNearbyPlace");
   const locate = new Function(body + ";return namedNearbyPlace;")();
   const harbor = {place_id: "p1", name: "Santa Barbara Harbor"};
   const park = {place_id: "p2", name: "Shoreline Park"};
@@ -48,8 +48,8 @@ test("nearby responses are bound to the focus and radius and reject distant or m
 });
 
 test("automatic Interest Region context leaves the selected stop and revision intact",async()=>{
-  const app=readFileSync(new URL("../../src/itinerary_system/product_app/static/js/app.js",import.meta.url),"utf8");
-  const body=app.slice(app.indexOf("async function fetchInterestRegions("),app.indexOf("function prepareReplacementDiscovery("));
+  const app=browserCode("map-inspector", "nearby-search", "place-cards", "map-panel", "discovery-state");
+  const body=declarations("nearby-search", "fetchInterestRegions", "loadInterestRegions") + declarations("place-cards", "interestRouteForDay");
   const state={session:{session_id:"session_test",revision:2,accepted_plan_id:"plan_test",selected_day:1,selected_stop_id:"stop2",selected_segment_id:null},
     mapInteraction:{mode:"select",selectedRouteLeg:null},interestRegions:{naturePreference:0,radiusKm:2,generation:0},poiDiscovery:{maxDetourMinutes:60,replacementTargetId:null}};
   const leg={plan_id:"plan_test",route_leg_id:"leg_test",day:1,destination_id:"stop1"};
@@ -123,10 +123,10 @@ test("dense nearby points preserve every address while leaving space for the rou
 });
 
 test("application discards superseded requests and keeps previews on their parent",()=>{
-  const app=readFileSync(new URL("../../src/itinerary_system/product_app/static/js/app.js",import.meta.url),"utf8");
+  const app=browserCode("map-inspector", "nearby-search", "place-cards", "map-panel", "discovery-state");
   assert.match(app,/generation !== view\.generation/);
   assert.match(app,/view\.controller\?\.abort\(\)/);
-  const fetchBody=app.slice(app.indexOf("async function fetchInterestRegions"),app.indexOf("function prepareReplacementDiscovery"));
+  const fetchBody=declarations("nearby-search", "fetchInterestRegions", "loadInterestRegions") + declarations("place-cards", "interestRouteForDay");
   assert.doesNotMatch(fetchBody,/acceptDraft|acceptProposal|addDraft\(/);
   assert.match(fetchBody,/normalizeInterestResponse\(raw, expected\)/);
 });
@@ -146,8 +146,8 @@ test("place browsing respects the chosen polygon, holes, separate islands and bo
 });
 
 test("place list exposes locations without map picking and supports search and full-neighborhood scope",()=>{
-  const app=readFileSync(new URL("../../src/itinerary_system/product_app/static/js/app.js",import.meta.url),"utf8");
-  const body=app.slice(app.indexOf("function interestPlaceListHtml("),app.indexOf("function interestExplorerHtml("));
+  const app=browserCode("map-inspector", "nearby-search", "place-cards", "map-panel", "discovery-state");
+  const body=declarations("place-cards", "interestPlaceListHtml", "interestPlaceDataHtml", "interestLayerVisible", "interestMapSummaryHtml");
   const state={interestRegions:{placeSearch:"",placeScope:"region",massLevel:.8,selectedId:"p1"}};
   const render=new Function("state","interestPlacesInRegion","escapeHtml","humanLabel",body+";return interestPlaceListHtml;")(
     state,p=>p.poi_predictions.slice(0,1),s=>String(s).replaceAll("<","&lt;"),s=>s);
@@ -191,8 +191,8 @@ test("map labels preserve place names and keep a selected point readable",()=>{
 });
 
 test("interest exploration works in Select mode without staging or acceptance",async()=>{
-  const app=readFileSync(new URL("../../src/itinerary_system/product_app/static/js/app.js",import.meta.url),"utf8");
-  const body=app.slice(app.indexOf("async function fetchInterestRegions("),app.indexOf("function prepareReplacementDiscovery("));
+  const app=browserCode("map-inspector", "nearby-search", "place-cards", "map-panel", "discovery-state");
+  const body=declarations("nearby-search", "fetchInterestRegions", "loadInterestRegions") + declarations("place-cards", "interestRouteForDay");
   const value=example(), requests=[];
   const state={session:{session_id:"session_test",revision:2,accepted_plan_id:"plan_test",selected_day:1,selected_segment_id:"leg_test"},
     mapInteraction:{mode:"select",selectedRouteLeg:{plan_id:"plan_test",route_leg_id:"leg_test",day:1}},
@@ -210,8 +210,8 @@ test("interest exploration works in Select mode without staging or acceptance",a
 });
 
 test("map summary makes loading, failure and empty results visible without scrolling",()=>{
-  const app=readFileSync(new URL("../../src/itinerary_system/product_app/static/js/app.js",import.meta.url),"utf8");
-  const body=app.slice(app.indexOf("function interestMapSummaryHtml("),app.indexOf("function interestExplorerHtml("));
+  const app=browserCode("map-inspector", "nearby-search", "place-cards", "map-panel", "discovery-state");
+  const body=declarations("place-cards", "interestMapSummaryHtml");
   const state={route:"/app/map",mapInteraction:{selectionKind:null},interestRegions:{enabled:false,status:"idle",error:null,selectedId:null}};
   const visible=()=>state.interestRegions.enabled&&state.route==="/app/map";
   const render=new Function("state","escapeHtml","interestLayerVisible",body+";return interestMapSummaryHtml;")(
@@ -247,8 +247,8 @@ test("map summary makes loading, failure and empty results visible without scrol
 });
 
 test("must-go details are keyboard reachable and preserve the model probability",()=>{
-  const app=readFileSync(new URL("../../src/itinerary_system/product_app/static/js/app.js",import.meta.url),"utf8");
-  const body=app.slice(app.indexOf("function interestExplorerHtml("),app.indexOf("function humanLabel("));
+  const app=browserCode("map-inspector", "nearby-search", "place-cards", "map-panel", "discovery-state");
+  const body=declarations("place-cards", "interestExplorerHtml");
   const response=example();
   response.required_points[0].interest_probability_mean=.2;
   response.candidate_universe.route_checked_candidate_count=0;
@@ -271,8 +271,8 @@ test("must-go details are keyboard reachable and preserve the model probability"
 });
 
 test("Interest region selects the displayed 14-day preview route without accepting it",async()=>{
-  const app=readFileSync(new URL("../../src/itinerary_system/product_app/static/js/app.js",import.meta.url),"utf8");
-  const body=app.slice(app.indexOf("async function fetchInterestRegions("),app.indexOf("function prepareReplacementDiscovery("));
+  const app=browserCode("map-inspector", "nearby-search", "place-cards", "map-panel", "discovery-state");
+  const body=declarations("nearby-search", "fetchInterestRegions", "loadInterestRegions") + declarations("place-cards", "interestRouteForDay");
   const value=example(), requests=[], selections=[];
   const plan={plan_id:"preview14",content_hash:"preview-hash",validated_legs:{features:[{properties:{route_leg_id:"preview-leg14",day:14}}]}};
   const state={session:{session_id:"session_test",revision:2,accepted_plan_id:"plan_test",selected_day:14,selected_segment_id:null},
@@ -293,9 +293,7 @@ test("Interest region selects the displayed 14-day preview route without accepti
 });
 
 test("the displayed preview route card renders an enabled interest action",()=>{
-  const app=readFileSync(new URL("../../src/itinerary_system/product_app/static/js/app.js",import.meta.url),"utf8");
-  const body=app.slice(app.indexOf("function interestLayerVisible("),app.indexOf("function interestMapSummaryHtml("))
-    + app.slice(app.indexOf("function mapInspectorHtml("),app.indexOf("function renderMap("));
+  const body=declarations("place-cards", "interestLayerVisible") + declarations("map-inspector", "mapInspectorHtml");
   const route={plan_id:"preview14",route_leg_id:"leg14",day:14};
   const scope={state:{mapInteraction:{selectionKind:"route_leg",selectedRouteLeg:route,mode:"select"},interestRegions:{enabled:false},poiDiscovery:{}},
     findRouteLeg:()=>({properties:route}),routeDurationLabel:()=>"1 min",routeDistanceLabel:()=>"1 mi",
@@ -317,8 +315,8 @@ test("the displayed preview route card renders an enabled interest action",()=>{
 
 
 test("reopening uses the saved route without a selection write or revision loop",async()=>{
-  const app=readFileSync(new URL("../../src/itinerary_system/product_app/static/js/app.js",import.meta.url),"utf8");
-  const body=app.slice(app.indexOf("async function fetchInterestRegions("),app.indexOf("function prepareReplacementDiscovery("));
+  const app=browserCode("map-inspector", "nearby-search", "place-cards", "map-panel", "discovery-state");
+  const body=declarations("nearby-search", "fetchInterestRegions", "loadInterestRegions") + declarations("place-cards", "interestRouteForDay");
   const state={session:{session_id:"session_test",revision:2,accepted_plan_id:"plan_test",selected_day:1,selected_segment_id:"leg_test"},
     mapInteraction:{selectedRouteLeg:null},interestRegions:{naturePreference:0,generation:0},poiDiscovery:{replacementTargetId:null,maxDetourMinutes:60}};
   const plan={plan_id:"plan_test",content_hash:"abc",validated_legs:{features:[{properties:{route_leg_id:"leg_test",day:1}}]}};
@@ -332,8 +330,8 @@ test("reopening uses the saved route without a selection write or revision loop"
 
 
 test("a selected visit only restores its own confirmed must-go detail from the refreshed map", async () => {
-  const app = readFileSync(new URL("../../src/itinerary_system/product_app/static/js/app.js", import.meta.url), "utf8");
-  const body = app.slice(app.indexOf("async function fetchInterestRegions("), app.indexOf("function prepareReplacementDiscovery("));
+  const app = browserCode("map-inspector", "nearby-search", "place-cards", "map-panel", "discovery-state");
+  const body = declarations("nearby-search", "fetchInterestRegions", "loadInterestRegions") + declarations("place-cards", "interestRouteForDay");
   const state = {
     session: {session_id: "session_test", revision: 2, accepted_plan_id: "plan_test", selected_day: 1, selected_stop_id: "stop1"},
     mapInteraction: {selectionKind: "stop", selectedStopPlanId: "plan_test"},
@@ -363,8 +361,8 @@ test("a selected visit only restores its own confirmed must-go detail from the r
 });
 
 test("place source shows live, cached and offline freshness without pretending access is verified",()=>{
-  const app=readFileSync(new URL("../../src/itinerary_system/product_app/static/js/app.js",import.meta.url),"utf8");
-  const body=app.slice(app.indexOf("function interestPlaceDataHtml("),app.indexOf("function interestMapSummaryHtml("));
+  const app=browserCode("map-inspector", "nearby-search", "place-cards", "map-panel", "discovery-state");
+  const body=declarations("place-cards", "interestPlaceDataHtml", "interestLayerVisible");
   const render=new Function("escapeHtml",body+";return interestPlaceDataHtml;")(String);
   assert.match(render({status:"live",fetched_at:"2026-10-29T12:00:00Z"}),/Online places.*fetched/);
   assert.match(render({status:"fresh_cache"}),/Saved online places/);
@@ -376,8 +374,8 @@ test("place source shows live, cached and offline freshness without pretending a
 });
 
 test("a same-search refresh keeps the panel but no stale actions or estimates",()=>{
-  const app=readFileSync(new URL("../../src/itinerary_system/product_app/static/js/app.js",import.meta.url),"utf8");
-  const body=app.slice(app.indexOf("function interestLayerVisible("),app.indexOf("function interestExplorerHtml("));
+  const app=browserCode("map-inspector", "nearby-search", "place-cards", "map-panel", "discovery-state");
+  const body=declarations("place-cards", "interestLayerVisible", "interestMapSummaryHtml");
   const state={route:"/app/map",mapInteraction:{selectionKind:null},session:{session_id:"s",selected_day:3},
     interestRegions:{enabled:true,status:"loading",radiusKm:5,searchArea:"visitor_area",
       summaryFrame:{session:"s",plan:"h",day:3,focus:"yosemite",name:"Yosemite",radius:5,area:"visitor_area",canAsk:true}}};
@@ -394,8 +392,8 @@ test("a same-search refresh keeps the panel but no stale actions or estimates",(
 });
 
 test("interest layer UI is limited to the Map view, where its refresh can run",()=>{
-  const app=readFileSync(new URL("../../src/itinerary_system/product_app/static/js/app.js",import.meta.url),"utf8");
-  const body=app.slice(app.indexOf("function interestLayerVisible("),app.indexOf("function interestExplorerHtml("));
+  const app=browserCode("map-inspector", "nearby-search", "place-cards", "map-panel", "discovery-state");
+  const body=declarations("place-cards", "interestLayerVisible", "interestMapSummaryHtml");
   const state={route:"/app/itinerary",mapInteraction:{selectionKind:null},interestRegions:{enabled:true,status:"idle",error:null,selectedId:null}};
   const render=new Function("state","escapeHtml",body+";return interestMapSummaryHtml;")(state,s=>String(s));
   // The Itinerary view shares the map but never requests estimates; an enabled
@@ -405,7 +403,7 @@ test("interest layer UI is limited to the Map view, where its refresh can run",(
   assert.match(render(null),/Interest region not loaded/);
   state.interestRegions.status="loading";
   assert.match(render(null),/Loading interest region/);
-  const refresh=app.slice(app.indexOf("function scheduleInterestRefresh("),app.indexOf("const $ ="));
+  const refresh=declarations("nearby-search", "scheduleInterestRefresh");
   assert.match(refresh,/state\.route !== "\/app\/map"/);
 });
 

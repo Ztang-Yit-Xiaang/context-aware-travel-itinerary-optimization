@@ -1,9 +1,9 @@
+import { browserCode, declarations } from "./client-source.mjs";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { test } from "node:test";
 
-const source = readFileSync(new URL("../../src/itinerary_system/product_app/static/js/app.js", import.meta.url), "utf8");
-const mapOperations = source.slice(source.indexOf("const MAP_DRAFT_OPERATION_TYPES ="), source.indexOf("]);", source.indexOf("const MAP_DRAFT_OPERATION_TYPES =")) + 3);
+const source = browserCode("data-integrity", "dom", "draft-rules", "edit-labels", "plan-view", "side-panel", "trip-checks", "trip-evidence");
+const mapOperations = declarations("draft-rules", "MAP_DRAFT_OPERATION_TYPES");
 const functions = mapOperations + "\n" + [
   "escapeHtml", "unavailable", "exactStringArray", "canonicalJson", "sameJson",
   "draftHashRecords", "proposalCertificate", "acceptedPlan", "stopNameForId",
@@ -19,7 +19,7 @@ const functions = mapOperations + "\n" + [
 }).join("\n");
 
 test("Changes offers the existing confirmation flow for a saved edit only when no preview is pending", () => {
-  const selection = source.slice(source.indexOf("function renderRepairHistory()"), source.indexOf("function optionsHtml("));
+  const selection = declarations("trip-checks", "renderRepairHistory");
   const calls = [];
   const state = {session: {draft: [], proposal: null}};
   const content = {};

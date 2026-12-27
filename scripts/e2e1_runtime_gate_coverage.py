@@ -2991,7 +2991,8 @@ def control_availability(receipts, registry, context, parent, bindings):
                 "control_served_source_bytes_changed",
             )
             sources[path] = capture["response_body_utf8"]
-        app_path = "src/itinerary_system/product_app/static/js/app.js"
+        base = "src/itinerary_system/product_app/static/js/"
+        app_path = base + "app.js"
         require(app_path in sources, "control_served_app_source_missing")
         for surface in (row["before"], row["after"]):
             ack, session = surface["map"], surface["session"]
@@ -3014,9 +3015,16 @@ def control_availability(receipts, registry, context, parent, bindings):
         )
         if kind.startswith("hosted_"):
             require(row["status"] == "unavailable_by_verified_local_mode", "hosted_mode_status_invalid")
-            base = "src/itinerary_system/product_app/static/js/"
+            controls = sources.get(base + "controls.js", "")
             require(
-                set(sources) == {app_path, base + "deployment.js", base + "deployment-client.js"}
+                set(sources)
+                == {
+                    app_path,
+                    base + "controls.js",
+                    base + "map-summary.js",
+                    base + "deployment.js",
+                    base + "deployment-client.js",
+                }
                 and re.fullmatch(
                     r"\s*(?://[^\n]*\n\s*)*window\.PRODUCT_DEPLOYMENT\s*=\s*null;\s*", sources[base + "deployment.js"]
                 )
@@ -3024,8 +3032,15 @@ def control_availability(receipts, registry, context, parent, bindings):
                 and "if (config == null)" in sources[base + "deployment-client.js"]
                 and "ensureHostedLogin: async () => {}" in sources[base + "deployment-client.js"]
                 and "signOutHosted: () => {}" in sources[base + "deployment-client.js"]
-                and "signOut.hidden = window.PRODUCT_DEPLOYMENT?.static_frontend !== true;" in sources[app_path]
-                and 'if (!signOut.hidden) signOut.addEventListener("click"' in sources[app_path],
+                and 'from "./controls.js"' in sources[app_path]
+                and "const deployment = window.PRODUCT_DEPLOYMENT;" in controls
+                and "const accounts = deployment?.username_accounts === true;" in controls
+                and (
+                    "signOut.hidden = deployment?.static_frontend !== true || "
+                    "(deployment?.public_trial === true && !accounts);"
+                )
+                in controls
+                and 'if (!signOut.hidden) signOut.addEventListener("click"' in controls,
                 "hosted_mode_source_guard_missing",
             )
             for surface in (row["before"], row["after"]):
@@ -3041,7 +3056,7 @@ def control_availability(receipts, registry, context, parent, bindings):
         else:
             require(
                 row["status"] == "unavailable_in_current_planning_context"
-                and "additional_yosemite_days!==3" in sources[app_path],
+                and "additional_yosemite_days!==3" in sources.get(base + "map-summary.js", ""),
                 "guide_context_status_or_guard_invalid",
             )
             for surface in (row["before"], row["after"]):

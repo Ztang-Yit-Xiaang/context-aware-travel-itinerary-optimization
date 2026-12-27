@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from tests.product_app.client_source import client_source
+
 ROOT = Path(__file__).resolve().parents[2]
 STATIC = ROOT / "src" / "itinerary_system" / "product_app" / "static"
 CSS = STATIC / "css" / "app.css"
@@ -73,11 +75,11 @@ def test_recovery_and_support_text_uses_readable_sizes() -> None:
 
 def test_desktop_copilot_reserves_resizable_workspace_space() -> None:
     css = _css()
-    controller = (STATIC / "js" / "app.js").read_text(encoding="utf-8")
+    controller = client_source("controls")
     assert ".app-shell:has(#copilot-dock:not([hidden])) .desktop-shell" in css
     assert "minmax(0, 1fr) var(--copilot-width, 440px)" in css
     assert ".app-shell:has(#copilot-dock:not([hidden])) .repair-panel { display: none; }" in css
     assert ".map-legend { top: 78px; bottom: auto; }" in css
     assert ".map-context-card { top: 126px; max-height: max(120px, calc(100% - 370px)); }" in css
     assert '.style.setProperty("--copilot-width", `${bounded}px`)' in controller
-    assert "event.preventDefault();\n      const current = dock.getBoundingClientRect().width;" in controller
+    assert "event.preventDefault();\n        const current = dock.getBoundingClientRect().width;" in controller

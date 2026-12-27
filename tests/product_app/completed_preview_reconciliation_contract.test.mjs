@@ -1,3 +1,4 @@
+import { declarations, previewValidators } from "./client-source.mjs";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -21,10 +22,9 @@ assert.equal(workspace.session.session_id, actual.session.session_id);
 assert.equal(workspace.session.accepted_plan_id, actual.session.accepted_plan_id);
 assert.equal(workspace.workspace.geography.plans.find(plan => plan.plan_id === actual.session.accepted_plan_id)?.content_hash,
   actual.proposal.parent_plan_content_hash, "Captured workspace binds the exact accepted parent");
-const source = readFileSync(new URL("../../src/itinerary_system/product_app/static/js/app.js", import.meta.url), "utf8");
-const contract = source.slice(source.indexOf("const TYPED_EDIT_OPERATIONS"), source.indexOf("function safeExternalLink"));
-const apiCode = source.slice(source.indexOf("function isBuildMismatch("), source.indexOf("function copilotStreamError("));
-const helper = source.slice(source.indexOf("function previewExpectedContext("), source.indexOf("async function addDraft("));
+const contract = previewValidators();
+const apiCode = declarations("client-api", "isBuildMismatch", "renderBuildRecovery", "api");
+const helper = declarations("draft-preview", "previewExpectedContext", "submitDraftMutation") + declarations("client-api", "quietWorkspaceCheck") + declarations("discovery-state", "installDraftMutationSession");
 const create = new Function("state", "fetch", "renderAll", "copilot", "apiErrorMessage", "announceWorkspaceChange",
   `const mutationRecovery = {submit: (action, body) => api(\`/api/sessions/\${state.session.session_id}/draft/\${action}\`, {method:"POST", body, pendingMutation:true})};\n${contract}\n${apiCode}\n${helper}\nreturn { submitDraftMutation, previewExpectedContext, previewRequestIsCurrent };`);
 const routeNormalizer = new Function(`${contract}; return normalizeRouteValidation;`)();
@@ -32,8 +32,7 @@ const canonicalRequest = new Function(`${contract}; return canonicalJson;`)();
 const requestFingerprint = (action, payload) => createHash("sha256").update(canonicalRequest({ action, payload })).digest("hex");
 // Exercise the real durable journal and the app's actual onChange binding.
 // Only storage, HTTP and DOM rendering are in-memory boundaries here.
-const recoveryBinding = source.slice(source.indexOf("const mutationRecovery = createMutationRecovery("),
-  source.indexOf("function savePendingMutationInput("));
+const recoveryBinding = declarations("app", "mutationRecovery");
 const createIntegrated = new Function("state", "fetch", "renderAll", "copilot", "apiErrorMessage", "announceWorkspaceChange",
   "createMutationRecovery", "workspaceStorage", "PENDING_MUTATION_KEY", "savePendingMutationInput", "$",
   `${recoveryBinding}\n${contract}\n${apiCode}\n${helper}\nreturn { submitDraftMutation, previewExpectedContext, previewRequestIsCurrent, mutationRecovery };`);

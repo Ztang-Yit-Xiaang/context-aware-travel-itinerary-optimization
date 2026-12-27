@@ -1,10 +1,10 @@
+import { browserCode, declarations } from "./client-source.mjs";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { dayDirectionsUrls, dayDriving, durationLabel, stayDays, tripDifference, weatherReplacement } from "../../src/itinerary_system/product_app/static/js/trip-summary.js";
 import { recordedJson } from "./recorded-runtime-fixture.mjs";
 
-const source = readFileSync(new URL("../../src/itinerary_system/product_app/static/js/app.js", import.meta.url), "utf8");
 const captured = recordedJson("results/e2e/r01_provider_isolation_20260907_v2/accepted_reload/reload_response.json");
 const original = captured.workspace.geography.plans.find((plan) => plan.role === "original");
 assert.ok(original);
@@ -77,10 +77,7 @@ test("a long driving day keeps every stop in order even on mobile", () => {
 });
 
 const state = { workspace: captured.workspace, session: { selected_day: 5, proposal: null, accepted_plan_id: original.plan_id } };
-const start = source.indexOf("function routeSummaryForPlan(");
-const end = source.indexOf("function activeDisplayedPlan(", start);
-assert.ok(start >= 0 && end > start);
-const functions = new Function("state", "formatMetric", "escapeHtml", "routeNamePair", "durationLabel", "stayDays", `${source.slice(start, end)}\nreturn { routeSummaryForPlan, textualRouteEvidence, textRoutePanelHtml, planPresentationEvidence, planRouteMinutes };`)(
+const functions = new Function("state", "formatMetric", "escapeHtml", "routeNamePair", "durationLabel", "stayDays", `${browserCode("plan-view", "directions")}\nreturn { routeSummaryForPlan, textualRouteEvidence, textRoutePanelHtml, planPresentationEvidence, planRouteMinutes };`)(
   state, (value) => String(value), (value) => String(value), (leg) => ({ origin: leg.origin_id, destination: leg.destination_id }), durationLabel, stayDays,
 );
 
@@ -161,9 +158,7 @@ test("route duration uses the actual seconds and refuses incomplete coverage", (
 
 test("metric strip references the displayed parent rather than an unrelated candidate", () => {
   const strip = { dataset: {}, innerHTML: "" };
-  const metricStart = source.indexOf("function renderMetrics()");
-  const metricEnd = source.indexOf("function evaluatedProposalCompareContext()", metricStart);
-  const render = new Function("state", "$", "activeRenderPlan", "planPresentationEvidence", "planRouteMinutes", "formatMetric", "escapeHtml", `${source.slice(metricStart, metricEnd)}\nreturn renderMetrics;`)(
+      const render = new Function("state", "$", "activeRenderPlan", "planPresentationEvidence", "planRouteMinutes", "formatMetric", "escapeHtml", `${declarations("side-panel", "renderMetrics")}\nreturn renderMetrics;`)(
     state, () => strip, () => original, functions.planPresentationEvidence, functions.planRouteMinutes, String, String,
   );
   render();
@@ -201,9 +196,9 @@ function assessedOriginal() {
   const input = {workspace: {...structuredClone(captured.workspace), plan_assessments: {[original.plan_id]: assessment}},
     session: {selected_day: 5, proposal: null, accepted_plan_id: original.plan_id}, route: "/app/itinerary"};
   const facts = new Function("state", "formatMetric", "escapeHtml", "routeNamePair",
-    `${source.slice(start, end)}; return planPresentationEvidence;`)(input, String, String, () => ({}));
+    `${browserCode("plan-view", "directions")}; return planPresentationEvidence;`)(input, String, String, () => ({}));
   const strip = {dataset: {}, innerHTML: ""};
-  const metricCode = source.slice(source.indexOf("function renderMetrics()"), source.indexOf("function evaluatedProposalCompareContext()"));
+  const metricCode = declarations("side-panel", "renderMetrics");
   const escape = value => String(value).replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll('"', "&quot;");
   const render = new Function("state", "$", "activeRenderPlan", "planPresentationEvidence", "planRouteMinutes", "formatMetric", "escapeHtml",
     `${metricCode}; return renderMetrics;`)(input, () => strip, () => original, facts, functions.planRouteMinutes, String, escape);

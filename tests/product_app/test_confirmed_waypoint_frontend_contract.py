@@ -3,9 +3,10 @@ from __future__ import annotations
 import subprocess
 from pathlib import Path
 
+from tests.product_app.client_source import client_source
+
 ROOT = Path(__file__).resolve().parents[2]
 STATIC = ROOT / "src" / "itinerary_system" / "product_app" / "static"
-APP = STATIC / "js" / "app.js"
 MAP = STATIC / "js" / "map.js"
 CONTROLLER = STATIC / "js" / "map-controller-v2.js"
 CSS = STATIC / "css" / "app.css"
@@ -13,7 +14,7 @@ NODE_REDUCER_TEST = Path(__file__).with_name("confirmed_waypoint_reducer.test.mj
 
 
 def test_confirm_is_capability_gated_and_uses_exact_server_preview_identity() -> None:
-    source = APP.read_text(encoding="utf-8")
+    source = client_source("map-pins", "plan-view")
 
     assert 'schema_version !== "map-edit-capabilities-v1"' in source
     assert "capability?.enabled === true" in source
@@ -30,9 +31,8 @@ def test_confirm_is_capability_gated_and_uses_exact_server_preview_identity() ->
 
 
 def test_confirm_body_never_reposts_browser_snapped_or_route_evidence() -> None:
-    source = APP.read_text(encoding="utf-8")
+    source = client_source("map-pins")
     confirm = source[source.index("async function confirmMapWaypoint") :]
-    confirm = confirm[: confirm.index("function refreshMapEditDialog")]
     request = confirm[confirm.index("const body = {") : confirm.index("try {")]
 
     assert "expected_revision: state.session.revision" in request
@@ -47,9 +47,8 @@ def test_confirm_body_never_reposts_browser_snapped_or_route_evidence() -> None:
 
 
 def test_duration_modes_encode_all_four_fields_truthfully() -> None:
-    source = APP.read_text(encoding="utf-8")
+    source = client_source("edit-labels", "plan-view")
     duration = source[source.index("function durationFromConfirmationForm") :]
-    duration = duration[: duration.index("async function confirmMapWaypoint")]
 
     for mode in ("exact", "preferred", "minimum", "maximum", "range"):
         assert f'mode === "{mode}"' in duration
@@ -66,7 +65,7 @@ def test_duration_modes_encode_all_four_fields_truthfully() -> None:
 
 
 def test_ordered_reducer_restores_add_relocate_route_evidence_and_undo_view() -> None:
-    source = APP.read_text(encoding="utf-8")
+    source = client_source("draft-preview", "map-pins")
     reducer = MAP.read_text(encoding="utf-8")
 
     assert "export function reduceConfirmedMapDraftOperations" in reducer
@@ -97,7 +96,7 @@ def test_node_adversarial_reducer_regression() -> None:
 
 
 def test_route_checked_draft_is_not_presented_as_evaluated_or_previewable() -> None:
-    source = APP.read_text(encoding="utf-8")
+    source = client_source("draft-preview", "edit-controls", "map-panel", "plan-view")
     helper = source[source.index("function hasRouteCheckedOnlyDraft") :]
     helper = helper[: helper.index("\n}\n")]
 
@@ -134,7 +133,7 @@ def test_controller_renders_only_validated_draft_routes_and_edit_only_custom_dra
 
 
 def test_catalog_stops_remain_non_draggable_and_custom_waypoints_have_dom_equivalent() -> None:
-    source = APP.read_text(encoding="utf-8")
+    source = client_source("map-inspector", "map-panel")
     controller = CONTROLLER.read_text(encoding="utf-8")
 
     stop_layers = controller[controller.index('map.addSource("v2-stops"') :]
@@ -157,7 +156,7 @@ def test_waypoint_controls_and_markers_meet_touch_target_contract() -> None:
 
 
 def test_escape_cancels_only_the_active_non_modal_map_preview() -> None:
-    source = APP.read_text(encoding="utf-8")
+    source = client_source("controls")
 
     assert 'event.key === "Escape"' in source
     assert 'state.mapInteraction.selectionKind === "exploratory"' in source

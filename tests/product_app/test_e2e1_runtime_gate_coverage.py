@@ -375,7 +375,8 @@ def test_all_current_literal_dynamic_and_responsive_bindings_have_exact_explicit
         "trip_options_close": ("click", [".trip-options .icon-button"]),
         "trip_options_preview": ("click", [".trip-options tfoot button"]),
     }
-    assert by_id["evidence_back_exact"]["anchor_occurrence"] == 4
+    assert by_id["evidence_back_exact"]["source_file"].endswith("/js/trip-checks.js")
+    assert by_id["evidence_back_exact"]["anchor_occurrence"] == 3
     assert by_id["map_day_select"]["required_execution_selectors"] == ["#map-day-select"]
     assert by_id["exploratory_meaning"]["required_execution_selectors"] == ["#exploratory-meaning", "#pin-placement"]
     assert by_id["interest_place_explore"]["required_execution_selectors"] == [
@@ -2328,18 +2329,23 @@ def test_journal_plausible_recovery_cannot_lose_protocol_or_fault_binding(tmp_pa
         gates.journal_control(row, records, receipts, prefix, parent)
 
 
-def availability_domain_fixture(kind):
+def availability_domain_fixture(kind, *, changed_module=None):
     from copy import deepcopy
 
     parent, session = domain_state()
     source_text = {
-        "app.js": "signOut.hidden = window.PRODUCT_DEPLOYMENT?.static_frontend !== true;\n"
-        'if (!signOut.hidden) signOut.addEventListener("click", () => {});\n'
-        'if(bundle?.parameters?.additional_yosemite_days!==3)return "";',
+        "app.js": 'import { createControls } from "./controls.js";',
+        "controls.js": "const deployment = window.PRODUCT_DEPLOYMENT;\n"
+        "const accounts = deployment?.username_accounts === true;\n"
+        "signOut.hidden = deployment?.static_frontend !== true || (deployment?.public_trial === true && !accounts);\n"
+        'if (!signOut.hidden) signOut.addEventListener("click", () => {});\n',
+        "map-summary.js": 'if(bundle?.parameters?.additional_yosemite_days!==3)return "";',
         "deployment.js": "// Local mode\nwindow.PRODUCT_DEPLOYMENT = null;\n",
         "deployment-client.js": "if (config == null) {return {ensureHostedLogin: async () => {}, signOutHosted: () => {}};}",
     }
     inputs, artifacts = [], {}
+    if changed_module:
+        source_text[changed_module] = "// Missing guard in served module"
     for name, body in source_text.items():
         path = "src/itinerary_system/product_app/static/js/" + name
         capture = domain_http("/static/js/" + name, {})
@@ -2438,6 +2444,8 @@ def test_configured_absence_remains_unexecuted_and_external_acceptance_required(
         "login_present",
         "auth_attempt",
         "served_body_changed",
+        "account_guard_missing",
+        "guide_guard_missing",
         "source_304",
         "API_source_schema",
         "wrong_source_index",
@@ -2448,7 +2456,8 @@ def test_configured_absence_remains_unexecuted_and_external_acceptance_required(
 )
 def test_conditional_absence_cannot_hide_enabled_controls_or_waive_live_acceptance(tmp_path, fault):
     kind = "yosemite_guide_open" if fault.startswith("guide_") else "hosted_sign_out"
-    parent, row, artifacts, inputs, registry = availability_domain_fixture(kind)
+    changed = {"account_guard_missing": "controls.js", "guide_guard_missing": "map-summary.js"}.get(fault)
+    parent, row, artifacts, inputs, registry = availability_domain_fixture(kind, changed_module=changed)
     if fault == "missing_policy":
         registry["external_gate_policy"] = {}
     elif fault == "waived_external":

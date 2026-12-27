@@ -1,3 +1,4 @@
+import { browserCode } from "./client-source.mjs";
 // Actual controllers with a small DOM/event model; no browser, providers or services.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -7,7 +8,7 @@ import { copilotDisclosure, createCopilotController } from "../../src/itinerary_
 
 const staticRoot = new URL("../../src/itinerary_system/product_app/static/", import.meta.url);
 const markup = readFileSync(new URL("index.html", staticRoot), "utf8");
-const appSource = readFileSync(new URL("js/app.js", staticRoot), "utf8");
+const appSource = browserCode("controls", "map-pins");
 const mapEscapeHandler = appSource.match(/  document\.addEventListener\("keydown", \(event\) => \{[\s\S]*?\n  \}\);/)?.[0];
 assert.ok(mapEscapeHandler, "Exercise the existing document map Escape handler");
 const cancelExploratoryPin = appSource.match(/function cancelExploratoryPin\(render = true\) \{[\s\S]*?\n\}/)?.[0];

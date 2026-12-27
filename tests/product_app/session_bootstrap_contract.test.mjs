@@ -1,17 +1,11 @@
+import { browserCode, declarations } from "./client-source.mjs";
 import assert from "node:assert/strict";
-import fs from "node:fs";
 import vm from "node:vm";
 import {test} from "node:test";
 
-const source = fs.readFileSync(new URL("../../src/itinerary_system/product_app/static/js/app.js", import.meta.url), "utf8");
-function section(start, end) {
-  const begin = source.indexOf(start);
-  const finish = source.indexOf(end, begin);
-  assert.ok(begin >= 0 && finish > begin);
-  return source.slice(begin, finish);
-}
-const restore = section("async function restoreOrCreateSession()", "\nconst COMPONENT_COPY");
-const composer = section("function savePendingMutationInput()", "\nfunction restoreMutationControls()");
+const source = browserCode("controls", "workspace-sync", "session-startup");
+const restore = declarations("session-startup", "restoreOrCreateSession", "leaveMissingSession");
+const composer = declarations("dom", "savePendingMutationInput", "restorePendingMutationInput");
 function harness({code = "unknown_session", status = 404, pending = false} = {}) {
   const original = JSON.stringify({session_id: "old", mutation_token: "old-token"});
   const values = new Map([["session", original]]);
