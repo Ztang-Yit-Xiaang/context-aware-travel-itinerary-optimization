@@ -29,6 +29,7 @@ from itinerary_system.product_app.service import ProductService
 from itinerary_system.product_app.trip_planning import (
     DatedBigSurParameters,
     DayFitParameters,
+    IndividualizedTripParameters,
     PersonalTripParameters,
 )
 from itinerary_system.product_app.workspace import WorkspaceError
@@ -149,6 +150,27 @@ def test_a_stop_moved_onto_its_weekly_closing_day_is_refused_and_cannot_be_saved
     assert trip.plan["day_assignments"][GRIFFITH] == 7
     session = trip._refresh()
     trip.service.workspace.clear_draft(session)
+
+
+def test_fourteen_days_with_six_hotel_stays_can_keep_the_full_optional_pool(monkeypatch):
+    monkeypatch.setattr(replanner, "read_official_sources", _open_official_sources)
+    stays = [2, 4, 6, 8, 10, 12]
+    trip = Trip().replan(
+        IndividualizedTripParameters(
+            total_days=14,
+            pace="active",
+            stay_days=stays,
+            excluded_place_ids=[replanner.BIXBY],
+            required_place_ids=[replanner.POINT_LOBOS],
+            verify_official=True,
+        )
+    )
+    bundle = trip.compiler._planning_baseline_bundle
+    assert bundle["solver"]["solver_backend"] == "daily_path_dp"
+    assert len(bundle["solver"]["candidate_stop_ids"]) >= 17
+    assert [row["day"] for row in trip.plan["ordered_days"] if not row["stop_ids"]] == stays
+    assert replanner.POINT_LOBOS in trip.plan["sequence"]
+    assert len(set(trip.plan["sequence"])) == len(trip.plan["sequence"])
 
 
 @pytest.mark.parametrize("consecutive", [False, True], ids=["new-road", "reused-roads"])
@@ -662,7 +684,6 @@ def _dated_swap():
 
 def test_a_dated_swap_is_not_run_under_weaker_rules_than_a_trip_planned_with_rest_days():
     from itinerary_system.product_app.trip_planning import (
-        IndividualizedTripParameters,
         pace_limits,
         resolve_trip_profile,
     )

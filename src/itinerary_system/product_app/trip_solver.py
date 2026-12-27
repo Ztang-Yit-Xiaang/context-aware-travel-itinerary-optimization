@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 import time
+from collections import Counter
 from functools import lru_cache
 from itertools import combinations, permutations
 
@@ -13,6 +14,8 @@ from scipy.sparse import coo_matrix
 
 from ..daily_limits import REST_DAY_MAX_DRIVING_MINUTES
 from .workspace import WorkspaceError
+
+_VISIT_OBJECTIVE = "road travel minutes plus 15 minutes per added stop and declared interest mismatch penalties"
 
 
 class _Preservation:
@@ -54,6 +57,7 @@ class _Preservation:
 
 def _compact_map_route(
     stops,
+    required,
     nights,
     minutes,
     max_drive,
@@ -66,22 +70,39 @@ def _compact_map_route(
     stay_days,
     preserve,
 ):
-    """Exact daily paths for small, mandatory-only trips.
+    """Exact daily paths with mandatory visits or explicitly scheduled hotel stays.
 
-    A rest day cannot contain a mandatory visit. Only the cheapest prefix
-    for a visited subset, overnight and remaining rest quota can improve
-    a subsequent day. Closures and pins depend only on the day and subset.
+    Only the cheapest prefix for a tracked subset, overnight and remaining
+    rest quota can improve a subsequent day. With optional visits the quota
+    is already filled by the requested stays.
     """
     began = time.monotonic()
     names = sorted(stops)
     bits = {p: 1 << i for i, p in enumerate(names)}
     days = len(nights) - 1
     travel = lru_cache(None)(minutes)
+    origins = set(names).union(*nights[:-1])
+    endpoints = set(names).union(*nights[1:])
+
+    def useful_in_group(p):
+        # A lone optional visit can fill an open day. In a longer path we
+        # can drop it if it never earns a credit and every direct shortcut
+        # is at least as fast. Directed road tables need not be metric.
+        if p in required or any(optional_visit_cost(stops[p], d) < 0 for d in range(1, days + 1)):
+            return True
+        return any(
+            travel(u, v) > travel(u, p) + travel(p, v)
+            for u in origins
+            for v in endpoints
+            if u != v and p not in (u, v) and (u in stops or v in stops)
+        )
+
+    grouped = [p for p in names if useful_in_group(p)] if max_count > 1 else []
 
     @lru_cache(None)
     def options(origin, destinations, size):
         best = {}
-        for sequence in permutations(names, size):
+        for sequence in permutations(names if size == 1 else grouped, size):
             if time.monotonic() - began > time_limit:
                 raise WorkspaceError("trip_planning_solver_timeout", 409)
             mask = sum(bits[p] for p in sequence)
@@ -103,19 +124,46 @@ def _compact_map_route(
 
     day_masks = {day: sum(bits[p] for p, d in visit_days.items() if d == day) for day in range(1, days + 1)}
     pinned = sum(day_masks.values())
-    start = nights[0][0]
-    layer = {(0, start, rest_days_required): (0.0, ())}
-    for day, destinations in enumerate(nights[1:], 1):
+    mandatory = sum(bits[p] for p in required)
+
+    def advance(day, layer, tracked):
+        destinations = nights[day]
         following = {}
-        # A date change depends only on the day's visits, not the order,
-        # the previous path or the chosen hotel. Keep both prices local to this day.
-        moves = {}
+        costs = {}
         overnight = {h: preserve.hotel(day, h) for h in destinations}
         closed = sum(bits[p] for p in names if day in closed_days.get(p, ()))
+
+        @lru_cache(None)
+        def priced_options(origin, count):
+            best = {}
+            for mask, routes in options(origin, destinations, count):
+                if closed & mask or mask & pinned != day_masks[day]:
+                    continue
+                # Check closures and price the actual visits before grouping
+                # by the subset whose use constrains the next day.
+                if mask not in costs:
+                    seq = [p for p in names if bits[p] & mask]
+                    costs[mask] = preserve.moves(day, seq) + sum(
+                        optional_visit_cost(stops[p], day) for p in seq if p not in required
+                    )
+                choices = best.setdefault(mask & tracked, {})
+                fee = costs[mask]
+                for dest, (priced, seq) in routes.items():
+                    previous = choices.get(dest)
+                    if previous is None or priced + fee < previous[0] + previous[1]:
+                        choices[dest] = priced, fee, seq
+            return best.items()
+
         for (used, origin, rests), (cost, path) in layer.items():
             if time.monotonic() - began > time_limit:
                 raise WorkspaceError("trip_planning_solver_timeout", 409)
-            if rests and day > 1 and origin in destinations and not day_masks[day]:
+            if (
+                rests
+                and day > 1
+                and origin in destinations
+                and not day_masks[day]
+                and (day in stay_days or rest_days_required > len(stay_days))
+            ):
                 key = used, origin, rests - 1
                 total = cost + overnight[origin]
                 if key not in following or total < following[key][0]:
@@ -123,26 +171,41 @@ def _compact_map_route(
             later_active = days - day - rests
             if day in stay_days or later_active < 0:
                 continue
-            remaining = len(names) - used.bit_count()
-            minimum = max(1, remaining - later_active * max_count)
-            maximum = min(max_count, remaining - later_active)
+            minimum = max(1, (mandatory & ~used).bit_count() - later_active * max_count)
+            maximum = min(max_count, len(names) - used.bit_count() - later_active)
             for count in range(minimum, maximum + 1):
-                for mask, routes in options(origin, destinations, count):
-                    if (used | closed) & mask or mask & pinned != day_masks[day]:
+                for mask, routes in priced_options(origin, count):
+                    if used & mask:
                         continue
-                    if mask not in moves:
-                        moves[mask] = preserve.moves(day, [p for p in names if mask & bits[p]])
                     visited = used | mask
-                    for dest, (priced, seq) in routes.items():
+                    for dest, (priced, fee, seq) in routes.items():
                         key = visited, dest, rests
-                        total = cost + priced + overnight[dest] + moves[mask]
+                        total = cost + priced + overnight[dest] + fee
                         if key not in following or total < following[key][0]:
                             following[key] = total, (*path, (origin, seq, dest))
-        layer = following
-    final = ((1 << len(names)) - 1, nights[-1][0], 0)
-    if final not in layer:
-        raise WorkspaceError("trip_planning_constraints_infeasible", 409)
-    total, path = layer[final]
+        return following
+
+    # Relax only the no-repeat constraint on optional visits. Its optimum
+    # bounds every valid route from below. Track every duplicate and solve
+    # again until that bound is attained by an actual, duplicate-free trip.
+    tracked = mandatory
+    while True:
+        layer = {(0, nights[0][0], rest_days_required): (0.0, ())}
+        for day in range(1, days + 1):
+            layer = advance(day, layer, tracked)
+        final = min(
+            (v for (used, _, rests), v in layer.items() if not rests and used & mandatory == mandatory),
+            key=lambda v: v[0],
+            default=None,
+        )
+        if final is None:
+            raise WorkspaceError("trip_planning_constraints_infeasible", 409)
+        total, path = final
+        counts = Counter(p for _, seq, _ in path for p in seq)
+        repeated = sum(bits[p] for p, count in counts.items() if count > 1)
+        if not repeated:
+            break
+        tracked |= repeated
     return {
         "days": [
             {"day": d, "start_anchor_id": u, "stop_ids": list(seq), "end_anchor_id": v}
@@ -150,7 +213,9 @@ def _compact_map_route(
         ],
         "solver_backend": "daily_path_dp",
         "status": "OPTIMAL",
-        "objective": "road travel minutes with all visits required",
+        "objective": "road travel minutes with all visits required"
+        if len(required) == len(names)
+        else _VISIT_OBJECTIVE,
         "objective_value": total,
         "best_bound": total,
         "optimality_gap": 0.0,
@@ -260,17 +325,18 @@ def solve_trip(
             solution["preservation_penalty_minutes"] = preserve.total(solution["days"])
         return solution
 
-    if (
-        map_replan
-        and not evening
-        and fixed_days is None
-        and len(required) == len(names)
-        and len(names) <= 9
-        and max_count <= 3
-        and len(hotels) <= 9
-    ):
+    mandatory_only = len(required) == len(names) <= 9 and max_count <= 3
+    pinned_breaks = (
+        0 < len(stay_days) == rest_days_required
+        and days - rest_days_required <= 9
+        and len(required) <= 9
+        and 0 < len(names) - len(required) <= 9
+        and max_count <= 4
+    )
+    if map_replan and not evening and fixed_days is None and len(hotels) <= 9 and (mandatory_only or pinned_breaks):
         solution = _compact_map_route(
             stops,
+            required,
             nights,
             minutes,
             max_drive,
@@ -512,7 +578,7 @@ def solve_trip(
         "days": routes,
         "solver_backend": "scipy_highs_milp",
         "status": "OPTIMAL" if result.status == 0 else "FEASIBLE",
-        "objective": "road travel minutes plus 15 minutes per added stop and declared interest mismatch penalties",
+        "objective": _VISIT_OBJECTIVE,
         "objective_value": float(result.fun),
         "best_bound": float(result.mip_dual_bound),
         "optimality_gap": float(result.mip_gap),
