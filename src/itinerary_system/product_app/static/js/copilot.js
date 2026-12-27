@@ -2249,6 +2249,7 @@ export function createCopilotController({
       if (requestActive || previewActionActive || !originIsCurrent(origin)) return;
     }
     const state = getState();
+    const previewId = state.session.proposal?.child_plan_id;
     const envelope = {
       expected_revision: state.session.revision,
       ...(state.session.conversation_id ? { conversation_id: state.session.conversation_id } : {}),
@@ -2329,11 +2330,13 @@ export function createCopilotController({
         ? ((payload.turn.preference_event?.indoor || payload.turn.preference_event?.routes) ? "Preview an option to see it on your trip"
           : payload.turn.preference_event?.research ? "Web sources attached · Trip unchanged" : "Your trip is unchanged")
         : payload.turn.assistant_message);
-      // Comparing routes only updates the transcript. Remounting the same
-      // checked map here temporarily disables Save and moves the camera.
-      const comparison = payload.turn.preference_event?.routes || payload.turn.preference_event?.comparison_ref;
-      if (lifecycle !== "answered" || !comparison || refreshed.status !== "restored"
-          || getState().session.revision !== envelope.expected_revision) renderAll();
+      // Read-only answers include route checks that couldn't produce cards.
+      // Remounting an unchanged preview would move the camera and disable Save.
+      const event = payload.turn.preference_event;
+      const current = getState().session;
+      if (lifecycle !== "answered" || refreshed.status !== "restored"
+          || current.revision !== envelope.expected_revision || current.proposal?.child_plan_id !== previewId
+          || (event && !event.routes && !event.comparison_ref)) renderAll();
       // Only a turn confirmed by a fresh transcript may start an evaluated preview.
       if (refreshed.status === "restored" && payload.turn.interpretation?.state === "proposal_ready") pendingAutoPreview = payload.turn;
     } catch (error) {

@@ -413,6 +413,30 @@ test("a comparison reply leaves a checked map in place unless the trip revision 
   }
 });
 
+test("an unavailable route comparison keeps a verified preview mounted only when still current", async () => {
+  for (const [revision, keepPreview] of [[24, true], [24, false], [25, false], [null, true]]) {
+    const thread = conversation("Compare routes with Point Lobos.");
+    const turn = thread.turns[0];
+    turn.interpretation.state = "answered";
+    turn.assistant_message = "I couldn’t check the roads or access just now.";
+    turn.preference_event = null;
+    const preview = {state: "eligible", child_plan_id: "trip-preview"};
+    let renders = 0;
+    const h = harness(() => {
+      if (revision === null) throw new Error("transcript unavailable");
+      return {session: {...session(revision), proposal: keepPreview ? preview : null}, conversation: thread};
+    }, async (_url, {body}) => {
+      turn.client_message_id = body.client_message_id;
+      return {session: {...session(), proposal: preview}, turn};
+    }, {renderAll: () => { renders++; }});
+    h.state.session.proposal = preview;
+    await h.controller.startMessage(turn.user_message);
+    assert.match(h.text(), /check the roads or access/);
+    assert.equal(h.state.session.proposal, keepPreview ? preview : null);
+    assert.equal(renders, revision === 24 && keepPreview ? 0 : 1);
+  }
+});
+
 test("a numbered route answer survives a map redraw but retires when the trip changes", async () => {
   const cards = ["Park", "Wharf"].map((name, i) => ({
     added: [name], added_ids: [name], changed_nights: i ? ["1 · A → B"] : [],
