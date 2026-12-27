@@ -30,6 +30,7 @@ from .copilot import (
 from .copilot_steps import StepJournal
 from .draft_compiler import CANONICAL_OPERATIONS, FrozenDraftCompiler
 from .draft_types import CompiledDraftPreview
+from .evaluated_map_stops import MAP_COMPATIBLE_EDITS
 from .evaluated_stop_edits import build_role_constraint_evidence
 from .geography_v2 import build_geographic_workspace_v2
 from .indoor_options import checked_day_budget
@@ -794,7 +795,11 @@ class ProductService(PlacesServiceMixin, CopilotServiceMixin):
         self._load_bundle(session.run_id)
         if self._draft_compilers.get(session.run_id) is None:
             return False
-        allowed = {*self.workspace.CONFIRMED_MAP_OPERATIONS, "replace_nearby"}
+        if any(row.type == "remove_stop" for row in session.draft):
+            compiler = self.compiler_for_session(session)
+            if compiler is None or compiler._unsupported_product_operation("remove_stop"):
+                return False
+        allowed = self.workspace.CONFIRMED_MAP_OPERATIONS | MAP_COMPATIBLE_EDITS
         return any(row.type in self.workspace.CONFIRMED_MAP_OPERATIONS for row in session.draft) and all(
             row.type in allowed for row in session.draft
         )

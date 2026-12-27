@@ -146,13 +146,17 @@ def test_a_map_stop_draft_is_evaluated_as_a_whole_trip(
         assert proposal["unsafe_stop_fixes"][0]["stop_id"] == "bixby_creek_bridge_viewpoint"
         assert "to preview both changes together" in proposal["message"]
 
+    _check_map_contract(tmp_path, restored["workspace"], before, impact.json(), payload)
+
+
+def _check_map_contract(tmp_path, workspace, before, impact, payload):
     contract = tmp_path / "map_stop_contract.json"
     contract.write_text(
         json.dumps(
             {
-                "workspace": restored["workspace"],
+                "workspace": workspace,
                 "before_session": before,
-                "impact": impact.json(),
+                "impact": impact,
                 "preview": payload,
             }
         ),
@@ -169,6 +173,65 @@ def test_a_map_stop_draft_is_evaluated_as_a_whole_trip(
         timeout=60,
     )
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_skip_and_pin_on_its_incoming_road_recheck_the_bridge_and_save_both(app_client, tmp_path):
+    client, runtime = app_client
+    with client:
+        session, headers, workspace = _session(client)
+        url = f"/api/sessions/{session['session_id']}"
+        target = "bixby_creek_bridge_viewpoint"
+        plan = next(p for p in workspace["geography"]["plans"] if p["plan_id"] == session["accepted_plan_id"])
+        index = next(
+            i
+            for i, leg in enumerate(plan["validated_legs"]["features"])
+            if leg["properties"]["destination_id"] == target
+        )
+        skip = _post(
+            client,
+            url + "/draft/operations",
+            headers,
+            {
+                "expected_revision": session["revision"],
+                "type": "remove_stop",
+                "target": target,
+                "parameters": {},
+                "source": "map",
+                "evidence_refs": [],
+            },
+        )["session"]
+        confirmed = _add_map_stop(client, runtime, skip, headers, leg_index=index)
+        assert confirmed["evaluated_repair"]
+        pin = confirmed["operation"]["target"]
+        before = confirmed["session"]
+        body = {"expected_revision": before["revision"]}
+        impact = _post(client, url + "/draft/impact-preview", headers, body)
+        assert impact["summary"]["can_run_evaluated_preview"]
+        calls = runtime.routing.calls
+        preview = _post(client, url + "/preview", headers, body)
+        assert runtime.routing.calls > calls
+        proposal = preview["proposal"]
+        assert proposal["state"] == "eligible", proposal["message"]
+        assert [row["stop_id"] for row in proposal["plan_diff"]["deleted_stops"]] == [target]
+        _check_map_contract(tmp_path, workspace, before, impact, preview)
+        calls = runtime.routing.calls
+        saved = _post(
+            client,
+            url + "/accept",
+            headers,
+            {
+                "expected_revision": preview["session"]["revision"],
+                "confirmation": "accept_evaluated_repair",
+                "idempotency_key": "map-and-skip-0001",
+            },
+        )["session"]
+        data = client.get(url, headers=headers).json()
+        assert runtime.routing.calls == calls
+        plan = next(p for p in data["workspace"]["geography"]["plans"] if p["plan_id"] == saved["accepted_plan_id"])
+        ids = {s["properties"]["stop_id"] for s in plan["stops"]["features"]}
+        assert pin in ids and target not in ids
+        exits = [leg for leg in plan["validated_legs"]["features"] if leg["properties"]["origin_id"] == pin]
+        assert len(exits) == 1 and exits[0]["properties"]["destination_id"] != target
 
 
 def test_pin_and_weather_replacement_survive_one_acceptance(app_client):

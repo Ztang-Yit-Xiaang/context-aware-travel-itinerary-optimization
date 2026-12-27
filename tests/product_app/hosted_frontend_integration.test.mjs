@@ -3,6 +3,7 @@ import {readFileSync} from "node:fs";
 import {test} from "node:test";
 import {createDeploymentClient} from "../../src/itinerary_system/product_app/static/js/deployment-client.js";
 import {createForecast} from "../../src/itinerary_system/product_app/static/js/trip-forecast.js";
+import {dayDriving, durationLabel, stayDays} from "../../src/itinerary_system/product_app/static/js/trip-summary.js";
 
 const source = readFileSync(new URL("../../src/itinerary_system/product_app/static/js/app.js", import.meta.url), "utf8").replace(/\r\n/g, "\n");
 const html = readFileSync(new URL("../../src/itinerary_system/product_app/static/index.html", import.meta.url), "utf8");
@@ -23,6 +24,32 @@ function load(name, context) {
   const checks = name === "renderEvidence" ? extract("visitChecksHtml") : "";
   return new Function(...Object.keys(context), `${extract("drivingAccessNote")}\n${checks}\n${extract(name)}\nreturn ${name};`)(...Object.values(context));
 }
+
+test("Trip checks show a verified airport transfer after its only visit moves", () => {
+  const render = load("visitChecksHtml", {escapeHtml: String, readableRouteAnchor: id => id, dayDriving, durationLabel, stayDays});
+  const plan = {plan_id: "p", content_hash: "hash", route_path: {features: []},
+    stops: {features: [{properties: {day: 1, stop_id: "a", name: "Bridge"}}]},
+    coverage: {complete: true, gap_count: 0, required_leg_count: 1, road_validated_leg_count: 1},
+    validated_legs: {features: [{properties: {plan_id: "p", content_hash: "hash", day: 2,
+      origin_id: "hotel", destination_id: "SFO", leg_index: 1, road_validated: true, fallback_used: false,
+      duration_s: 1620}}]}, gaps: {features: []}};
+  assert.match(render(plan), /Day 2 · Transfer day[\s\S]*27 min driving[\s\S]*No visits[\s\S]*SFO/);
+  for (const changes of [{fallback_used: true}, {road_validated: false}, {content_hash: "another"}, {duration_s: null}]) {
+    const other = structuredClone(plan);
+    Object.assign(other.validated_legs.features[0].properties, changes);
+    assert.doesNotMatch(render(other), /Transfer day|Rest day/);
+  }
+});
+
+test("The checked map slot identifies a skipped neighbor before the combined preview", () => {
+  const state = {session: {selected_day: 5, draft: [{type: "remove_stop", target: "bixby"}]}};
+  const describe = load("insertionSlotLabel", {state, acceptedPlan: () => ({}), findRouteLeg: () => null,
+    stopNameForId: () => "Bixby", routeNamePair: () => ({origin: "Hotel", destination: "Bixby"})});
+  const preview = {affected_route_legs: [{origin_id: "hotel"}, {destination_id: "bixby"}]};
+  assert.match(describe(preview), /Day 5.*check the new connection without Bixby/);
+  state.session.draft = [];
+  assert.equal(describe(preview), "between Hotel and Bixby");
+});
 
 test("Sign out is initially hidden, hosted-only, and returns to the itinerary after clearing auth", async () => {
   assert.match(html, /<button[^>]*id="hosted-sign-out"[^>]*hidden[^>]*>Sign out<\/button>/);
@@ -510,14 +537,15 @@ test("an interrupted streamed reply asks to check saved status and does not rese
 test("pin preview separates visits, driving, parking, lodging and incomplete weather", () => {
   const compare = load("mapVisitComparison", {
     state: {session: {draft: [{type:"add_custom_waypoint",parameters: {day:6}}]}, workspace:{geography:{}}},
-    acceptedPlan: () => ({minutes: 53}), dayDriving: plan => new Map([[6, plan.minutes]]),
+    acceptedPlan: () => ({minutes: 53}), dayDriving: plan => new Map([[5, plan.minutes === 53 ? 60 : 48], [6, plan.minutes]]),
     durationLabel: minutes => minutes + " min", previewCaution: () => "Incomplete weather",
   });
   const leg = {properties: {day:6, origin_id:"stearns_wharf", destination_id:"waypoint_x", geometry_source:"runtime_ors_geojson"}};
-  const proposal = {plan_diff: {added_stops:[{stop_id:"waypoint_x"}],lodging_changes:[]},
+  const proposal = {plan_diff: {added_stops:[{day:6,stop_id:"waypoint_x"}],deleted_stops:[{day:5,stop_id:"bridge"}],lodging_changes:[]},
     geography_plan: {minutes: 66, validated_legs:{features:[leg]},
       stops:{features:[{properties:{name:"Harbor",stop_id:"waypoint_x",visit_duration_minutes:90}}]}}};
   const summary = compare(proposal);
+  assert.match(summary, /Day 5 driving 60 min → 48 min\nDay 6 driving/);
   assert.match(summary, /Harbor · 90 min visit.*Day 6 driving 53 min → 66 min.*Same overnight stays.*Garden Street.*Incomplete weather/s);
   leg.properties.geometry_source = "cached_osrm_route_geometry";
   assert.doesNotMatch(compare(proposal), /Garden Street/);

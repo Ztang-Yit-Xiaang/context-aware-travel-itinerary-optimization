@@ -31,7 +31,13 @@ from .draft_types import (  # noqa: F401  (re-exported: callers import these fro
     CompiledDraftPreview,
     ExecutableCandidate,
 )
-from .evaluated_map_stops import MAP_STOP_OPERATIONS, EvaluatedMapStopCompiler, map_stop_route_cells, resolve_map_stops
+from .evaluated_map_stops import (
+    MAP_COMPATIBLE_EDITS,
+    MAP_STOP_OPERATIONS,
+    EvaluatedMapStopCompiler,
+    map_stop_route_cells,
+    resolve_map_stops,
+)
 from .evaluated_stop_edits import (
     ROLE_SOURCE,
     EvaluatedStopDurationCompiler,
@@ -97,14 +103,18 @@ class OperationCompilersMixin:
         *,
         read_only: bool,
     ) -> CompiledDraftPreview:
-        """Rebuild the complete route for confirmed pins and compatible weather repairs."""
+        """Bind pins to the accepted slots, then route the final order after skips and swaps."""
         edits = tuple(row for row in operations if row["type"] not in MAP_STOP_OPERATIONS)
-        if any(row["type"] != "replace_nearby" for row in edits):
+        if any(row["type"] not in MAP_COMPATIBLE_EDITS for row in edits):
             raise WorkspaceError("map_stop_requires_separate_draft", 409)
         self._validate_operations(edits)
         self._reject_conflicts(edits)
         replacements = {}
+        removals = set()
         for row in edits:
+            if row["type"] == "remove_stop":
+                removals.add(row["target"])
+                continue
             candidate_id = _candidate_parameter(row["parameters"])
             candidate = self._candidates[candidate_id]
             if candidate_id in self.parent_stop_ids or row["target"] in replacements:
@@ -136,7 +146,7 @@ class OperationCompilersMixin:
             )
 
         engine = evaluator(prepared)
-        ordered = engine.ordered_visits(stops, replacements)
+        ordered = engine.ordered_visits(stops, replacements, removals)
         # A new bridge between edits is never approximated from the old two legs.
         required = set()
         config = prepared._runtime_inputs()[1]
