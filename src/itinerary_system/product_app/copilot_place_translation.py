@@ -1,9 +1,9 @@
 """Name trip places written in another language with their English catalog names.
 
-The trip catalog, the local parser and the fidelity check all use English place
-names. A message such as "金門大橋停留九十分鐘" names Golden Gate Bridge in
-Chinese, so no local check can tell which stop it means. The provider reads the
-message and returns which exact span of it names which listed place. Nothing
+The local parser and the fidelity check use English place names. For compound
+edits, bind a known Chinese alias such as 金門大橋 to its unique editable place
+before grouping the clauses. For other translations the provider returns
+which exact span of the message names which listed place. Nothing
 else is translated: the span must occur in the message and the place must be
 an editable stop or a registered candidate. The span is then replaced by the
 English name, and the rewritten message runs through the normal pipeline. Its
@@ -65,7 +65,7 @@ _REQUEST_WORDS = re.compile(
     r"第\s*[\d零一二三四五六七八九十两兩]+\s*[天日站个個]|[\d零一二三四五六七八九十百两兩半]+\s*(?:个|個)?\s*"
     r"(?:分鐘|分钟|小時|小时|鐘頭|钟头)|請|请|把|将|將|換成|换成|改成|改为|改為|設為|设为|設成|设成|替換|替换|"
     r"刪除|删除|去掉|取消|移除|跳[过過]|移到|挪到|放到|排在|安排|停留|時間|时间|鎖定|锁定|固定|保留|然後|然后|並且|并且|而且|還有|还有|"
-    r"可以|不能不去|[多少](?:玩|待|逛|停留)|延[长長]|增加|[缩縮]短|[减減]少|"
+    r"可以|不能不去|不去|[多少](?:玩|待|逛|停留)|延[长長]|增加|[缩縮]短|[减減]少|"
     r"之前|之後|之后|以前|以後|以后|前面|後面|后面|最後|最后|一下|其他|其它|不要|不用|別|别|動|动|行程|景點|景点|"
     r"分鐘|分钟|小時|小时|鐘頭|钟头|地方|上午|下午|早上|晚上|中午|這裡|这里|那裡|那里|[並并再和與与及在到從从的了吧嗎吗呢就也都只想要我你它這这那天先換换移挪刪删鎖锁設设改留去]"
 )
@@ -124,17 +124,23 @@ def _only_a_name(span: str) -> bool:
 
 
 def registered_aliases(context: Any) -> dict[str, frozenset[str]]:
-    """Each context place's registered names, casefolded: its own name and aliases, plus the trip
-    catalog's aliases for that place id (PLACE_ALIASES, with the Chinese names)."""
-    from .trip_planning import PLACE_ALIASES
+    """Use the whole catalog, restricted to IDs in this trip's context."""
+    from .california_places import BRIEF_ALIASES
 
     return {
         str(place["place_id"]): frozenset(
             str(alias).casefold()
-            for alias in (place["name"], *place.get("aliases", ()), *PLACE_ALIASES.get(str(place["place_id"]), ()))
+            for alias in (place["name"], *place.get("aliases", ()), *BRIEF_ALIASES.get(str(place["place_id"]), ()))
         )
         for place in context.known_places
     }
+
+
+def _continues_name(suffix: str) -> bool:
+    # "斯坦福大学医院" names the hospital. Taking just the campus prefix
+    # would silently change the target before interpretation.
+    tail = _REQUEST_WORDS.sub(" ", suffix.removeprefix("的"), count=1)
+    return bool(re.match(r"[㐀-鿿]{2}", tail))
 
 
 def resolve_registered_names(context: Any, message: str) -> str:
@@ -153,7 +159,12 @@ def resolve_registered_names(context: Any, message: str) -> str:
     def resolve(match: re.Match[str]) -> str:
         alias = match[0]
         owners = by_name[alias]
-        if len(owners) == 1 and (pid := next(iter(owners))) in places and _only_a_name(alias):
+        if (
+            len(owners) == 1
+            and (pid := next(iter(owners))) in places
+            and _only_a_name(alias)
+            and not _continues_name(message[match.end() :])
+        ):
             return f" {places[pid]} "
         return alias
 
@@ -162,12 +173,18 @@ def resolve_registered_names(context: Any, message: str) -> str:
 
 
 def _names_another_place(aliases: dict[str, frozenset[str]], span: str, place_id: str) -> bool:
-    """True when the span contains a registered name of a place other than ``place_id``, and no
-    registered name of ``place_id`` itself (e.g. 國王峽谷, a Kings Canyon alias, mapped to Sequoia)."""
+    """A shared or conflicting alias cannot be disambiguated by the provider."""
     folded = span.casefold()
-    own = any(alias in folded for alias in aliases.get(place_id, ()))
-    return not own and any(
-        alias in folded for other, names in aliases.items() if other != place_id for alias in names if len(alias) >= 2
+    own = [name for name in aliases.get(place_id, ()) if name in folded]
+    prefix = max((name for name in own if folded.startswith(name)), key=len, default="")
+    if prefix and _continues_name(folded[len(prefix) :]):
+        return True
+    return any(
+        alias in folded and not any(alias != name and alias in name for name in own)
+        for other, names in aliases.items()
+        if other != place_id
+        for alias in names
+        if len(alias) >= 2
     )
 
 
@@ -185,6 +202,8 @@ def apply_place_mentions(context: Any, message: str, parsed: PlaceTranslationSch
             return message
         if not _only_a_name(span):
             return message  # The span would swallow an action, a negation or a value.
+        if any(_continues_name(message[m.end() :]) for m in re.finditer(re.escape(span), message)):
+            return message
         if _names_another_place(aliases, span, mention.place_id):
             return message  # A registered name of one place cannot be mapped to another place.
         if accepted.get(span, mention.place_id) != mention.place_id:

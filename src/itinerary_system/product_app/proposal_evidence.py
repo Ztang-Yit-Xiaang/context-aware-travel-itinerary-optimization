@@ -10,6 +10,7 @@ from typing import Any
 
 from ..plans.models import canonical_duration_constraint, duration_satisfies
 from ..research_artifacts import stable_content_hash
+from .california_places import COPILOT_ALIASES
 from .evaluated_stop_edits import build_role_constraint_evidence
 from .workspace import WorkspaceError
 
@@ -317,39 +318,7 @@ def _copilot_plan_place(stop: Any, *, route_status: str) -> dict[str, Any] | Non
     return {
         "place_id": place_id,
         "name": name,
-        "aliases": tuple(
-            dict.fromkeys(
-                _copilot_name_aliases(name)
-                + {
-                    "kings_canyon_national_park": (
-                        "Kings Canyon",
-                        "King Canyon",
-                        "King Canyons",
-                        "Kings Canyons",
-                        "國王峽谷",
-                        "国王峡谷",
-                    ),
-                    "stanford_university_main_quad": (
-                        "Stanford",
-                        "Stanford University",
-                        "斯坦福",
-                        "斯坦福大学",
-                        "斯坦福大學",
-                        "史丹佛",
-                        "史丹佛大學",
-                    ),
-                    "yosemite_national_park": (
-                        "Yosemite",
-                        "Yosemite National Park",
-                        "Yosemite Valley",
-                        "优胜美地",
-                        "優勝美地",
-                        "优胜美地国家公园",
-                        "優勝美地國家公園",
-                    ),
-                }.get(place_id, ())
-            )
-        ),
+        "aliases": tuple(dict.fromkeys(_copilot_name_aliases(name) + COPILOT_ALIASES.get(place_id, ()))),
         "categories": tuple(categories),
         "region_id": region_id,
         "route_status": route_status,

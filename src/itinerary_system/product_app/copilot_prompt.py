@@ -186,17 +186,30 @@ def build(
         ]
     if verified_dated_trip is not None:
         context_record["verified_dated_trip_parameters"] = verified_dated_trip
+    mentions = []
+    if isinstance(context, CopilotContextV2) and not verified_dated_trip:
+        if not resolved_stop_edits:
+            mentions = named_edit_clauses(context, message)
+        if len(mentions) > 1 or len(resolved_stop_edits) > 1:
+            caps = context_record["capabilities"]
+            # Each row independently permits any subset up to its cardinality.
+            # Showing a redundant singleton ("remove_stop", 1) alongside a
+            # mixed row can make it look exclusive. Never union separate rows.
+            if rows := caps.get("executable_combinations"):
+                maximal = []
+                for row in sorted(rows, key=lambda r: (-r["cardinality"], -len(r["operations"]))):
+                    if not any(set(row["operations"]).issubset(other["operations"]) for other in maximal):
+                        maximal.append(row)
+                caps["executable_combinations"] = maximal
     context_json = _canonical_json(context_record)
     budget = context_character_budget(len(context.allowed_days))
     if len(context_json) > budget:
         raise PromptBudgetError("context_too_large")
-    if isinstance(context, CopilotContextV2) and not resolved_stop_edits and not verified_dated_trip:
-        mentions = named_edit_clauses(context, message)
-        if 2 <= len(mentions) <= 4:
-            # These optional pointers must never crowd out authoritative trip data.
-            grouped = _canonical_json({**context_record, "named_edit_clauses": mentions})
-            if len(grouped) <= budget:
-                context_json = grouped
+    if 2 <= len(mentions) <= 4:
+        # These optional pointers must never crowd out authoritative trip data.
+        grouped = _canonical_json({**context_record, "named_edit_clauses": mentions})
+        if len(grouped) <= budget:
+            context_json = grouped
 
     bounded_history = _bounded_history(history)
     history_json = _canonical_json(bounded_history)

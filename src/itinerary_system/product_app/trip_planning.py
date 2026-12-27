@@ -953,11 +953,18 @@ def trip_request_interpretation(context: Any, message: str) -> CopilotInterpreta
             for key, aliases in PLACE_ALIASES.items()
             if any(alias.casefold() in positive.casefold() for alias in aliases)
         )
-    extension = yosemite and bool(
-        re.search(r"(?:多|加|增|延[長长]|extra|more|extend|add).{0,35}(?:三|3|three)\s*(?:天|days?)", message, re.I)
-    )
     number = _TRIP_NUMBER
-    duration_text = re.sub(rf"\b({number})\s+(?:more|extra|additional)\s+days?\b", r"\1 days", message, flags=re.I)
+    # Only mask ordinals for length detection. "多玩半小时，取消第 3 天…" is
+    # neither a three-day trip nor a three-day extension. Keep the day for edits.
+    duration_text = re.sub(rf"第\s*(?:{number})\s*[天日]", " ", message)
+    extension = yosemite and bool(
+        re.search(
+            r"(?:多|加|增|延[長长]|extra|more|extend|add).{0,35}(?:三|3|three)\s*(?:天|days?)", duration_text, re.I
+        )
+    )
+    duration_text = re.sub(
+        rf"\b({number})\s+(?:more|extra|additional)\s+days?\b", r"\1 days", duration_text, flags=re.I
+    )
     day_matches = list(
         re.finditer(
             rf"(?<![第哪的每那這这\d一二兩两三四五六七八九十])({number})\s*(天|週|周|星期|weeks?|[- ]?days?)",
