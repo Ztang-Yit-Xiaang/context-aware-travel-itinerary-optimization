@@ -1209,6 +1209,7 @@ export function createGeographicMapController({
   let lastDiagnostics = null;
   let suppressNextCameraEvent = false;
   let fittedCamera = null;
+  let fittedWidth = 0, fittedHeight = 0;
   let customMarkers = [];
   let resizeObserver = null;
   let visibilityCleanup = null;
@@ -1317,6 +1318,33 @@ export function createGeographicMapController({
     });
   }
 
+  // Preserve the nearest visible position after a panel reflows over the map.
+  // Include the marker's edge, not just its center, in the clearance.
+  function clearMarkerPosition(point, rect) {
+    const x = Math.max(16, Math.min(rect.width - 16, point.x));
+    const y = Math.max(16, Math.min(rect.height - 16, point.y));
+    const panels = container.closest?.(".geographic-map-stage")?.querySelectorAll?.(
+      ".destination-details, .map-legend, .map-accessibility-panel, .interest-map-summary, .draft-bar:not(.is-idle), .map-attribution",
+    ) || [];
+    const obstacles = Array.from(panels, panel => panel.getBoundingClientRect())
+      .filter(box => box.width && box.height && box.bottom > rect.top && box.top < rect.bottom
+        && box.right > rect.left && box.left < rect.right)
+      .map(box => ({left: box.left - rect.left - 16, right: box.right - rect.left + 16,
+        top: box.top - rect.top - 16, bottom: box.bottom - rect.top + 16}));
+    const clear = (a, b) => !obstacles.some(box =>
+      a > box.left && a < box.right && b > box.top && b < box.bottom);
+    if (clear(x, y)) return {x, y};
+    let best = {x, y}, distance = Infinity;
+    const xs = [x, ...obstacles.flatMap(box => [box.left, box.right])];
+    const ys = [y, ...obstacles.flatMap(box => [box.top, box.bottom])];
+    for (const a of xs) for (const b of ys) {
+      if (a < 16 || a > rect.width - 16 || b < 16 || b > rect.height - 16 || !clear(a, b)) continue;
+      const delta = (a - point.x) ** 2 + (b - point.y) ** 2;
+      if (delta < distance) { best = {x: a, y: b}; distance = delta; }
+    }
+    return best;
+  }
+
   function observeMapSize(nextMap, renderGeneration, validateReady, selectedStop, fitView) {
     let revalidationPending = false;
     let resizeSequence = 0;
@@ -1402,22 +1430,23 @@ export function createGeographicMapController({
           && !nextMap.isMoving() && container.clientWidth >= 32 && container.clientHeight >= 32;
         nextMap.resize();
         if (refit) fitView();
-        else if (recover && exposure === selectedExposure && renderGeneration === generation && map === nextMap && container.isConnected
-            && exposure.cameraSequence === cameraSequence && exposure.scrollKey === scrollKey()
-            && exposure.cameraKey === JSON.stringify(camera()) && !nextMap.isMoving()) {
+        if (recover && exposure === selectedExposure && renderGeneration === generation && map === nextMap && container.isConnected
+            && exposure.scrollKey === scrollKey() && !nextMap.isMoving()
+            && (refit ? fittedCamera === JSON.stringify(camera())
+              : exposure.cameraSequence === cameraSequence && exposure.cameraKey === JSON.stringify(camera()))) {
           const resizedRect = container.getBoundingClientRect();
           if (resizedRect.width >= 32 && resizedRect.height >= 32) {
             const point = nextMap.project(coordinate);
-            const x = Math.max(16, Math.min(resizedRect.width - 16, point.x));
-            const y = Math.max(16, Math.min(resizedRect.height - 16, point.y));
+            const {x, y} = clearMarkerPosition(point, resizedRect);
             if (x !== point.x || y !== point.y) {
               nextMap.panBy([point.x - x, point.y - y], {duration: 0});
-              if (exposure === selectedExposure && renderGeneration === generation && map === nextMap
-                  && container.isConnected && exposure.scrollKey === scrollKey() && !nextMap.isMoving()) {
-                // Our synchronous correction must not revoke the same resize episode.
-                exposure.cameraKey = JSON.stringify(camera());
-                exposure.cameraSequence = cameraSequence;
-              }
+            }
+            if (exposure === selectedExposure && renderGeneration === generation && map === nextMap
+                && container.isConnected && exposure.scrollKey === scrollKey() && !nextMap.isMoving()) {
+              // Our synchronous correction must not revoke the same resize episode.
+              exposure.cameraKey = JSON.stringify(camera());
+              exposure.cameraSequence = cameraSequence;
+              if (refit) fittedCamera = exposure.cameraKey;
             }
           }
         }
@@ -1579,8 +1608,16 @@ export function createGeographicMapController({
         cooperativeGestures: true,
         maxPitch: 0,
       });
+      const rememberFit = () => {
+        fittedCamera = JSON.stringify(camera());
+        fittedWidth = container.clientWidth;
+        fittedHeight = container.clientHeight;
+      };
       if (!map) {
         map = nextMap;
+        // The constructor applies bounds before tiles load. Navigation can
+        // replace this render's load listener while that fit is still visible.
+        if (!initialCamera && paneId === "workspace-map") rememberFit();
         nextMap.getCanvasContainer().addEventListener("pointerdown", (event) => {
           if (event.pointerType === "mouse" && event.button === 0
               && event.target instanceof Element
@@ -1662,7 +1699,7 @@ export function createGeographicMapController({
         && feature.properties.plan_id === activePlanId);
       const fitView = () => {
         nextMap.fitBounds(fittedBounds, fitBoundsOptions);
-        fittedCamera = JSON.stringify(camera());
+        rememberFit();
       };
       removeWindowResize = observeMapSize(nextMap, renderGeneration, validateReady, selectedStop, fitView);
       hideVisualCanvas(nextMap);
@@ -1762,7 +1799,11 @@ export function createGeographicMapController({
           validateReady();
         }));
         nextMap.resize();
-        if (!initialCamera) fitView();
+        // Switching from Explore to Itinerary can replace the resize observer
+        // before it sees the smaller pane. Only redo our own fit for that size.
+        if (!initialCamera || (paneId === "workspace-map"
+            && fittedCamera === JSON.stringify(initialCamera) && fittedCamera === JSON.stringify(camera())
+            && (fittedWidth !== container.clientWidth || fittedHeight !== container.clientHeight))) fitView();
         nextMap.triggerRepaint?.();
       };
       track(nextMap.on("webglcontextlost", () => {

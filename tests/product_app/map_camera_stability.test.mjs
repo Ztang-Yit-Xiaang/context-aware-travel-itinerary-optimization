@@ -422,6 +422,53 @@ test(`in-bounds or previously panned-away stop is not recentered: ${JSON.stringi
   assert.equal(map.pans.length,0);assert.deepEqual(map.view,before);assert.equal(map.fits,fits);
 });
 
+for (const [refit, point] of [[false,{x:116,y:303}],[true,{x:159,y:276}]]) {
+  test(`resizing the chat dock keeps the selected marker clear of the details card (refit=${refit})`, async () => {
+    const pose = {...camera, zoom: 6};
+    const h = controllerHarness({point, pose});
+    const map = await h.render(refit ? null : pose);
+    h.workspace.querySelectorAll = selector => {
+      assert.match(selector, /\.destination-details/);
+      return [{getBoundingClientRect: () => ({
+        left: h.box.left+12, right: h.box.left+532, width: 520,
+        top: h.box.top+10, bottom: h.box.top+296, height: 286,
+      })}];
+    };
+    const fits = map.fits;
+    h.resize(600,600);
+    assert.equal(map.fits, fits + Number(refit));
+    assert.equal(map.pans.length, 1);
+    const projected = map.project(h.stop.geometry.coordinates);
+    close(projected.x, point.x-100);
+    close(projected.y, 312);
+    assert.equal(map.view.zoom, pose.zoom);
+  });
+}
+
+test("a new map resized before its first load refits within the narrower itinerary", async () => {
+  const h = controllerHarness({localStyle: async () => ({style: {}, overview: false})});
+  const loading = await h.controller.render({geography: {}, activePlanId: "parent"});
+  const initial = h.controller.camera();
+  assert.equal(loading.fits, 0);
+  h.notify(484, 600);
+  const current = await h.render(initial);
+  assert.equal(current.fits, 1);
+});
+
+for (const panned of [false, true]) {
+  test(`view replacement during resize only repeats an app-owned fit (panned=${panned})`, async () => {
+    const h = controllerHarness({localStyle: async () => ({style: {}, overview: false})});
+    const map = await h.render();
+    if (panned) { map.view.center[0] += 1; map.emit("move"); }
+    const before = structuredClone(map.view);
+    h.notify(500, 600);
+    const fits = map.fits;
+    const current = await h.render(before);
+    assert.equal(current.fits, (map === current ? fits : 0) + Number(!panned));
+    if (panned) assert.deepEqual(current.view, before);
+  });
+}
+
 test("a previously occluded selected stop does not authorize a resize pan",async()=>{
   const h=controllerHarness({point:{x:60,y:300}});h.setBlocked(true);const map=await h.render();
   h.setBlocked(false);h.resize();assert.equal(map.pans.length,0);
