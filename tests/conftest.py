@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import tempfile
 import uuid
+from contextlib import suppress
 from pathlib import Path
 
 
@@ -13,13 +14,19 @@ def _configure_workspace_temp() -> Path:
     temp_root = repo_root / ".codex_tmp_pytest" / "pytest"
     temp_root.mkdir(parents=True, exist_ok=True)
 
-    probe_file = temp_root / ".write_probe"
+    # xdist workers import this module concurrently. Opening a shared path for
+    # writing can truncate another worker's probe just before its readback.
+    probe_file = temp_root / f".write_probe_{uuid.uuid4().hex}"
     try:
         probe_file.write_text("ok", encoding="utf-8")
         if probe_file.read_text(encoding="utf-8") != "ok":
             raise RuntimeError("workspace temp probe readback failed")
     except OSError as exc:
         raise RuntimeError(f"workspace pytest temp root is not writable: {temp_root}") from exc
+    finally:
+        # Some managed Windows workspaces allow writing but deny deletion.
+        with suppress(OSError):
+            probe_file.unlink()
 
     temp_value = str(temp_root)
     os.environ["TEMP"] = temp_value
