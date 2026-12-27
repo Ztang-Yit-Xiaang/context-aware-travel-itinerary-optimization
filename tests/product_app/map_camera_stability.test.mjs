@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { runInNewContext } from "node:vm";
-import { invalidateMapReadiness } from "../../src/itinerary_system/product_app/static/js/map-controller-v2.js";
+import { invalidateMapReadiness, retainedOverview } from "../../src/itinerary_system/product_app/static/js/map-controller-v2.js";
 
 const root = new URL("../../src/itinerary_system/product_app/static/js/", import.meta.url);
 const source = name => readFileSync(new URL(name, root), "utf8");
@@ -34,7 +34,32 @@ function pinnedTransform(view, width, height) {
   return transform;
 }
 
-function controllerHarness({ point = null, pose = camera, width = 800, height = 600, initialSample = true, noExposureDependencies = false } = {}) {
+test("the local archive covers the actual fitted canvas around the day, including preview controls", () => {
+  const header = {minLon:-123, minLat:33.5, maxLon:-117.5, maxLat:38.5, maxZoom:15};
+  const coast = [-122.485013, 36.599796, -121.765081, 37.83604];
+  for (const [bounds, width, height, padding] of [
+    [coast, 1418, 654, {top:54, left:54, right:54, bottom:150}],
+    [coast, 706, 704, 54],
+    [[-122.48,37.6,-119.5,37.8], 215, 560, 26],
+  ]) {
+    const view = new pinned.Camera(pinnedTransform(camera,width,height), new pinned.Helper(), {bearingSnap:0,zoomSnap:0});
+    const options = {padding, maxZoom:13};
+    const fit = view.cameraForBounds(bounds, options);
+    const transform = pinnedTransform({...camera, zoom:fit.zoom, center:fit.center.toArray()},width,height);
+    const viewport = transform.getBounds().toArray().flat();
+    const retained = retainedOverview(bounds, header, viewport);
+    assert.throws(() => retainedOverview(bounds, header, viewport.slice(1)), /bounds/);
+    const [west,south,east,north] = retained.bounds;
+    for (const [x,y] of [[0,0],[width,height]]) {
+      const {lng, lat} = transform.screenPointToLocation(new vendor.Point(x,y));
+      assert.ok(west <= lng && lng <= east && south <= lat && lat <= north,
+        `missing ${lng},${lat} at ${width} × ${height} from ${retained.bounds}`);
+    }
+    if (width === 706) assert.equal(retained.maxzoom, 6, "keep finer tiles where they cover the map");
+  }
+});
+
+function controllerHarness({ point = null, pose = camera, width = 800, height = 600, initialSample = true, noExposureDependencies = false, localStyle } = {}) {
   const box = { left: 100, top: 150, width, height }, observers = [], frames = new Map(), statuses = [];
   let frameId = 0, lastMap, blocked = false, readyTiles = true;
   const scrollListeners = new Set();
@@ -98,21 +123,21 @@ function controllerHarness({ point = null, pose = camera, width = 800, height = 
     validateDraftWaypoint: noop, textFallbackFor: empty,
     diagnosticsFor: async () => ({ activePlanId: "parent", activePlanContentHash: "hash", activeGeometryHash:"geometry", activeMarkerIds:stop ? ["selected"] : [],gapCount: 0 }),
     loadMapRuntime: async () => ({}), boundsForDay: () => null, boundsForPlans: () => [-122, 36, -121, 37],
-    styleForRetainedCoverage: async () => ({ style: {}, overview: false }), validateBounds: Array.isArray,
+    styleForRetainedCoverage: localStyle || (async () => ({ style: {}, overview: false })), validateBounds: Array.isArray,
     invalidateMapReadiness, hideVisualCanvas: noop, canvasViewportCoverage: () => 1,
     mapTileReadiness: () => ({ tilesLoaded: readyTiles, tileCoverageRatio: readyTiles ? 1 : 0.9 }),
     addInterestAreaLayers: noop, addInterestPointLayers: noop, addRouteLayers: noop,
     addDraftRouteLayers: noop, addPointLayers: noop, addPoiCandidateLayers: noop, addDraftWaypointMarkers: () => [],
     isPosition: v => Array.isArray(v) && v.length === 2 && v.every(Number.isFinite), isFiniteNumber: Number.isFinite,
   });
-  const controller = create({ container, mapConfig: {}, onStatus: status => statuses.push(status) });
+  const controller = create({ container, paneId: localStyle ? "workspace-map" : undefined, mapConfig: {}, onStatus: status => statuses.push(status) });
   const flush = () => { const callbacks = [...frames.values()]; frames.clear(); callbacks.forEach(callback => callback()); };
   const notify = (nextWidth = 600, nextHeight = box.height, { nativeFirst = false } = {}) => {
     box.width = nextWidth; box.height = nextHeight; container.clientWidth = nextWidth; container.clientHeight = nextHeight;
     if (nativeFirst) { lastMap.resize(); lastMap.emit("move"); lastMap.emit("moveend"); lastMap.emit("idle"); }
     observers.at(-1)();
   };
-  return { container, controller, statuses, stop, box, flush, notify,
+  return { container, controller, statuses, stop, box, flush, notify, currentMap: () => lastMap,
     rootScroll,workspace,
     ancestorScroll:()=>scrollListeners.forEach(listener=>listener({target:{contains:element=>element===container}})),
     setBlocked: value => { blocked = value; }, setTiles: value => { readyTiles = value; },
@@ -124,6 +149,45 @@ function controllerHarness({ point = null, pose = camera, width = 800, height = 
     },
     resize: (nextWidth, nextHeight, options) => { notify(nextWidth, nextHeight, options); flush(); } };
 }
+
+test("expanding an app-fitted day requests wider retained tiles and still waits for coverage", async () => {
+  const views = [];
+  const expanded = [-124.57,36,-119.65,37.98];
+  const h = controllerHarness({width:706, height:704, localStyle: async (_url, _base, _bounds, viewport) => {
+    views.push(viewport);
+    const bounds = viewport ? [-135,22,-112.5,41] : [-123.75,32,-112.5,41];
+    return {style:{sources:{local:{bounds}}}, archiveBounds:[bounds], overview:true};
+  }});
+  const first = await h.render();
+  first.getBounds = () => ({toArray: () => [expanded.slice(0,2), expanded.slice(2)]});
+  h.resize(1418,654);
+  h.setTiles(false);
+  first.emit("idle");
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(views, [null, expanded]);
+  const next = h.currentMap();
+  assert.notEqual(next, first);
+  next.getBounds = first.getBounds;
+  next.emit("load");
+  next.emit("idle");
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(views.length, 2, "an actual gap inside the archive must not trigger another refit");
+  h.setTiles(true);
+  first.emit("idle");
+  assert.notEqual(h.container.dataset.mapReady, "true", "the old map cannot acknowledge this preview");
+  next.emit("idle");
+  assert.equal(h.container.dataset.mapReady, "true");
+  assert.equal(h.container.dataset.renderedGeometryHash, "geometry");
+
+  next.view = structuredClone(camera);
+  next.getBounds = () => ({toArray: () => [[-140,36],[-139,37]]});
+  h.setTiles(false);
+  next.emit("idle");
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(views.length, 2, "never reset the traveler's own zoom to repair coverage");
+  assert.notEqual(h.container.dataset.mapReady, "true");
+  h.controller.dispose();
+});
 
 test("a day fitted by the app refits on a phone and waits for fresh tile coverage", async () => {
   const h = controllerHarness({width:750, height:630, initialSample:true});
