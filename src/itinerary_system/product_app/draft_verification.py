@@ -158,12 +158,14 @@ class DraftVerificationMixin:
         stay past closing time or a rest day spent at a required stop is not eligible.
         """
         bundle = self._planning_baseline_bundle or {}
+        profile = bundle.get("effective_parameters") or bundle.get("parameters") or {}
         fields = {
             **daily_limit_fields(day_config),
+            "stay_days": tuple(profile.get("stay_days", ())),
             "official_visit_access": deepcopy(bundle.get("official_visit_access") or {}),
             "rest_day_fixed_stop_ids": tuple(str(stop) for stop in bundle.get("required_stop_ids") or ()),
         }
-        start_date = (bundle.get("effective_parameters") or bundle.get("parameters") or {}).get("start_date")
+        start_date = profile.get("start_date")
         if fields["official_visit_access"] and start_date:
             # The bundle's rows hold the dates of the plan it was made for. An edit can move a
             # stop to another day, so each checked plan is projected onto its own dates.

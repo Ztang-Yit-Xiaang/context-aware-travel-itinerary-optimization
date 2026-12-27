@@ -207,6 +207,7 @@ def test_a_rest_day_cannot_hold_a_stop_the_accepted_plan_required():
         return {failure.code for failure in report.evaluate_final_plan(rested).failures}
 
     assert "rest_days_insufficient" not in codes(config)
+    assert "hotel_stay_changed" in codes(replace(config, stay_days=(3,)))
     assert "rest_days_insufficient" in codes(replace(config, rest_day_fixed_stop_ids=("near",)))
 
 

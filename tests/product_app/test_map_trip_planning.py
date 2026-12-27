@@ -32,6 +32,48 @@ from itinerary_system.product_app.workspace import WorkspaceError, WorkspaceStor
 from itinerary_system.routing import RouteMatrix, RouteMatrixCell
 
 
+@pytest.mark.parametrize(
+    "stay",
+    ["Day 2: Rest at the same hotel. No driving or sightseeing.", "第2天：住原酒店休息，不开车", "第二天：休息一天"],
+)
+@pytest.mark.parametrize("online", [False, True])
+def test_a_pasted_stay_is_explicit_and_survives_followups_without_learning_a_preference(monkeypatch, stay, online):
+    from itinerary_system.product_app.trip_brief import _local_brief
+
+    text = "Day 1: Golden Gate Bridge\n" + stay + "\nDay 3: Stanford"
+
+    async def read(adapter, facts, history, message, instructions, schema):
+        assert stay not in message
+        return _local_brief(message)
+
+    monkeypatch.setattr("itinerary_system.product_app.copilot_answers._ask_trip", read)
+    adapter = SimpleNamespace(provider_name="openai") if online else DeterministicCopilotAdapter()
+    suggestion, event = asyncio.run(plan_from_text(adapter, TravelProfile(), text))
+    assert suggestion.state == "proposal_ready" and event is None
+    data = suggestion.intents[0].parameters
+    params = validate_trip_parameters(data)
+    assert params.stay_days == [2] and not params.needs_suggestions()
+    assert pace_limits(params)[1] == 1
+    assert params.visit_days == {"golden_gate_bridge": 1, "stanford_university_main_quad": 3}
+    followup = resolve_trip_profile(IndividualizedTripParameters(total_days=4), {"parameters": data})
+    assert followup.stay_days == [2]
+    with pytest.raises(WorkspaceError, match="stay_day_conflict"):
+        resolve_trip_profile(IndividualizedTripParameters(total_days=2), {"parameters": data})
+    with pytest.raises(ValueError):
+        validate_trip_parameters({**data, "stay_days": [1]})
+    with pytest.raises(ValueError):
+        validate_trip_parameters({**data, "visit_days": {"golden_gate_bridge": 2}})
+
+
+@pytest.mark.parametrize(
+    "row", ["Day 2: Rest day\nDay 2: Yosemite", "Day 1: Rest day", "Day 3: Stay at the same hotel"]
+)
+def test_ambiguous_hotel_stays_do_not_discard_a_visit_or_an_endpoint(row):
+    text = "Day 1: Golden Gate Bridge\n" + row + "\nDay 3: Stanford"
+    result, _ = asyncio.run(plan_from_text(DeterministicCopilotAdapter(), TravelProfile(), text))
+    assert result.state == "clarification_required"
+
+
 def test_imported_days_start_clean_and_select_a_real_preview_day(tmp_path):
     text = (
         "Los Angeles to San Francisco. I love coastal views.\nDay 1: Stearns Wharf (60 min)\nDay 2: Golden Gate Bridge"

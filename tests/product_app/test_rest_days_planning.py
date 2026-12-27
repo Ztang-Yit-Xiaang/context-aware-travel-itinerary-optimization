@@ -98,6 +98,41 @@ def test_staying_cannot_bypass_a_required_day_closure_or_hotel_change(compact, c
         _three_days(map_replan=compact, **conflict)
 
 
+@pytest.mark.parametrize("compact", [True, False])
+@pytest.mark.parametrize("day", [2, 3])
+def test_pinned_stay_sets_the_rest_quota_and_exact_day_even_at_balanced_pace(compact, day):
+    stops, _ = _fixture()
+    required = {"req0", "req1", "req2"}
+    kwargs = dict(
+        stops={p: stops[p] for p in required},
+        required=required,
+        days=4,
+        map_replan=compact,
+        rest_days_required=0,
+        closed_days={},
+        stay_days=[day],
+    )
+    solution, _ = _three_days(**kwargs)
+    assert [row["day"] for row in solution["days"] if not row["stop_ids"]] == [day]
+    assert solution["objective_value"] == 6
+    with pytest.raises(WorkspaceError, match="stay_hotel_conflict"):
+        _three_days(**kwargs, hotels={"hotel", "end"}, locked_nights={day - 1: "hotel", day: "end"})
+    with pytest.raises(WorkspaceError, match="constraints_infeasible"):
+        _three_days(**kwargs, visit_days={"req0": day})
+    with pytest.raises(WorkspaceError, match="constraints_infeasible"):
+        _three_days(**{**kwargs, "stay_days": [5 - day]}, fixed_days=solution["days"])
+
+
+def test_a_requested_stay_cannot_be_replaced_by_a_preferred_short_outing():
+    stops, _ = _fixture()
+    choices = {k: stops[k] for k in ("req0", "req1", "near0")}
+    choices["near0"]["preference_penalty_minutes"] = -55
+    flexible, _ = _three_days(stops=choices)
+    pinned, _ = _three_days(stops=choices, stay_days=[2])
+    assert flexible["days"][1]["stop_ids"] == ["near0"]
+    assert pinned["days"][1]["stop_ids"] == []
+
+
 def test_stays_match_enumeration_with_two_hotels_day_pins_and_directed_roads():
     stops, matrix = _fixture()
     ids = ("req0", "req1", "req2")
