@@ -146,6 +146,49 @@ def test_a_stay_prices_the_second_night_without_adding_driving(compact, reservat
     assert solution["objective_value"] == pytest.approx(4 + 45)
 
 
+def test_exact_replan_prices_dates_per_subset_instead_of_per_hotel_path(monkeypatch):
+    from itinerary_system.product_app.trip_solver import _Preservation
+
+    # Every active day has unit road minutes. Keeping this feasible baseline
+    # attains the lower bound of six visits plus four nonempty days.
+    rows = [["req1", "req0"], [], ["req2"], ["req3", "req4"], ["req5"]]
+    parent = {
+        "ordered_days": [{"day": d, "stop_ids": ids} for d, ids in enumerate(rows, 1)],
+        "lodging_assignments": {"1": "hotel", "2": "hotel", "3": "near0", "4": "near1"},
+    }
+    stops, matrix = _fixture()
+    wanted = set().union(*rows)
+    price = _Preservation.moves
+    calls = []
+
+    def count(self, day, sequence):
+        calls.append((day, frozenset(sequence)))
+        return price(self, day, sequence)
+
+    monkeypatch.setattr(_Preservation, "moves", count)
+    result = solve_trip(
+        stops={point: stops[point] for point in wanted},
+        hotels={"hotel", "near0", "near1"},
+        required=wanted,
+        matrix=matrix,
+        start="start",
+        end="end",
+        days=len(rows),
+        max_stops_per_day=3,
+        rest_days_required=1,
+        visit_days={"req5": 5},
+        closed_days={"req2": {2}},
+        parent_plan=parent,
+        map_replan=True,
+    )
+    assert result["solver_backend"] == "daily_path_dp"
+    assert result["objective_value"] == result["best_bound"] == 10
+    assert result["preservation_penalty_minutes"] == 0
+    assert [row["stop_ids"] for row in result["days"]] == rows
+    # Each chosen day may be priced again when checking the final solution.
+    assert len(calls) <= len(set(calls)) + len(rows)
+
+
 def test_stays_match_enumeration_with_two_hotels_day_pins_and_directed_roads():
     stops, matrix = _fixture()
     ids = ("req0", "req1", "req2")
