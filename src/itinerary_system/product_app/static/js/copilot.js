@@ -1058,7 +1058,7 @@ export function createCopilotController({
     appendMessage("assistant", message, provider);
   }
 
-  function renderConversation(conversation) {
+  function renderConversation(conversation, initialSnapshot = false) {
     const container = $("#conversation");
     const wasNearBottom = container.scrollHeight - container.scrollTop - container.clientHeight < 80;
     const previousScrollTop = container.scrollTop;
@@ -1075,7 +1075,9 @@ export function createCopilotController({
     renderPreferences(conversation?.preferences);
     if (version !== preferenceVersion) {
       preferenceVersion = version;
-      onPreferenceChange();
+      // The map and forecast already requested this account's preferences
+      // during startup. Only a subsequent change invalidates those requests.
+      if (!initialSnapshot) onPreferenceChange();
     }
     let interactiveIndex = -1;
     for (let index = turns.length - 1; index >= 0; index -= 1) {
@@ -2112,8 +2114,9 @@ export function createCopilotController({
     }));
   }
 
-  async function restoreConversation({ announce = true, signal } = {}) {
+  async function restoreConversation({ announce = true, signal, startup = false } = {}) {
     const origin = conversationOrigin();
+    const initialRevision = getState().session?.revision;
     const epoch = ++restoreEpoch;
     updateProviderPresentation();
     let received = false;
@@ -2137,7 +2140,8 @@ export function createCopilotController({
       if (!adoptSession(payload.session, projection)) return { status: "superseded" };
       conversationOrigin();
       recallInFlight(payload.conversation);
-      renderConversation({ ...payload.conversation, preferences: payload.preferences });
+      const initialSnapshot = startup && !lastConversation && !projection && payload.session.revision === initialRevision;
+      renderConversation({ ...payload.conversation, preferences: payload.preferences }, initialSnapshot);
       if (announce) setLifecycle("idle", "Conversation restored");
       return { status: "restored" };
     } catch (error) {

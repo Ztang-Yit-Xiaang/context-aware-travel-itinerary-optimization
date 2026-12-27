@@ -42,6 +42,28 @@ function harness(api, streamMessage, map = {}) {
     text: () => descendants(element("#conversation")).map(node => node.textContent).join(" ") };
 }
 
+test("the initial chat snapshot does not restart nearby and dated requests, later changes do", async () => {
+  let changes = 0, version = "first";
+  const h = harness(() => ({ session: session(), conversation: conversation("current"), preferences: {version} }),
+    undefined, { onPreferenceChange() { changes++; } });
+  assert.ok(await h.controller.restore({startup: true}));
+  assert.ok(await h.controller.restore());
+  assert.equal(changes, 0);
+  version = "second";
+  assert.ok(await h.controller.restore());
+  assert.equal(changes, 1);
+  assert.ok(await h.controller.restore());
+  assert.equal(changes, 1);
+});
+
+test("startup with a newer revision still refreshes preference-dependent data", async () => {
+  let changes = 0;
+  const h = harness(() => ({ session: session(25), conversation: conversation("current"), preferences: {version:"new"} }),
+    undefined, { onPreferenceChange() { changes++; } });
+  assert.ok(await h.controller.restore({startup: true}));
+  assert.equal(changes, 1);
+});
+
 test("late conversation snapshot cannot resurrect a draft already undone at a newer revision", async () => {
   const reply = deferred();
   const h = harness(() => reply.promise);
