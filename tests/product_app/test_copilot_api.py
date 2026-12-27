@@ -260,6 +260,35 @@ def test_openai_compound_edits_are_grounded_in_one_typed_turn(api) -> None:
             assert interpretation["state"] == "clarification_required", (text, proposed)
             assert [i["type"] for i in interpretation["intents"]] == ["request_clarification"]
 
+    # Both names are in the trip catalog, outside the narrower repair list.
+    # The day is the visit's current position, not a request to shorten the trip.
+    proposed = [
+        visit("golden_gate_bridge", 90),
+        dict(type="remove_stop", target_stop_id="stanford_university_main_quad"),
+    ]
+    campus = "把金门大桥的停留时间改为 90 分钟，取消第 2 天的斯坦福大学。"
+    for text, valid in (
+        (campus, True),
+        ("金门大桥改为90分钟，如果下雨就取消第 2 天的斯坦福大学。", False),
+        (campus.replace("第 2 天的", ""), True),
+        ("把金門大橋改成九十分鐘，取消第 二 天的史丹佛大學。", True),
+        (campus.replace("第 2 天", "第 1 天"), False),
+        (campus.replace("取消", "别取消"), False),
+    ):
+        calls.clear()
+        response = _message(client, session, headers, text=text)
+        assert response.status_code == 200
+        result = response.json()
+        assert result["session"] == session and result["turn"]["user_message"] == text
+        answer = result["turn"]["interpretation"]
+        if valid:
+            assert answer["state"] == "proposal_ready", (text, answer["assistant_message"], calls)
+            assert calls == ["OpenAIInterpretationSchemaV2"]
+            assert [{k: v for k, v in i.items() if v is not None} for i in answer["intents"]] == proposed
+        else:
+            assert answer["state"] == "clarification_required", text
+            assert [i["type"] for i in answer["intents"]] == ["request_clarification"]
+
     # Reordering a pair uses two operations. A wrong day or a proven overflow
     # needs a correction from the traveler, not an attempt to fit a subset.
     order = "Visit Kings Canyon National Park before Sequoia National Park"

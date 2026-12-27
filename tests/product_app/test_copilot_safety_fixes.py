@@ -269,6 +269,35 @@ def test_the_prompt_of_a_twenty_one_day_plan_is_compact_and_under_the_cap(live):
         build(oversized, (), "Move Stearns Wharf to day 12.")
 
 
+def test_batch_prompt_only_drops_redundant_combinations(live):
+    _, _, _, context = live
+    request = "Give Golden Gate Bridge 90 minutes and remove Stanford"
+    caps = context.capabilities
+    rows = caps["executable_combinations"]
+    sent = _context_section(build(context, (), request).input)["capabilities"]["executable_combinations"]
+    assert any({"remove_stop", "set_stop_duration"} <= set(r["operations"]) for r in sent)
+    assert not any(r["operations"] == ["remove_stop"] for r in sent)
+    # Every original combination is still covered, and none was invented.
+    for row in rows:
+        assert any(
+            set(row["operations"]) <= set(r["operations"]) and row["cardinality"] <= r["cardinality"] for r in sent
+        )
+    assert all(dict(r, operations=tuple(r["operations"])) in rows for r in sent)
+    assert context.capabilities["executable_combinations"] == rows
+
+    # A narrow row with a larger allowance is not redundant. A different
+    # standalone operation must not become combinable with either row.
+    limited = (
+        dict(operations=("remove_stop",), cardinality=3),
+        dict(operations=("remove_stop", "set_stop_duration"), cardinality=2),
+        dict(operations=("move_day",), cardinality=1),
+    )
+    restricted = replace(context, capabilities={**caps, "executable_combinations": limited})
+    assert _context_section(build(restricted, (), request).input)["capabilities"]["executable_combinations"] == [
+        dict(row, operations=list(row["operations"])) for row in limited
+    ]
+
+
 def test_a_twenty_one_day_plan_with_eight_candidates_passes_the_context_contract(live):
     _, _, _, context = live
     long_context = _twenty_one_day_context(context)
@@ -428,10 +457,41 @@ def test_a_registered_alias_cannot_be_translated_to_another_place(live):
     assert apply_place_mentions(context, message, _mention("國王峽谷", "kings_canyon_national_park")) == (
         "Kings Canyon National Park 停留九十分鐘"
     )
-    # A name that is no registered alias still maps to the listed place the provider chose.
+    # A name outside the repair list still maps to the matching trip place.
     assert apply_place_mentions(context, "金門大橋停留九十分鐘", _mention("金門大橋", "golden_gate_bridge")) == (
         "Golden Gate Bridge 停留九十分鐘"
     )
+
+
+def test_a_numbered_visit_day_is_not_a_yosemite_extension(live):
+    from itinerary_system.product_app.trip_planning import trip_request_interpretation
+
+    _, _, _, context = live
+    for label in ("第三天", "第 3 天"):
+        request = f"在 Golden Gate Bridge 多玩半小时，取消{label}的 Yosemite National Park。"
+        assert trip_request_interpretation(context, request) is None
+
+
+def test_ambiguous_registered_chinese_name_never_selects_a_provider_chosen_stop(live):
+    from itinerary_system.product_app.copilot_place_translation import resolve_registered_names
+
+    _, _, _, context = live
+    message = "把金门大桥改为90分钟，取消斯坦福大学"
+    assert apply_place_mentions(context, message, _mention("金门大桥", "sequoia_national_park")) == message
+    hospital = message + "医院"
+    assert "斯坦福大学医院" in resolve_registered_names(context, hospital)
+    for span in ("斯坦福大学", "斯坦福大学医院"):
+        assert apply_place_mentions(context, hospital, _mention(span, "stanford_university_main_quad")) == hospital
+    ambiguous = replace(
+        context,
+        known_places=tuple(
+            {**p, "aliases": ("斯坦福大学",)} if p["place_id"] == "sequoia_national_park" else p
+            for p in context.known_places
+        ),
+    )
+    assert "斯坦福大学" in resolve_registered_names(ambiguous, message)
+    for pid in ("sequoia_national_park", "stanford_university_main_quad"):
+        assert apply_place_mentions(ambiguous, message, _mention("斯坦福大学", pid)) == message
 
 
 def test_a_stubbed_mismatched_translation_leads_to_a_clarification(live):

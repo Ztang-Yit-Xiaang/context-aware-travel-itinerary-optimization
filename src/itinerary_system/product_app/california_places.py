@@ -40,7 +40,12 @@ class Place:
     outdoor: bool = False
     forecast_tags: tuple[str, ...] = ()
     closed_weekdays: tuple[int, ...] = ()
+    chat_variants: tuple[str, ...] = ()
 
+
+_KINGS_ZH = ("國王峽谷", "国王峡谷")
+_YOSEMITE_ZH = ("优胜美地", "優勝美地")
+_STANFORD_ZH = ("斯坦福", "斯坦福大学", "斯坦福大學", "史丹佛", "史丹佛大學")
 
 # A short list of weekday exclusions is a coarse filter only. It never
 # establishes availability, opening hours, or permission to enter.
@@ -61,8 +66,24 @@ PLACES = MappingProxyType(
         "hearst_castle": Place(
             ("Hearst Castle", "赫斯特城堡", "赫氏古堡", "赫斯特古堡"), "repair", forecast_tags=("historical",)
         ),
-        "kings_canyon_national_park": Place(("Kings Canyon", "國王峽谷", "国王峡谷"), "repair"),
-        "yosemite_national_park": Place(("Yosemite", "優勝美地", "优胜美地"), "repair", theme="nature", outdoor=True),
+        "kings_canyon_national_park": Place(
+            ("Kings Canyon", *_KINGS_ZH),
+            "repair",
+            chat_variants=("King Canyon", "King Canyons", "Kings Canyons", *_KINGS_ZH),
+        ),
+        "yosemite_national_park": Place(
+            ("Yosemite", *reversed(_YOSEMITE_ZH)),
+            "repair",
+            theme="nature",
+            outdoor=True,
+            chat_variants=(
+                "Yosemite National Park",
+                "Yosemite Valley",
+                *_YOSEMITE_ZH,
+                "优胜美地国家公园",
+                "優勝美地國家公園",
+            ),
+        ),
         "sequoia_national_park": Place(("Sequoia", "紅杉國家公園", "红杉国家公园"), "repair"),
         BIXBY: Place(("Bixby", "比克斯比大橋", "比克斯比大桥"), "repair"),
         POINT_LOBOS: Place(
@@ -119,7 +140,12 @@ PLACES = MappingProxyType(
             forecast_tags=("coast", "scenic_stop"),
         ),
         "stanford_university_main_quad": Place(
-            ("Stanford", "斯坦福", "史丹佛"), "trip", theme="culture", outdoor=True, forecast_tags=("culture",)
+            ("Stanford", *_STANFORD_ZH, "史丹佛大学"),
+            "trip",
+            theme="culture",
+            outdoor=True,
+            forecast_tags=("culture",),
+            chat_variants=("Stanford University", *_STANFORD_ZH),
         ),
         "stearns_wharf": Place(
             ("Stearns Wharf", "斯特恩码头", "斯特恩碼頭"), "trip", theme="coast", outdoor=True, forecast_tags=("coast",)
@@ -160,6 +186,9 @@ PLACES = MappingProxyType(
 # Keep request scopes distinct. Only a reviewed indoor stop, or a sourced
 # indoor tag in choice learning, counts as evidence of shelter.
 BRIEF_ALIASES = {key: place.aliases for key, place in PLACES.items()}
+# The compact provider context has a frozen ordering and a verified hash.
+# Extra local spellings must not change its contents or widen repair scope.
+COPILOT_ALIASES = {key: (p.aliases[0], *p.chat_variants) for key, p in PLACES.items() if p.chat_variants}
 PLACE_ALIASES = {key: p.aliases for key, p in PLACES.items() if p.scope == "repair"}
 TRIP_PLACE_IDS = frozenset(key for key, p in PLACES.items() if p.scope in {"repair", "trip"})
 CITY_VISITS = frozenset(_CITY_IDS)
