@@ -401,10 +401,10 @@ class FrozenDraftCompiler(DraftVerificationMixin, OperationCompilersMixin):
         normalized = tuple(_operation_record(operation) for operation in operations)
         if not normalized:
             raise WorkspaceError("draft_is_empty")
-        # A removal combines with other edits, except on a dated whole-trip plan: there it stays its
-        # own draft so dated access and corridor checks are never skipped.
+        # Preserve the separate-draft boundary for the fixed dated itinerary.
         if (
             self._planning_baseline_bundle is not None
+            and self._unsupported_product_operation("remove_stop")
             and any(row["type"] == "remove_stop" for row in normalized)
             and len(normalized) != 1
         ):
@@ -1112,9 +1112,19 @@ class FrozenDraftCompiler(DraftVerificationMixin, OperationCompilersMixin):
         # core does not read flexible marks or route preferences, so those stay
         # off rather than imply an effect.
         if operation_type == "remove_stop":
-            # Whole-trip planning matrices can contain table-only bypasses,
-            # and a removal must not discard dated access or corridor checks.
-            return not self._coherent_product or self._planning_baseline_bundle is not None
+            # For a verified replan, _prepare_day_routes checks the new bypass
+            # (including table-only legs and avoidance) before evaluation.
+            # Keep fixed dated itineraries and incomplete snapshots closed.
+            bundle = self._planning_baseline_bundle
+            return not self._coherent_product or (
+                bundle is not None
+                and (
+                    bundle.get("schema_version") != "trip-planning-bundle-v1"
+                    or not bundle.get("effective_parameters")
+                    or bool(bundle.get("official_visit_access"))
+                    or bool(bundle["effective_parameters"].get("start_date"))
+                )
+            )
         return self._coherent_product and operation_type in {
             "mark_flexible",
             "route_feedback",

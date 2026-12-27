@@ -57,3 +57,13 @@ test("a map-stop preview that adds a different stop is refused", { skip: !contra
     assert.equal(await functions.normalizeEvaluatedPreviewResponse(forged, structuredClone(expected)), null);
   }
 });
+
+test("a combined pin and skip cannot drop the wrong original stop", {skip: !contractPath}, async () => {
+  const {actual, functions, expected} = load();
+  if (!expected.draft.some(row => row.type === "remove_stop")) return;
+  const forged = structuredClone(actual.preview);
+  for (const proposal of [forged.proposal, forged.session.proposal]) {
+    proposal.plan_diff.deleted_stops[0].stop_id = "unrelated_visit";
+  }
+  assert.equal(await functions.normalizeEvaluatedPreviewResponse(forged, expected), null);
+});

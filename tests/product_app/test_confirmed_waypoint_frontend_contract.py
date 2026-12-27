@@ -105,12 +105,14 @@ def test_route_checked_draft_is_not_presented_as_evaluated_or_previewable() -> N
     assert 'state.typedImpact.status !== "loading"' in helper
     assert "!canRunEvaluatedPreview()" in helper
     assert (
-        "This draft can combine map stops and weather replacements. Undo incompatible edits before previewing."
+        "This draft can combine map stops, skipped visits and weather replacements. Undo incompatible edits before previewing."
         in source
     )
     assert "state.session.draft.length === 0 || hasRouteCheckedOnlyDraft()" in source
     assert "if (hasRouteCheckedOnlyDraft())" in source
-    assert "Keep only compatible map stops and weather replacements in this draft to preview it." in source
+    assert (
+        "Keep only compatible map stops, skipped visits and weather replacements in this draft to preview it." in source
+    )
 
 
 def test_controller_renders_only_validated_draft_routes_and_edit_only_custom_drag() -> None:

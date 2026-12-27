@@ -1253,7 +1253,7 @@ body { background: var(--wash); }
 .draft-bar:has(.preview-progress) > :is(strong, span) { display: none; }
 .draft-bar:has(.preview-progress) { grid-template-columns: 1fr 1fr; }
 .draft-bar:has(.preview-progress) > button { grid-row: 2; }
-.repair-card [data-panel-preview-claim] { font-weight: 650; color: var(--teal-dark); line-height: 1.55; }
+.repair-card [data-panel-preview-claim] { white-space: pre-line; font-weight: 650; color: var(--teal-dark); line-height: 1.55; }
 .map-stage:has(.draft-bar.is-idle) .map-legend { bottom: 14px; }
 .map-stage:has(.draft-bar.is-idle) .map-attribution { bottom: 8px; font-size: 11px; }
 

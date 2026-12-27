@@ -406,9 +406,8 @@ def test_a_day_budget_follows_its_stop_and_still_binds_the_day_it_was_set_for():
     }
 
 
-@pytest.fixture(scope="module")
-def four_hour_day():
-    parameters = DayFitParameters(
+def _four_hour_request():
+    return DayFitParameters(
         start_city="San Francisco",
         end_city="Los Angeles",
         total_days=2,
@@ -424,9 +423,43 @@ def four_hour_day():
         overnight_ids=[],
         timed_id=GOLDEN_GATE,
     )
+
+
+@pytest.fixture(scope="module")
+def four_hour_day():
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(replanner, "read_official_sources", _open_official_sources)
-        yield Trip().replan(parameters)
+        yield Trip().replan(_four_hour_request())
+
+
+def test_a_skip_and_a_duration_share_one_checked_preview_with_the_original_budget(monkeypatch):
+    monkeypatch.setattr(replanner, "read_official_sources", _open_official_sources)
+    trip = Trip().replan(_four_hour_request())
+    assert trip.compiler.capabilities()["operations"]["remove_stop"]["preview_executable"]
+    original = trip.plan["content_hash"]
+    skip = {"type": "remove_stop", "target": GRIFFITH, "parameters": {}}
+    refused = trip.preview(skip, stay(GOLDEN_GATE, 240))
+    assert refused["state"] == "ineligible"
+    assert failure_codes(refused) == {"traveler_day_time_limit_exceeded"}
+    with pytest.raises(WorkspaceError):
+        trip.accept()
+    trip.service.workspace.clear_draft(trip._refresh())
+    proposal = trip.preview(stay(GOLDEN_GATE, 105), skip)
+    assert proposal["state"] == "eligible"
+    assert trip.plan["content_hash"] == original
+    trip.accept()
+    assert trip.plan["sequence"] == [GOLDEN_GATE]
+    assert _visit_minutes(trip, GOLDEN_GATE) == 105
+    assert trip.plan["ordered_days"][1] == {"day": 2, "stop_ids": []}
+    matrix, config, _ = trip.compiler._runtime_inputs()
+    leg = matrix.cell(config.start_anchor_by_day[2], config.end_anchor_by_day[2])
+    leg.require_publication_eligible()
+    assert len(leg.geometry) >= 2 and leg.require_duration_s() > 0
+    assert failure_codes(trip.preview(stay(GOLDEN_GATE, 240))) == {"traveler_day_time_limit_exceeded"}
+
+
+def test_reviewed_fixed_swap_does_not_enable_unrestricted_skips(monday_on_day_six):
+    assert not monday_on_day_six.compiler.capabilities()["operations"]["remove_stop"]["preview_executable"]
 
 
 def test_versions_compared_together_share_one_read_of_the_official_pages(four_hour_day, monkeypatch):

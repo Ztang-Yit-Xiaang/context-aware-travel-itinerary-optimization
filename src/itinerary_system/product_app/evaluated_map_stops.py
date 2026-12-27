@@ -24,6 +24,7 @@ from .island_excursion import EXCURSION, PORT
 from .workspace import WorkspaceError, WorkspaceStore
 
 MAP_STOP_OPERATIONS = frozenset(WorkspaceStore.CONFIRMED_MAP_OPERATIONS)
+MAP_COMPATIBLE_EDITS = frozenset({"replace_nearby", "remove_stop"})
 METHOD_ID = "typed_map_stop_insertion_v1"
 
 
@@ -135,7 +136,7 @@ class EvaluatedMapStopCompiler:
             **(daily_limits or {}),
         )
 
-    def ordered_visits(self, stops, replacements):
+    def ordered_visits(self, stops, replacements, removals):
         """Resolve each action against its original slot before requesting new connecting roads."""
         parent_order = _ordered_stop_ids(self._parent)
         existing = {stop_id for ids in parent_order.values() for stop_id in ids}
@@ -152,6 +153,8 @@ class EvaluatedMapStopCompiler:
             leg = insertion["route_leg_id"]
             if leg.startswith("swap_visit__"):
                 target = leg.removeprefix("swap_visit__")
+                if target in removals:
+                    raise WorkspaceError("draft_conflicts_with_removal", 409)
                 if target in swaps or (a, target, b) not in zip(path, path[1:], path[2:], strict=False):
                     raise WorkspaceError("map_stop_insertion_slot_stale", 409)
                 swaps[target] = waypoint_id
@@ -167,7 +170,8 @@ class EvaluatedMapStopCompiler:
             rebuilt = []
             for stop_id in ids:
                 rebuilt.extend(before.get((day, stop_id), []))
-                rebuilt.append(swaps.get(stop_id, stop_id))
+                if stop_id not in removals:
+                    rebuilt.append(swaps.get(stop_id, stop_id))
             rebuilt.extend(before.get((day, self._end_anchors.get(day)), []))
             ordered[day] = rebuilt
         return ordered
