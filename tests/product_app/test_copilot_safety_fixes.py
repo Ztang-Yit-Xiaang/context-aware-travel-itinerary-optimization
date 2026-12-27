@@ -24,6 +24,7 @@ import pytest
 from openai.lib._pydantic import to_strict_json_schema
 
 from itinerary_system.product_app import (
+    california_places,
     official_travel,
     official_visit_hours,
     service_places,
@@ -399,7 +400,7 @@ def _js_hosts() -> set[str]:
 
 
 def _official_hosts() -> set[str]:
-    hosts = set()
+    hosts = {urlsplit(entry.source).hostname for entry in california_places.PARKING.values()}
     for module in (official_travel, official_visit_hours, trip_replanner):
         for value in vars(module).values():
             for item in value.values() if isinstance(value, dict) else (value,):
@@ -409,6 +410,7 @@ def _official_hosts() -> set[str]:
 
 
 def test_the_message_link_allow_list_is_exactly_the_official_source_hosts():
+    assert "www.lawa.org" in _official_hosts()
     assert _js_hosts() == _official_hosts()
 
 
