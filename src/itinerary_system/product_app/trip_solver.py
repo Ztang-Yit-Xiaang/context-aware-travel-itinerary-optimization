@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 import time
 from functools import lru_cache
-from itertools import permutations
+from itertools import combinations, permutations
 
 import numpy as np
 from scipy.optimize import Bounds, LinearConstraint, milp
@@ -13,6 +13,43 @@ from scipy.sparse import coo_matrix
 
 from ..daily_limits import REST_DAY_MAX_DRIVING_MINUTES
 from .workspace import WorkspaceError
+
+
+class _Preservation:
+    """Soft tradeoffs in objective minutes, never elapsed time or road evidence."""
+
+    # About one standard visit to change a night, less for moving a visit,
+    # and only a small detour to retain its order. New days have no baseline.
+    NIGHT, MOVE, INVERSION = 45, 20, 5
+
+    def __init__(self, parent, days, stops):
+        rows = parent["ordered_days"] if parent else ()
+        # The final lodging label is not an overnight decision on either trip.
+        self.nights = {d: parent["lodging_assignments"][str(d)] for d in range(1, min(days, len(rows)))}
+        self.visits = {p: row["day"] for row in rows for p in row["stop_ids"] if p in stops}
+        self.pairs = tuple(pair for row in rows for pair in combinations((p for p in row["stop_ids"] if p in stops), 2))
+
+    def hotel(self, day, dest):
+        return self.NIGHT if self.nights.get(day, dest) != dest else 0
+
+    def moves(self, day, sequence):
+        if not self.visits:
+            return 0
+        return self.MOVE * sum(self.visits.get(p, day) != day for p in sequence)
+
+    def order(self, sequence):
+        if not self.pairs:
+            return 0
+        index = {p: i for i, p in enumerate(sequence)}
+        return self.INVERSION * sum(index[a] > index[b] for a, b in self.pairs if a in index and b in index)
+
+    def total(self, routes):
+        return sum(
+            self.hotel(row["day"], row["end_anchor_id"])
+            + self.moves(row["day"], row["stop_ids"])
+            + self.order(row["stop_ids"])
+            for row in routes
+        )
 
 
 def _compact_map_route(
@@ -27,6 +64,7 @@ def _compact_map_route(
     closed_days,
     rest_days_required,
     stay_days,
+    preserve,
 ):
     """Exact daily paths for small, mandatory-only trips.
 
@@ -48,6 +86,7 @@ def _compact_map_route(
                 raise WorkspaceError("trip_planning_solver_timeout", 409)
             mask = sum(bits[p] for p in sequence)
             visit = sum(float(stops[p].get("visit_duration_minutes", 45)) for p in sequence)
+            order = preserve.order(sequence)
             prefix = travel(origin, sequence[0]) + sum(
                 travel(u, v) for u, v in zip(sequence, sequence[1:], strict=False)
             )
@@ -56,8 +95,10 @@ def _compact_map_route(
                 if not math.isfinite(drive) or drive > max_drive or drive + visit > max_day:
                     continue
                 key = mask, dest
-                if key not in best or drive < best[key][0]:
-                    best[key] = drive, sequence
+                # A different permutation can be slightly slower but keep the
+                # original order. Check time limits before pricing that tradeoff.
+                if key not in best or drive + order < best[key][0]:
+                    best[key] = drive + order, sequence
         return [(mask, dest, cost, seq) for (mask, dest), (cost, seq) in best.items()]
 
     day_masks = {day: sum(bits[p] for p, d in visit_days.items() if d == day) for day in range(1, days + 1)}
@@ -72,8 +113,9 @@ def _compact_map_route(
                 raise WorkspaceError("trip_planning_solver_timeout", 409)
             if rests and day > 1 and origin in destinations and not day_masks[day]:
                 key = used, origin, rests - 1
-                if key not in following or cost < following[key][0]:
-                    following[key] = cost, (*path, (origin, (), origin))
+                total = cost + preserve.hotel(day, origin)
+                if key not in following or total < following[key][0]:
+                    following[key] = total, (*path, (origin, (), origin))
             later_active = days - day - rests
             if day in stay_days or later_active < 0:
                 continue
@@ -81,11 +123,11 @@ def _compact_map_route(
             minimum = max(1, remaining - later_active * max_count)
             maximum = min(max_count, remaining - later_active)
             for count in range(minimum, maximum + 1):
-                for mask, dest, drive, seq in options(origin, destinations, count):
+                for mask, dest, priced, seq in options(origin, destinations, count):
                     if (used | closed) & mask or mask & pinned != day_masks[day]:
                         continue
                     key = used | mask, dest, rests
-                    total = cost + drive
+                    total = cost + priced + preserve.hotel(day, dest) + preserve.moves(day, seq)
                     if key not in following or total < following[key][0]:
                         following[key] = total, (*path, (origin, seq, dest))
         layer = following
@@ -129,6 +171,7 @@ def solve_trip(
     time_limit=12,
     max_stops_per_day=None,
     fixed_days=None,
+    parent_plan=None,
     map_replan=False,
     locked_nights=None,
     visit_days=None,
@@ -137,7 +180,7 @@ def solve_trip(
     rest_day_max_drive=None,
     stay_days=(),
 ):
-    """Minimize road minutes plus a declared 15-minute penalty per new stop.
+    """Minimize road, optional visit and (on a revision) preservation costs.
 
     Each day has either a path through one or more visits or a stay at
     the previous hotel, up to the requested rest quota. Positive elapsed
@@ -201,6 +244,14 @@ def solve_trip(
     if any(not set(nights[d - 1]).intersection(nights[d]) for d in stay_days):
         raise WorkspaceError("trip_planning_stay_hotel_conflict", 409)
     max_count = min(len(names) - (days - rest_days_required) + 1, max_stops_per_day or len(names))
+    preserve = _Preservation(parent_plan, days, stops)
+
+    def finish(solution):
+        if parent_plan:
+            solution["objective"] += " plus changes to accepted nights, visit days and order"
+            solution["preservation_penalty_minutes"] = preserve.total(solution["days"])
+        return solution
+
     if (
         map_replan
         and not evening
@@ -210,7 +261,7 @@ def solve_trip(
         and max_count <= 3
         and len(hotels) <= 9
     ):
-        return _compact_map_route(
+        solution = _compact_map_route(
             stops,
             nights,
             minutes,
@@ -222,7 +273,9 @@ def solve_trip(
             closed_days or {},
             rest_days_required,
             stay_days,
+            preserve,
         )
+        return finish(solution)
 
     visits, arrivals, starts, ends, arcs, end_times = {}, {}, {}, {}, {}, {}
     drive_by_day, stays = {}, {}
@@ -240,12 +293,13 @@ def solve_trip(
         for point in start_options:
             starts[day, point] = variable()
         for point in end_options:
-            ends[day, point] = variable()
+            ends[day, point] = variable(cost=preserve.hotel(day, point))
         constraint({starts[day, h]: 1 for h in start_options}, 1, 1)
         constraint({ends[day, h]: 1 for h in end_options}, 1, 1)
         end_times[day] = variable(binary=False)
         for point in names:
-            visits[day, point] = variable(cost=optional_visit_cost(stops[point], day) if point not in required else 0.0)
+            optional = optional_visit_cost(stops[point], day) if point not in required else 0.0
+            visits[day, point] = variable(cost=optional + preserve.moves(day, (point,)))
             if closed_days and day in closed_days.get(point, ()):
                 constraint({visits[day, point]: 1}, 0, 0)
             if point in visit_days:
@@ -335,6 +389,22 @@ def solve_trip(
             )
     for point in names:
         constraint({visits[d, point]: 1 for d in range(1, days + 1)}, 1 if point in required else 0, 1)
+    for a, b in preserve.pairs:
+        # If both old visits occur on this day, finish a before b or pay once.
+        # A missing a has zero arrival, a missing b releases the whole day.
+        # Inserting another visit between the two does not break their order.
+        inverted = variable(cost=preserve.INVERSION)
+        for day in range(1, days + 1):
+            constraint(
+                {
+                    arrivals[day, a]: 1,
+                    visits[day, a]: float(stops[a].get("visit_duration_minutes", 45)),
+                    arrivals[day, b]: -1,
+                    visits[day, b]: max_day,
+                    inverted: -max_day,
+                },
+                high=max_day,
+            )
     if rest_days_required > 0:
         rest = {}
         constraint({i: 1 for choices in stays.values() for i in choices.values()}, high=rest_days_required)
@@ -430,7 +500,7 @@ def solve_trip(
         if point != destination or set(sequence) != selected_visits or len(sequence) != len(selected_visits):
             raise WorkspaceError("trip_planning_solver_path_invalid", 409)
         routes.append({"day": day, "start_anchor_id": origin, "end_anchor_id": destination, "stop_ids": sequence})
-    return {
+    solution = {
         "days": routes,
         "solver_backend": "scipy_highs_milp",
         "status": "OPTIMAL" if result.status == 0 else "FEASIBLE",
@@ -443,3 +513,4 @@ def solve_trip(
         "variables": len(objective),
         "constraints": len(entries),
     }
+    return finish(solution)

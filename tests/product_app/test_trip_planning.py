@@ -326,6 +326,35 @@ def test_solver_keeps_the_requested_path_when_a_reorder_would_be_faster():
     assert result["objective_value"] == pytest.approx(29)
 
 
+@pytest.mark.parametrize("compact", [True, False])
+def test_revising_prices_changes_but_the_clock_only_counts_roads_and_visits(compact):
+    matrix, _ = _matrix()
+    args = dict(
+        stops={"a": {}, "b": {}},
+        hotels={"hotel"},
+        matrix=matrix,
+        required={"a", "b"},
+        start="start",
+        end="end",
+        days=2,
+        map_replan=compact,
+        parent_plan={
+            "ordered_days": [{"day": 1, "stop_ids": ["b"]}, {"day": 2, "stop_ids": ["a"]}],
+            "lodging_assignments": {"1": "hotel"},
+        },
+    )
+    # Keeping both days costs 19 extra road minutes, within the soft budget.
+    kept = solve_trip(**args, max_drive=17, max_day=62)
+    assert [d["stop_ids"] for d in kept["days"]] == [["b"], ["a"]]
+    assert kept["objective_value"] == pytest.approx(29)
+    assert kept["preservation_penalty_minutes"] == 0
+    # Now only the 10-minute route fits. The change penalty cannot block it.
+    changed = solve_trip(**args, max_drive=7, max_day=52)
+    assert [d["stop_ids"] for d in changed["days"]] == [["a"], ["b"]]
+    assert changed["preservation_penalty_minutes"] == 40
+    assert changed["objective_value"] == pytest.approx(10 + 40)
+
+
 def test_solver_does_not_relax_an_infeasible_daily_budget():
     matrix, _ = _matrix()
     with pytest.raises(WorkspaceError, match="trip_planning_constraints_infeasible"):

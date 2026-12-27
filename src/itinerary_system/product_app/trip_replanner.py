@@ -597,7 +597,7 @@ def _catalog(compiler, parameters):
     end = CITY_ANCHORS[parameters.end_city] if fresh else scenario["days"][-1]["end_anchor_id"]
     entities = set(stops) | hotels | {start, end}
     if getattr(parameters, "additional_yosemite_days", 0):
-        if max(s.get("day", 0) for s in compiler.parent_plan["selected_stops"]) != 7:
+        if len(compiler.parent_plan["ordered_days"]) != 7:
             raise WorkspaceError("yosemite_extension_requires_seven_day_parent", 409)
         for key, row in YOSEMITE_POIS.items():
             stops[key] = deepcopy(row)
@@ -1243,6 +1243,15 @@ def compile_trip_replan(compiler, operations, *, read_only=False, refresh_expire
             ) not in {"open", "open_with_hazards"}:
                 raise WorkspaceError("trip_planning_official_access_unresolved", 409)
             fresh = isinstance(parameters, PersonalTripParameters)
+            # A new brief has no baseline, even if a different trip is open.
+            # Exact swaps carry an explicit promise. The Yosemite template
+            # inserts three days after the solve, so its dates do not align.
+            revising = (
+                compiler.parent_plan.get("parent_plan_id") is not None
+                and (not fresh or isinstance(parameters, CheckedTripParameters))
+                and fixed_days is None
+                and not getattr(parameters, "additional_yosemite_days", 0)
+            )
             baseline = {} if fresh else compiler._planning_baseline_bundle or {}
             user_avoid = sorted(set(parameters.avoid_regions) | set(baseline.get("user_avoid_regions", [])))
             avoid_big_sur = bool(user_avoid) or any(row["big_sur_highway_closure"] for row in official)
@@ -1324,7 +1333,8 @@ def compile_trip_replan(compiler, operations, *, read_only=False, refresh_expire
                     max_drive=pace_limits(parameters)[0],
                     time_limit=8,
                     fixed_days=fixed_days,
-                    map_replan=fresh or isinstance(parameters, MapTripParameters),
+                    parent_plan=compiler.parent_plan if revising else None,
+                    map_replan=fresh or revising or isinstance(parameters, MapTripParameters),
                     visit_days=parameters.visit_days if fresh else None,
                     closed_days=parameters.closed_suggestion_days() if fresh else None,
                     locked_nights=locked,
@@ -1347,18 +1357,32 @@ def compile_trip_replan(compiler, operations, *, read_only=False, refresh_expire
                         changed |= abs(old - leg.duration_s) > 1e-5
                 if not changed:
                     break
-            if changed or getattr(parameters, "additional_yosemite_days", 0):
+            repriced = changed or getattr(parameters, "additional_yosemite_days", 0)
+            if repriced:
                 solution["status"] = "FEASIBLE"
                 solution["optimality_gap"] = None
                 solution["best_bound"] = None
-                solution["objective_value"] = sum(
+            if repriced or revising:
+                # Only the road component changes when a table estimate is
+                # replaced by a checked driving leg on this same path.
+                solution["driving_minutes"] = sum(
                     cells[u, v].require_duration_s() / 60 for day in solution["days"] for u, v in _day_edges(day)
-                ) + sum(
+                )
+                solution["optional_visit_penalty_minutes"] = sum(
                     optional_visit_cost(stops[p], day["day"])
                     for day in solution["days"]
                     for p in day["stop_ids"]
                     if p not in required
                 )
+                price = (
+                    solution["driving_minutes"]
+                    + solution["optional_visit_penalty_minutes"]
+                    + solution.get("preservation_penalty_minutes", 0)
+                )
+                if repriced:
+                    solution["objective_value"] = price
+                elif abs(solution["objective_value"] - price) > 1e-4:
+                    raise WorkspaceError("trip_planning_solver_result_invalid", 409)
             solution["candidate_stop_ids"] = sorted(stops)
             solution["place_catalog_version"] = CATALOG_VERSION
             matrix = replace(matrix, cells=cells)
