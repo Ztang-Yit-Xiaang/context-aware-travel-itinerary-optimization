@@ -294,7 +294,8 @@ test("Interest region selects the displayed 14-day preview route without accepti
 
 test("the displayed preview route card renders an enabled interest action",()=>{
   const app=readFileSync(new URL("../../src/itinerary_system/product_app/static/js/app.js",import.meta.url),"utf8");
-  const body=app.slice(app.indexOf("function mapInspectorHtml("),app.indexOf("function renderMap("));
+  const body=app.slice(app.indexOf("function interestLayerVisible("),app.indexOf("function interestMapSummaryHtml("))
+    + app.slice(app.indexOf("function mapInspectorHtml("),app.indexOf("function renderMap("));
   const route={plan_id:"preview14",route_leg_id:"leg14",day:14};
   const scope={state:{mapInteraction:{selectionKind:"route_leg",selectedRouteLeg:route,mode:"select"},interestRegions:{enabled:false},poiDiscovery:{}},
     findRouteLeg:()=>({properties:route}),routeDurationLabel:()=>"1 min",routeDistanceLabel:()=>"1 mi",
@@ -304,6 +305,14 @@ test("the displayed preview route card renders an enabled interest action",()=>{
   const html=render({plans:[{plan_id:"preview14"}]},{plan_id:"preview14"});
   assert.match(html,/<button type="button" id="explore-interest-regions" >Explore interest region<\/button>/);
   assert.match(html,/id="find-route-candidates" disabled/);
+  scope.state.interestRegions.enabled=true;
+  scope.state.route="/app/map";
+  assert.equal(render(null, {plan_id:"preview14"}), "");
+  scope.state.route="/app/itinerary";
+  assert.match(render(null, {plan_id:"preview14"}), /Road-validated route leg/);
+  scope.state.route="/app/map";
+  scope.state.mapInteraction.mode="edit";
+  assert.match(render(null, {plan_id:"preview14"}), /Road-validated route leg/);
 });
 
 

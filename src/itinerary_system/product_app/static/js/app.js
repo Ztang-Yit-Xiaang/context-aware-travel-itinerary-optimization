@@ -6312,7 +6312,7 @@ function mapInspectorHtml(geography, displayedPlan) {
     </section>`;
   }
   if (interaction.selectionKind === "route_leg") {
-    if (state.interestRegions.enabled) return "";
+    if (interaction.mode !== "edit" && interestLayerVisible()) return "";
     const selected = interaction.selectedRouteLeg;
     const routePlan = geography?.plans?.find((plan) => plan.plan_id === selected?.plan_id)
       || displayedPlan;
