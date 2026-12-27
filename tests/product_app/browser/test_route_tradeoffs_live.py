@@ -60,6 +60,9 @@ def _preview(page, places):
 def _menu(page, text):
     if not page.locator("#copilot-input").is_visible():
         page.locator("#open-copilot").click()
+    save = page.locator("#inline-accept")
+    expect(save).to_be_enabled(timeout=30000)
+    original = save.element_handle()
     page.locator("#copilot-input").fill(text)
     page.get_by_role("button", name="Send message").click()
     expect(page.locator("#copilot-submit")).to_have_attribute("data-mode", "send", timeout=90000)
@@ -67,6 +70,7 @@ def _menu(page, text):
     expect(cards).to_have_count(3, timeout=15000)
     choices = [c.inner_text() for c in cards.all()]
     assert all("Point Lobos" in t and "driving in total" in t for t in choices)
+    assert original.is_visible() and original.is_enabled(), "A chat-only choice remounted the checked preview"
     return choices
 
 

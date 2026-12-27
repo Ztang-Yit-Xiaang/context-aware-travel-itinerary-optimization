@@ -2325,7 +2325,11 @@ export function createCopilotController({
         ? ((payload.turn.preference_event?.indoor || payload.turn.preference_event?.routes) ? "Preview an option to see it on your trip"
           : payload.turn.preference_event?.research ? "Web sources attached · Trip unchanged" : "Your trip is unchanged")
         : payload.turn.assistant_message);
-      renderAll();
+      // Comparing routes only updates the transcript. Remounting the same
+      // checked map here temporarily disables Save and moves the camera.
+      const comparison = payload.turn.preference_event?.routes || payload.turn.preference_event?.comparison_ref;
+      if (lifecycle !== "answered" || !comparison || refreshed.status !== "restored"
+          || getState().session.revision !== envelope.expected_revision) renderAll();
       // Only a turn confirmed by a fresh transcript may start an evaluated preview.
       if (refreshed.status === "restored" && payload.turn.interpretation?.state === "proposal_ready") pendingAutoPreview = payload.turn;
     } catch (error) {
