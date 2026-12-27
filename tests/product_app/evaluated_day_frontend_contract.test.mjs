@@ -1,14 +1,15 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import test from "node:test";
+import { stayDays } from "../../src/itinerary_system/product_app/static/js/trip-summary.js";
 
 const source = fs.readFileSync(new URL("../../src/itinerary_system/product_app/static/js/app.js", import.meta.url), "utf8");
 const code = source.slice(source.indexOf("const TYPED_EDIT_OPERATIONS"), source.indexOf("function safeExternalLink"));
-const normalizers = state => new Function("state", `${code}\nreturn {
+const normalizers = state => new Function("state", "stayDays", `${code}\nreturn {
   draftStopOrderByDay, normalizeDayMoves, normalizeTypedEditCapabilities,
   draftCombinationBlocker, normalizeDraftImpactPreview, normalizeEvaluatedPreviewResponse,
   computedStableContentHash, normalizeRouteValidation,
-};`)(state);
+};`)(state, stayDays);
 const move = (target, day, type = "set_stop_day") => ({type, target, parameters: {day}});
 const workspace = {
   timeline: [1, 2, 3].map(day => ({day})),
@@ -101,6 +102,15 @@ if (actualPath) {
         assert.equal(await normalizers({workspace, session: row.before_session})
           .normalizeEvaluatedPreviewResponse(row.preview, row.expected), null);
       }
+    });
+    if (row.reserved_stay) test("a missing leg is not a stay without a matching hotel on both sides", async () => {
+      const workspace = structuredClone(state.workspace);
+      const parent = workspace.geography.plans.find(p => p.plan_id === state.session.accepted_plan_id);
+      const anchor = stayDays(parent).get(row.reserved_stay);
+      assert.ok(anchor);
+      anchor.properties.node_id = "unverified_hotel";
+      assert.equal(await normalizers({workspace, session: state.session})
+        .normalizeEvaluatedPreviewResponse(row.preview, row.expected), null);
     });
     const mutations = [
       ["foreign parent", p => { p.parent_plan_content_hash = "0".repeat(16); }],

@@ -8,6 +8,7 @@ says the product applies its rules consistently, not that a road or a venue is o
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import tempfile
 from copy import deepcopy
@@ -28,6 +29,7 @@ from itinerary_system.product_app.service import ProductService
 from itinerary_system.product_app.trip_planning import (
     DatedBigSurParameters,
     DayFitParameters,
+    PersonalTripParameters,
 )
 from itinerary_system.product_app.workspace import WorkspaceError
 from tests.product_app.test_accepted_plan_rules import _official, _swap
@@ -147,6 +149,62 @@ def test_a_stop_moved_onto_its_weekly_closing_day_is_refused_and_cannot_be_saved
     assert trip.plan["day_assignments"][GRIFFITH] == 7
     session = trip._refresh()
     trip.service.workspace.clear_draft(session)
+
+
+def test_moving_a_visit_into_a_reserved_stay_is_explained_and_cannot_be_saved(monkeypatch, tmp_path):
+    monkeypatch.setattr(replanner, "read_official_sources", _official)
+    pins = {GOLDEN_GATE: 1, "uc_berkeley": 3, "stanford_university_main_quad": 4}
+    # The browser checks geometric length. Use exact straight-line lengths
+    # in this fixture, without the storage stress fixture's detour factor.
+    roads = _StraightRoads()
+    roads.distance_factor = 1.0
+    trip = Trip(roads).replan(
+        PersonalTripParameters(
+            start_city="San Francisco",
+            end_city="San Francisco",
+            total_days=4,
+            stay_days=[2],
+            required_place_ids=list(pins),
+            visit_days=pins,
+            visit_minutes={},
+            verify_official=True,
+        )
+    )
+    original = trip.plan["content_hash"]
+    refused = trip.preview(move("stanford_university_main_quad", 2))
+    assert refused["state"] == "ineligible"
+    assert "hotel_stay_changed" in failure_codes(refused)
+    session = trip._refresh().public_dict()
+    before = {**session, "proposal": None, "revision": refused["expected_revision"]}
+    fixture = tmp_path / "reserved-day.json"
+    fixture.write_text(
+        json.dumps(
+            dict(
+                workspace=trip.service.workspace_view_for_session(trip.session),
+                before_session=before,
+                expected={**before, "parent_plan_content_hash": original},
+                preview={"proposal": refused, "session": session},
+                reserved_stay=2,
+            )
+        ),
+        encoding="utf8",
+    )
+    result = subprocess.run(
+        ["node", str(Path(__file__).with_name("evaluated_day_frontend_contract.test.mjs"))],
+        cwd=ROOT,
+        env={**os.environ, "ACTUAL_EVALUATED_DAY_CONTRACT_PATH": str(fixture)},
+        capture_output=True,
+        text=True,
+        encoding="utf8",
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    with pytest.raises(WorkspaceError):
+        trip.accept()
+    assert trip.plan["content_hash"] == original
+    trip.service.workspace.clear_draft(trip._refresh())
+    assert trip.preview(move("stanford_university_main_quad", 3))["state"] == "eligible"
+    trip.accept()
+    assert trip.plan["ordered_days"][1]["stop_ids"] == []
 
 
 def test_a_stop_moved_onto_an_open_day_is_saved_and_later_edits_use_its_new_date():
