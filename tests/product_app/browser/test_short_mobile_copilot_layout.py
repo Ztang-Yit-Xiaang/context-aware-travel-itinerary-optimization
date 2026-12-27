@@ -54,6 +54,25 @@ def layout_browser():
         browser.close()
 
 
+def test_phone_legend_remains_available_with_a_selected_stop(layout_browser):
+    page = layout_browser.new_page(viewport={"width": 390, "height": 844}, is_mobile=True, has_touch=True)
+    try:
+        page.set_content("""
+            <meta name="viewport" content="width=device-width, initial-scale=1">
+            <main id="workspace-content"><div class="map-stage geographic-map-stage">
+              <div id="geographic-map" class="geographic-canvas"></div>
+              <div class="map-legend">Selected day</div>
+              <section class="map-context-card destination-details is-collapsed">Selected stop</section>
+            </div></main>""")
+        page.add_style_tag(path=STATIC / "css/app.css")
+        legend = page.locator(".map-legend")
+        assert legend.is_visible()
+        assert legend.bounding_box()["y"] >= page.locator("#geographic-map").bounding_box()["height"]
+        assert legend.evaluate("el => getComputedStyle(el).position") == "static"
+    finally:
+        page.close()
+
+
 @pytest.mark.parametrize(
     ("width", "height", "keyboard_bottom"),
     [(470, 586, 0), (390, 480, 0), (390, 844, 0), (390, 844, 500), (320, 568, 0), (1280, 720, 0), (1360, 960, 0)],
