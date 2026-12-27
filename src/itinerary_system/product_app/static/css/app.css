@@ -1401,7 +1401,12 @@ body { background: var(--wash); }
   .quick-prompts button { flex: 0 0 auto; min-height: 44px; white-space: nowrap; }
   .main-workspace .metric-strip { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); overflow: visible; }
   .metric-strip .metric:last-child:nth-child(odd) { grid-column: 1 / -1; }
-  #workspace-content .geographic-map-stage:has(#map-render-status.is-error) > :is(.geographic-canvas, .map-note, .map-legend, .map-attribution, .map-context-card.guidance) { display: none; }
+  #workspace-content .geographic-map-stage:has(#map-render-status.is-error) > :is(.map-note, .map-legend, .map-attribution, .map-context-card.guidance) { display: none; }
+  /* Keep the measured viewport behind the text route. Collapsing it makes
+     ResizeObserver start another load before the tiles can recover. */
+  #workspace-content .geographic-map-stage:has(#map-render-status.is-error) > .geographic-canvas {
+    visibility: hidden; position: absolute; inset: 10px 10px auto; width: auto;
+  }
   .app-shell.has-draft .desktop-shell { padding-bottom: 92px; }
   #workspace-content .geographic-map-stage:has(#geographic-map) > .draft-bar:not(.is-idle) {
     position: fixed; z-index: 29; inset: auto 0 calc(68px + env(safe-area-inset-bottom));
@@ -1764,12 +1769,12 @@ body { background: var(--wash); }
 @media (min-width: 821px) {
   .trip-checks { max-height: 36dvh; overflow-y: auto; }
   #workspace-content .map-stage:has(#map-render-status.is-error):has(.day-journey) {
-    display: flex; flex-direction: column; gap: 14px; overflow: auto; padding: 14px; background: #eaf1ef; border: 0;
+    display: flex; flex-direction: column; gap: 14px; overflow: auto; padding: 14px; background: #eaf1ef; border-color: transparent;
   }
   #workspace-content .map-stage:has(#map-render-status.is-error):has(.day-journey) > :is(.map-accessibility-panel, .destination-details, .map-attribution, .interest-map-summary) {
     position: static; flex: none; width: 100%; min-width: 0; height: auto; max-height: none; overflow: visible;
   }
-  #workspace-content .map-stage:has(#map-render-status.is-error):has(.day-journey) > .geographic-canvas { visibility: hidden; position: absolute; }
+  #workspace-content .map-stage:has(#map-render-status.is-error):has(.day-journey) > .geographic-canvas { visibility: hidden; position: absolute; inset: 0; }
   #workspace-content .map-stage:has(#map-render-status.is-error) > .map-accessibility-panel { display: flex; }
   #workspace-content .map-stage:has(#map-render-status.is-error) .textual-map-alternative:has(.day-journey) {
     width: 100%; padding: 8px 22px; height: auto; max-height: none; flex: none; box-shadow: none;

@@ -1724,7 +1724,8 @@ def _verify_map_recovery_case(base: Path, base_url: str, context: str) -> None:
         and trace["active_plan_id"] == session["accepted_plan_id"] == child_id
         and trace["active_plan_content_hash"] == child_hash
         and trace["rendered_map_plan_id"] == child_id
-        and trace["rendered_geometry_hash"] == _completed_race_geometry_hash(geography)
+        and trace["rendered_geometry_hash"]
+        == _completed_race_geometry_hash(expanded_geography(geography, geography_source))
         and (
             trace["child_plan_id"] == child_id
             if context == "accepted_child"
@@ -1830,7 +1831,12 @@ def _verify_map_recovery_case(base: Path, base_url: str, context: str) -> None:
             restored_plans = [
                 plan for plan in restored_payload["workspace"]["geography"]["plans"] if plan["plan_id"] == child_id
             ]
-            _require(restored_plans == [geography], "e2e1_recovery_restored_geography_mismatch")
+            _require(
+                restored_plans == [geography]
+                and expanded_geography(restored_plans[0], restored_payload)
+                == expanded_geography(geography, geography_source),
+                "e2e1_recovery_restored_geography_mismatch",
+            )
             observed_sessions.append(row["phase"])
     created_records = [row for row in records if row["method"] == "POST" and row["url"] == base_url + "/api/sessions"]
     active_path = "/accept" if context == "accepted_child" else "/selection"

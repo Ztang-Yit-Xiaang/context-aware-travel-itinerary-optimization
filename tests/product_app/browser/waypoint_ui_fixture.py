@@ -241,6 +241,18 @@ CURRENT_MAP = """[...window.__e2eObservedMaps].reverse().find(map =>
   map.getContainer().closest('#geographic-map')?.isConnected && !map.getContainer().inert)"""
 
 
+def active_map_assets(page):
+    """Read tiles from the live renderer and readiness from its owning map element."""
+    return page.evaluate(
+        """() => {const map="""
+        + CURRENT_MAP
+        + """,style=map.getStyle(),owner=map.getContainer().closest('#geographic-map');
+        return {observed_at:new Date().toISOString(),container_id:owner.id,
+          map_dataset:{...owner.dataset},sprite:style.sprite??null,
+          vector_sources:Object.fromEntries(Object.entries(style.sources).filter(([,s])=>s.type==='vector'))};}"""
+    )
+
+
 def wait_map(page):
     page.wait_for_function(
         """() => {
