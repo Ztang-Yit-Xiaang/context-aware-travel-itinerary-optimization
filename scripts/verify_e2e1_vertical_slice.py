@@ -1415,10 +1415,17 @@ def _verify_unsupported(root: Path, read: Callable[[Path], dict[str, Any]]) -> N
     map_ack = read(base / "map_render_ack.json")
     turn = response["turn"]
     intents = turn["interpretation"]["intents"]
-    _require(
-        body["message"] in {"I do not want to go to Stearns Wharf.", "Skip Stearns Wharf and move Yosemite to Day 2."},
-        "e2e1_unsupported_input_mismatch",
-    )
+    if body["message"] == "Skip Stearns Wharf and move Yosemite to Day 10.":
+        _require(
+            "That destination day is not in the accepted itinerary" in turn["assistant_message"],
+            "e2e1_unsupported_day_reason_missing",
+        )
+    else:
+        _require(
+            body["message"]
+            in {"I do not want to go to Stearns Wharf.", "Skip Stearns Wharf and move Yosemite to Day 2."},
+            "e2e1_unsupported_input_mismatch",
+        )
     _require(
         request["headers"]["Accept"] == "text/event-stream"
         and request["headers"]["X-Session-Token"] == "OMITTED_SECRET",
@@ -2083,6 +2090,43 @@ def _verify_map_recovery(root: Path, base_url: str) -> None:
         )
 
 
+def _road_coordinates(line):
+    """Decode the negotiated transport independently of the browser implementation."""
+    if "coordinates" in line:
+        return line["coordinates"]
+    deltas = line.get("deltas")
+    if deltas is None:
+        deltas = []
+        value = shift = 0
+        for char in line["lonlat6"]:
+            code = ord(char) - 63
+            _require(0 <= code <= 63 and shift <= 25, "e2e1_line_encoding_invalid")
+            value |= (code & 31) << shift
+            if code < 32:
+                deltas.append(~(value >> 1) if value % 2 else value >> 1)
+                shift = value = 0
+            else:
+                shift += 5
+        _require(not shift, "e2e1_line_encoding_truncated")
+    from itertools import accumulate
+
+    return [[x / 1e6, y / 1e6] for x, y in zip(accumulate(deltas[::2]), accumulate(deltas[1::2]), strict=True)]
+
+
+def expanded_geography(geography, payload):
+    if payload and "map_lines_v1" in payload:
+        from copy import deepcopy
+
+        geography = deepcopy(geography)
+        for leg in geography["validated_legs"]["features"]:
+            geometry = leg["geometry"]
+            if "line_index" in geometry:
+                index = geometry.pop("line_index")
+                _require(type(index) is int and 0 <= index < len(payload["map_lines_v1"]), "e2e1_line_index_invalid")
+                geometry["coordinates"] = _road_coordinates(payload["map_lines_v1"][index])
+    return geography
+
+
 def _completed_race_geometry_hash(geography: dict[str, Any]) -> str:
     legs = json.loads(json.dumps(geography["validated_legs"]))
     for feature in legs["features"]:
@@ -2097,6 +2141,8 @@ def _completed_race_geometry_hash(geography: dict[str, Any]) -> str:
             return [numbers(item) for item in value]
         return value
 
+    if geography.get("marine_routes", {}).get("features"):
+        legs = {"road": legs, "marine": geography["marine_routes"], "offshore": geography["offshore_stops"]}
     encoded = json.dumps(numbers(legs), sort_keys=True, separators=(",", ":"), ensure_ascii=False)
     return hashlib.sha256(encoded.encode()).hexdigest()
 
@@ -2952,8 +2998,8 @@ def _new_journey_http(base, base_url):
     return records
 
 
-def _verify_plan_ack(ack, proposal):
-    geography = proposal["geography_plan"]
+def _verify_plan_ack(ack, proposal, payload=None):
+    geography = expanded_geography(proposal["geography_plan"], payload)
     _require(
         ack["active_plan_id"] == ack["rendered_map_plan_id"] == geography["plan_id"] == proposal["child_plan_id"]
         and ack["active_plan_content_hash"] == geography["content_hash"] == proposal["child_plan_content_hash"]
@@ -3405,14 +3451,16 @@ def _verify_addition_continuation(root, base_url):
 
 def _verify_mobile_keyboard(observed, prompts):
     _require(
-        observed.get("schema_version") == "mobile-keyboard-browser-v1"
+        observed.get("schema_version") in ("mobile-keyboard-browser-v1", "mobile-keyboard-browser-v2")
         and observed.get("os_virtual_keyboard_tested") is False
         and observed.get("message_request_count") == len(prompts),
         "e2e1_mobile_keyboard_scope_invalid",
     )
+    focus = {"opened": "copilot-input", "tab": "copilot-submit", "shift_tab": "copilot-input", "escape": "open-copilot"}
+    if observed["schema_version"] == "mobile-keyboard-browser-v2":
+        focus.update(opened="close-copilot", after_tap="copilot-input")
     _require(
-        observed.get("focus")
-        == {"opened": "copilot-input", "tab": "copilot-submit", "shift_tab": "copilot-input", "escape": "open-copilot"},
+        observed.get("focus") == focus,
         "e2e1_mobile_keyboard_focus_invalid",
     )
     newline = observed.get("newline", {})
@@ -3553,7 +3601,10 @@ def _verify_mobile_chat(root, base_url):
         "Replace Bixby Creek Bridge with Pfeiffer Big Sur State Park and remove Stearns Wharf.",
         "Replace Bixby Creek Bridge with Pfeiffer Big Sur State Park.",
     ]
-    _verify_mobile_keyboard(_load(base / "mobile_keyboard_assertions.json"), prompts)
+    keyboard = _load(base / "mobile_keyboard_assertions.json")
+    if keyboard["schema_version"] == "mobile-keyboard-browser-v2":
+        prompts[1] = "Replace Bixby Creek Bridge with Pfeiffer Big Sur State Park and move Stearns Wharf to Day 10."
+    _verify_mobile_keyboard(keyboard, prompts)
     _require(len(chats) == len(turns) == 3, "e2e1_mobile_chat_count_invalid")
     for row, turn, prompt in zip(chats, turns, prompts, strict=True):
         events = _sse_events(row["response_body_utf8"])
@@ -3611,8 +3662,8 @@ def _verify_mobile_chat(root, base_url):
         and _artifact_content_hash(diff) == proposal["diff_content_hash"],
         "e2e1_mobile_evaluation_invalid",
     )
-    _verify_plan_ack(trace["rendered"], proposal)
-    _verify_plan_ack(trace["reloaded"], proposal)
+    _verify_plan_ack(trace["rendered"], proposal, payload)
+    _verify_plan_ack(trace["reloaded"], proposal, payload)
     stop_ids = [stop["stop_id"] for stop in child["selected_stops"]]
     _require(
         len(stop_ids) == len(set(stop_ids))

@@ -13,6 +13,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 import pytest
+from waypoint_ui_fixture import CURRENT_MAP, wait_map
 
 playwright = pytest.importorskip("playwright.sync_api")
 expect = playwright.expect
@@ -37,8 +38,25 @@ def _hide_interest_layer(page) -> None:
     expect(page.locator("#close-interest-regions")).not_to_be_visible()
 
 
+def _manual_preview_state():
+    """Exercise explicit Add and Preview using the supported opt-out from automatic preview."""
+    return {
+        "cookies": [],
+        "origins": [{"origin": BASE_URL, "localStorage": [{"name": "copilot.autoPreview", "value": "off"}]}],
+    }
+
+
 def _open_visit_details(page) -> None:
     """Use the visible tab before interacting with stop editing controls."""
+    if page.locator('#map-edit-button[aria-pressed="true"]').is_visible():
+        expect(page.locator("#repair-panel .edit-stop")).to_be_visible()
+        expect(page.locator("#inspect-edit-stop")).to_be_enabled()
+        expect(page.locator("#prepare-replacement-candidates")).to_be_enabled()
+        return
+    show = page.locator('#collapse-destination-details[aria-expanded="false"]')
+    if show.is_visible():
+        show.click()
+        expect(page.locator("#collapse-destination-details")).to_have_attribute("aria-expanded", "true")
     page.locator("#destination-tab-visit").click()
     expect(page.locator("#destination-tab-visit")).to_have_attribute("aria-selected", "true")
     expect(page.locator("#destination-panel-visit")).to_be_visible()
@@ -126,7 +144,7 @@ def _runtime_receipt(page, directory: Path) -> dict:
     }
 
 
-def _capture_ready(page, path: Path) -> None:
+def _capture_ready(page, path: Path, *, full_page=True) -> None:
     snapshot = """expected => {
       const elements = [...document.querySelectorAll('#geographic-map, [data-compare-map-canvas]')]
         .filter(element => {const rect = element.getBoundingClientRect(); return rect.width > 0 && rect.height > 0;});
@@ -183,7 +201,7 @@ def _capture_ready(page, path: Path) -> None:
         if not before:
             continue
         started_at = page.evaluate("new Date().toISOString()")
-        screenshot = page.screenshot(full_page=True)
+        screenshot = page.screenshot(full_page=full_page)
         after = page.evaluate(snapshot, expected_viewport)
         if after == before:
             readiness = {
@@ -404,11 +422,15 @@ def _mobile_map_page_flow(page, root: Path, *, expected_selected_id, mobile_noti
         "targets": [],
         "commands": [],
     }
-    state = r"""expected => {
+    wait_map(page)
+    state = (
+        r"""expected => {
       const w=document.querySelector('#workspace-content'),s=document.querySelector('.map-stage'),doc=document.scrollingElement;
       const scroller=['auto','scroll'].includes(getComputedStyle(w).overflowY)&&w.scrollHeight>w.clientHeight?w:doc;
       const kind=scroller===doc?'document':'workspace',offset=doc.scrollTop+(scroller===w?w.scrollTop:0);
-      const maps=window.__e2eObservedMaps,m=[...maps].reverse().find(x=>x.getContainer().id==='geographic-map'&&x.getContainer().isConnected);
+      const maps=window.__e2eObservedMaps,m="""
+        + CURRENT_MAP
+        + r""";
       const plan=s.dataset.renderedMapPlanId,features=m.getStyle().sources['v2-stops'].data.features;
       const witness=f=>({stop_id:f.properties.stop_id,plan_id:f.properties.plan_id}),center=m.getCenter();
       const drawn=[...new Map(m.queryRenderedFeatures({layers:['v2-stops-selected-day']}).map(f=>[JSON.stringify(witness(f)),witness(f)])).values()].sort((a,b)=>JSON.stringify(a).localeCompare(JSON.stringify(b)));
@@ -430,6 +452,7 @@ def _mobile_map_page_flow(page, root: Path, *, expected_selected_id, mobile_noti
           selected:[...new Set([...document.querySelectorAll('[data-geo-stop][aria-pressed=true]')].map(e=>e.dataset.geoStop))].sort(),drawn,marker,
           draft:document.querySelector('.draft-bar').innerText,buttons:[...document.querySelectorAll('.draft-bar button')].map(e=>[e.id,e.disabled,e.textContent])}};
     }"""
+    )
     probe = r"""selector => {
       const e=document.querySelector(selector);if(!e)return {selector,readable:false};const r=e.getBoundingClientRect();
       let l=Math.max(0,r.left),t=Math.max(0,r.top),b=Math.min(innerHeight,r.bottom),right=Math.min(innerWidth,r.right),painted=true;
@@ -447,8 +470,20 @@ def _mobile_map_page_flow(page, root: Path, *, expected_selected_id, mobile_noti
     }"""
     selectors = [".textual-map-alternative > summary", ".map-legend", ".map-attribution a"]
     if mobile_notices:
-        selectors += ["#map-render-status", ".interest-map-summary"]
-    selectors += ["#inline-undo", "#inline-preview"]
+        selectors.append(".interest-map-summary")
+        notice = page.locator("#map-render-status")
+        if notice.is_visible():
+            expect(notice).to_have_class("map-render-status is-info")
+            expect(notice).to_contain_text("street detail is limited")
+            selectors.append("#map-render-status")
+        else:
+            expect(notice).to_have_text("Map ready with loaded local tiles and road-validated route layers.")
+    if page.locator(".draft-bar.is-idle").count():
+        for selector in ("#inline-undo", "#inline-preview"):
+            expect(page.locator(selector)).to_be_disabled()
+            expect(page.locator(selector)).to_be_hidden()
+    else:
+        selectors += ["#inline-undo", "#inline-preview"]
     errors, before = [], None
 
     def wheel_to(delta, deadline):
@@ -506,9 +541,8 @@ def _mobile_map_page_flow(page, root: Path, *, expected_selected_id, mobile_noti
             marker = identity["marker"]
             assert marker["feature"] and marker["unoccluded"], marker
             assert {"stop_id": expected_selected_id, "plan_id": identity["plan"]} in marker["drawn"], marker
-        if mobile_notices:
-            expect(page.locator("#map-render-status")).to_have_class("map-render-status is-warning")
-        _capture_ready(page, root / "initial.png")
+        # A full-page capture resizes the emulated viewport and shifts mobile scroll.
+        _capture_ready(page, root / "initial.png", full_page=False)
         for selector in selectors:
             page.locator(selector).scroll_into_view_if_needed(timeout=30_000)
             deadline = time.monotonic() + 30
@@ -540,7 +574,7 @@ def _mobile_map_page_flow(page, root: Path, *, expected_selected_id, mobile_noti
                 break
             delta = distance or (80 if current["owner"]["top"] < current["owner"]["range"] else -80)
             wheel_to(delta, deadline)
-        _capture_ready(page, root / "restored.png")
+        _capture_ready(page, root / "restored.png", full_page=False)
         after = record["after"] = page.evaluate(state, expected_selected_id)
         assert after["owner"] == before["owner"] and after["others"] == before["others"], record
         assert (
@@ -604,8 +638,11 @@ def _map_overlay_reachability(page, root: Path, *, expected_selected_id, mobile_
         clip:{left,top,right,bottom},visible_ratio:ratio,points,
         readable:painted&&ratio>=.98&&points.every(point=>point.unoccluded)};
     }"""
-    snapshot = """expected => {
-      const map=[...window.__e2eObservedMaps].reverse().find(m=>m.getContainer().id==='geographic-map'&&m.getContainer().isConnected);
+    snapshot = (
+        """expected => {
+      const map="""
+        + CURRENT_MAP
+        + r""";
       const center=map.getCenter(),stage=document.querySelector('.map-stage'),workspace=document.querySelector('#workspace-content');
       const selected=[...new Set([...document.querySelectorAll('[data-geo-stop][aria-pressed=true]')].map(e=>e.dataset.geoStop))].sort();
       const plan=stage.dataset.renderedMapPlanId,features=map.getStyle().sources['v2-stops'].data.features;
@@ -637,6 +674,7 @@ def _map_overlay_reachability(page, root: Path, *, expected_selected_id, mobile_
         draft:{text:document.querySelector('.draft-bar').innerText,
           buttons:[...document.querySelectorAll('.draft-bar button')].map(e=>({id:e.id,disabled:e.disabled,text:e.textContent}))}};
     }"""
+    )
     scroll_state = """() => {
       const stage=document.querySelector('.map-stage'),workspace=document.querySelector('#workspace-content'),doc=document.scrollingElement;
       const r=stage.getBoundingClientRect(),style=getComputedStyle(stage);
@@ -931,8 +969,11 @@ def _map_overlay_reachability(page, root: Path, *, expected_selected_id, mobile_
                 pending_error.add_note(f"Overlay receipt write failed: {type(write_error).__name__}: {write_error}")
 
 
-def _independent_geometry_hash(page, geography):
+def _independent_geometry_hash(page, geography, payload=None):
     # Work from the actual response, independently of the renderer's helper.
+    from scripts.verify_e2e1_vertical_slice import expanded_geography
+
+    geography = expanded_geography(geography, payload)
     return page.evaluate(
         """async geography => {
       const legs = structuredClone(geography.validated_legs);
@@ -942,7 +983,9 @@ def _independent_geometry_hash(page, geography):
         : value !== null && typeof value === 'object'
           ? '{' + Object.keys(value).sort().map(key => JSON.stringify(key) + ':' + encode(value[key])).join(',') + '}'
           : JSON.stringify(value);
-      const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(encode(legs)));
+      const data = geography.marine_routes?.features.length
+        ? {road: legs, marine: geography.marine_routes, offshore: geography.offshore_stops} : legs;
+      const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(encode(data)));
       return [...new Uint8Array(digest)].map(byte => byte.toString(16).padStart(2, '0')).join('');
     }""",
         geography,
@@ -1300,7 +1343,7 @@ def test_live_website_copilot_stages_and_renders_exact_evaluated_child() -> None
             assert CANDIDATE_ID in rendered["rendered_marker_ids"]
             assert TARGET_STOP_ID not in rendered["rendered_marker_ids"]
             assert rendered["rendered_geometry_hash"] != initial["rendered_geometry_hash"]
-            expected_geometry_hash = _independent_geometry_hash(page, proposal["geography_plan"])
+            expected_geometry_hash = _independent_geometry_hash(page, proposal["geography_plan"], preview_payload)
             assert rendered["rendered_geometry_hash"] == expected_geometry_hash
             assert proposal["geography_plan"]["plan_id"] == proposal["child_plan_id"]
             assert preview_payload["session"]["selected_stop_id"] == CANDIDATE_ID
@@ -1403,7 +1446,9 @@ def test_live_website_copilot_stages_and_renders_exact_evaluated_child() -> None
             expect(page.locator("#map-context-title")).to_contain_text("Pfeiffer Big Sur State Park")
             checkpoints["after_reload"] = _map_ack(page)
             assert (
-                _independent_geometry_hash(page, restored_payload["session"]["proposal"]["geography_plan"])
+                _independent_geometry_hash(
+                    page, restored_payload["session"]["proposal"]["geography_plan"], restored_payload
+                )
                 == expected_geometry_hash
             )
             _capture_ready(page, evidence_dir / "screenshot_after_reload.png")

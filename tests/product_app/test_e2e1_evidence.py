@@ -963,6 +963,34 @@ def mobile_keyboard_observation():
     }
 
 
+def test_packed_map_witness_requires_exact_road_coordinates():
+    compact = {
+        "validated_legs": {"features": [{"geometry": {"type": "LineString", "line_index": 0}, "properties": {}}]}
+    }
+    payload = {"map_lines_v1": [{"deltas": [-122000000, 37000000, 100, -201]}]}
+    expanded = verifier.expanded_geography(compact, payload)
+    assert expanded["validated_legs"]["features"][0]["geometry"]["coordinates"] == [
+        [-122.0, 37.0],
+        [-121.9999, 36.999799],
+    ]
+    assert "line_index" in compact["validated_legs"]["features"][0]["geometry"]
+    payload["map_lines_v1"][0]["deltas"][2] += 1
+    changed = verifier.expanded_geography(compact, payload)
+    assert verifier._completed_race_geometry_hash(expanded) != verifier._completed_race_geometry_hash(changed)
+    with pytest.raises(verifier.E2E1VerificationError, match="e2e1_line_index_invalid"):
+        verifier.expanded_geography(compact, {"map_lines_v1": []})
+
+
+def test_mobile_keyboard_tap_is_required_before_typing(mobile_keyboard_observation):
+    prompts, observed = mobile_keyboard_observation
+    observed.update(schema_version="mobile-keyboard-browser-v2")
+    observed["focus"]["opened"] = "close-copilot"
+    with pytest.raises(verifier.E2E1VerificationError, match="e2e1_mobile_keyboard_focus_invalid"):
+        verifier._verify_mobile_keyboard(observed, prompts)
+    observed["focus"]["after_tap"] = "copilot-input"
+    verifier._verify_mobile_keyboard(observed, prompts)
+
+
 def test_mobile_keyboard_verifier_accepts_observed_browser_contract(mobile_keyboard_observation, tmp_path):
     prompts, observed = mobile_keyboard_observation
     verifier._verify_mobile_keyboard(observed, prompts)
