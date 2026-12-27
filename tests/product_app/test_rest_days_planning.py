@@ -238,6 +238,65 @@ def test_stays_match_enumeration_with_two_hotels_day_pins_and_directed_roads():
             assert result["best_bound"] == pytest.approx(min(oracle))
 
 
+@pytest.mark.parametrize("compact", [True, False])
+def test_pinned_stays_do_not_let_the_same_optional_outing_fill_two_dates(compact):
+    stops, _ = _fixture()
+    choices = {k: stops[k] for k in ("req0", "near0", "near1")}
+    choices["near0"]["preference_penalty_minutes"] = 0
+    choices["near1"]["day_preference_penalty_minutes"] = {"5": 11}
+    options = dict(
+        days=5,
+        required={"req0"},
+        stops=choices,
+        stay_days=[2, 4],
+        map_replan=compact,
+    )
+    result, _ = _three_days(**options, closed_days={"near1": {3}})
+    assert result["solver_backend"] == ("daily_path_dp" if compact else "scipy_highs_milp")
+    assert [row["stop_ids"] for row in result["days"]] == [["req0"], [], ["near0"], [], ["near1"]]
+    assert result["objective_value"] == result["best_bound"] == 6 + 15 + 15 + 11
+    with pytest.raises(WorkspaceError, match="constraints_infeasible"):
+        _three_days(**options, closed_days={"near1": {3, 5}})
+
+
+@pytest.mark.parametrize("compact", [True, False])
+def test_optional_visit_prices_are_compared_across_the_whole_stay_plan(compact):
+    stops, _ = _fixture()
+    choices = {k: stops[k] for k in ("req0", "req1", "near0", "near1")}
+    # near0 wins both dates in isolation. It is worth saving for the last day.
+    choices["near0"]["day_preference_penalty_minutes"] = {"1": -55, "3": -34}
+    choices["near1"]["day_preference_penalty_minutes"] = {"1": -39}
+    result, _ = _three_days(stops=choices, max_stops_per_day=2, stay_days=[2], map_replan=compact)
+    assert result["solver_backend"] == ("daily_path_dp" if compact else "scipy_highs_milp")
+    assert [set(row["stop_ids"]) for row in result["days"]] == [{"req0", "near1"}, set(), {"req1", "near0"}]
+    assert result["objective_value"] == result["best_bound"] == 6 + 15 - 39 + 15 - 34
+
+
+def test_priced_optional_visit_can_be_the_only_way_to_fit_a_directed_road_budget():
+    stops, matrix = _fixture()
+    # The direct road exceeds the budget. Driving via a third stop is faster.
+    cells = dict(matrix.cells)
+    pair = "start", "req0"
+    cells[pair] = replace(cells[pair], duration_s=30 * 60)
+    choices = {k: stops[k] for k in ("req0", "req1", "near0")}
+    choices["near0"]["preference_penalty_minutes"] = 0
+    result = solve_trip(
+        stops=choices,
+        hotels={"hotel"},
+        matrix=replace(matrix, cells=cells),
+        required={"req0", "req1"},
+        start="start",
+        end="end",
+        days=3,
+        max_drive=3,
+        visit_days={"req0": 1, "req1": 3},
+        stay_days=[2],
+        map_replan=True,
+    )
+    assert result["days"][0]["stop_ids"] == ["near0", "req0"]
+    assert result["objective_value"] == result["best_bound"] == 5 + 15
+
+
 def _plan(rest_days_required, max_drive, rest_day_max_drive):
     stops, matrix = _fixture()
     result = solve_trip(

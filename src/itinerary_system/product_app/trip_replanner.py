@@ -1309,6 +1309,7 @@ def compile_trip_replan(compiler, operations, *, read_only=False, refresh_expire
                 if pair in cells and len(raw.get("geometry", [])) >= 2:
                     cells[pair] = replace(cells[pair], geometry=tuple(tuple(p) for p in raw["geometry"]))
             validated = set()
+            stay_days = getattr(parameters, "stay_days", ())
             for _attempt in range(3):
                 matrix = replace(matrix, cells=cells)
                 solution = solve_trip(
@@ -1334,12 +1335,12 @@ def compile_trip_replan(compiler, operations, *, read_only=False, refresh_expire
                     time_limit=8,
                     fixed_days=fixed_days,
                     parent_plan=compiler.parent_plan if revising else None,
-                    map_replan=fresh or revising or isinstance(parameters, MapTripParameters),
+                    map_replan=fresh or revising or isinstance(parameters, MapTripParameters) or bool(stay_days),
                     visit_days=parameters.visit_days if fresh else None,
                     closed_days=parameters.closed_suggestion_days() if fresh else None,
                     locked_nights=locked,
                     rest_days_required=pace_limits(parameters)[1],
-                    stay_days=getattr(parameters, "stay_days", ()),
+                    stay_days=stay_days,
                     rest_day_max_drive=pace_limits(parameters)[2],
                 )
                 if getattr(parameters, "additional_yosemite_days", 0):
