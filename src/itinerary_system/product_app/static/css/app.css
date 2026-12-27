@@ -1914,6 +1914,8 @@ body { background: var(--wash); }
 
 /* Checked alternatives are part of the conversation, on both screen sizes. */
 .indoor-choices { display: grid; gap: .65rem; margin-top: .65rem; min-width: 0; }
+.route-transition { position: fixed; z-index: 30; inset: 36% auto auto 50%; transform: translateX(-50%); width: min(90vw, 440px); padding: 18px 20px; color: #12353b; background: white; border: 1px solid #99c8bb; border-radius: 16px; box-shadow: 0 6px 38px #0c46432b; line-height: 1.5; }
+.route-transition + .desktop-shell { opacity: .5; }
 .indoor-option { display: grid; gap: .4rem; padding: .8rem; background: #f6faf9; border: 1px solid #caddd8; border-radius: 12px; }
 .indoor-option:first-of-type { background: #eaf6f2; border-color: #99c8bb; }
 .indoor-option.picked { background: #e6f6f1; border-color: #00796e; box-shadow: inset 3px 0 #00796e; }

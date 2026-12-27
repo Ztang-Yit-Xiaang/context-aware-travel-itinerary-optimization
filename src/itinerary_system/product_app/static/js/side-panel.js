@@ -112,7 +112,9 @@ export function createSidePanel({
         .map(f => resolution.plan.stops.features.find(stop => stop.properties.stop_id === f.evidence_refs?.[0])?.properties)
         .filter(Boolean);
       const passed = check.evaluation_status === "PASSED";
-      const status = passed ? "Trip checked" : reminders.length ? "Weather alert remains" : "Trip needs review";
+      const notes = check.evaluation_status === "PASSED_WITH_WARNINGS";
+      const status = passed ? "Trip checked" : reminders.length ? "Weather alert remains"
+        : notes ? "Checked with notes" : "Trip needs review";
       tripSummary = `<span class="eyebrow">Saved trip</span><h2 id="repair-heading">Trip checks</h2>
       <span class="status-pill ${passed ? "success" : "warning"}">${status}</span>
       <article class="repair-card">
