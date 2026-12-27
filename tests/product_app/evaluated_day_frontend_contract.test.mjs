@@ -125,6 +125,12 @@ if (actualPath) {
       ["inconsistent geometry distance", p => { p.geography_plan.validated_legs.features[0].properties.distance_m *= 10; }],
       ["unknown route geometry source", p => { p.geography_plan.validated_legs.features[0].properties.geometry_source = "unverified_geometry"; }],
     );
+    if (row.reused_roads) mutations.push(
+      ["a one-second change to a reused road", p => { p.geography_plan.validated_legs.features[2].properties.duration_s++; }],
+      ["a shifted point on a reused road", p => { p.geography_plan.validated_legs.features[2].geometry.coordinates[0][0] += 0.000001; }],
+      ["a different provider on a reused road", p => { p.geography_plan.validated_legs.features[2].properties.geometry_source = "runtime_ors_geojson"; }],
+      ["a different departure day", p => { p.geography_plan.validated_legs.features[2].properties.from_day++; }],
+    );
     for (const [name, mutate] of mutations) test(`actual day API case ${index} rejects ${name}`, async () => {
       const forged = structuredClone(row.preview);
       mutate(forged.proposal);

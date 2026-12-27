@@ -2950,6 +2950,25 @@ function routeChainMatchesEvidence(value, routeValidation, runtimeRoute = false,
   return true;
 }
 
+// Moving a whole hotel outing can change the dates without adding a single
+// road. Accept only directed legs already drawn for this exact trip matrix.
+// The structural check below still verifies every day's anchors and order.
+function reusesCheckedTripRoads(parent, child, route) {
+  const digest = route.source_content_sha256.slice(0, 16);
+  if (route.matrix_id !== `route_matrix_${digest}` || route.source_bundle_id !== `route_bundle_${digest}`
+      || parent.gaps.features.length || !Array.isArray(child.validated_legs?.features)) return false;
+  const saved = new Map(parent.validated_legs.features.map(leg => [leg.properties.route_leg_id, leg]));
+  return child.validated_legs.features.every(feature => {
+    const p = feature?.properties;
+    const leg = saved.get(p?.route_leg_id);
+    return leg && leg.properties.plan_id === parent.plan_id && leg.properties.content_hash === parent.content_hash
+      && p.from_day === p.day && p.to_day === p.day && p.cross_day === false
+      && ["origin_id", "destination_id", "travel_mode", "road_validated", "fallback_used", "validation_status",
+        "duration_s", "distance_m", "geometry_source"].every(key => p[key] === leg.properties[key])
+      && sameJson(feature.geometry, leg.geometry);
+  });
+}
+
 function durationRouteEvidenceUnchanged(childPlan) {
   const parentPlan = state.workspace?.geography?.plans?.find(
     (plan) => plan.plan_id === state.session?.accepted_plan_id,
@@ -3202,12 +3221,14 @@ function normalizePreviewGeography(value, proposal, routeValidation, draft) {
       || value.coverage.road_validated_leg_count !== routeValidation.road_validated_leg_count
       || value.coverage.gap_count !== 0
       || (structural && routeValidation.context_snapshot_id !== acceptedRoute?.context_snapshot_id)
-      // A schedule-only edit can reuse a saved runtime trip matrix. Require
-      // the same certificate source and identical path, geometry and times.
+      // A runtime trip matrix must match the parent's certificate source.
+      // Schedule-only edits also have to preserve day and path metadata.
       || !routeChainMatchesEvidence(value, routeValidation,
         proposal.execution_mode === "trip_replan_independent_evaluation"
           || (inheritedEditRoute && /^context_trip_[0-9a-f]{16}$/.test(routeValidation.context_snapshot_id)
-            && !structural && !mapStopRoute && durationRouteEvidenceUnchanged(value)),
+            && !mapStopRoute && (structural
+              ? (moved || removing) && reusesCheckedTripRoads(parent, value, routeValidation)
+              : durationRouteEvidenceUnchanged(value))),
         structural || inheritedEditRoute || mapStopRoute)) return null;
   for (const name of ["route_path", "stops", "validated_legs", "gaps"]) {
     const collection = value[name];
