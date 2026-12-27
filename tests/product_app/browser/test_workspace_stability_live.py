@@ -263,10 +263,7 @@ def test_workspace_navigation_focus_and_map_identity(tmp_path: Path, width: int,
                 activate(page.locator("#inspect-edit-stop"))
                 form = page.locator('#map-edit-dialog form[data-typed-operation="set_stop_duration"]')
                 minutes = form.locator('input[name="duration-preferred"]')
-                if not minutes.is_visible():
-                    activate(
-                        page.locator("#map-edit-dialog details", has_text="Duration and time window").locator("summary")
-                    )
+                expect(minutes).to_be_visible()
                 minutes.fill("75")
                 with page.expect_response(
                     lambda res: res.url.endswith("/draft/operations") and res.request.method == "POST"

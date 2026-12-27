@@ -53,15 +53,35 @@ def verify_observation(observation, label, control, ack, request_id):
     )
     trusted = [row for row in rows if row["reason"] == "trusted_control_event"]
     require(
-        len(trusted) == 1 and trusted[0]["detail"] == {"trusted": True, "target_id": control.removeprefix("#")},
+        [row["detail"] for row in trusted]
+        == [
+            {"trusted": True, "target_id": target}
+            for target in (control.removeprefix("#"), "/app/evidence", "/app/itinerary")
+        ],
         "control_not_trusted",
     )
+    _, leave, back = trusted
+    for row in rows:
+        if leave["sequence"] < row["sequence"] <= back["sequence"]:
+            require(
+                row["path"] == "/app/evidence"
+                and row["current_map_id"] is None
+                and row["current_map"] is None
+                and row["stage"] is None
+                and row["previous_connected"] is False
+                and row["previous_map"]["mapReady"] == "false"
+                and not ACK_FIELDS.intersection(row["previous_map"])
+                and row["accept"] == {"present": False, "disabled": None, "visible": False},
+                "disposed_map_or_control_survives",
+            )
+        else:
+            require(row["path"] == "/app/itinerary", "unexpected_view")
     previous = rows[0]["previous_map_id"]
     require(
         previous is not None
         and rows[0]["current_map_id"] == previous
         and rows[0]["previous_connected"] is True
-        and all(row["previous_map_id"] == previous and row["path"] == "/app/itinerary" for row in rows),
+        and all(row["previous_map_id"] == previous for row in rows),
         "previous_map_identity_invalid",
     )
     armed = rows[0]
@@ -85,6 +105,9 @@ def verify_observation(observation, label, control, ack, request_id):
     # Audit the entire post-click interval, including a missing map or an
     # invalidated old container before the replacement element exists.
     for row in rows[trusted[0]["sequence"] :]:
+        if row["path"] == "/app/evidence":
+            # The full off-map interval was checked above, including disposal.
+            continue
         current = row["current_map"]
         if current is not None and current.get("mapReady") == "true":
             continue
@@ -104,7 +127,7 @@ def verify_observation(observation, label, control, ack, request_id):
     require(
         replaced
         and len({row["current_map_id"] for row in replaced}) == 1
-        and replaced[0]["sequence"] > trusted[0]["sequence"],
+        and replaced[0]["sequence"] > back["sequence"],
         "map_not_replaced",
     )
     pending = [row for row in replaced if row["current_map"].get("mapReady") != "true"]
@@ -192,7 +215,7 @@ def _verify(root, base_url):
     payload = core._load(base / "preview_response.json")
     require(payload == json.loads(previews[0]["response_body_utf8"]), "preview_http_unbound")
     proposal, ack = payload["proposal"], core._load(base / "map_render_ack.json")
-    _proposal(proposal, ack)
+    _proposal(proposal, ack, payload=payload)
     operation = json.loads(stages[0]["request_body_utf8"])
     staged = json.loads(stages[0]["response_body_utf8"])
     expected = {
@@ -207,7 +230,7 @@ def _verify(root, base_url):
         and payload["session"]["accepted_plan_id"] == proposal["parent_plan_id"],
         "draft_or_parent_unbound",
     )
-    execution, geo = proposal["runtime_execution"], proposal["geography_plan"]
+    execution, geo = proposal["runtime_execution"], core.expanded_geography(proposal["geography_plan"], payload)
     require(
         core._load(base / "evaluation_summary.json") == execution["evaluation_certificate"]
         and core._load(base / "plan_diff.json") == execution["plan_diff"]

@@ -246,7 +246,7 @@ def _http(base, base_url, *, statuses=(200,), allow_partial=False):
     return records
 
 
-def _proposal(proposal, ack, *, combined=False):
+def _proposal(proposal, ack, *, combined=False, payload=None):
     require(
         proposal["state"] == "eligible"
         and proposal["execution_mode"]
@@ -270,7 +270,7 @@ def _proposal(proposal, ack, *, combined=False):
         and execution["request_id"] == child["planning_request_id"] == execution["repair_request"]["request_id"],
         "canonical_preview_identity_invalid",
     )
-    core._verify_plan_ack(ack, proposal)
+    core._verify_plan_ack(ack, proposal, payload)
 
 
 def _same_plan(first, second):
@@ -1915,7 +1915,7 @@ def _build_case(base, context, run_id, process, nodes):
     if context == "accepted_child":
         require(len(previews) == len(accepted) == 1, "build_preview_accept_count_invalid")
         proposal = previews[0]["proposal"]
-        _proposal(proposal, checkpoints["evaluated_child"])
+        _proposal(proposal, checkpoints["evaluated_child"], payload=previews[0])
         decision = accepted[0]["result"]["decision"]
         require(
             decision["selected_plan_id"] == assertions["accepted_plan_id"] == proposal["child_plan_id"]
@@ -1929,7 +1929,7 @@ def _build_case(base, context, run_id, process, nodes):
             and _same_plan(checkpoints["accepted_child"], checkpoints["active_plan_after_update"]),
             "build_acceptance_lineage_invalid",
         )
-        core._verify_plan_ack(checkpoints["active_plan_after_update"], proposal)
+        core._verify_plan_ack(checkpoints["active_plan_after_update"], proposal, previews[0])
         before_geography = accepted[0]["workspace"]["geography"]
     else:
         require(
@@ -1948,7 +1948,8 @@ def _build_case(base, context, run_id, process, nodes):
             == assertions["accepted_plan_id"]
             == plan["plan_id"]
             and initial["active_plan_content_hash"] == assertions["accepted_plan_content_hash"] == plan["content_hash"]
-            and initial["rendered_geometry_hash"] == core._completed_race_geometry_hash(plan)
+            and initial["rendered_geometry_hash"]
+            == core._completed_race_geometry_hash(core.expanded_geography(plan, created[0]))
             and set(initial["rendered_marker_ids"])
             == {feature["properties"]["stop_id"] for feature in plan["stops"]["features"]}
             and initial["preview_state"] == "PARENT_RENDERED"
@@ -1992,11 +1993,13 @@ def _build_case(base, context, run_id, process, nodes):
         and pointer["accepted_plan_id"] == assertions["accepted_plan_id"]
         and pointer["accepted_plan_content_hash"] == assertions["accepted_plan_content_hash"]
         and len(before_plans) == len(restored_plans) == 1
-        and restored_plans[0] == before_plans[0],
+        and restored_plans[0] == before_plans[0]
+        and core.expanded_geography(restored_plans[0], restored[0])
+        == core.expanded_geography(before_plans[0], accepted[0] if accepted else created[0]),
         "build_restored_canonical_plan_disconnected",
     )
     rendered = checkpoints["active_plan_after_update"]
-    restored_plan = restored_plans[0]
+    restored_plan = core.expanded_geography(restored_plans[0], restored[0])
     require(
         restored_plan["plan_id"] == rendered["active_plan_id"] == rendered["rendered_map_plan_id"]
         and restored_plan["content_hash"]
