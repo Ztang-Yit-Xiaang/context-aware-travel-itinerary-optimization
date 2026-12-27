@@ -1,0 +1,87 @@
+"""Learn tradeoffs between checked itineraries without changing their road costs.
+
+The state is the offered set, an action is a deliberate pick within it.
+Only differences survive outside the conversation. Refit a small, regularized
+pairwise logistic model so Undo can remove exactly one decision.
+"""
+
+from __future__ import annotations
+
+import numpy as np
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+from .choice_learning import HALF_LIFE
+from .choice_prediction import fit_choice
+
+
+class RouteContrast(BaseModel):
+    """Selected option minus one other feasible option. Positive means more desirable."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+    nights_kept: int = Field(ge=-6, le=6)
+    minutes_saved: int = Field(ge=-5040, le=5040)
+    extra_visits: int = Field(ge=-2, le=2)
+    extra_matches: int = Field(ge=-2, le=2)
+
+    def features(self):
+        # Do not let a single exceptionally large detour dominate the fit.
+        return (self.nights_kept, max(-3, min(3, self.minutes_saved / 45)), self.extra_visits, self.extra_matches)
+
+    def informative(self):
+        values = self.features()
+        return min(values) < 0 < max(values)
+
+
+class RouteChoice(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    source: str = Field(pattern=r"^copilot_turn_[a-f0-9]{32}$")
+    pairs: list[RouteContrast] = Field(min_length=1, max_length=2)
+    operation: str | None = Field(default=None, pattern=r"^operation_[a-f0-9]{32}$")
+    decision: str | None = Field(default=None, pattern=r"^decision_[a-f0-9]{32}$")
+    undone: bool = False
+    browsing: bool = False
+
+    @property
+    def active(self):
+        return not self.undone and not self.browsing
+
+    @model_validator(mode="after")
+    def check_action(self):
+        if (
+            bool(self.operation) == bool(self.decision)
+            or (self.undone and not self.decision)
+            or (self.browsing and self.decision)
+            or not all(pair.informative() for pair in self.pairs)
+        ):
+            raise ValueError("invalid_route_choice")
+        return self
+
+
+# 3N prices an overnight change at 45 minutes and an optional visit at 15.
+# Positive place fit comes from the existing personal interest model.
+_PRIOR = np.array([1.0, 1.0, -1 / 3, 1.0])
+
+
+def route_weights(history):
+    """MAP estimate, centered on 3N. One offer counts at most once."""
+    rows, strengths = [], []
+    live = [row for row in history if row.active]
+    for age, row in enumerate(reversed(live)):
+        mass = (1.0 if row.decision else 0.15) * 2 ** (-age / HALF_LIFE)
+        for contrast in row.pairs:
+            rows.append(contrast.features())
+            strengths.append(mass / len(row.pairs))
+    if not rows:
+        return _PRIOR.copy()
+    x = np.asarray(rows)
+    # Never reward pointless driving, a hotel move or a worse interest match.
+    return fit_choice(
+        np.stack((np.zeros_like(x), -x), axis=1),
+        np.asarray(strengths),
+        prior=_PRIOR,
+        bounds=[(0.05, 3), (0.1, 3), (-1, 3), (0, 3)],
+    )
+
+
+def route_score(card, weights):
+    return float(weights @ (-len(card.changed_nights), -card.drive / 45, len(card.added), card.matches))

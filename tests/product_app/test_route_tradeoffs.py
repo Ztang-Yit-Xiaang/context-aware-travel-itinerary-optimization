@@ -1,0 +1,379 @@
+"""Route tradeoffs are grounded in checked offers and completed traveler actions."""
+
+from copy import deepcopy
+from dataclasses import replace
+from types import SimpleNamespace
+from uuid import uuid4
+
+import numpy as np
+import pytest
+from pydantic import ValidationError
+from test_conversations import session
+from test_trip_choices import action, message
+
+from itinerary_system.product_app import indoor_options, route_options
+from itinerary_system.product_app.conversations import ConversationRepository
+from itinerary_system.product_app.route_learning import RouteChoice, RouteContrast, route_score, route_weights
+from itinerary_system.product_app.travel_preferences import PreferenceEvent, RouteOption, RouteOptions, TravelProfile
+from itinerary_system.product_app.trip_planning import DayFitParameters
+from itinerary_system.product_app.workspace import WorkspaceError
+
+
+def menu(temporary=False):
+    bundles, cards = [], []
+    for places, hotel, drive in (
+        (["golden_gate_bridge"], "changed", 100),
+        (["golden_gate_bridge"], "original", 165),
+        (["golden_gate_bridge", "stearns_wharf"], "changed", 108),
+    ):
+        keys = ["uc_berkeley", *places]
+        params = DayFitParameters(
+            start_city="San Francisco",
+            end_city="Los Angeles",
+            total_days=2,
+            pace="active",
+            required_place_ids=keys,
+            visit_days={k: 1 if k != "stearns_wharf" else 2 for k in keys},
+            visit_minutes={k: 60 for k in keys},
+            overnight_ids=[hotel] if hotel == "original" else [],
+            timed_id=places[0],
+            day_drive_limit=220,
+            day_time_limit=310,
+            every_day=True,
+            verify_official=True,
+        )
+        days = [
+            dict(day=d, start_anchor_id=a, end_anchor_id=b, stop_ids=[k for k in keys if params.visit_days[k] == d])
+            for d, a, b in [(1, "airport", hotel), (2, hotel, "end")]
+        ]
+        cells = []
+        for day in days:
+            path = [day["start_anchor_id"], *day["stop_ids"], day["end_anchor_id"]]
+            cells += [
+                dict(origin_id=a, destination_id=b, duration_s=drive * 60 if a == "airport" else 0)
+                for a, b in zip(path, path[1:], strict=False)
+            ]
+        bundle = dict(
+            days=days, route_matrix=dict(cells=cells), parameters=params.model_dump(), plan={"plan_id": "child"}
+        )
+        bundles.append(bundle)
+        cards.append(
+            RouteOption(
+                parameters=params,
+                drive=drive,
+                added=places,
+                added_ids=places,
+                matches=0,
+                changed_nights=[] if hotel == "original" else ["1 · Private hotel"],
+                days=["First day", "Second day"],
+                signature=route_options.route_signature(bundle),
+            )
+        )
+    return RouteOptions(
+        parent_id="plan-original",
+        plan_id="plan-original",
+        drive=90,
+        temporary=temporary,
+        personalized=False,
+        alternatives=cards,
+    ), bundles
+
+
+def setup(root, temporary=False):
+    repo = ConversationRepository(root, account_preferences=True)
+    owner = session()
+    chat = repo.get_or_create(owner)
+    offer, bundles = menu(temporary)
+    event = message(PreferenceEvent(routes=offer))
+    repo.append_turn(chat.conversation_id, owner.session_id, event)
+    owner = replace(owner, conversation_id=chat.conversation_id)
+    return repo, owner, offer, bundles
+
+
+def preview(repo, owner, offer, bundles, index):
+    op = action(index, offer)
+    owner.proposal = dict(
+        state="eligible", child_plan_id="child", runtime_execution=dict(planning_bundle=bundles[index])
+    )
+    repo.record_choice(owner, "preview", op)
+    return op
+
+
+def test_one_comparison_switch_save_restart_and_nested_undo(tmp_path):
+    repo, owner, offer, bundles = setup(tmp_path)
+
+    def load():
+        return ConversationRepository(tmp_path, account_preferences=True).travel_profile(session().session_id)
+
+    prior = route_weights([])
+    assert not load().route_choices
+    first = preview(repo, owner, offer, bundles, 1)
+    weak = route_weights(load().route_choices)
+    assert weak[0] > prior[0] and weak[1] < prior[1]
+    repo.record_choice(owner, "preview", first)
+    assert np.array_equal(route_weights(load().route_choices), weak)
+    final = preview(repo, owner, offer, bundles, 2)
+    assert np.array_equal(route_weights(load().route_choices), prior)
+    decision = "decision_" + uuid4().hex
+    repo.record_choice(owner, "save", first, decision=decision)
+    assert not load().route_choices[0].decision
+    repo.record_choice(owner, "save", final, decision=decision)
+    repo.record_choice(owner, "save", final, decision=decision)
+    saved = load()
+    assert saved.summary()["route_choices"] == {"saved": 1, "previewed": 0}
+    assert not (saved.choices or saved.ratings or saved.signals or saved.interests or saved.routes)
+    assert len(saved.route_choices) == 1
+    strong = route_weights(saved.route_choices)
+    assert strong[2] > prior[2] and strong[0] < prior[0]
+    record = (tmp_path / "preferences/account.json").read_text()
+    assert not any(
+        key in record
+        for key in (
+            "Private hotel",
+            "First day",
+            "uc_berkeley",
+            "day_drive_limit",
+            "airport",
+            "session_id",
+            "plan_id",
+            "visit_days",
+            "place_id",
+            "user_message",
+        )
+    )
+    assert (
+        not ConversationRepository(tmp_path / "another", account_preferences=True)
+        .travel_profile(owner.session_id)
+        .route_choices
+    )
+    before = dict(decision_id="decision_" + uuid4().hex, decision_type="accept_repair")
+    undo = dict(
+        decision_id="decision_" + uuid4().hex,
+        decision_type="rollback_to_eligible_plan",
+        proposal_id=before["decision_id"],
+    )
+    history = [before, dict(decision_id=decision, decision_type="accept_repair"), undo]
+    repo.record_choice(owner, "rollback", history=history)
+    assert np.array_equal(route_weights(load().route_choices), prior)
+    history.append(dict(undo, decision_id="decision_" + uuid4().hex, proposal_id=decision))
+    repo.record_choice(owner, "rollback", history=history)
+    assert np.array_equal(route_weights(load().route_choices), strong)
+
+
+def test_reject_stale_or_modified_routes_and_discard(tmp_path):
+    repo, owner, offer, bundles = setup(tmp_path)
+    changed = deepcopy(bundles)
+    changed[1]["days"][0]["end_anchor_id"] = "changed"
+    changed[1]["route_matrix"]["cells"][2]["destination_id"] = "changed"
+    preview(repo, owner, offer, changed, 1)
+    changed = deepcopy(bundles)
+    changed[1]["route_matrix"]["cells"][0]["duration_s"] += 120
+    preview(repo, owner, offer, changed, 1)
+    preview(repo, replace(owner, accepted_plan_id="other"), offer, bundles, 1)
+    assert not repo.travel_profile(owner.session_id).route_choices
+    op = preview(repo, owner, offer, bundles, 1)
+    repo.record_choice(owner, "discard", op)
+    repo.record_choice(owner, "save", op, decision="decision_" + uuid4().hex)
+    assert not repo.travel_profile(owner.session_id).route_choices
+
+
+def test_no_credit_for_temporary_or_forced_picks_and_reset(tmp_path):
+    repo, owner, offer, bundles = setup(tmp_path, True)
+    op = preview(repo, owner, offer, bundles, 2)
+    repo.record_choice(owner, "save", op, decision="decision_" + uuid4().hex)
+    assert not repo.travel_profile(owner.session_id).route_choices
+    profile = TravelProfile()
+    normal = offer.model_copy(update={"temporary": False})
+    only = normal.model_copy(update={"alternatives": [normal.alternatives[0]]})
+    for shown in (only, normal):
+        profile.observe(message(PreferenceEvent(routes=shown)))
+        profile.record_route_preview(owner.accepted_plan_id, action(0, shown), shown.alternatives[0].signature)
+        assert len(profile.route_choices) == int(shown is normal)
+    profile.observe(message(PreferenceEvent(reset=True), 2))
+    assert not profile.routes and not profile.route_choices
+
+
+def test_same_unseen_menu_can_learn_three_different_rankings():
+    cards = menu()[0].alternatives
+    unseen = [card.model_copy(update={"drive": value}) for card, value in zip(cards, [231, 298, 241], strict=True)]
+
+    def prediction(history):
+        weights = route_weights(history)
+        return max(range(3), key=lambda i: route_score(unseen[i], weights))
+
+    assert prediction([]) == 0
+    for index, card in enumerate(cards):
+        picks = [
+            RouteChoice(
+                source="copilot_turn_" + uuid4().hex,
+                decision="decision_" + uuid4().hex,
+                pairs=[x for other in cards if (x := card.against(other)).informative()],
+            )
+            for _ in range(5)
+        ]
+        assert prediction(picks) == index
+        assert np.all(route_weights(picks)[:2] > 0)
+        assert prediction([p.model_copy(update={"undone": True}) for p in picks]) == 0
+    with pytest.raises(ValidationError):
+        RouteChoice(
+            source="copilot_turn_" + uuid4().hex,
+            decision="decision_" + uuid4().hex,
+            pairs=[RouteContrast(nights_kept=0, minutes_saved=1, extra_visits=0, extra_matches=0)],
+        )
+
+
+def test_exact_authorization_for_menu_siblings_only():
+    offer, bundles = menu()
+    owner = session()
+    turn = message(PreferenceEvent(routes=offer))
+    service = SimpleNamespace(read_conversation=lambda _: SimpleNamespace(turns=[turn]))
+    owner.draft = [action(0, offer)]
+    owner.proposal = dict(state="eligible", child_plan_id="child", runtime_execution=dict(planning_bundle=bundles[0]))
+    params = bundles[1]["parameters"]
+    assert indoor_options.require_sourced_offer(service, owner, params) == ("child", params)
+    # No overnight lock is the first card. A different named hotel is not offered.
+    assert dict(params, overnight_ids=[]) == bundles[0]["parameters"]
+    for forged in [
+        dict(params, day_time_limit=311),
+        dict(params, overnight_ids=["unoffered"]),
+        dict(params, every_day=False),
+    ]:
+        with pytest.raises(WorkspaceError, match="trip_revision_mismatch"):
+            indoor_options.require_sourced_offer(service, owner, forged)
+    owner.accepted_plan_id = "other"
+    with pytest.raises(WorkspaceError, match="trip_revision_mismatch"):
+        indoor_options.require_sourced_offer(service, owner, params)
+
+
+def test_superseding_or_clearing_a_card_retracts_its_preview_before_the_next_check(tmp_path):
+    repo, owner, offer, bundles = setup(tmp_path)
+    op = preview(repo, owner, offer, bundles, 2)
+    repo.record_choice(owner, "supersede", op)
+    assert np.array_equal(route_weights(repo.travel_profile(owner.session_id).route_choices), route_weights([]))
+    second = preview(repo, owner, offer, bundles, 1)
+    repo.append_turn(owner.conversation_id, owner.session_id, message(PreferenceEvent(reset=True), 2))
+    repo.record_choice(owner, "save", second, decision="decision_" + uuid4().hex)
+    assert not repo.travel_profile(owner.session_id).route_choices
+
+
+@pytest.mark.parametrize(
+    "text,expected",
+    [
+        ("Compare routes with Point Lobos.", ("point_lobos_state_natural_reserve", False)),
+        ("比较加上罗伯斯角的路线", ("point_lobos_state_natural_reserve", False)),
+        ("僅這一次，比較加入羅伯斯角的路線", ("point_lobos_state_natural_reserve", True)),
+        ("Compare routes with more stops", ("", False)),
+        ("Compare routes with Point Lobos and skip Yosemite", None),
+        ("Don't compare routes with more stops", None),
+        ("Compare routes adding extra stops under four hours", None),
+    ],
+)
+def test_shortcuts_match_only_complete_requests(text, expected):
+    request = route_options.route_request(text)
+    assert (
+        (route_options._alias(request.place_quote) if request.place_quote else "", request.temporary)
+        if request
+        else None
+    ) == expected
+
+
+def test_quoted_destination_cannot_come_from_another_trip_or_drop_the_current_request():
+    from itinerary_system.product_app.copilot_answers import TravelTurn
+
+    request = route_options.route_request("Compare routes with Point Lobos")
+    reading = TravelTurn.model_construct(
+        routes=request, action="discuss", minutes=None, place_name=None, destination_day=None
+    )
+    assert route_options.grounded_request(reading, "Could we see a few options?") is None
+    text = "这次有朋友同行，看看加上 Point Lobos 的几种方案"
+    assert route_options.grounded_request(reading, text).temporary
+    for constraint in ("第3天", "限时四小时", "in two hours", "on Day 3"):
+        assert route_options.grounded_request(reading, f"Compare routes with Point Lobos {constraint}") is None
+    for field, value in [("minutes", 60), ("public_search", "anything"), ("offline_only", True), ("action", "remove")]:
+        assert route_options.grounded_request(reading.model_copy(update={field: value}), text) is None
+
+    free = "What different routes could we take if we included Point Lobos on this trip?"
+    imagined = request.model_copy(update={"stay_quote": "keep our hotels", "only_quote": "Point Lobos"})
+    reading = reading.model_copy(update={"routes": imagined})
+    grounded = route_options.grounded_request(reading, free)
+    assert not grounded.stay_quote and not grounded.only_quote
+    fixed = request.model_copy(update={"stay_quote": "酒店不换", "only_quote": "只加一站"})
+    reading = reading.model_copy(update={"routes": fixed})
+    explicit = route_options.grounded_request(reading, "酒店不换，只加一站 Point Lobos，比较一下路线")
+    assert explicit.stay_quote and explicit.only_quote
+
+
+def test_keep_budget_scope_when_a_new_visit_is_on_a_different_day():
+    from test_trip_forecast import _indoor_context
+
+    compiler, _, _, _ = _indoor_context()
+    b = compiler._planning_baseline_bundle
+    old = route_options.weather._change(b, b["parameters"]["departure_date"])
+    b["parameters"] = DayFitParameters(
+        **old,
+        timed_id="golden_gate_bridge",
+        day_drive_limit=210,
+        day_time_limit=240,
+        every_day=False,
+        overnight_ids=["monterey"],
+    ).model_dump()
+    p = route_options._parameters(b, [dict(day=2, place_id="stearns_wharf")], True)
+    assert p.visit_days["stearns_wharf"] == 2
+    assert p.visit_days[p.focus_id] == 1 and not p.every_day
+    assert (p.day_time_limit, p.day_drive_limit, p.max_daily_drive_minutes) == (240, 210, 300)
+    assert p.overnight_ids == ["monterey"] and p.departure_date == old["departure_date"]
+    assert all(p.visit_minutes[k] == v for k, v in old["visit_minutes"].items())
+
+
+@pytest.mark.parametrize("length", [1, 3])
+def test_every_whole_route_card_replays_with_the_real_evaluator(tmp_path, monkeypatch, length):
+    import test_accepted_plan_rules as accepted
+
+    from itinerary_system.product_app import trip_replanner
+    from itinerary_system.product_app.trip_planning import PersonalTripParameters
+
+    monkeypatch.setattr(trip_replanner, "read_official_sources", accepted._official)
+    compiler = accepted._compiler(accepted._StraightRoads())
+    compiler.planning_state_root = tmp_path
+    pins = {"golden_gate_bridge": 1}
+    if length == 3:
+        pins.update(stearns_wharf=2, griffith_observatory=3)
+    request = PersonalTripParameters(
+        start_city="San Francisco",
+        end_city="Los Angeles" if length == 3 else "San Francisco",
+        total_days=length,
+        required_place_ids=list(pins),
+        visit_days=pins,
+        visit_minutes={},
+        verify_official=True,
+        pace="active",
+    )
+    current, bundle = accepted._replan(compiler, request)
+    original = deepcopy(bundle["plan"])
+    owner = replace(session(), accepted_plan_id=current.parent_plan_id)
+    query = route_options.route_request("Compare routes with more stops").model_copy(
+        update={"stay_quote": "keep my hotels"}
+    )
+    _, event = route_options.suggest_routes(current, owner, TravelProfile(), query, False)
+    assert not owner.draft and owner.proposal is None and bundle["plan"] == original
+    assert 2 <= len(event.routes.alternatives) <= 3
+    if length == 1:
+        assert any(len(card.added_ids) == 2 for card in event.routes.alternatives)
+    for card in event.routes.alternatives:
+        assert not card.changed_nights
+        params = card.parameters
+        assert params.overnight_ids == indoor_options._nights(bundle)
+        assert params.visit_days.items() >= pins.items()
+        proposal = indoor_options._evaluate(current, params)
+        assert proposal.state == "eligible"
+        child = proposal.runtime_execution["planning_bundle"]
+        _, _, _, certificate = trip_replanner.validate_planning_bundle(current.parent_plan, child)
+        assert certificate["comparison_eligibility"] == "eligible"
+        assert all(
+            certificate["metrics"][f"day_{day}_travel_minutes"] <= params.day_drive_limit
+            for day in range(1, length + 1)
+        )
+        assert route_options.route_signature(child) == card.signature
+        assert set(child["plan"]["sequence"]) == set(params.required_place_ids)
+    owner.draft = [SimpleNamespace(type="set_stop_duration")]
+    assert route_options.suggest_routes(current, owner, TravelProfile(), query, False)[1] is None

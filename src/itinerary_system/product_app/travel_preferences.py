@@ -17,6 +17,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from ..interest_model import CULTURE_CATEGORIES, NATURE_CATEGORIES
 from .choice_learning import HISTORY_LIMIT, THEMES, ChoiceModel, PickPrediction, TripChoice, Weather, weather_scenario
 from .provider_spend import parse_within
+from .route_learning import RouteChoice, RouteContrast
 from .trip_planning import DayFitParameters, IndoorTripParameters
 
 Topic = Literal["nature", "culture", "coast", "hiking", "short_drives"]
@@ -69,6 +70,7 @@ class SavedPreferences(_Strict):
     chat_scores: dict[Topic, Literal[-5, -4, -3, -2, -1, 1, 2, 3, 4, 5]] = Field(default_factory=dict)
     ratings: list[RatedPlace] = Field(max_length=100)
     choices: list[TripChoice] = Field(default_factory=list, max_length=HISTORY_LIMIT)
+    route_choices: list[RouteChoice] = Field(default_factory=list, max_length=HISTORY_LIMIT)
 
 
 class CatalogPin(_Strict):
@@ -178,8 +180,39 @@ class IndoorOptions(_Strict):
         return self
 
 
+class RouteOption(_Strict):
+    """The full preview target stays in the conversation, never the learned history."""
+
+    parameters: DayFitParameters
+    drive: int = Field(ge=0, le=5040)
+    added: list[str] = Field(min_length=1, max_length=2)
+    added_ids: list[str] = Field(min_length=1, max_length=2)
+    matches: int = Field(ge=0, le=2)
+    changed_nights: list[str] = Field(max_length=6)
+    days: list[str] = Field(min_length=1, max_length=7)
+    signature: str
+
+    def against(self, other):
+        return RouteContrast(
+            nights_kept=len(other.changed_nights) - len(self.changed_nights),
+            minutes_saved=other.drive - self.drive,
+            extra_visits=len(self.added) - len(other.added),
+            extra_matches=self.matches - other.matches,
+        )
+
+
+class RouteOptions(_Strict):
+    parent_id: str
+    plan_id: str
+    drive: int
+    alternatives: list[RouteOption] = Field(min_length=1, max_length=3)
+    temporary: bool
+    personalized: bool
+
+
 class PreferenceEvent(_Strict):
     temporary_choice: bool = False
+    routes: RouteOptions | None = None
     comparison_ref: str | None = Field(default=None, pattern=r"^copilot_turn_[a-f0-9]{32}$")
     choice_index: int | None = Field(default=None, ge=0, le=2)
     by_drive: bool = False
@@ -201,6 +234,7 @@ class PreferenceEvent(_Strict):
         if (
             ((self.temporary_choice or self.choice_index is not None) and not self.comparison_ref)
             or (self.comparison_ref and self.indoor)
+            or (self.routes and (self.indoor or self.comparison_ref))
             or (self.by_drive and self.choice_index is None)
         ):
             raise ValueError("invalid_choice")
@@ -213,6 +247,7 @@ class PreferenceEvent(_Strict):
             raise ValueError("invalid_event")
         evidence = bool(
             self.visit
+            or self.routes
             or self.indoor
             or self.comparison_ref
             or self.offer
@@ -266,6 +301,8 @@ class TravelProfile:
     interests: dict[str, int] = field(default_factory=dict)
 
     choices: list[TripChoice] = field(default_factory=list)
+    route_choices: list[RouteChoice] = field(default_factory=list)
+    routes: tuple[str, RouteOptions] | None = None
     comparison: tuple[str, IndoorOptions] | None = None
     # Rebuilt from this chat only. Browsing is neither a rating nor a change to the trip.
     shown_places: dict[str, str] = field(default_factory=dict)
@@ -311,6 +348,39 @@ class TravelProfile:
                 return self.record_pick(i, operation.operation_id)
         return False
 
+    def record_route_preview(self, parent_id, operation, signature):
+        if not self.routes:
+            return False
+        source, offer = self.routes
+        if offer.parent_id != parent_id or offer.temporary:
+            return False
+        selected = next(
+            (
+                card
+                for card in offer.alternatives
+                if card.signature == signature and card.parameters.model_dump() == operation.parameters
+            ),
+            None,
+        )
+        if selected is None:
+            return False
+        prior = next((c for c in self.route_choices if c.source == source), None)
+        if prior and ((prior.decision and not prior.undone) or prior.operation == operation.operation_id):
+            return False
+        # Compare only genuine tradeoffs. A forced option or a clear win on all
+        # dimensions tells us nothing about how the traveler weighs them.
+        pairs = [pair for card in offer.alternatives if (pair := selected.against(card)).informative()]
+        if prior:
+            self.route_choices.remove(prior)
+        if not pairs:
+            return prior is not None
+        row = RouteChoice(
+            source=source, operation=operation.operation_id, pairs=pairs, browsing=bool(prior and not prior.undone)
+        )
+        self.route_choices = [*self.route_choices, row][-HISTORY_LIMIT:]
+        self.version = self.version or source
+        return True
+
     def learn_topics(self, event):
         # Experiences are weak, reversible evidence. An explicit correction wins.
         self.signals.update(event.signals)
@@ -352,12 +422,15 @@ class TravelProfile:
         """Only the previous answer in this chat is eligible for a rating."""
         previous = self.latest or self.web_pick
         self.latest = None
+        self.routes = None
         prior, self.comparison = self.comparison, None
         temporary_pick, self.temporary_pick = self.temporary_pick, None
         self.web_pick = None
         if turn.state != "completed" or not turn.preference_event:
             return False
         event = PreferenceEvent.model_validate(turn.preference_event)
+        if event.routes:
+            self.routes = (turn.turn_id, event.routes)
         selected = False
         if event.indoor:
             scope = event.indoor.scope
@@ -388,6 +461,8 @@ class TravelProfile:
             self.last_pick = None
             self.ratings.clear()
             self.choices.clear()
+            self.route_choices.clear()
+            self.routes = None
             self.signals.clear()
             self.chat_scores.clear()
             self.interests.clear()
@@ -412,6 +487,7 @@ class TravelProfile:
             updated_at=updated_at,
             reset_at=self.reset_at,
             choices=self.choices,
+            route_choices=self.route_choices,
             signals=self.signals,
             chat_scores=self.chat_scores,
             interests=self.interests,
@@ -512,6 +588,16 @@ class TravelProfile:
             "chat_reaction_count": sum(getattr(o, "via_chat", False) for o, _ in self.ratings),
             "policy": "linucb-v1",
             "trip_choices": self.choice_summary(),
+            **(
+                {
+                    "route_choices": {
+                        "saved": sum(bool(c.decision) and not c.undone for c in self.route_choices),
+                        "previewed": sum(bool(c.operation) and c.active for c in self.route_choices),
+                    }
+                }
+                if self.route_choices
+                else {}
+            ),
             "recent_ratings": [
                 {"place": o.name, "reward": r, "via_chat": getattr(o, "via_chat", False)} for o, r in self.ratings[-5:]
             ],

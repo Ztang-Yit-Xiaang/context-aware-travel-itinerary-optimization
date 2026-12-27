@@ -46,6 +46,7 @@ from .official_visit_hours import (
 from .persistence import LocalStateLayout
 from .routing_runtime import RuntimeRoutingError, RuntimeRoutingService, route_endpoint_matches_snap
 from .trip_planning import (
+    STOPS_PER_DAY,
     CheckedTripParameters,
     DatedBigSurParameters,
     IndividualizedTripParameters,
@@ -1072,7 +1073,7 @@ def validate_planning_bundle(parent, bundle, *, check_age=True, restoring_accept
     ] != bundle["start_anchor_id"]:
         raise WorkspaceError("trip_planning_route_requirements_mismatch", 409)
     if isinstance(parameters, IndividualizedTripParameters):
-        limit = {"relaxed": 2, "balanced": 3, "active": 4}[parameters.pace]
+        limit = STOPS_PER_DAY[parameters.pace]
         if any(bundle["days"][d - 1]["stop_ids"] for d in parameters.stay_days):
             raise WorkspaceError("trip_planning_stay_day_conflict", 409)
         if any(len(day["stop_ids"]) > limit for day in bundle["days"]):
@@ -1328,7 +1329,7 @@ def compile_trip_replan(compiler, operations, *, read_only=False, refresh_expire
                     days=7
                     if getattr(parameters, "additional_yosemite_days", 0)
                     else trip_day_count(parameters, compiler.parent_plan),
-                    max_stops_per_day={"relaxed": 2, "balanced": 3, "active": 4}[parameters.pace]
+                    max_stops_per_day=STOPS_PER_DAY[parameters.pace]
                     if isinstance(parameters, IndividualizedTripParameters)
                     else None,
                     max_drive=pace_limits(parameters)[0],

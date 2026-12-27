@@ -31,18 +31,20 @@ from .choice_learning import (
 EXPERTS = ("context", "pairwise", "bayesian", "slate")
 
 
-def _fit(contrasts, weights, valid=None):
+def fit_choice(contrasts, weights, valid=None, *, prior=None, bounds=None):
     """L2 logistic MAP. Column zero is the winner, with relative utility zero."""
+    center = np.zeros(contrasts.shape[-1]) if prior is None else prior
 
     def objective(theta):
         logits = contrasts @ theta
         if valid is not None:
             logits[~valid] = -np.inf
-        value = weights @ logsumexp(logits, axis=1) + 0.5 * (theta @ theta)
-        gradient = theta + np.einsum("i,ij,ijk->k", weights, softmax(logits, axis=1), contrasts)
+        offset = theta - center
+        value = weights @ logsumexp(logits, axis=1) + 0.5 * (offset @ offset)
+        gradient = offset + np.einsum("i,ij,ijk->k", weights, softmax(logits, axis=1), contrasts)
         return value, gradient
 
-    result = minimize(objective, np.zeros(contrasts.shape[-1]), method="L-BFGS-B", jac=True)
+    result = minimize(objective, center, method="L-BFGS-B", jac=True, bounds=bounds)
     if not result.success or not np.isfinite(result.x).all():
         raise ArithmeticError("choice_fit_failed")
     return result.x
@@ -52,7 +54,7 @@ def _pairwise(model, x, arms):
     # One unit Gaussian prior, with the same recency and evidence weights as
     # the deployed ridge model. A three-way pick retains one total reward.
     z, w = model.contrasts, model.weights
-    theta = _fit(np.stack((np.zeros_like(z), -z), axis=1), w)
+    theta = fit_choice(np.stack((np.zeros_like(z), -z), axis=1), w)
     p = expit(z @ theta)
     precision = np.eye(z.shape[1]) + (z.T * (w * p * (1 - p))) @ z
     # Project the Laplace covariance onto the two or three offered utilities.
@@ -99,7 +101,7 @@ def _slate(model, x, *, arms=None, gaps=None):
             weights.append(WEIGHTS[row.via] * np.exp2(-age / HALF_LIFE) / len(seen))
         if gaps and row.pick is not None:
             counts[row.arms[row.pick].key] += 1
-    return features(x, arms, gaps) @ _fit(np.array(groups), np.array(weights), np.array(valid))
+    return features(x, arms, gaps) @ fit_choice(np.array(groups), np.array(weights), np.array(valid))
 
 
 @lru_cache(maxsize=2)

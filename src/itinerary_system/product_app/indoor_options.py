@@ -379,8 +379,10 @@ def require_sourced_offer(service, session, parameters):
     if timed and previous.get("timed_id") and parameters.get("departure_date"):
         if parameters == weather._change(bundle, parameters["departure_date"]):
             return
-    for turn in reversed(service.read_conversation(session).turns):
-        offer = (turn.preference_event or {}).get("indoor")
+    turns = service.read_conversation(session).turns
+    for turn in reversed(turns):
+        event = turn.preference_event or {}
+        offer = event.get("indoor") or (event.get("routes") if turn is turns[-1] else None)
         if not offer or offer["parent_id"] != session.accepted_plan_id:
             continue
         options = [row["parameters"] for row in offer["alternatives"]]
@@ -456,7 +458,12 @@ def _other_day_topics(bundle, old, stamp, indoor, outdoor, excluded):
     return Counter(topic for topics in by_day.values() for topic in topics)
 
 
-def _ranked(root, bundle, old, stamp, profile, request, discoveries=(), web_only=False, saved=None):
+def _ranked(root, bundle, old, stamp, profile, request=None, discoveries=(), web_only=False, saved=None, *, named=None):
+    # A whole-route comparison draws from the same local venues and weather
+    # filters, without the follow-up rules for a particular day.
+    flexible = request is None or request.mode == "flexible"
+    requested_theme = request.theme if request else None
+    scenario = request.weather if request else None
     excluded = (
         set(bundle["plan"]["sequence"])
         | set(bundle["excluded_stop_ids"])
@@ -475,7 +482,7 @@ def _ranked(root, bundle, old, stamp, profile, request, discoveries=(), web_only
         # to it is a discard, not a fresh recommendation.
         excluded.update(saved["plan"]["sequence"])
         seen.update(label(r["name"]) for r in saved["place_sources"] if r["entity_id"] in excluded)
-    if request.more_quote:
+    if request and request.more_quote:
         # Filter before ranking and road checks. Online results and the local
         # catalog can have different IDs for the same venue.
         excluded.update(profile.shown_places)
@@ -521,13 +528,16 @@ def _ranked(root, bundle, old, stamp, profile, request, discoveries=(), web_only
             )
         )
     outdoor = {}
-    if request.mode == "flexible" and not web_only:
+    if flexible and not web_only:
         # Use the same public, routable places as the weather planner. No ferry,
         # guided tours, or park hikes as quick stops to fill spare minutes.
         places = {p["name"].lower().replace(" ", "_"): p for p in weather.SOCIAL_MUST_GO_PLACES}
         places.update(weather.COAST_VISITS)
+        if named:
+            places[named["entity_id"]] = named
         for key, tags in weather.TAGS.items():
-            if key in excluded or key not in places or "hiking" in tags or key == "hearst_castle":
+            requested = named and named["entity_id"] == key
+            if key in excluded or key not in places or ("hiking" in tags and not requested) or key == "hearst_castle":
                 continue
             row = places[key]
             outdoor[key] = row
@@ -546,17 +556,17 @@ def _ranked(root, bundle, old, stamp, profile, request, discoveries=(), web_only
                         source=None,
                     )
                 )
-    if request.theme and not web_only:
+    if requested_theme and not web_only:
         # A requested type is a constraint on this comparison. A learned
         # preference only affects ranking. Never fill a history request with
         # unrelated stops because the nearby history museum is closed.
-        pool = [item for item in pool if item["theme"] == request.theme]
+        pool = [item for item in pool if item["theme"] == requested_theme]
     checked = _readings(pool, stamp)
     if discoveries:
         profile = _specific_interests(profile, pool)
     for item in pool:
-        item["choice_context"] = request.mode == "flexible"
-    profile.personalize(pool, np.full((len(pool), 1), 0.5), weather=request.weather)
+        item["choice_context"] = flexible
+    profile.personalize(pool, np.full((len(pool), 1), 0.5), weather=scenario)
     interests = set(bundle["parameters"]["interests"])
     ranked = []
     for item in pool:
@@ -568,7 +578,7 @@ def _ranked(root, bundle, old, stamp, profile, request, discoveries=(), web_only
         matches = profile.matching_interests(item)
         if item["feedback"] == -1 or -1 in matches.values() or profile.signals.get(item["theme"]) == -1:
             continue
-        focus = request.theme == item["theme"]
+        focus = requested_theme == item["theme"]
         specific = (
             bool(matches) if item["source"] else any(tag.casefold() in THEMES.get(item["theme"], ()) for tag in matches)
         )
@@ -587,7 +597,7 @@ def _ranked(root, bundle, old, stamp, profile, request, discoveries=(), web_only
         )
         ranked.append(item)
     ranked.sort(key=lambda p: (-p["score"], p["place_id"]))
-    if request.weather and request.mode == "flexible" and not request.theme and ranked:
+    if scenario and flexible and not requested_theme and ranked:
         # Make contrasts possible before the three-card search stops. Preserve
         # the best candidate, evaluate the best different setting and a coast
         # option when available. All still need the same full route checks.
@@ -605,11 +615,11 @@ def _ranked(root, bundle, old, stamp, profile, request, discoveries=(), web_only
                 ranked.insert(index, match)
     # General indoor requests also include web results. Only a specific
     # search or an explicit interest should outrank the local comparison.
-    if not (request.theme or web_only or any(p["matched_interests"] or p["fit_topics"] for p in ranked)):
+    if not (requested_theme or web_only or any(p["matched_interests"] or p["fit_topics"] for p in ranked)):
         ranked.sort(key=lambda p: p["km"] > LOCAL_KM)
         for item in ranked:
             item["fallback"] = item["km"] > LOCAL_KM
-    if len(ranked) > 3 and _open_comparison(request, profile, ranked, web_only):
+    if request and len(ranked) > 3 and _open_comparison(request, profile, ranked, web_only):
         reach = _other_day_topics(bundle, old, stamp, local, outdoor, excluded)
         if reach:
             for item in ranked:

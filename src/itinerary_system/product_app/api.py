@@ -657,6 +657,7 @@ def create_product_app(
 
                     checked_card = require_sourced_offer(service, session, row["parameters"])
             domain = service.draft_domain(session)
+            replaced = session.draft[0] if payload.get("revise_trip_id") and len(session.draft) == 1 else None
             operation = service.workspace.add_operation(
                 session,
                 {**rows[0], "expected_revision": payload["expected_revision"]},
@@ -667,6 +668,10 @@ def create_product_app(
                 parent_stop_ids=domain.pop("parent_targets"),
                 **domain,
             )
+            if replaced:
+                # Once a different draft is staged, the old preview is no
+                # longer a positive signal, even if the new road check fails.
+                service.conversations.record_choice(session, "supersede", replaced)
             if "mutation_id" in payload:
                 return _mutation_response(
                     service, session, service.workspace.replay_mutation(session, "operations", payload), x_session_token

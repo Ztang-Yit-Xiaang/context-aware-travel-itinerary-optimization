@@ -379,6 +379,19 @@ class VisitSplit(_StrictModel):
     minutes: list[int] = Field(max_length=12, description="Suggested minutes for each stop in displayed order.")
 
 
+class RouteInquiry(_StrictModel):
+    """A request to compare additions. This cannot specify a route or a plan id."""
+
+    place_quote: str | None = Field(description="One must-include stop, verbatim in this message, otherwise null.")
+    stay_quote: str | None = Field(
+        description="Verbatim clause in this message explicitly requiring unchanged hotels. Null by default."
+    )
+    only_quote: str | None = Field(
+        description="Verbatim restriction to one extra stop only. A named destination alone is NOT a limit. Default null."
+    )
+    temporary: bool = Field(description="A one-off comparison, someone's needs or the traveler asks to skip history.")
+
+
 class TravelTurn(_StrictModel):
     """An answer and optional next step. No field can authorize a write."""
 
@@ -427,6 +440,10 @@ class TravelTurn(_StrictModel):
     use_last_result: bool = False
     pick_response: PickResponse | None = None
     option_reply: OptionReply | None = None
+    routes: RouteInquiry | None = Field(
+        default=None,
+        description="Only for comparing whole routes that add one or two stops to an existing personal itinerary.",
+    )
     indoor: IndoorRequest | None = Field(default=None, description=_COMPARISON_REQUEST)
     visit_split: VisitSplit | None = Field(
         default=None,
@@ -454,6 +471,12 @@ says what still needs confirmation. Describe what is active now. Never infer fro
 an edit was saved, discarded or undone.
 
 # Comparing actual trip options
+For comparing how to fit extra stops into a whole trip, use discuss + routes. Keep existing visits.
+This can include one named stop, fixed overnight stays or a request to balance drive time and visits.
+Unless the user explicitly restricts nights or additions, set stay_quote and only_quote to null.
+Do not use routes for an edit, a specific day or duration,
+a weather or venue-type request, another mandatory constraint, or a question about previous cards.
+Use the day comparison below for time budgets and indoor alternatives.
 When trip_facts includes current_options, these numbered cards are the only current alternatives.
 For a NEW SET of options instead of these cards ("other ideas for the same day", "leave
 those places out", "換一批看看"), use discuss + indoor, copy the request in more_quote
@@ -2454,6 +2477,8 @@ async def read_travel_turn(adapter, context, history, message, facts, profile):
         review += " The latest decision restored an earlier itinerary after a saved change. The saved days reflect it."
     instructions = DIALOGUE_INSTRUCTIONS + "\n\n# Current review state (mention only when relevant)\n" + review
     reading = await _ask_trip(adapter, facts, history, message, instructions, TravelTurn)
+    if reading and reading.routes and reading.action == "discuss" and not reading.indoor:
+        return reading
     if (
         reading
         and reading.visit_split

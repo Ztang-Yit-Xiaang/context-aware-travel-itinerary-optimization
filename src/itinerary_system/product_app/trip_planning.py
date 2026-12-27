@@ -566,6 +566,9 @@ def resolve_trip_profile(requested, baseline, *, parent=None):
     return type(requested).model_validate({**requested.model_dump(), **inherited})
 
 
+STOPS_PER_DAY = {"relaxed": 2, "balanced": 3, "active": 4}
+
+
 def pace_limits(parameters):
     """The same driving and rest limits for the proposal, solver and independent check."""
     if not isinstance(parameters, IndividualizedTripParameters):

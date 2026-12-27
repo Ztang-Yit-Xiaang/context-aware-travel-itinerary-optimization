@@ -152,11 +152,35 @@ class ConversationRepository:
 
         def update(profile):
             if action == "preview":
+                if profile.routes and operation.parameters.get("timed_id"):
+                    from .route_options import route_signature
+
+                    proposal = session.proposal or {}
+                    bundle = (proposal.get("runtime_execution") or {}).get("planning_bundle")
+                    if (
+                        bundle
+                        and bundle["parameters"] == operation.parameters
+                        and profile.record_route_preview(session.accepted_plan_id, operation, route_signature(bundle))
+                    ):
+                        return True
                 return profile.record_preview(session.accepted_plan_id, operation)
             if action == "rollback":
-                if not profile.choices:
+                if not profile.choices and not profile.route_choices:
                     return False
-                reconcile_decisions(profile.choices, history)
+                reconcile_decisions([*profile.choices, *profile.route_choices], history)
+                return True
+            route = next((r for r in profile.route_choices if r.operation == operation.operation_id), None)
+            if route:
+                if action == "discard":
+                    profile.route_choices.remove(route)
+                elif action == "supersede":
+                    route.browsing = True
+                elif action == "save":
+                    route.decision = decision
+                    route.operation = None
+                    route.browsing = False
+                else:
+                    return False
                 return True
             row = next((r for r in profile.choices if r.operation == operation.operation_id), None)
             if not row or row.decision or not row.opened:
@@ -185,7 +209,7 @@ class ConversationRepository:
                         return
                     turns = self._load_owned_locked(session.conversation_id, session.session_id).turns
                 self._profile_locked(session.session_id, turns, update=update)
-        except (OSError, StateLockTimeoutError, TypeError, ValueError):
+        except (OSError, StateLockTimeoutError, KeyError, TypeError, ValueError):
             # A preference file issue must never turn a committed trip action
             # into a failed or repeatable mutation.
             logging.getLogger(__name__).warning("Trip choice could not be synchronized (%s)", action)
@@ -203,6 +227,7 @@ class ConversationRepository:
             profile = TravelProfile(
                 version=saved.version,
                 choices=saved.choices,
+                route_choices=saved.route_choices,
                 signals=saved.signals,
                 chat_scores=saved.chat_scores,
                 interests=saved.interests,
@@ -971,6 +996,7 @@ class ConversationRepository:
                     or validated.listings
                     or validated.visit
                     or validated.indoor
+                    or validated.routes
                     or validated.comparison_ref
                     or validated.reset
                     or validated.reward_for
