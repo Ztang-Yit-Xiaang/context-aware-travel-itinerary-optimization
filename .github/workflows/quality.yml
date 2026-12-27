@@ -60,6 +60,7 @@ jobs:
           python -m pip install pytest-xdist==3.8.0
           python -m pytest -q -n 3 --dist=worksteal --max-worker-restart=0 --durations=20 --basetemp=tmp/p \
             tests/test_repository_release_hygiene.py \
+            tests/test_project_checks.py \
             tests/product_app/test_pages_export.py \
             tests/product_app/test_hosted_packaging.py \
             tests/product_app/test_config_runtime.py::test_fastapi_cache_cleanup_releases_closed_app_runtime \
