@@ -94,12 +94,12 @@ def _compact_map_route(
                 drive = prefix + travel(sequence[-1], dest)
                 if not math.isfinite(drive) or drive > max_drive or drive + visit > max_day:
                     continue
-                key = mask, dest
+                routes = best.setdefault(mask, {})
                 # A different permutation can be slightly slower but keep the
                 # original order. Check time limits before pricing that tradeoff.
-                if key not in best or drive + order < best[key][0]:
-                    best[key] = drive + order, sequence
-        return [(mask, dest, cost, seq) for (mask, dest), (cost, seq) in best.items()]
+                if dest not in routes or drive + order < routes[dest][0]:
+                    routes[dest] = drive + order, sequence
+        return best.items()
 
     day_masks = {day: sum(bits[p] for p, d in visit_days.items() if d == day) for day in range(1, days + 1)}
     pinned = sum(day_masks.values())
@@ -107,13 +107,17 @@ def _compact_map_route(
     layer = {(0, start, rest_days_required): (0.0, ())}
     for day, destinations in enumerate(nights[1:], 1):
         following = {}
+        # A date change depends only on the day's visits, not the order,
+        # the previous path or the chosen hotel. Keep both prices local to this day.
+        moves = {}
+        overnight = {h: preserve.hotel(day, h) for h in destinations}
         closed = sum(bits[p] for p in names if day in closed_days.get(p, ()))
         for (used, origin, rests), (cost, path) in layer.items():
             if time.monotonic() - began > time_limit:
                 raise WorkspaceError("trip_planning_solver_timeout", 409)
             if rests and day > 1 and origin in destinations and not day_masks[day]:
                 key = used, origin, rests - 1
-                total = cost + preserve.hotel(day, origin)
+                total = cost + overnight[origin]
                 if key not in following or total < following[key][0]:
                     following[key] = total, (*path, (origin, (), origin))
             later_active = days - day - rests
@@ -123,13 +127,17 @@ def _compact_map_route(
             minimum = max(1, remaining - later_active * max_count)
             maximum = min(max_count, remaining - later_active)
             for count in range(minimum, maximum + 1):
-                for mask, dest, priced, seq in options(origin, destinations, count):
+                for mask, routes in options(origin, destinations, count):
                     if (used | closed) & mask or mask & pinned != day_masks[day]:
                         continue
-                    key = used | mask, dest, rests
-                    total = cost + priced + preserve.hotel(day, dest) + preserve.moves(day, seq)
-                    if key not in following or total < following[key][0]:
-                        following[key] = total, (*path, (origin, seq, dest))
+                    if mask not in moves:
+                        moves[mask] = preserve.moves(day, [p for p in names if mask & bits[p]])
+                    visited = used | mask
+                    for dest, (priced, seq) in routes.items():
+                        key = visited, dest, rests
+                        total = cost + priced + overnight[dest] + moves[mask]
+                        if key not in following or total < following[key][0]:
+                            following[key] = total, (*path, (origin, seq, dest))
         layer = following
     final = ((1 << len(names)) - 1, nights[-1][0], 0)
     if final not in layer:
