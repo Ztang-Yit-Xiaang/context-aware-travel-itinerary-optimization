@@ -336,14 +336,22 @@ async function loadMapRuntime(config) {
 // An extract retains complete tiles at its boundary. Outside detailed coverage,
 // use only a coarse zoom whose retained tile rectangles contain the whole view.
 // Road/stop layers keep their original geometry and the readiness check is unchanged.
-export function retainedOverview(bounds, header) {
-  if (!validateBounds(bounds)) throw new Error("basemap_bounds_invalid");
+export function retainedOverview(bounds, header, viewport = null) {
+  if (!validateBounds(bounds) || (viewport !== null && !validateBounds(viewport))) {
+    throw new Error("basemap_bounds_invalid");
+  }
   const native = [header.minLon, header.minLat, header.maxLon, header.maxLat];
   if (!native.every(Number.isFinite) || !Number.isInteger(header.maxZoom)) throw new Error("basemap_header_invalid");
   const dx = Math.max(0.1, bounds[2] - bounds[0]);
   const dy = Math.max(0.1, bounds[3] - bounds[1]);
   const padded = [bounds[0]-dx, bounds[1]-dy, bounds[2]+dx, bounds[3]+dy];
-  // A fitted viewport extends beyond the route itself, including at archive edges.
+  // A wide or tall canvas may reach outside the route padding after fitting.
+  if (viewport) {
+    padded[0] = Math.min(padded[0], viewport[0]);
+    padded[1] = Math.min(padded[1], viewport[1]);
+    padded[2] = Math.max(padded[2], viewport[2]);
+    padded[3] = Math.max(padded[3], viewport[3]);
+  }
   if (padded[0] >= native[0] && padded[1] >= native[1]
       && padded[2] <= native[2] && padded[3] <= native[3]) return null;
   const tileY = (lat, n) => (1 - Math.asinh(Math.tan(lat * Math.PI / 180)) / Math.PI) / 2 * n;
@@ -361,23 +369,25 @@ export function retainedOverview(bounds, header) {
   throw new Error("basemap_overview_unavailable");
 }
 
-async function styleForRetainedCoverage(styleUrl, baseUrl, bounds) {
+async function styleForRetainedCoverage(styleUrl, baseUrl, bounds, viewport) {
   const response = await fetch(styleUrl, {credentials:"omit"});
   if (!response.ok) throw new Error("basemap_style_unavailable");
   const style = await response.json();
   let overview = false;
+  const archiveBounds = [];
   for (const source of Object.values(style.sources || {})) {
     if (source.type !== "vector" || !source.url?.startsWith("pmtiles://")) continue;
     const archiveUrl = localAssetUrl(source.url.slice("pmtiles://".length), baseUrl);
     const header = await new window.pmtiles.PMTiles(archiveUrl).getHeader();
-    const retained = retainedOverview(bounds, header);
+    const retained = retainedOverview(bounds, header, viewport);
+    archiveBounds.push(retained?.bounds || [header.minLon, header.minLat, header.maxLon, header.maxLat]);
     if (retained) {
       source.maxzoom = retained.maxzoom;
       source.bounds = retained.bounds;
       overview = true;
     }
   }
-  return {style, overview};
+  return {style, overview, archiveBounds};
 }
 
 function withDisplayRole(feature, displayRole) {
@@ -1423,25 +1433,26 @@ export function createGeographicMapController({
     };
   }
 
-  async function render({
-    geography,
-    activePlanId,
-    selectedRouteLegId = null,
-    selectedDay = null,
-    selectedStopId = null,
-    interactionMode = "select",
-    exploratoryPin = null,
-    draftWaypoints = [],
-    draftRouteLegs = [],
-    selectedWaypointId = null,
-    poiCandidates = [],
-    selectedCandidateId = null,
-    showPoiCandidates = false,
-    interestRegions = null,
-    interestMassLevel = 0.8,
-    selectedInterestId = null,
-    initialCamera = null,
-  }) {
+  async function render(request, viewport = null) {
+    const {
+      geography,
+      activePlanId,
+      selectedRouteLegId = null,
+      selectedDay = null,
+      selectedStopId = null,
+      interactionMode = "select",
+      exploratoryPin = null,
+      draftWaypoints = [],
+      draftRouteLegs = [],
+      selectedWaypointId = null,
+      poiCandidates = [],
+      selectedCandidateId = null,
+      showPoiCandidates = false,
+      interestRegions = null,
+      interestMassLevel = 0.8,
+      selectedInterestId = null,
+      initialCamera = null,
+    } = request;
     releaseView();
     // Comparison panes are single-plan renders with independent camera links.
     if (paneId !== "workspace-map") removeBasemap();
@@ -1512,7 +1523,7 @@ export function createGeographicMapController({
         selected.plans, selected.fallbackBounds, draftWaypoints, checkedDraftRoutes,
       );
       const basemap = initialCamera && basemapInUse ? basemapInUse
-        : await styleForRetainedCoverage(style, mapConfig.base_url, fittedBounds);
+        : await styleForRetainedCoverage(style, mapConfig.base_url, fittedBounds, viewport);
       if (renderGeneration !== generation || !container.isConnected) return null;
       const fitBoundsOptions = {
         get padding() {
@@ -1598,6 +1609,18 @@ export function createGeographicMapController({
         const readiness = mapTileReadiness(nextMap);
         if (!readiness.tilesLoaded || readiness.tileCoverageRatio < 0.95
             || canvasViewportRatio < 0.95) {
+          // A preview can expand out of the chat column after the local
+          // archive has been picked. Refit only when the actual viewport
+          // extends past its retained tiles. Never certify a partial view.
+          if (paneId === "workspace-map" && basemap.archiveBounds?.length && readiness.tileCoverageRatio < 0.95
+              && !nextMap.isMoving() && fittedCamera === JSON.stringify(camera())) {
+            const visible = nextMap.getBounds().toArray().flat();
+            if (validateBounds(visible) && basemap.archiveBounds.some(([west, south, east, north]) =>
+              visible[0] < west || visible[1] < south || visible[2] > east || visible[3] > north)) {
+              void render({...request, initialCamera: null}, visible);
+              return false;
+            }
+          }
           awaitTiles({
             state: "failed",
             code: "map_tile_coverage_incomplete",
