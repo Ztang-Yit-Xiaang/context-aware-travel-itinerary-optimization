@@ -1,14 +1,15 @@
-import { updateAcceptanceControl } from "./acceptance.js?v=6d3c61274f261966";
-import { state } from "./client-state.js?v=6d3c61274f261966";
-import { sameJson } from "./data-integrity.js?v=6d3c61274f261966";
-import { $, escapeHtml, toast } from "./dom.js?v=6d3c61274f261966";
-import { durationFromConfirmationForm } from "./edit-labels.js?v=6d3c61274f261966";
-import { mapPlanBase, overnightOptions } from "./map-summary.js?v=6d3c61274f261966";
-import { activeRenderPlan, roadCheckedPreviewCanConfirm } from "./plan-view.js?v=6d3c61274f261966";
-import { durationLabel } from "./trip-summary.js?v=6d3c61274f261966";
+import { updateAcceptanceControl } from "./acceptance.js?v=d62bc03b20ed6b95";
+import { state } from "./client-state.js?v=d62bc03b20ed6b95";
+import { sameJson } from "./data-integrity.js?v=d62bc03b20ed6b95";
+import { $, escapeHtml, toast } from "./dom.js?v=d62bc03b20ed6b95";
+import { durationFromConfirmationForm } from "./edit-labels.js?v=d62bc03b20ed6b95";
+import { mapPlanBase, overnightOptions } from "./map-summary.js?v=d62bc03b20ed6b95";
+import { activeRenderPlan, roadCheckedPreviewCanConfirm } from "./plan-view.js?v=d62bc03b20ed6b95";
+import { routeTransition } from "./route-options.js?v=d62bc03b20ed6b95";
+import { durationLabel } from "./trip-summary.js?v=d62bc03b20ed6b95";
 
 export function createMapVisits({
-  navigate, addDraft, previewDraft, selectMapStop, setMapInteractionMode,
+  navigate, addDraft, previewDraft, selectMapStop, setMapInteractionMode, renderAll,
 }) {
   function mapVisitEditorHtml() {
     const draft = state.session.draft[0];
@@ -132,6 +133,9 @@ export function createMapVisits({
     const sessionId = state.session.session_id;
     const revision = state.navigationRevision;
     state.planningVisit = { label: focus?.label };
+    const switching = focus?.switching && reviseTripId && ["/app/itinerary", "/app/map"].includes(state.route)
+      ? routeTransition(sessionId, focus.switching) : null;
+    if (switching) state.planningVisit.switching = switching;
     updateAcceptanceControl();
     try {
       toast(focus?.label ? `Checking ${focus.label}…`
@@ -161,6 +165,7 @@ export function createMapVisits({
     } finally {
       const nextRoute = state.planningVisit?.nextRoute;
       state.planningVisit = null;
+      if (switching?.release()) renderAll();
       updateAcceptanceControl();
       if (nextRoute && sessionId === state.session?.session_id
           && state.session.proposal?.state === "eligible"

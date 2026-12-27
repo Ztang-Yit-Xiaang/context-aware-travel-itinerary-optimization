@@ -1,38 +1,38 @@
-import { holdPreviewLayout } from "./acceptance.js?v=6d3c61274f261966";
-import { createChangesPanel } from "./changes-panel.js?v=6d3c61274f261966";
-import { api, streamCopilotMessage } from "./client-api.js?v=6d3c61274f261966";
+import { holdPreviewLayout } from "./acceptance.js?v=d62bc03b20ed6b95";
+import { createChangesPanel } from "./changes-panel.js?v=d62bc03b20ed6b95";
+import { api, streamCopilotMessage } from "./client-api.js?v=d62bc03b20ed6b95";
 import {
   PENDING_MESSAGE_KEY, PENDING_MUTATION_KEY, SKIP_HISTORY, normalizeRoute, state, workspaceStorage,
-} from "./client-state.js?v=6d3c61274f261966";
-import { createComparePanel } from "./compare-panel.js?v=6d3c61274f261966";
-import { disposeCompareWorkspace } from "./compare.js?v=6d3c61274f261966";
-import { createControls } from "./controls.js?v=6d3c61274f261966";
-import { createCopilotController } from "./copilot.js?v=6d3c61274f261966";
-import { createDayActions } from "./day-actions.js?v=6d3c61274f261966";
-import { appRouteUrl, currentAppPath, ensureHostedLogin } from "./deployment-client.js?v=6d3c61274f261966";
-import { resetInterestRegions } from "./discovery-state.js?v=6d3c61274f261966";
-import { $, $$, escapeHtml, savePendingMutationInput, syncMapModeButtons, toast } from "./dom.js?v=6d3c61274f261966";
-import { createDraftPreview } from "./draft-preview.js?v=6d3c61274f261966";
-import { createEditControls } from "./edit-controls.js?v=6d3c61274f261966";
-import { createItinerary } from "./itinerary.js?v=6d3c61274f261966";
-import { createMapPanel } from "./map-panel.js?v=6d3c61274f261966";
-import { createMapPins } from "./map-pins.js?v=6d3c61274f261966";
-import { createMapVisits } from "./map-visits.js?v=6d3c61274f261966";
-import { disposeGeographicMap } from "./map.js?v=6d3c61274f261966";
-import { createMutationRecovery } from "./mutation-recovery.js?v=6d3c61274f261966";
-import { createNearbySearch } from "./nearby-search.js?v=6d3c61274f261966";
+} from "./client-state.js?v=d62bc03b20ed6b95";
+import { createComparePanel } from "./compare-panel.js?v=d62bc03b20ed6b95";
+import { disposeCompareWorkspace } from "./compare.js?v=d62bc03b20ed6b95";
+import { createControls } from "./controls.js?v=d62bc03b20ed6b95";
+import { createCopilotController } from "./copilot.js?v=d62bc03b20ed6b95";
+import { createDayActions } from "./day-actions.js?v=d62bc03b20ed6b95";
+import { appRouteUrl, currentAppPath, ensureHostedLogin } from "./deployment-client.js?v=d62bc03b20ed6b95";
+import { resetInterestRegions } from "./discovery-state.js?v=d62bc03b20ed6b95";
+import { $, $$, escapeHtml, savePendingMutationInput, syncMapModeButtons, toast } from "./dom.js?v=d62bc03b20ed6b95";
+import { createDraftPreview } from "./draft-preview.js?v=d62bc03b20ed6b95";
+import { createEditControls } from "./edit-controls.js?v=d62bc03b20ed6b95";
+import { createItinerary } from "./itinerary.js?v=d62bc03b20ed6b95";
+import { createMapPanel } from "./map-panel.js?v=d62bc03b20ed6b95";
+import { createMapPins } from "./map-pins.js?v=d62bc03b20ed6b95";
+import { createMapVisits } from "./map-visits.js?v=d62bc03b20ed6b95";
+import { disposeGeographicMap } from "./map.js?v=d62bc03b20ed6b95";
+import { createMutationRecovery } from "./mutation-recovery.js?v=d62bc03b20ed6b95";
+import { createNearbySearch } from "./nearby-search.js?v=d62bc03b20ed6b95";
 import {
   activeProposalPlan, activeRenderPlan, copilotPreviewState, findSelectedStop, recommendedAlternativeId,
-} from "./plan-view.js?v=6d3c61274f261966";
-import { syncPreviewRuntimeFromSession } from "./preview-validation.js?v=6d3c61274f261966";
-import { createRecoveryPanel } from "./recovery-panel.js?v=6d3c61274f261966";
-import { createSaveTrip } from "./save-trip.js?v=6d3c61274f261966";
-import { createSelection } from "./selection.js?v=6d3c61274f261966";
-import { createSessionStartup } from "./session-startup.js?v=6d3c61274f261966";
-import { createSidePanel } from "./side-panel.js?v=6d3c61274f261966";
-import { createTripChecks } from "./trip-checks.js?v=6d3c61274f261966";
-import { createForecast } from "./trip-forecast.js?v=6d3c61274f261966";
-import { createWorkspaceSync } from "./workspace-sync.js?v=6d3c61274f261966";
+} from "./plan-view.js?v=d62bc03b20ed6b95";
+import { syncPreviewRuntimeFromSession } from "./preview-validation.js?v=d62bc03b20ed6b95";
+import { createRecoveryPanel } from "./recovery-panel.js?v=d62bc03b20ed6b95";
+import { createSaveTrip } from "./save-trip.js?v=d62bc03b20ed6b95";
+import { createSelection } from "./selection.js?v=d62bc03b20ed6b95";
+import { createSessionStartup } from "./session-startup.js?v=d62bc03b20ed6b95";
+import { createSidePanel } from "./side-panel.js?v=d62bc03b20ed6b95";
+import { createTripChecks } from "./trip-checks.js?v=d62bc03b20ed6b95";
+import { createForecast } from "./trip-forecast.js?v=d62bc03b20ed6b95";
+import { createWorkspaceSync } from "./workspace-sync.js?v=d62bc03b20ed6b95";
 
 // Compose controllers once. Callbacks to later controllers are only invoked
 // after boot, so ES module imports stay acyclic and preserve one state instance.
@@ -178,7 +178,7 @@ const nearby = createNearbySearch({
 });
 const { scheduleInterestRefresh, fetchInterestRegions } = nearby;
 const { mapVisitEditorHtml, bindMapVisitEditor, planMapVisit, previewMapPlan } = createMapVisits({
-  navigate, addDraft, previewDraft, selectMapStop, setMapInteractionMode,
+  navigate, addDraft, previewDraft, selectMapStop, setMapInteractionMode, renderAll,
 });
 const { renderTrip } = createItinerary({ navigate, selectMapStop });
 const {
@@ -249,6 +249,16 @@ function navigate(route, showingPreview = false) {
 }
 
 function renderAll() {
+  // Revising a checked option clears the server proposal until the next
+  // road check. Keep the previous view read-only during this one transition.
+  const switching = state.planningVisit?.switching;
+  if (switching && switching.session === state.session?.session_id && !state.session.proposal
+      && state.session.draft[0]?.type === "replan_trip" && state.previewRuntime.status !== "PREVIEW_FAILED"
+      && !state.workspaceConflict && !state.mutationRecovery?.blocked) {
+    switching.hold();
+    return;
+  }
+  switching?.release();
   restoreMutationControls();
   renderTrip();
   renderWorkspace();
