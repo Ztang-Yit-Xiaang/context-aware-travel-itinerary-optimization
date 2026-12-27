@@ -782,7 +782,11 @@ def _reschedule(bundle, old, request, stamp, limits, readings):
             continue
         for offset in (1, -1):
             dest = day + offset
-            if not 1 <= dest <= len(bundle["days"]) or request.move_to_day not in (None, dest):
+            if (
+                not 1 <= dest <= len(bundle["days"])
+                or request.move_to_day not in (None, dest)
+                or dest in base.get("stay_days", ())
+            ):
                 continue
             on = stamp + timedelta(days=offset)
             if (
@@ -1038,6 +1042,9 @@ def _target(compiler, session, request, forecast, zh):
         day = assigned[request.replace_id]
     if day is None:
         day = alerts[0]["day"] if alerts and request.mode == "indoor" else session.selected_day
+    stays = bundle["parameters"].get("stay_days", ())
+    if day in stays or request.move_to_day in stays:
+        return stop("That's a hotel rest day. Which other day would work?", "那天已安排留在酒店休息，想换到哪一天？")
     targets = [key for key, d in assigned.items() if d == day]
     risky = [v for v in alerts if v["day"] == day]
     old = request.replace_id or (targets[0] if len(targets) == 1 else risky[0]["id"] if len(risky) == 1 else None)

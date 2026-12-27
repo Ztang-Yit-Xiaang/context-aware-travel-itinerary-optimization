@@ -2687,9 +2687,14 @@ async function normalizeTripPlanningExecution(value, proposal, draft) {
       if (!route || !sameJson([...route.stop_ids].sort(),[...ids].sort())) return null;
     }
   }
-  if (bundle.parameters.map_days !== undefined || bundle.parameters.total_days !== undefined) {
+  const stayPins = bundle.effective_parameters?.stay_days ?? [];
+  const requestedStays = bundle.parameters.stay_days ?? [];
+  if (!Array.isArray(stayPins) || !Array.isArray(requestedStays) || requestedStays.some(d => !stayPins.includes(d))) return null;
+  if (stayPins.length || bundle.parameters.map_days !== undefined || bundle.parameters.total_days !== undefined) {
     if (!Array.isArray(bundle.days) || !Array.isArray(bundle.plan.selected_stops)) return null;
     const stays = stayDays(proposal.geography_plan);
+    if (stayPins.some((d,i) => !Number.isInteger(d) || d <= 1 || d >= bundle.days.length ||
+        (i && d <= stayPins[i - 1]) || !stays.has(d))) return null;
     const nights = bundle.plan.lodging_assignments;
     if (bundle.days.some((day, index) => {
       if (day?.day !== index + 1 || !Array.isArray(day.stop_ids)) return true;
@@ -3246,8 +3251,17 @@ function normalizePreviewGeography(value, proposal, routeValidation, draft) {
       const byDay = plan => [...plan.validated_legs.features].filter(row => row.properties.day === day)
         .sort((a, b) => a.properties.leg_index - b.properties.leg_index);
       const before = byDay(parent), after = byDay(value);
-      if (!before.length || !after.length) return null;
-      let origin = before[0].properties.origin_id, destination = before.at(-1).properties.destination_id;
+      // A stay has two verified neighboring legs at one hotel, never a self-road.
+      // The draft can gain or lose a stay, but it cannot invent either endpoint.
+      const hotel = !before.length && stayDays(parent).get(day)?.properties.node_id;
+      if (!before.length && !hotel) return null;
+      let origin = hotel || before[0].properties.origin_id;
+      let destination = hotel || before.at(-1).properties.destination_id;
+      if (!after.length) {
+        if (ids.length || !origin || origin !== destination
+            || stayDays(value).get(day)?.properties.node_id !== origin) return null;
+        continue;
+      }
       if (day === firstDay) origin = endpoints.get("origin")
         || (parentEndpoints.has("origin") ? after[0].properties.origin_id : origin);
       if (day === lastDay) destination = endpoints.get("destination")
@@ -4252,6 +4266,8 @@ const API_ERROR_COPY = {
   trip_indoor_budget_exceeded: "The latest drive and visit times exceed your limit. Keep your trip or ask for a shorter stop.",
   trip_planning_solver_timeout: "The optimizer ran out of time before finding a feasible itinerary. Try a simpler draft or preview again.",
   trip_planning_solver_quality: "The search stopped before it could rule out a much shorter route. We kept your saved trip. Retry or set a daily driving limit.",
+  trip_planning_stay_day_conflict: "This change would use your hotel rest day. Keep the extra night or move the visit to a different day.",
+  trip_planning_stay_hotel_conflict: "A hotel rest day needs the same hotel the night before and after. Unlock one of those nights or move the rest day.",
   trip_planning_overnight_unavailable: "That overnight is outside this trip or unavailable. Review the trip length and the nights you want to keep.",
   trip_map_visit_access_unverified: "Choose a point within 50 m of a drivable road. Your saved trip is unchanged.",
   trip_map_visit_already_present: "This pin is already on your trip. Edit the existing visit instead.",

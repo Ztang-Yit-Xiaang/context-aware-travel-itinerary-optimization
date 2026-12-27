@@ -1323,15 +1323,19 @@ export function createCopilotController({
           const label = id => placeNames[id] || labels?.[id] || ({
             uc_berkeley: "UC Berkeley", elephant_seal: "Elephant Seal Vista Point", santa_barbara: "Santa Barbara downtown",
           })[id] || "Unlisted stop";
-          const stops = p.required_place_ids.map(id => [
-            p.visit_days[id] ? "Day " + p.visit_days[id] : "Flexible", label(id),
-            p.visit_minutes[id] && p.visit_minutes[id] + " min",
-          ].filter(Boolean).join(" · "));
+          const stays = p.stay_days || [];
+          const stops = [
+            ...p.required_place_ids.map(id => [p.visit_days[id], label(id), p.visit_minutes[id] && p.visit_minutes[id] + " min"]),
+            ...stays.map(day => [day, "Stay at the hotel", "No driving"]),
+          ].sort(([a], [b]) => (a || Infinity) - (b || Infinity))
+            .map(([day, place, time]) => [day ? "Day " + day : "Flexible", place, time].filter(Boolean).join(" · "));
+          const filled = new Set([...Object.values(p.visit_days), ...stays]).size;
           return [p.start_city + " → " + p.end_city, p.total_days + (p.total_days === 1 ? " day" : " days"),
             p.departure_date && "Leaving " + p.departure_date,
-            ...stops, p.excluded_place_ids.length && "Skip " + p.excluded_place_ids.map(label).join(", "),
+            ...stops,
+            p.excluded_place_ids.length && "Skip " + p.excluded_place_ids.map(label).join(", "),
             p.avoid_regions.length && "Avoid Big Sur", p.interests.length && "Interests · " + p.interests.join(", "),
-            Object.keys(p.visit_days).length < p.total_days && "I’ll check what fits on open days."].filter(Boolean).join("\n");
+            filled < p.total_days && "I’ll check what fits on open days."].filter(Boolean).join("\n");
         }
         const required = p.required_place_ids.map(id => placeNames[id] || candidateName(id)).join(", ") || "preserve existing visits";
         const excluded = p.excluded_place_ids.map(id => placeNames[id] || candidateName(id)).join(", ") || "no new exclusions";

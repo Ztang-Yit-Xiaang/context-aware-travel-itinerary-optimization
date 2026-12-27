@@ -43,6 +43,8 @@ def _metres(a, b):
 class _StraightRoads:
     """An offline OSRM-shaped transport: straight 21-point roads at 27 m/s, 10% longer than the crow flies."""
 
+    distance_factor = 1.1
+
     def fetch(self, url, **_kwargs):
         path = urllib.parse.urlsplit(url).path
         operation = path.split("/")[1]
@@ -51,7 +53,7 @@ class _StraightRoads:
             return {"code": "Ok", "waypoints": [{"location": [points[0][1], points[0][0]], "distance": 1.0}]}
         if operation == "route":
             a, b = points
-            distance = max(_metres(a, b) * 1.1, 1)
+            distance = max(_metres(a, b) * self.distance_factor, 1)
             line = [[a[1] + (b[1] - a[1]) * i / 20, a[0] + (b[0] - a[0]) * i / 20] for i in range(21)]
             return {
                 "code": "Ok",
@@ -65,7 +67,8 @@ class _StraightRoads:
                 "waypoints": [{"distance": 1.0, "location": line[0]}, {"distance": 1.0, "location": line[-1]}],
             }
         table = [
-            [max(_metres(a, b) * 1.1, 1) if i != j else 0 for j, b in enumerate(points)] for i, a in enumerate(points)
+            [max(_metres(a, b) * self.distance_factor, 1) if i != j else 0 for j, b in enumerate(points)]
+            for i, a in enumerate(points)
         ]
         located = [{"distance": 1.0, "location": [p[1], p[0]]} for p in points]
         return {

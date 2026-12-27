@@ -87,6 +87,7 @@ class PlanEvaluatorConfig:
     # Stops a rest day may not hold beyond the required ones (an accepted whole-trip plan's
     # required stops when a later edit is checked without that request).
     rest_day_fixed_stop_ids: tuple[str, ...] = ()
+    stay_days: tuple[int, ...] = ()
     # Generated research instances use computed travel times, never road-validated legs.
     # Only those runs set this: the missing road evidence becomes a recorded warning, and
     # every schedule, closure and requirement check still decides eligibility.
@@ -1011,7 +1012,7 @@ class PlanEvaluator:
             driving_by_day[int(day)] = (float(day_metrics["travel_minutes"]), tuple(sequence))
             if self.config.include_schedule_metrics:
                 metrics.update({f"day_{day}_{name}": value for name, value in day_metrics.items()})
-        if self.config.pace is not None:
+        if self.config.pace is not None or self.config.stay_days:
             self._check_rest_days(plan, driving_by_day, failures)
         return report.to_record()
 
@@ -1030,6 +1031,21 @@ class PlanEvaluator:
             rest_day_fixed_stop_ids(plan, (*self.config.required_stop_ids, *self.config.rest_day_fixed_stop_ids)),
             self.config.pace,
         )
+        for day in self.config.stay_days:
+            hotel = lodging.get(day)
+            if (
+                day not in found
+                or driving_by_day[day] != (0.0, ())
+                or self.config.start_anchor_by_day.get(day) != hotel
+                or self.config.end_anchor_by_day.get(day) != hotel
+            ):
+                failures.append(
+                    _failure(
+                        "hotel_stay_changed",
+                        f"Day {day} was reserved for staying at the hotel. Choose another day for this visit.",
+                        "hard",
+                    )
+                )
         if len(found) < needed:
             failures.append(
                 _failure(
@@ -1286,6 +1302,7 @@ DAILY_LIMIT_FINDING_CODES = frozenset(
         "daily_travel_exceeded",
         "daily_rest_violated",
         "rest_days_insufficient",
+        "hotel_stay_changed",
         "traveler_day_drive_limit_exceeded",
         "traveler_day_time_limit_exceeded",
     }

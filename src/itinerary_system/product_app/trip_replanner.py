@@ -1049,6 +1049,7 @@ def validate_planning_bundle(parent, bundle, *, check_age=True, restoring_accept
         start_anchor_by_day={r["day"]: r["start_anchor_id"] for r in bundle["days"]},
         end_anchor_by_day={r["day"]: r["end_anchor_id"] for r in bundle["days"]},
         required_stop_ids=tuple(bundle["required_stop_ids"]),
+        stay_days=tuple(getattr(parameters, "stay_days", ())),
         excluded_stop_ids=tuple(bundle["excluded_stop_ids"]),
         require_lodging_assignments=True,
         include_schedule_metrics=True,
@@ -1072,6 +1073,8 @@ def validate_planning_bundle(parent, bundle, *, check_age=True, restoring_accept
         raise WorkspaceError("trip_planning_route_requirements_mismatch", 409)
     if isinstance(parameters, IndividualizedTripParameters):
         limit = {"relaxed": 2, "balanced": 3, "active": 4}[parameters.pace]
+        if any(bundle["days"][d - 1]["stop_ids"] for d in parameters.stay_days):
+            raise WorkspaceError("trip_planning_stay_day_conflict", 409)
         if any(len(day["stop_ids"]) > limit for day in bundle["days"]):
             raise WorkspaceError("trip_planning_pace_not_satisfied", 409)
     if parameters.start_city and config.start_anchor_by_day[1] != CITY_ANCHORS[parameters.start_city]:
@@ -1326,6 +1329,7 @@ def compile_trip_replan(compiler, operations, *, read_only=False, refresh_expire
                     closed_days=parameters.closed_suggestion_days() if fresh else None,
                     locked_nights=locked,
                     rest_days_required=pace_limits(parameters)[1],
+                    stay_days=getattr(parameters, "stay_days", ()),
                     rest_day_max_drive=pace_limits(parameters)[2],
                 )
                 if getattr(parameters, "additional_yosemite_days", 0):

@@ -116,6 +116,27 @@ clock time, hard routing or ordering constraint, conflict or other unsupported r
 unresolved. Do not substitute another place or silently drop a requirement."""
 
 
+# Recognize only whole, numbered stay requests. A mixed request (e.g. a
+# museum and no driving) still needs the model to interpret every clause.
+_HOTEL_STAY = re.compile(
+    r"(?:(?:please\s+)?(?:take a rest day|rest(?: day)?|stay(?: put)?|relax)"
+    r"(?:\s+(?:at|in) (?:the |our )?(?:same )?hotel)?"
+    r"(?:[.,\s-]+(?:with )?no driving(?: or sightseeing)?)?"
+    r"|no driving (?:or|and no) (?:sightseeing|stops)"
+    r"|(?:留在|待在|住在|住|在)?(?:原|同一[家間间]|原來的|原来的)?(?:酒店|旅館|旅馆|飯店|饭店)休息(?:[，, ]*(?:不[開开][車车]|不出[門门]))?"
+    r"|休息(?:日|一天)?(?:[，, ]*(?:不[開开][車车]|不出[門门]))?)",
+    re.I,
+)
+
+
+def _hotel_day(line):
+    line = re.sub(r"第([一二三四五六七])天", lambda m: f"第{'一二三四五六七'.index(m[1]) + 1}天", line.strip())
+    heading = DAY.match(line)
+    if heading and _HOTEL_STAY.fullmatch(line[heading.end() :].strip(" ：:-–—。.!！")):
+        return int(heading[1] or heading[2])
+    return None
+
+
 def _local_brief(text):
     """Offline mode reads named stops and day headings. All interpretations need review."""
     headings = [m for line in text.splitlines() if (m := DAY.match(line.strip()))]
@@ -146,7 +167,7 @@ def _local_brief(text):
             minutes = int(duration[1]) * (1 if duration[2] in {"min", "分钟", "分鐘"} else 60) if duration else None
             skip = bool(re.search(r"(?:skip|avoid|no|don't visit|不去|跳过|跳過)\s*$", before))
             visits.append(_Visit(place_id=key, quote=phrase, day=current, minutes=minutes, skip=skip))
-        if heading and count == len(visits):
+        if heading and count == len(visits) and _hotel_day(part) is None:
             unknown.append(part[:80])
     drive = re.search(r"(?:under|at most|max|最多)\s*(\d+)\s*(?:hours?|小时|小時)", text, re.I)
     pace = next((k for k in ("relaxed", "active", "balanced") if k in text.lower()), None)
@@ -247,7 +268,7 @@ async def _personalize_trip(profile, params, scenarios, root):
     learned = {row.weather for row in profile.choices if row.weather and row.contributes()}
     scoped = {w: _open_day_weights(profile, params, w) for w in sorted(learned)}
     keys = set(base).union(*scoped.values())
-    days = set(range(1, params.total_days + 1)) - set(params.visit_days.values())
+    days = set(range(1, params.total_days + 1)) - set(params.visit_days.values()) - set(params.stay_days)
     forecasts = {}
     if scoped and keys and params.departure_date and root and days - scenarios.keys():
         from .trip_forecast import suggestion_contexts
@@ -283,6 +304,8 @@ async def _personalize_trip(profile, params, scenarios, root):
 async def read_trip_brief(adapter, text, schema=_Brief, guidance=""):
     from .copilot_answers import _ask_trip
 
+    # Local stay rows are signed separately. They have no place to resolve.
+    rows = text.removeprefix(SKIP_HISTORY).splitlines(keepends=True)
     return await _ask_trip(
         adapter,
         {
@@ -290,7 +313,7 @@ async def read_trip_brief(adapter, text, schema=_Brief, guidance=""):
             "california_today": datetime.now(ZoneInfo("America/Los_Angeles")).date().isoformat(),
         },
         (),
-        text.removeprefix(SKIP_HISTORY),
+        "".join(row for row in rows if _hotel_day(row) is None),
         INSTRUCTIONS + guidance,
         schema,
     )
@@ -360,6 +383,13 @@ async def trip_proposal(profile, text, brief, *, online, root):
                 pinned[key] = visit.day
             if visit.minutes is not None:
                 lengths[key] = visit.minutes
+    stays = sorted({d for row in text.splitlines() if (d := _hotel_day(row)) is not None})
+    if any(not 1 < d < brief.days or d in pinned.values() for d in stays):
+        return _clarify(
+            "留在酒店休息的当天不能有景点，而且前后都需要住宿。请选择中间一天，或把景点移到其他日子。"
+            if zh
+            else "A hotel rest day needs a night on either side and no visits. Choose an interior day or move its visits."
+        )
     # Check recognizable pasted rows independently of the model. A model that
     # forgets a named stop, shifts its day or drops a stated duration must not
     # turn partial instructions into a previewable itinerary.
@@ -449,6 +479,7 @@ async def trip_proposal(profile, text, brief, *, online, root):
             required_place_ids=include,
             excluded_place_ids=exclude,
             visit_days=pinned,
+            stay_days=stays,
             visit_minutes=lengths,
             verify_official=True,
             avoid_regions=["big_sur"] if brief.avoid_big_sur else [],
@@ -466,6 +497,13 @@ async def trip_proposal(profile, text, brief, *, online, root):
         if zh
         else "Review your route below. I'll look for overnight stops and check the roads when you preview. Your saved trip stays in place until you confirm."
     )
+    if stays:
+        labels = ("、" if zh else ", ").join(f"第{day}天" if zh else f"Day {day}" for day in stays)
+        message += (
+            f" {labels}留在原酒店休息，不开车、不安排景点。"
+            if zh
+            else f" {labels} at the same hotel with no driving or visits."
+        )
     favored = [k for k, v in params.preference_minutes.items() if v > 0]
     if used:
         label = ("、" if zh else " and ").join(

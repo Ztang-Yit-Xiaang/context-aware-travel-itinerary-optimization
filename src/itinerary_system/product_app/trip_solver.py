@@ -16,7 +16,17 @@ from .workspace import WorkspaceError
 
 
 def _compact_map_route(
-    stops, nights, minutes, max_drive, max_day, max_count, time_limit, visit_days, closed_days, rest_days_required
+    stops,
+    nights,
+    minutes,
+    max_drive,
+    max_day,
+    max_count,
+    time_limit,
+    visit_days,
+    closed_days,
+    rest_days_required,
+    stay_days,
 ):
     """Exact daily paths for small, mandatory-only trips.
 
@@ -65,7 +75,7 @@ def _compact_map_route(
                 if key not in following or cost < following[key][0]:
                     following[key] = cost, (*path, (origin, (), origin))
             later_active = days - day - rests
-            if later_active < 0:
+            if day in stay_days or later_active < 0:
                 continue
             remaining = len(names) - used.bit_count()
             minimum = max(1, remaining - later_active * max_count)
@@ -125,6 +135,7 @@ def solve_trip(
     closed_days=None,
     rest_days_required=0,
     rest_day_max_drive=None,
+    stay_days=(),
 ):
     """Minimize road minutes plus a declared 15-minute penalty per new stop.
 
@@ -133,7 +144,8 @@ def solve_trip(
     time on each selected arc eliminates disconnected stop cycles. At least
     ``rest_days_required`` days are rest days (daily_limits.rest_days): the
     day starts and ends at the same hotel, drives at most ``rest_day_max_drive``
-    minutes and holds no required stop.
+    minutes and holds no required stop. A requested stay day is stricter.
+    It has no stops at all and counts toward the quota.
     """
     if rest_day_max_drive is None:
         rest_day_max_drive = REST_DAY_MAX_DRIVING_MINUTES
@@ -144,8 +156,11 @@ def solve_trip(
         or not 1 <= days <= 21
         or type(rest_days_required) is not int
         or not 0 <= rest_days_required < days
+        or any(type(d) is not int or not 1 < d < days for d in stay_days)
+        or len(set(stay_days)) != len(stay_days)
+        or set(stay_days).intersection(visit_days.values())
         or not required <= set(names)
-        or len(names) < days - rest_days_required
+        or len(names) < days - max(rest_days_required, len(stay_days))
         or not hotels
         or not visit_days.keys() <= required
         or any(not 1 <= d <= days for d in visit_days.values())
@@ -153,6 +168,7 @@ def solve_trip(
         and len(fixed_days) != days
     ):
         raise WorkspaceError("trip_planning_constraints_infeasible", 409)
+    rest_days_required = max(rest_days_required, len(stay_days))
     objective, upper, integral = [], [], []
     entries, lower_rows, upper_rows = [], [], []
 
@@ -182,6 +198,8 @@ def solve_trip(
         if not 1 <= day < days or hotel not in hotels:
             raise WorkspaceError("trip_planning_overnight_unavailable", 409)
         nights[day] = (hotel,)
+    if any(not set(nights[d - 1]).intersection(nights[d]) for d in stay_days):
+        raise WorkspaceError("trip_planning_stay_hotel_conflict", 409)
     max_count = min(len(names) - (days - rest_days_required) + 1, max_stops_per_day or len(names))
     if (
         map_replan
@@ -203,6 +221,7 @@ def solve_trip(
             visit_days,
             closed_days or {},
             rest_days_required,
+            stay_days,
         )
 
     visits, arrivals, starts, ends, arcs, end_times = {}, {}, {}, {}, {}, {}
@@ -244,7 +263,7 @@ def solve_trip(
             + [("visit", u, v) for u in names for v in names if u != v]
             + [("end", p, h) for p in names for h in end_options]
         )
-        if fixed and not fixed["stop_ids"]:
+        if day in stay_days or (fixed and not fixed["stop_ids"]):
             candidates = []
         elif fixed:
             path = [*start_options, *fixed["stop_ids"], *end_options]

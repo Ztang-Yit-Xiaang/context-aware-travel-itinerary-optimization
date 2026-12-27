@@ -177,14 +177,25 @@ def dated_big_sur_day_counts(message: str) -> set[int | None]:
 
 class IndividualizedTripParameters(TripPlanParameters):
     total_days: int = Field(ge=1, le=21)
+    stay_days: list[int] = Field(default_factory=list, max_length=19)
     pace: Literal["relaxed", "balanced", "active"] = "balanced"
     interests: list[Literal["nature", "culture", "coast"]] = Field(default_factory=list, max_length=3)
     profile_updates: list[Literal["pace", "interests", "max_daily_drive_minutes", "coastal"]] = Field(
         default_factory=list, max_length=4
     )
 
+    @model_serializer(mode="wrap")
+    def serialize_profile(self, handler):
+        # Do not change the signed representation of an existing trip.
+        data = handler(self)
+        if not self.stay_days:
+            data.pop("stay_days", None)
+        return data
+
     @model_validator(mode="after")
     def unique_interests(self):
+        if self.stay_days != sorted(set(self.stay_days)) or any(not 1 < d < self.total_days for d in self.stay_days):
+            raise ValueError("A hotel stay needs a night before and after it")
         if len(self.interests) != len(set(self.interests)) or len(self.profile_updates) != len(
             set(self.profile_updates)
         ):
@@ -263,9 +274,9 @@ class PersonalTripParameters(IndividualizedTripParameters):
         return set(self.preference_minutes).union(*self.day_preference_minutes.values())
 
     def needs_suggestions(self):
-        gaps = self.total_days - len(set(self.visit_days.values()))
+        gaps = self.total_days - len(set(self.visit_days.values())) - len(self.stay_days)
         flexible = len(self.required_place_ids) - len(self.visit_days)
-        return gaps > flexible or bool(pace_limits(self)[1])
+        return gaps > flexible or pace_limits(self)[1] > len(self.stay_days)
 
     def closed_suggestion_days(self):
         start = date.fromisoformat(self.departure_date) if self.departure_date else None
@@ -283,7 +294,7 @@ class PersonalTripParameters(IndividualizedTripParameters):
     @model_serializer(mode="wrap")
     def serialize_visits(self, handler):
         # Keep the exact canonical representation of existing signed trips.
-        data = handler(self)
+        data = super().serialize_profile(handler)
         if not self.web_visits:
             data.pop("web_visits", None)
         if not self.preference_minutes:
@@ -328,6 +339,8 @@ class PersonalTripParameters(IndividualizedTripParameters):
             raise ValueError("Only requested stops can have fixed days or visit times")
         if any(not 1 <= day <= self.total_days for day in self.visit_days.values()):
             raise ValueError("Visit day outside trip")
+        if set(self.stay_days).intersection(self.visit_days.values()):
+            raise ValueError("A stay at the hotel cannot also have a visit")
         for place, minutes in self.visit_minutes.items():
             fixed = {"channel_islands": 480, "redwood_national_park": 90}.get(place)
             if not 15 <= minutes <= 480 or (fixed and minutes != fixed) or (place == "hearst_castle" and minutes < 180):
@@ -460,7 +473,7 @@ def _accepted_limits(previous):
         cap = min(cap, daily_limits_for_pace(previous["pace"]).max_daily_travel_minutes)
         if "total_days" in previous:
             rests = required_rest_days(previous["pace"], previous["total_days"])
-    return cap, rests
+    return cap, max(rests, len(previous.get("stay_days", ())))
 
 
 def resolve_trip_profile(requested, baseline, *, parent=None):
@@ -468,6 +481,15 @@ def resolve_trip_profile(requested, baseline, *, parent=None):
         return requested
     previous = baseline.get("effective_parameters", baseline.get("parameters", {}))
     accepted = _accepted_limits(previous)
+    stays = previous.get("stay_days", [])
+    if (
+        stays
+        and isinstance(requested, (IndividualizedTripParameters, ResizedMapTripParameters))
+        and max(stays) >= trip_day_count(requested, parent)
+    ):
+        from .workspace import WorkspaceError
+
+        raise WorkspaceError("trip_planning_stay_day_conflict", 409)
     if isinstance(requested, DatedBigSurParameters):
         # The dated swap has no pace and no trip length, so it cannot plan or check rest days.
         # A trip that was planned with rest days is not swapped under weaker rules: the
@@ -524,6 +546,7 @@ def resolve_trip_profile(requested, baseline, *, parent=None):
                 if parent or isinstance(requested, ResizedMapTripParameters)
                 else previous["total_days"],
                 "pace": previous.get("pace", "balanced"),
+                "stay_days": stays,
                 "interests": previous.get("interests", []),
                 "profile_updates": updates,
             }
@@ -533,6 +556,8 @@ def resolve_trip_profile(requested, baseline, *, parent=None):
         for key in ("pace", "interests", "max_daily_drive_minutes", "coastal")
         if key in previous and key not in requested.profile_updates
     }
+    if stays:
+        inherited["stay_days"] = sorted(set(stays) | set(requested.stay_days))
     inherited["excluded_place_ids"] = sorted(
         (set(previous.get("excluded_place_ids", [])) | set(requested.excluded_place_ids))
         - set(requested.required_place_ids)
@@ -547,7 +572,7 @@ def pace_limits(parameters):
     limits = daily_limits_for_pace(parameters.pace)
     return (
         min(float(parameters.max_daily_drive_minutes), limits.max_daily_travel_minutes),
-        required_rest_days(parameters.pace, parameters.total_days),
+        max(required_rest_days(parameters.pace, parameters.total_days), len(parameters.stay_days)),
         limits.rest_day_max_driving_minutes,
     )
 
@@ -556,6 +581,8 @@ def planning_limits_summary(parameters, accepted_profile, *, chinese):
     requested = validate_trip_parameters(parameters)
     effective = resolve_trip_profile(requested, {"effective_parameters": accepted_profile})
     cap, rests, rest_cap = pace_limits(effective)
+    # The dated stays have their own zero-driving text on the review card.
+    rests = max(0, rests - len(effective.stay_days))
     if chinese:
         pace = {"balanced": "平衡", "relaxed": "輕鬆", "active": "緊湊"}[effective.pace]
         text = f"{pace}節奏，每天開車最多 {cap:g} 分鐘。"
