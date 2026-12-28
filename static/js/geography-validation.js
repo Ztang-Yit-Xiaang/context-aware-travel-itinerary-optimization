@@ -1,10 +1,10 @@
-import { state } from "./client-state.js?v=d225e0fb7d41c792";
-import { sameJson } from "./data-integrity.js?v=d225e0fb7d41c792";
+import { state } from "./client-state.js?v=c74ea7499be87905";
+import { sameJson } from "./data-integrity.js?v=c74ea7499be87905";
 import {
   acceptedStopRoles, draftEndpointRoles, draftStopOrderByDay, endpointRoleEdit,
-} from "./day-order.js?v=d225e0fb7d41c792";
-import { ENDPOINT_STOP_ROLES, exactKeys, exactStringArray, isMapDraft } from "./draft-rules.js?v=d225e0fb7d41c792";
-import { stayDays } from "./trip-summary.js?v=d225e0fb7d41c792";
+} from "./day-order.js?v=c74ea7499be87905";
+import { ENDPOINT_STOP_ROLES, exactKeys, exactStringArray, isMapDraft } from "./draft-rules.js?v=c74ea7499be87905";
+import { stayDays } from "./trip-summary.js?v=c74ea7499be87905";
 
 function validCoordinate(value) {
   return Array.isArray(value) && value.length === 2
