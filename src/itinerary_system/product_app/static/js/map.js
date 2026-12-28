@@ -726,6 +726,8 @@ export async function renderGeographicMap({
       && verified.activePlanId === planId && verified.activePlanContentHash === plan.content_hash
       && verified.activeGeometryHash === container.dataset.renderedGeometryHash) {
     drawnView.onStatus = onStatus;
+    // An impact receipt keeps the canvas but replaces the card it must fit beside.
+    activeController.refreshDetails();
     onStatus(verified);
     return drawnView.render;
   }
