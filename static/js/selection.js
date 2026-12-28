@@ -1,8 +1,8 @@
-import { updateAcceptanceControl } from "./acceptance.js?v=d62bc03b20ed6b95";
-import { api } from "./client-api.js?v=d62bc03b20ed6b95";
-import { state } from "./client-state.js?v=d62bc03b20ed6b95";
-import { toast } from "./dom.js?v=d62bc03b20ed6b95";
-import { syncPreviewRuntimeFromSession } from "./preview-validation.js?v=d62bc03b20ed6b95";
+import { updateAcceptanceControl } from "./acceptance.js?v=eaeb647a142349e5";
+import { api } from "./client-api.js?v=eaeb647a142349e5";
+import { state } from "./client-state.js?v=eaeb647a142349e5";
+import { toast } from "./dom.js?v=eaeb647a142349e5";
+import { syncPreviewRuntimeFromSession } from "./preview-validation.js?v=eaeb647a142349e5";
 
 export function createSelection({
   copilot, mutationRecovery, renderAll, loadDraftImpactPreview, refreshStaleWorkspace,

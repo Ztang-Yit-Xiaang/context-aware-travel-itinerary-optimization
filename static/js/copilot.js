@@ -1,5 +1,5 @@
-import { appendRouteCards } from "./route-options.js?v=d62bc03b20ed6b95";
-import { showTripOptionComparison } from "./trip-option-comparison.js?v=d62bc03b20ed6b95";
+import { appendRouteCards } from "./route-options.js?v=eaeb647a142349e5";
+import { showTripOptionComparison } from "./trip-option-comparison.js?v=eaeb647a142349e5";
 
 const TYPED_EDIT_INTENT_TYPES = new Set(["set_stop_duration", "set_stop_order", "set_stop_time_window", "set_stop_role"]);
 
@@ -1058,7 +1058,7 @@ export function createCopilotController({
     appendMessage("assistant", message, provider);
   }
 
-  function renderConversation(conversation) {
+  function renderConversation(conversation, initialSnapshot = false) {
     const container = $("#conversation");
     const wasNearBottom = container.scrollHeight - container.scrollTop - container.clientHeight < 80;
     const previousScrollTop = container.scrollTop;
@@ -1075,7 +1075,9 @@ export function createCopilotController({
     renderPreferences(conversation?.preferences);
     if (version !== preferenceVersion) {
       preferenceVersion = version;
-      onPreferenceChange();
+      // The map and forecast already requested this account's preferences
+      // during startup. Only a subsequent change invalidates those requests.
+      if (!initialSnapshot) onPreferenceChange();
     }
     let interactiveIndex = -1;
     for (let index = turns.length - 1; index >= 0; index -= 1) {
@@ -2112,8 +2114,9 @@ export function createCopilotController({
     }));
   }
 
-  async function restoreConversation({ announce = true, signal } = {}) {
+  async function restoreConversation({ announce = true, signal, startup = false } = {}) {
     const origin = conversationOrigin();
+    const initialRevision = getState().session?.revision;
     const epoch = ++restoreEpoch;
     updateProviderPresentation();
     let received = false;
@@ -2137,7 +2140,8 @@ export function createCopilotController({
       if (!adoptSession(payload.session, projection)) return { status: "superseded" };
       conversationOrigin();
       recallInFlight(payload.conversation);
-      renderConversation({ ...payload.conversation, preferences: payload.preferences });
+      const initialSnapshot = startup && !lastConversation && !projection && payload.session.revision === initialRevision;
+      renderConversation({ ...payload.conversation, preferences: payload.preferences }, initialSnapshot);
       if (announce) setLifecycle("idle", "Conversation restored");
       return { status: "restored" };
     } catch (error) {
@@ -2245,6 +2249,7 @@ export function createCopilotController({
       if (requestActive || previewActionActive || !originIsCurrent(origin)) return;
     }
     const state = getState();
+    const previewId = state.session.proposal?.child_plan_id;
     const envelope = {
       expected_revision: state.session.revision,
       ...(state.session.conversation_id ? { conversation_id: state.session.conversation_id } : {}),
@@ -2325,11 +2330,13 @@ export function createCopilotController({
         ? ((payload.turn.preference_event?.indoor || payload.turn.preference_event?.routes) ? "Preview an option to see it on your trip"
           : payload.turn.preference_event?.research ? "Web sources attached · Trip unchanged" : "Your trip is unchanged")
         : payload.turn.assistant_message);
-      // Comparing routes only updates the transcript. Remounting the same
-      // checked map here temporarily disables Save and moves the camera.
-      const comparison = payload.turn.preference_event?.routes || payload.turn.preference_event?.comparison_ref;
-      if (lifecycle !== "answered" || !comparison || refreshed.status !== "restored"
-          || getState().session.revision !== envelope.expected_revision) renderAll();
+      // Read-only answers include route checks that couldn't produce cards.
+      // Remounting an unchanged preview would move the camera and disable Save.
+      const event = payload.turn.preference_event;
+      const current = getState().session;
+      if (lifecycle !== "answered" || refreshed.status !== "restored"
+          || current.revision !== envelope.expected_revision || current.proposal?.child_plan_id !== previewId
+          || (event && !event.routes && !event.comparison_ref)) renderAll();
       // Only a turn confirmed by a fresh transcript may start an evaluated preview.
       if (refreshed.status === "restored" && payload.turn.interpretation?.state === "proposal_ready") pendingAutoPreview = payload.turn;
     } catch (error) {

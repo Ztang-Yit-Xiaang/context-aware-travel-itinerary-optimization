@@ -1,11 +1,11 @@
-import { api, isBuildMismatch, renderBuildRecovery } from "./client-api.js?v=d62bc03b20ed6b95";
-import { PENDING_MUTATION_KEY, SESSION_STORAGE_KEY, state, workspaceStorage } from "./client-state.js?v=d62bc03b20ed6b95";
-import { accountName, loadTripHealth, signOutHosted } from "./deployment-client.js?v=d62bc03b20ed6b95";
-import { interestPreferencesKey } from "./discovery-state.js?v=d62bc03b20ed6b95";
-import { $, escapeHtml, restorePendingMutationInput, toast } from "./dom.js?v=d62bc03b20ed6b95";
-import { activeProposalPlan, findSelectedStop, recommendedAlternativeId } from "./plan-view.js?v=d62bc03b20ed6b95";
-import { syncPreviewRuntimeFromSession } from "./preview-validation.js?v=d62bc03b20ed6b95";
-import { restoreInterestPreferences } from "./workspace-storage.js?v=d62bc03b20ed6b95";
+import { api, isBuildMismatch, renderBuildRecovery } from "./client-api.js?v=eaeb647a142349e5";
+import { PENDING_MUTATION_KEY, SESSION_STORAGE_KEY, state, workspaceStorage } from "./client-state.js?v=eaeb647a142349e5";
+import { accountName, loadTripHealth, signOutHosted } from "./deployment-client.js?v=eaeb647a142349e5";
+import { interestPreferencesKey } from "./discovery-state.js?v=eaeb647a142349e5";
+import { $, escapeHtml, restorePendingMutationInput, toast } from "./dom.js?v=eaeb647a142349e5";
+import { activeProposalPlan, findSelectedStop, recommendedAlternativeId } from "./plan-view.js?v=eaeb647a142349e5";
+import { syncPreviewRuntimeFromSession } from "./preview-validation.js?v=eaeb647a142349e5";
+import { restoreInterestPreferences } from "./workspace-storage.js?v=eaeb647a142349e5";
 
 export function createSessionStartup({
   copilot, mutationRecovery, renderAll, loadDraftImpactPreview, recoverPendingMutation, selectContext,
@@ -56,7 +56,7 @@ export function createSessionStartup({
       if (defaultCompareId) await selectContext({ selected_alternative_id: defaultCompareId });
       else renderAll();
       if (mutationRecovery.pending) await recoverPendingMutation(false);
-      else await copilot.restore();
+      else await copilot.restore({startup: true});
       if (state.sessionRecoveryNotice) toast(state.sessionRecoveryNotice, true);
       if ($("#loading-screen").dataset?.planTrip === "yes") openTripBrief();
     } catch (error) {
