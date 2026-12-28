@@ -275,6 +275,15 @@ and [usage-limit rules](https://docs.railway.com/cli/usage).
   from the database. It never silently overwrites newer state. The blocking
   database work runs in a worker thread, not on the event loop. The adapter bounds state to 4,096 files, 8 MiB per file,
   and 64 MiB total per owner namespace, below the free database allowance.
+- Above 75% usage the shared public trial reclaims expired caches and idle state
+  first. If still short, it can losslessly compress committed visitor snapshots
+  of at least 64 KiB in the same transaction. It preserves the entire original
+  byte stream, including route and evaluation evidence. Private accounts and
+  pending decisions are excluded. Writes that would add state can still be
+  refused above 85% usage.
+- **Rollback after trial compaction** requires a build that reads both plain
+  snapshots and `compressed-acceptance-snapshot-v1` (PR #89 or newer). Deploy
+  that reader before enabling compaction. No database migration is required.
 - Health checks verify runtime/database readiness without using ORS or OpenAI.
   "Configured" routing health does not claim that a live provider request passed.
 - The hosted map uses the small vendored MapLibre runtime and standard OSM raster

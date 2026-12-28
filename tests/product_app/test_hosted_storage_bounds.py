@@ -290,6 +290,110 @@ def _plain_service(root, **runtime):
     )
 
 
+def _saved_snapshot(service, session, number):
+    store = service.acceptance
+    pointer = store.load_pointer(session.trip_id)
+    plan = store.plan_repository.load(pointer["accepted_plan_id"]).to_record(include_content_hash=True)
+    decision = store.commit(
+        trip_id=session.trip_id,
+        run_id=session.run_id,
+        session_id=session.session_id,
+        session_revision_before=number,
+        expected_pointer_revision=pointer["revision"],
+        expected_plan_id=pointer["accepted_plan_id"],
+        expected_plan_content_hash=pointer["accepted_plan_content_hash"],
+        decision_type="keep_original",
+        idempotency_key=f"storage-snapshot-{number}",
+        selected_plan=plan,
+        snapshot={"diff": {"notes": "海岸 🏖 " * 16000}},
+        proposal_identity=None,
+    ).decision
+    return store._snapshot_path(decision["decision_id"])
+
+
+def test_trial_pressure_recovers_exact_snapshot_bytes_and_stops_once_below_the_mark(tmp_path):
+    import base64
+    import zlib
+
+    service = _plain_service(tmp_path, isolate_session_trips=True)
+    session = service.create_session(service.registry.default.run_id)[0]
+    first, second = [_saved_snapshot(service, session, i) for i in range(2)]
+    before = {p: p.read_bytes() for p in (first, second)}
+    store = service.acceptance
+    pointer, ledger = store.load_pointer(session.trip_id), store.history(session.trip_id)
+    service.reclaim_storage(enough=lambda: True)
+    assert all(p.read_bytes() == raw for p, raw in before.items())
+    service.reclaim_storage(enough=lambda: first.stat().st_size < len(before[first]))
+    assert second.read_bytes() == before[second]
+    envelope = json.loads(first.read_bytes())
+    assert envelope["schema_version"] == "compressed-acceptance-snapshot-v1"
+    assert zlib.decompress(base64.b64decode(envelope["zlib_base64"])) == before[first]
+    packed = first.read_bytes()
+    assert len(packed) < len(before[first])
+    service.reclaim_storage(enough=lambda: False)
+    assert first.read_bytes() == packed and second.stat().st_size < len(before[second])
+    restarted = _plain_service(tmp_path, isolate_session_trips=True)
+    assert restarted.acceptance.history(session.trip_id) == ledger
+    assert restarted.acceptance.load_pointer(session.trip_id) == pointer
+    assert session.trip_id in restarted.workspace.live_trip_ids()
+    assert all(restarted.acceptance.load_snapshot(path.stem) == json.loads(data) for path, data in before.items())
+
+
+def test_pressure_skips_private_snapshots_pending_transactions_and_unbound_evidence(tmp_path):
+    from itinerary_system.product_app.acceptance import _content_hash
+
+    private = _plain_service(tmp_path / "private")
+    account = private.create_session(private.registry.default.run_id)[0]
+    saved = _saved_snapshot(private, account, 0)
+    account_bytes = saved.read_bytes()
+    private.reclaim_storage(enough=lambda: False)
+    assert saved.read_bytes() == account_bytes
+
+    service = _plain_service(tmp_path / "trial", isolate_session_trips=True)
+    session = service.create_session(service.registry.default.run_id)[0]
+    store = service.acceptance
+    path = _saved_snapshot(service, session, 0)
+    raw = path.read_bytes()
+    pending = store._transaction_path(session.trip_id)
+    pending.write_bytes(b"{}")
+    service.reclaim_storage(enough=lambda: False)
+    assert path.read_bytes() == raw and pending.read_bytes() == b"{}"
+    pending.unlink()
+    detached = path.with_name("decision_" + "1" * 32 + ".json")
+    detached.write_bytes(raw)
+    data = json.loads(raw)
+    data.pop("content_hash")
+    data["diff"]["notes"] += "changed"
+    data["content_hash"] = _content_hash(data)
+    path.write_bytes(json.dumps(data, ensure_ascii=False).encode())
+    mismatch = path.read_bytes()
+    assert store.load_snapshot(path.stem) == data
+    service.reclaim_storage(enough=lambda: False)
+    assert path.read_bytes() == mismatch and detached.read_bytes() == raw
+    path.write_bytes(raw)
+    service.reclaim_storage(enough=lambda: False)
+    assert path.read_bytes() != raw and detached.read_bytes() == raw
+
+
+def test_snapshot_compaction_write_failure_keeps_the_original_bytes(tmp_path, monkeypatch):
+    service = _plain_service(tmp_path, isolate_session_trips=True)
+    session = service.create_session(service.registry.default.run_id)[0]
+    path = _saved_snapshot(service, session, 0)
+    raw = path.read_bytes()
+    replace = LocalStateLayout._replace_with_transient_retry
+
+    def fail(source, destination):
+        if destination == path:
+            raise OSError("disk full")
+        return replace(source, destination)
+
+    monkeypatch.setattr(LocalStateLayout, "_replace_with_transient_retry", staticmethod(fail))
+    with pytest.raises(OSError, match="disk full"):
+        service.reclaim_storage(enough=lambda: False)
+    assert path.read_bytes() == raw and list(path.parent.iterdir()) == [path]
+    assert service.acceptance.load_snapshot(path.stem) == json.loads(raw)
+
+
 def test_reclaim_deletes_idle_empty_sessions_oldest_first_until_there_is_room(tmp_path):
     service = _plain_service(tmp_path)
     run = service.registry.default.run_id
