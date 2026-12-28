@@ -38,6 +38,27 @@ def _hide_interest_layer(page) -> None:
     expect(page.locator("#close-interest-regions")).not_to_be_visible()
 
 
+def _withhold_next_inline_impact(page) -> None:
+    """Exercise the missing inline read path without changing any HTTP exchange."""
+    page.evaluate("""() => {
+      const fetch = window.fetch.bind(window);
+      window.__stageWithoutImpact = null;
+      window.fetch = async (...args) => {
+        const response = await fetch(...args);
+        if (new URL(response.url).pathname.endsWith('/draft/operations') && !window.__stageWithoutImpact) {
+          const read = response.json.bind(response);
+          response.json = async () => {
+            const {draft_impact, ...stage} = await read();
+            if (!draft_impact) throw new Error('Expected the real inline impact before simulating its loss');
+            window.__stageWithoutImpact = structuredClone(stage);
+            return stage;
+          };
+        }
+        return response;
+      };
+    }""")
+
+
 def _manual_preview_state():
     """Exercise explicit Add and Preview using the supported opt-out from automatic preview."""
     return {

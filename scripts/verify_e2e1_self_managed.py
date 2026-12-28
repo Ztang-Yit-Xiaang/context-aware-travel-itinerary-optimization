@@ -547,6 +547,11 @@ def queued_preview_control_receipt(read, *, name):
     )
     impact = json.loads(held["response_body_utf8"])
     require(
+        stage_response.get("draft_impact") == impact
+        and race.get("stage_without_impact") == {k: v for k, v in stage_response.items() if k != "draft_impact"},
+        "queued_fallback_impact_unbound",
+    )
+    require(
         impact["session_id"] == sid
         and impact["session_revision"] == staged["revision"]
         and impact["parent_plan_id"] == initial["active_plan_id"]
@@ -688,9 +693,12 @@ def combined_chat_control_receipt(read, *, name):
             for key in ("rendered_map_plan_id", "rendered_geometry_hash", "rendered_marker_ids")
         )
         and before == trace["staged"]
-        and before["request"]
-        == json.loads(mutations[1]["request_body_utf8"])
-        == {"expected_revision": staged["revision"]},
+        and before["request"] == json.loads(mutations[1]["request_body_utf8"])
+        and (
+            core._is_review_preview(before["request"]) and before["request"]["expected_revision"] == staged["revision"]
+            if "draft_impact" in stage["output"]
+            else before["request"] == {"expected_revision": staged["revision"]}
+        ),
         "combined_chat_staging_invalid",
     )
     duration = {"duration": {"mode": "exact", "preferred_minutes": 90, "minimum_minutes": 90, "maximum_minutes": 90}}
@@ -742,7 +750,7 @@ def combined_chat_control_receipt(read, *, name):
         == [{key: value for key, value in row.items() if key != "created_at"} for row in staged["draft"]],
         "combined_chat_preview_io_invalid",
     )
-    _proposal(proposal, trace["rendered"], combined=True)
+    _proposal(proposal, trace["rendered"], combined=True, payload=payload)
     execution = proposal["runtime_execution"]
     child = execution["child_plan"]
     duration_stop = next(
@@ -774,10 +782,11 @@ def combined_chat_control_receipt(read, *, name):
         )
         accepted_setup = json.loads(read("accepted_setup_accept_http.json")["response_body_utf8"])
         parent = next(
-            plan
+            core.expanded_geography(plan, accepted_setup)
             for plan in accepted_setup["workspace"]["geography"]["plans"]
             if plan["plan_id"] == trace["initial"]["active_plan_id"]
         )
+        child_geography = core.expanded_geography(proposal["geography_plan"], payload)
         for collection, keys in (
             (
                 "route_path",
@@ -821,7 +830,7 @@ def combined_chat_control_receipt(read, *, name):
                 ]
                 == [
                     {"geometry": feature["geometry"], **{key: feature["properties"].get(key) for key in keys}}
-                    for feature in proposal["geography_plan"][collection]["features"]
+                    for feature in child_geography[collection]["features"]
                 ],
                 "combined_chat_timing_route_changed",
             )
@@ -847,7 +856,11 @@ def combined_chat_control_receipt(read, *, name):
         disabled["label"] == "All changes added to draft"
         and disabled["disabled"] is True
         and disabled["visible"] is True
-        and disabled["session"] == payload["session"]
+        and (
+            disabled["session"] == staged and disabled["after_preview"] == "Review route on map"
+            if "draft_impact" in stage["output"]
+            else disabled["session"] == payload["session"]
+        )
         and "All requested changes are staged" in disabled["note"]
         and not any(row["label"] == disabled["label"] for row in controls["clicks"]),
         "combined_chat_added_control_invalid",
@@ -1040,6 +1053,34 @@ def combined_conflict_control_receipt(read, *, name):
     )
 
 
+def _verify_retry_status(records, prefix, original, status):
+    """Retry after an interrupted stream must read the existing attempt exactly once."""
+    endpoint = prefix["url"] + "/" + original["client_message_id"] + "/status"
+    calls = [row for row in records if "/copilot/messages" in row["url"]]
+    require(
+        len(calls) == 2
+        and calls[0] == prefix
+        and prefix["method"] == "POST"
+        and prefix["response_capture_complete"] is False
+        and calls[1]["method"] == "GET"
+        and calls[1]["url"] == endpoint
+        and calls[1]["request_body_utf8"] == ""
+        and calls[1]["response_status_code"] == 200
+        and calls[1]["response_capture_complete"] is True
+        and json.loads(calls[1]["response_body_utf8"]) == status
+        and status["client_message_id"] == original["client_message_id"]
+        and status["conversation_id"] == original["conversation_id"]
+        and status["state"] == "unknown"
+        and status["received"] is True
+        and status["can_retry"] is True
+        and status["completed_by"] is None
+        and status["error_code"] == "copilot_outcome_unknown"
+        and status["steps"] == [{"name": "TravelTurn", "attempts": 1, "state": "unknown", "reusable": False}]
+        and type(status["steps"][0]["attempts"]) is int,
+        "cancel_retry_status_unbound",
+    )
+
+
 def _conversation(root, run_id, process, nodes, *, cases=None):
     from openai.lib._pydantic import to_strict_json_schema
 
@@ -1165,7 +1206,7 @@ def _conversation(root, run_id, process, nodes, *, cases=None):
             )
             payload = core._load(case / "preview_response.json")
             require(payload == json.loads(previews[0]["response_body_utf8"]), "clarification_preview_io_mismatch")
-            _proposal(payload["proposal"], trace["rendered"])
+            _proposal(payload["proposal"], trace["rendered"], payload=payload)
             require(
                 trace["accepted"] is False
                 and trace["initial"]["active_plan_id"] == payload["proposal"]["parent_plan_id"],
@@ -1284,7 +1325,7 @@ def _conversation(root, run_id, process, nodes, *, cases=None):
 
                 labels = verify_selection_generation(case, trace, records, turns)
             else:
-                require(len(chats) == 2 and len(turns) == 1, "cancel_stream_count_invalid")
+                require(len(chats) == 1 and not turns, "cancel_stream_count_invalid")
                 (prefix,) = [row for row in chats if row.get("response_capture_complete") is False]
                 original, events = _stream(prefix, complete=False)
                 interrupted = core._load(case / "interrupted_chat_io.json")
@@ -1299,17 +1340,13 @@ def _conversation(root, run_id, process, nodes, *, cases=None):
                     core._load(case / filename)
                     for filename in ("dispatch_after_cancel.json", "dispatch_after_retry.json")
                 )
-                terminal = turns[0]["output"]
+                _verify_retry_status(records, prefix, original, load(case / "status_after_retry_click.json"))
                 require(
                     journal == retry
                     and journal["attempt_count"] == journal["attempt_budget"] == 1
                     and journal["outcome"] == trace["outcome"] == "unknown"
-                    and turns[0]["input"]["client_message_id"]
-                    == original["client_message_id"]
-                    == trace["client_message_id"]
-                    and terminal["type"] == "turn.failed"
-                    and terminal["code"] == "copilot_outcome_unknown"
-                    and terminal["retryable"] is False
+                    and journal["client_message_id"] == original["client_message_id"] == trace["client_message_id"]
+                    and journal["user_message"] == original["message"]
                     and trace["fake_sdk_attempt_count"] == 1,
                     "cancel_retry_redispatch_invalid",
                 )
@@ -1518,8 +1555,8 @@ def _conversation_accepted_baseline(case, trace, records, *, continuation=False)
         == [{key: val for key, val in operation.items() if key != "created_at"}],
         "conversation_baseline_replacement_invalid",
     )
-    _proposal(proposal, value["preview_map"])
-    core._verify_plan_ack(trace["initial"], proposal)
+    _proposal(proposal, value["preview_map"], payload=preview)
+    core._verify_plan_ack(trace["initial"], proposal, preview)
     execution = proposal["runtime_execution"]
     child, certificate = execution["child_plan"], execution["evaluation_certificate"]
     route = certificate["route_validation"]

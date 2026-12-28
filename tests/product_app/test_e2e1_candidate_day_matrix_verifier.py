@@ -152,6 +152,7 @@ def _case(blocked=False):
             "blocking_codes": item["blocking_codes"],
         },
     }
+    staged["draft_impact"] = impact
     undo_request = {"expected_revision": 5, "mutation_id": "mutation_" + "b" * 32}
     undo = {
         "undone": operation,
@@ -203,7 +204,6 @@ def _case(blocked=False):
     }
     records = [
         _http("/draft/operations", request, staged),
-        _http("/draft/impact-preview", {"expected_revision": 5}, impact),
         _http("/draft/undo", undo_request, undo),
     ]
     snapshot = {"parent": parent, "session_id": "session", "map_ack": deepcopy(ack)}
@@ -302,6 +302,17 @@ def test_readiness_payload_tampering_rejected(fault):
         verifier.check_readiness(actual, expected)
 
 
+def test_inline_impact_must_match_the_stage_without_a_duplicate_read():
+    case, records, snapshot = _case()
+    records.insert(1, _http("/draft/impact-preview", {"expected_revision": 5}, case["impact"]))
+    with pytest.raises(core.E2E1VerificationError, match="duplicate_stage_impact_read"):
+        verifier.staged_pair(case, records, snapshot, ["candidate"], [1])
+    records.pop(1)
+    case["impact"] = {**case["impact"], "session_revision": 6}
+    with pytest.raises(core.E2E1VerificationError, match="stage_inline_impact_unbound"):
+        verifier.staged_pair(case, records, snapshot, ["candidate"], [1])
+
+
 def test_staged_ready_draft_remains_uncertified(tmp_path):
     case, records, snapshot = _case(blocked=False)
     assert verifier.pair_controls(case, ["candidate"], [1], {"enabled": True}) is True
@@ -370,13 +381,14 @@ def test_staging_http_ui_undo_disconnection_rejected(fault):
             case["impact"]["is_certified"] = True
         else:
             case["impact"]["summary"]["can_run_evaluated_preview"] = True
-        records[1]["response_body_utf8"] = json.dumps(case["impact"])
+        stage = json.loads(records[0]["response_body_utf8"])
+        records[0]["response_body_utf8"] = json.dumps({**stage, "draft_impact": case["impact"]})
     elif fault.startswith("undo_"):
         if fault == "undo_id":
             case["undo_response"]["undone"] = {**case["operation"], "operation_id": "wrong"}
         else:
             case["undo_response"]["session"]["accepted_plan_id" if fault == "undo_parent" else "revision"] = "wrong"
-        records[2]["response_body_utf8"] = json.dumps(case["undo_response"])
+        records[1]["response_body_utf8"] = json.dumps(case["undo_response"])
     elif fault == "out_of_order":
         records.reverse()
     elif fault == "duplicate_stage":

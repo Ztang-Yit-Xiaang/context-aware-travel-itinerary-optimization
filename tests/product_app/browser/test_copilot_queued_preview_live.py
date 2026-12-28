@@ -1,4 +1,4 @@
-"""Real queued-preview ownership gate; only original-response delivery is delayed."""
+"""Drop the optional inline read in the browser, then delay the real fallback response."""
 
 from __future__ import annotations
 
@@ -16,6 +16,7 @@ from test_e2e1_live_copilot_chat import (
     _http_record,
     _map_ack,
     _map_overlay_reachability,
+    _withhold_next_inline_impact,
     _write_json,
     expect,
 )
@@ -81,6 +82,7 @@ def test_deleted_chat_cannot_resume_queued_preview(tmp_path, combined, plan_cont
         sid = reply["session"]["session_id"]
         observe_context(case.server, sid, case.evidence, "queued_before_stage")
         page.evaluate(TIMING_OBSERVER)
+        _withhold_next_inline_impact(page)
         control = page.locator(".copilot-proposal-actions").last.get_by_role(
             "button", name="Preview combined repair" if combined else "Preview this repair", exact=combined
         )
@@ -106,7 +108,8 @@ def test_deleted_chat_cannot_resume_queued_preview(tmp_path, combined, plan_cont
         _write_json(
             case.evidence / "race_io.json",
             {
-                "scope": "Real website and local APIs, delayed original response only",
+                "scope": "Browser omitted inline impact and held the real fallback response. HTTP traffic unchanged.",
+                "stage_without_impact": page.evaluate("window.__stageWithoutImpact"),
                 "combined": combined,
                 "input": message,
                 "turn": reply["turn"],

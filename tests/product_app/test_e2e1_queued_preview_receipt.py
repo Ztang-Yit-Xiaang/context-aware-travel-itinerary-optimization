@@ -147,6 +147,7 @@ def _fixture(context, combined):
         "parent_plan_content_hash": "unit-hash",
         "summary": {"operation_count": len(operations), "can_run_evaluated_preview": True},
     }
+    stage_response["draft_impact"] = impact
     records = []
     for method, suffix, body, output in (
         ("POST", "copilot/messages", request, None),
@@ -227,6 +228,7 @@ def _fixture(context, combined):
         "llm_input": None,
         "llm_output": None,
         "provider_attempts": 0,
+        "stage_without_impact": {k: v for k, v in stage_response.items() if k != "draft_impact"},
         "timing": {"calls": calls, "held": held, "released": True, "json_read": True, "released_at": ticks(6)},
     }
     artifacts = {
@@ -290,6 +292,8 @@ def test_queued_receipt_binds_all_four_control_journeys(context, combined):
         "untrusted_delete",
         "release_before_delete",
         "held_wrong_body",
+        "different_inline_impact",
+        "changed_delivered_stage",
         "held_wrong_revision",
         "response_not_consumed",
         "changed_map",
@@ -327,6 +331,10 @@ def test_queued_receipt_rejects_disconnected_or_misleading_success(context, faul
         race["timing"]["held"]["response_body_utf8"] = "{}"
     elif fault == "held_wrong_revision":
         race["timing"]["held"]["request_body_utf8"] = '{"expected_revision":0}'
+    elif fault == "different_inline_impact":
+        change_http(1, "response", "draft_impact", {})
+    elif fault == "changed_delivered_stage":
+        race["stage_without_impact"].pop("mutation_receipt")
     elif fault == "response_not_consumed":
         race["timing"]["json_read"] = False
     elif fault in {"changed_map", "changed_hash"}:

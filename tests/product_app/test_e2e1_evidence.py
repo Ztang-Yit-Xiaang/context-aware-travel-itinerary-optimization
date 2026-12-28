@@ -1033,8 +1033,12 @@ def test_packed_map_witness_requires_exact_road_coordinates():
     payload["map_lines_v1"][0]["deltas"][2] += 1
     changed = verifier.expanded_geography(compact, payload)
     assert verifier._completed_race_geometry_hash(expanded) != verifier._completed_race_geometry_hash(changed)
+    for missing in (None, {}, {"map_lines_v1": []}):
+        with pytest.raises(verifier.E2E1VerificationError, match="e2e1_line_index_invalid"):
+            verifier.expanded_geography(compact, missing)
+    compact["validated_legs"]["features"][0]["geometry"]["coordinates"] = [[1, 2], [3, 4]]
     with pytest.raises(verifier.E2E1VerificationError, match="e2e1_line_index_invalid"):
-        verifier.expanded_geography(compact, {"map_lines_v1": []})
+        verifier.expanded_geography(compact, payload)
 
 
 def test_mobile_keyboard_tap_is_required_before_typing(mobile_keyboard_observation):

@@ -40,7 +40,7 @@ def decision_controls(rows, events, records, assertions):
         endpoint = "/accept" if accepted else "/keep-original"
         confirmation = "accept_evaluated_repair" if accepted else "keep_original_plan"
         message = (
-            "Accept this independently evaluated repair as the durable trip plan?"
+            "Save this route as your current itinerary?"
             if accepted
             else "Restore the original itinerary as your saved trip?"
         )

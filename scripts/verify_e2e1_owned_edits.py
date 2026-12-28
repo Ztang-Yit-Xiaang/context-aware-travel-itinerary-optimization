@@ -245,16 +245,17 @@ def verify_scenarios(root, run_id, process, nodes):
                 ("/draft/operations", "/preview", "/accept", "/keep-original", "/rollback", "/draft/undo")
             )
         ]
+        preview_request = json.loads(mutations[1]["request_body_utf8"]) if len(mutations) > 1 else None
         require(
             [row["url"].rsplit("/", 1)[-1] for row in mutations]
             == (["operations", "preview"] if fixture["protected"] else ["operations", "preview", "accept"])
             and json.loads(mutations[0]["request_body_utf8"]) == stage["input"]
             and json.loads(mutations[0]["response_body_utf8"]) == stage["output"]
-            and json.loads(mutations[1]["response_body_utf8"])
-            == payload
-            == {"session": payload["session"], "proposal": payload["proposal"]}
-            and json.loads(mutations[1]["request_body_utf8"])["expected_revision"]
-            == stage["output"]["session"]["revision"]
+            and json.loads(mutations[1]["response_body_utf8"]) == payload
+            and set(payload) == {"session", "proposal", "map_lines_v1"}
+            and isinstance(payload["map_lines_v1"], list)
+            and core._is_review_preview(preview_request)
+            and preview_request["expected_revision"] == stage["output"]["session"]["revision"]
             and payload["session"]["draft"] == stage["output"]["session"]["draft"]
             and payload["session"]["accepted_plan_id"] == parent["plan_id"],
             "real_mutation_io_unbound",
@@ -291,7 +292,7 @@ def verify_scenarios(root, run_id, process, nodes):
                 "ineligible_child_rendered",
             )
         else:
-            _proposal(proposal, rendered, combined=True)
+            _proposal(proposal, rendered, combined=True, payload=payload)
             evidence = load(case / "evidence_panel.json")["scope"]
             require(
                 evidence["evidencePlanId"] == child["plan_id"] and evidence["planContentHash"] == child["content_hash"],

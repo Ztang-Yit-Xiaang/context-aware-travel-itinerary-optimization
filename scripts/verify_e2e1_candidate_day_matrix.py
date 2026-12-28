@@ -411,8 +411,15 @@ def staged_pair(case, records, snapshot, candidates, days):
         and session["revision"] == case["request"]["expected_revision"] + 1,
         "stage_session_mismatch",
     )
-    impact_http = one_http(
-        records, "/draft/impact-preview", request={"expected_revision": session["revision"]}, response=impact
+    require(staged.get("draft_impact") == impact, "stage_inline_impact_unbound")
+    require(
+        not any(
+            row["method"] == "POST"
+            and row["url"].endswith("/draft/impact-preview")
+            and json.loads(row["request_body_utf8"])["expected_revision"] == session["revision"]
+            for row in records
+        ),
+        "duplicate_stage_impact_read",
     )
     ready = case["readiness"]["preview_executable"]
     blockers = [] if ready else [case["readiness"]["status"]]
@@ -464,7 +471,7 @@ def staged_pair(case, records, snapshot, candidates, days):
         "undo_not_bound_or_parent_changed",
     )
     require(
-        records.index(staged_http) < records.index(impact_http) < records.index(undo_http),
+        records.index(staged_http) < records.index(undo_http),
         "stage_impact_undo_order_invalid",
     )
     require(
@@ -550,7 +557,7 @@ def accepted_baseline(artifacts, snapshots, records, checkpoints, affected, cand
         == [{key: value for key, value in operation.items() if key != "created_at"}],
         "replacement_preview_not_staged_operation",
     )
-    _proposal(proposal, checkpoints["accepted_child_preview_ready"])
+    _proposal(proposal, checkpoints["accepted_child_preview_ready"], payload=payload)
     execution = proposal["runtime_execution"]
     child, certificate = execution["child_plan"], execution["evaluation_certificate"]
     require(
@@ -683,7 +690,6 @@ def _verify(root, base_url):
     for context in CONTEXTS:
         snapshot = snapshots[context]
         parent, capability = snapshot["parent"], snapshot["capability"]
-        parent_geography(snapshot, matrix, anchors)
         candidates = sorted(set(registered_candidates) - set(parent["sequence"]))
         days = sorted(row["day"] for row in parent["ordered_days"])
         choices = snapshot["candidate_choices"]
@@ -703,20 +709,21 @@ def _verify(root, base_url):
             for row in records
             if row["method"] == "GET" or row["url"].endswith("/api/sessions")
         ]
-        require(
-            any(
-                isinstance(item, dict)
-                and item.get("session", {}).get("session_id") == snapshot["session_id"]
-                and item["session"]["accepted_plan_id"] == parent["plan_id"]
-                and "workspace" in item
-                and item["workspace"]["accepted_plan_pointer"]["accepted_plan_content_hash"] == parent["content_hash"]
-                and item["workspace"]["draft_capabilities"]["candidate_choices"] == choices
-                and item["workspace"]["draft_capabilities"]["operations"]["add_candidate"] == capability
-                and snapshot["geography"] in item["workspace"]["geography"]["plans"]
-                for item in bindings
-            ),
-            "capability_snapshot_http_unbound",
-        )
+        matching = [
+            item
+            for item in bindings
+            if isinstance(item, dict)
+            and item.get("session", {}).get("session_id") == snapshot["session_id"]
+            and item["session"]["accepted_plan_id"] == parent["plan_id"]
+            and "workspace" in item
+            and item["workspace"]["accepted_plan_pointer"]["accepted_plan_content_hash"] == parent["content_hash"]
+            and item["workspace"]["draft_capabilities"]["candidate_choices"] == choices
+            and item["workspace"]["draft_capabilities"]["operations"]["add_candidate"] == capability
+            and snapshot["geography"] in item["workspace"]["geography"]["plans"]
+        ]
+        require(matching, "capability_snapshot_http_unbound")
+        expanded = core.expanded_geography(snapshot["geography"], matching[0])
+        parent_geography({**snapshot, "geography": expanded}, matrix, anchors)
         expected = {
             (candidate, day): readiness(parent, matrix, anchors, candidate, day)
             for candidate in candidates

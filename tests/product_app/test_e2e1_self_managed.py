@@ -24,6 +24,54 @@ from run_e2e1_aggregate import SUITES  # noqa: E402
 SETUP_INPUTS = {"tests/conftest.py", "tests/product_app/conftest.py"}
 
 
+@pytest.mark.parametrize(
+    "fault",
+    ["redispatch", "duplicate", "wrong_path", "other_chat", "other_message", "changed_receipt", "twice", "partial"],
+)
+def test_cancel_retry_reads_status_for_exactly_one_interrupted_message(fault):
+    original = {"conversation_id": "chat", "client_message_id": "message"}
+    status = {
+        **original,
+        "can_retry": True,
+        "completed_by": None,
+        "error_code": "copilot_outcome_unknown",
+        "received": True,
+        "state": "unknown",
+        "steps": [{"name": "TravelTurn", "attempts": 1, "state": "unknown", "reusable": False}],
+    }
+    prefix = {"method": "POST", "url": "/api/sessions/owner/copilot/messages", "response_capture_complete": False}
+    read = {
+        "method": "GET",
+        "url": prefix["url"] + "/message/status",
+        "request_body_utf8": "",
+        "response_status_code": 200,
+        "response_capture_complete": True,
+        "response_body_utf8": json.dumps(status),
+    }
+    records = [prefix, read]
+    verifier._verify_retry_status(records, prefix, original, status)
+    if fault == "redispatch":
+        read["method"] = "POST"
+    elif fault == "duplicate":
+        records.append(dict(read))
+    elif fault == "wrong_path":
+        read["url"] = read["url"].replace("owner", "other")
+    elif fault == "partial":
+        read["response_capture_complete"] = False
+    elif fault == "other_chat":
+        status["conversation_id"] = "other"
+    elif fault == "other_message":
+        status["client_message_id"] = "other"
+    elif fault == "twice":
+        status["steps"][0]["attempts"] = 2
+    if fault == "changed_receipt":
+        status["generation"] = 3
+    else:
+        read["response_body_utf8"] = json.dumps(status)
+    with pytest.raises(core.E2E1VerificationError, match="cancel_retry_status_unbound"):
+        verifier._verify_retry_status(records, prefix, original, status)
+
+
 @pytest.mark.parametrize("browser", ["tests/product_app/browser/" + filename for _, filename, _ in SUITES])
 def test_every_registered_browser_mode_pins_actual_pytest_setup(browser):
     inputs = deterministic_source_inputs(browser)
