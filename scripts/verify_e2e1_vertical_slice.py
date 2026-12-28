@@ -2146,16 +2146,24 @@ def _road_coordinates(line):
 
 
 def expanded_geography(geography, payload):
+    """Resolve line indices only against the HTTP response that carried the plan."""
     if payload and "map_lines_v1" in payload:
         from copy import deepcopy
 
         geography = deepcopy(geography)
-        for leg in geography["validated_legs"]["features"]:
-            geometry = leg["geometry"]
-            if "line_index" in geometry:
-                index = geometry.pop("line_index")
-                _require(type(index) is int and 0 <= index < len(payload["map_lines_v1"]), "e2e1_line_index_invalid")
-                geometry["coordinates"] = _road_coordinates(payload["map_lines_v1"][index])
+    for leg in geography["validated_legs"]["features"]:
+        geometry = leg["geometry"]
+        if "line_index" in geometry:
+            lines = (payload or {}).get("map_lines_v1")
+            index = geometry["line_index"]
+            _require(
+                isinstance(lines, list)
+                and type(index) is int
+                and 0 <= index < len(lines)
+                and geometry == {"type": "LineString", "line_index": index},
+                "e2e1_line_index_invalid",
+            )
+            leg["geometry"] = {"type": "LineString", "coordinates": _road_coordinates(lines[index])}
     return geography
 
 
@@ -3443,7 +3451,7 @@ def _verify_addition_continuation(root, base_url):
             "e2e1_addition_canonical_identity_invalid",
         )
         ack = assertions[label]
-        _verify_plan_ack(ack, proposal)
+        _verify_plan_ack(ack, proposal, payload)
         _require(
             ack == saved["map_ack"] and ack["rendered_geometry_hash"] != parent["rendered_geometry_hash"],
             "e2e1_addition_geometry_not_updated",

@@ -26,6 +26,7 @@ from test_e2e1_live_copilot_chat import (
     _capture_ready,
     _http_record,
     _independent_geometry_hash,
+    _manual_preview_state,
     _map_ack,
     _preserve_browser_evidence,
     _sse_events,
@@ -82,7 +83,9 @@ def journey(
             browser = playwright.chromium.launch(
                 headless=True, **({"executable_path": str(CHROME)} if CHROME.is_file() else {})
             )
-            context = browser.new_context(viewport={"width": 1440, "height": 900})
+            context = browser.new_context(
+                viewport={"width": 1440, "height": 900}, storage_state=_manual_preview_state()
+            )
             context.add_init_script(OBSERVE_REAL_MAPS)
             page = context.new_page()
             cohort_network = None if owned_network else _cohort_observe_network(page, evidence, lambda: phase)
@@ -298,7 +301,13 @@ def journey(
                             phase = "network_settled"
                             # Real read-only navigation creates terminal readiness after earlier cancellations.
                             page.locator('[data-route="/app/evidence"]').first.click()
-                            _wait_evidence_route(page)
+                            if trace.get("protected"):
+                                panel = page.locator('#workspace-content [data-evidence-scope="preview"]')
+                                expect(panel.locator("h2").first).to_have_text("Ineligible preview evidence")
+                                expect(panel).to_have_attribute("data-evidence-plan-id", trace["child_plan_id"])
+                                expect(panel).to_have_attribute("data-evaluation-id", trace["evaluation_id"])
+                            else:
+                                _wait_evidence_route(page)
                             page.locator('[data-route="/app/itinerary"]').first.click()
                             network_ack = _map_ack(page)
                             assert network_ack == expected_ack
@@ -338,7 +347,10 @@ def journey(
                                 expected_ack = trace["final"]
                             phase = "network_settled"
                             page.locator('[data-route="/app/evidence"]').first.click()
-                            if base_name == "combined_conflicts" and plan_context == "original":
+                            if (
+                                plan_context == "original"
+                                and expected_ack["active_plan_id"] == initial["active_plan_id"]
+                            ):
                                 # No alternative was selected or staged. Trip checks must still describe
                                 # this exact original plan, including its unresolved weather conflict.
                                 view = page.locator('#workspace-content [data-evidence-scope="original"]')
@@ -510,7 +522,7 @@ def _accepted_baseline(page, evidence, original, http, server):
     assert preview_ack["rendered_geometry_hash"] == _preview_geometry_hash(page, server, previewed.value.json())
     assert set(preview_ack["rendered_marker_ids"]) == (set(original["rendered_marker_ids"]) - {bixby}) | {pfeiffer}
     _capture_ready(page, evidence / "accepted_setup_preview.png")
-    page.locator("#finish-map-edit").click()
+    page.locator("#map-select-button").click()
     expect(page.locator("#map-select-button")).to_have_attribute("aria-pressed", "true")
     expect(page.locator("#accept-repair")).to_be_enabled()
     assert _map_ack(page) == preview_ack
@@ -693,6 +705,22 @@ def _combined_chat_journey(tmp_path, *, plan_context="original", stage_first=Tru
         page.evaluate("""() => {
           const original = window.fetch.bind(window);
           window.__combinedBeforePreview = null;
+          // The staged button is replaced by a map action once the preview arrives.
+          window.__combinedStageButton = null;
+          const observer = new MutationObserver(() => {
+            const actions = [...document.querySelectorAll('.copilot-proposal-actions')].at(-1);
+            const added = [...(actions?.querySelectorAll('button') || [])].find(
+              button => button.innerText.trim() === 'All changes added to draft');
+            if (!added) return;
+            window.__combinedStageButton = {
+              label: added.innerText.trim(), disabled: added.disabled,
+              visible: Boolean(added.getClientRects().length) && getComputedStyle(added).visibility === 'visible',
+              note: actions.querySelector('.copilot-proposal-note')?.innerText,
+              observed_at: Date.now(),
+            };
+            observer.disconnect();
+          });
+          observer.observe(document.body,{childList:true,subtree:true});
           window.fetch = (...args) => {
             const input = args[0], url = typeof input === 'string' ? input : input.url;
             if (url.endsWith('/preview')) {
@@ -744,10 +772,14 @@ def _combined_chat_journey(tmp_path, *, plan_context="original", stage_first=Tru
         # The acknowledgement digest includes plan identity, not just coordinates.
         assert rendered["rendered_geometry_hash"] != case.initial["rendered_geometry_hash"]
         if continued:
+            from scripts.verify_e2e1_vertical_slice import expanded_geography
+
             accepted_setup = json.loads((case.evidence / "accepted_setup_accept_http.json").read_text(encoding="utf-8"))
+            accepted = json.loads(accepted_setup["response_body_utf8"])
+            child_geography = expanded_geography(proposal["geography_plan"], payload)
             parent = next(
-                plan
-                for plan in json.loads(accepted_setup["response_body_utf8"])["workspace"]["geography"]["plans"]
+                expanded_geography(plan, accepted)
+                for plan in accepted["workspace"]["geography"]["plans"]
                 if plan["plan_id"] == case.initial["active_plan_id"]
             )
             for collection, keys in (
@@ -791,7 +823,7 @@ def _combined_chat_journey(tmp_path, *, plan_context="original", stage_first=Tru
                     for feature in parent[collection]["features"]
                 ] == [
                     {"geometry": feature["geometry"], **{key: feature["properties"].get(key) for key in keys}}
-                    for feature in proposal["geography_plan"][collection]["features"]
+                    for feature in child_geography[collection]["features"]
                 ]
         expected_markers = (
             set(case.initial["rendered_marker_ids"])
@@ -817,18 +849,18 @@ def _combined_chat_journey(tmp_path, *, plan_context="original", stage_first=Tru
                 "early_arrival_policy": "wait_until_earliest_arrival",
                 "latest_departure_semantics": "departure_after_visit",
             }
-        added = actions.get_by_role("button", name="All changes added to draft", exact=True)
-        expect(added).to_be_visible()
-        expect(added).to_be_disabled()
+        review = actions.get_by_role("button", name="Review route on map", exact=True)
+        expect(review).to_be_visible()
+        expect(review).to_be_enabled()
+        expect(actions.get_by_role("button", name="Compare", exact=True)).to_be_enabled()
+        expect(actions.get_by_role("button", name="Review evidence", exact=True)).to_be_enabled()
+        expect(actions.get_by_role("button", name="Add all to draft", exact=True)).to_have_count(0)
+        added = page.evaluate("window.__combinedStageButton")
+        assert added and added["visible"] and added["disabled"]
+        assert "All requested changes are staged" in added["note"]
         _write_json(
             case.evidence / "combined_added_disabled.json",
-            {
-                "label": added.inner_text(),
-                "disabled": added.is_disabled(),
-                "visible": added.is_visible(),
-                "session": payload["session"],
-                "note": actions.locator(".copilot-proposal-note").inner_text(),
-            },
+            {**added, "session": stage_output["session"], "after_preview": review.inner_text().strip()},
         )
         page.locator("#close-copilot").click()
         expect(page.locator("#day-list")).to_contain_text("Pfeiffer Big Sur State Park")
@@ -1183,6 +1215,8 @@ def _fake_sdk_journey(tmp_path, *, plan_context="original"):
         expect(choices.get_by_role("button", name="Retry unfinished step", exact=True)).to_be_visible()
         assert page.evaluate("window.__conversationStreams.length") == streams_before_retry
         assert len(sdk.calls) == 1
+        assert case.turns == []
+        _write_json(case.evidence / "exact_chat_io.json", case.turns)
         _write_json(case.evidence / "status_after_retry_click.json", reconciled)
         after = case.server.service.conversations.dispatch_record(
             conversation.conversation_id, sid, envelope["client_message_id"], message

@@ -268,9 +268,17 @@ def test_optional_evidence_projection_fault_preserves_accepted_child_and_back_na
                     assert after["workspace"]["alternative_evidence"] == expected
                     assert after["workspace"]["accepted_plan_pointer"] == before["workspace"]["accepted_plan_pointer"]
                     capture("accepted_during_fault", "generation_b")
+
+                    def compare_ready():
+                        page.wait_for_function(
+                            "() => {const maps=[...document.querySelectorAll('[data-compare-map-canvas]')];return maps.length===2&&maps.every(e=>e.dataset.mapReady==='true' && Number(e.dataset.mapTileCoverage)>=.95)}",
+                            timeout=45_000,
+                        )
+
                     phase = "select_optional"
                     page.locator('.nav-item[data-route="/app/compare"]').click()
                     expect(page.locator("[data-compare-workspace]")).to_be_visible()
+                    compare_ready()
                     with page.expect_response(
                         lambda r: (
                             r.url.endswith("/selection")
@@ -280,10 +288,7 @@ def test_optional_evidence_projection_fault_preserves_accepted_child_and_back_na
                         page.locator(f'[data-compare-option="{optional["plan_id"]}"]').click()
                     selected_payload = selected.value.json()
                     expect(page.locator("#compare-evidence")).to_be_disabled()
-                    page.wait_for_function(
-                        "() => {const maps=[...document.querySelectorAll('[data-compare-map-canvas]')];return maps.length===2&&maps.every(e=>e.dataset.mapReady==='true' && Number(e.dataset.mapTileCoverage)>=.95)}",
-                        timeout=45_000,
-                    )
+                    compare_ready()
                     phase = "evidence_unavailable"
                     page.locator('.nav-item[data-route="/app/evidence"]').click()
                     expect(page.locator("#workspace-content h2")).to_have_text("Evidence unavailable")
@@ -302,6 +307,7 @@ def test_optional_evidence_projection_fault_preserves_accepted_child_and_back_na
                     phase = "evidence_back"
                     page.locator("#evidence-back").click()
                     expect(page).to_have_url(BASE_URL + "/app/compare")
+                    compare_ready()
                     capture("compare_after_back", "generation_b")
                     compare = page.locator("[data-compare-map-canvas]").evaluate_all(
                         "elements=>elements.map(e=>({...e.dataset}))"

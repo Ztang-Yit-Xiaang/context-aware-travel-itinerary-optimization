@@ -130,12 +130,18 @@ def test_owned_mixed_chat_renders_one_child_or_preserves_parent(tmp_path, protec
             expect(page.locator("[data-combination-policy]")).not_to_contain_text(
                 "Mixing those families is not supported"
             )
-            page.locator("#typed-edit-surface summary").filter(has_text="Duration and time window").click()
             form = page.locator(f'[data-typed-operation="set_stop_{family}"]')
+            expect(form).to_be_visible()
             fill_native_text(
                 form.locator('[name="duration-preferred"]' if family == "duration" else '[name="earliest_arrival"]'),
                 "90" if family == "duration" else "10:00",
             )
+            if family == "time_window":
+                # The accepted stop can carry a departure limit. This scenario
+                # explicitly requests only a lower bound on arrival.
+                departure = form.locator('[name="latest_departure"]')
+                fill_native_text(departure, "")
+                expect(departure).to_have_value("")
             stage_control = form.locator('button[type="submit"]')
             before = before_action(page, stage_control)
         assert _map_ack(page) == case.initial
@@ -162,6 +168,8 @@ def test_owned_mixed_chat_renders_one_child_or_preserves_parent(tmp_path, protec
                 ),
             )
             page.locator("#close-map-edit").click()
+            page.locator("#map-select-button").click()
+            expect(page.locator("#map-select-button")).to_have_attribute("aria-pressed", "true")
         preview_control = (
             actions.get_by_role(
                 "button", name="Preview combined repair" if family == "mixed" else "Preview this repair", exact=False
@@ -172,7 +180,8 @@ def test_owned_mixed_chat_renders_one_child_or_preserves_parent(tmp_path, protec
         with page.expect_response(lambda response: response.url.endswith("/preview"), timeout=90_000) as received:
             preview_control.click()
         assert received.value.status == 200, received.value.text()
-        payload, proposal = received.value.json(), received.value.json()["proposal"]
+        payload = received.value.json()
+        proposal = payload["proposal"]
         receipt = proposal["runtime_execution"]
         assert receipt["plan_diff"]["schema_version"] == ("plan-diff-v7" if family == "mixed" else "plan-diff-v5")
         assert receipt["evaluation_certificate"]["evaluator_version"] == "verify-001-plan-evaluator-v3"
@@ -210,7 +219,9 @@ def test_owned_mixed_chat_renders_one_child_or_preserves_parent(tmp_path, protec
             assert proposal["state"] == "eligible"
             assert rendered["active_plan_id"] == rendered["rendered_map_plan_id"] == proposal["child_plan_id"]
             assert rendered["active_plan_content_hash"] == proposal["child_plan_content_hash"]
-            assert rendered["rendered_geometry_hash"] == _independent_geometry_hash(page, proposal["geography_plan"])
+            assert rendered["rendered_geometry_hash"] == _independent_geometry_hash(
+                page, proposal["geography_plan"], payload
+            )
             if family == "mixed":
                 assert "bixby_creek_bridge_viewpoint" not in rendered["rendered_marker_ids"]
                 assert "pfeiffer_big_sur_state_park" in rendered["rendered_marker_ids"]
@@ -257,9 +268,7 @@ def test_owned_mixed_chat_renders_one_child_or_preserves_parent(tmp_path, protec
             with page.expect_response(lambda response: response.url.endswith("/accept"), timeout=60_000) as accepted:
                 page.locator("#accept-repair").click()
                 expect(page.get_by_role("dialog", name="Confirm trip decision", exact=True)).to_be_visible()
-                expect(page.locator("#acceptance-message")).to_have_text(
-                    "Accept this independently evaluated repair as the durable trip plan?"
-                )
+                expect(page.locator("#acceptance-message")).to_have_text("Save this route as your current itinerary?")
                 page.get_by_role("dialog", name="Confirm trip decision", exact=True).get_by_role(
                     "button", name="Save changes", exact=True
                 ).click()

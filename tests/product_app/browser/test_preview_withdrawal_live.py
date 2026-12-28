@@ -18,6 +18,7 @@ from test_e2e1_live_copilot_chat import (
     _capture_ready,
     _http_record,
     _independent_geometry_hash,
+    _manual_preview_state,
     _map_ack,
     _preserve_browser_evidence,
     _sse_events,
@@ -45,6 +46,7 @@ def test_replacement_and_undo_keep_copilot_map_and_itinerary_consistent():
         browser = runtime.chromium.launch(**launch)
         context = browser.new_context(
             viewport={"width": 1440, "height": 900},
+            storage_state=_manual_preview_state(),
             record_video_dir=str(evidence),
             record_video_size={"width": 1440, "height": 900},
         )
@@ -162,7 +164,8 @@ def test_replacement_and_undo_keep_copilot_map_and_itinerary_consistent():
             preview_io = _http_record(previewed.value)
             _write_json(evidence / "preview_http_io.json", preview_io)
             assert previewed.value.status == 200
-            proposal = json.loads(preview_io["response_body_utf8"])["session"]["proposal"]
+            preview = json.loads(preview_io["response_body_utf8"])
+            proposal = preview["session"]["proposal"]
             assert proposal["state"] == "eligible"
             execution = proposal["runtime_execution"]
             assert execution["evaluation_executed"] is True
@@ -180,7 +183,9 @@ def test_replacement_and_undo_keep_copilot_map_and_itinerary_consistent():
             rendered = _map_ack(page)
             assert rendered["active_plan_id"] == rendered["rendered_map_plan_id"] == proposal["child_plan_id"]
             assert rendered["active_plan_content_hash"] == proposal["child_plan_content_hash"]
-            assert rendered["rendered_geometry_hash"] == _independent_geometry_hash(page, proposal["geography_plan"])
+            assert rendered["rendered_geometry_hash"] == _independent_geometry_hash(
+                page, proposal["geography_plan"], preview
+            )
             assert rendered["rendered_geometry_hash"] != initial["rendered_geometry_hash"]
             assert (
                 CANDIDATE_ID in rendered["rendered_marker_ids"]

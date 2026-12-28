@@ -32,6 +32,7 @@ from test_e2e1_live_copilot_chat import (
 from waypoint_ui_fixture import (
     CURRENT_MAP,
     OBSERVE_REAL_MAPS,
+    active_map_assets,
     browser_network_record,
     classify_browser_network,
     map_cancellation_policy,
@@ -623,15 +624,14 @@ def test_browser_candidate_day_readiness_in_original_and_accepted_child(tmp_path
                                 assert case["draft_request_delta"] == 0
                             else:
                                 input_receipt = before_action(page, page.locator("#draft-add"))
+                                reads_before = count("/draft/impact-preview")
                                 with page.expect_response(
-                                    lambda response: response.url.endswith("/draft/impact-preview")
-                                ) as impacted:
-                                    with page.expect_response(
-                                        lambda response: response.url.endswith("/draft/operations")
-                                    ) as staged:
-                                        page.locator("#draft-add").click()
-                                assert staged.value.status == impacted.value.status == 200
-                                draft, impact = staged.value.json(), impacted.value.json()
+                                    lambda response: response.url.endswith("/draft/operations")
+                                ) as staged:
+                                    page.locator("#draft-add").click()
+                                assert staged.value.status == 200
+                                draft = staged.value.json()
+                                impact = draft["draft_impact"]
                                 request = staged.value.request.post_data_json
                                 assert (
                                     request["type"] == "add_candidate"
@@ -697,12 +697,15 @@ def test_browser_candidate_day_readiness_in_original_and_accepted_child(tmp_path
                                     draft_request_delta=count("/draft/operations") - mutations_before,
                                 )
                                 assert case["draft_request_delta"] == 1
+                                assert count("/draft/impact-preview") == reads_before
                                 page.locator("#close-map-edit").click()
                                 (
                                     expect(page.locator("#inline-preview")).to_be_enabled()
                                     if row["preview_executable"]
                                     else expect(page.locator("#inline-preview")).to_be_disabled()
                                 )
+                                page.locator("#map-select-button").click()
+                                expect(page.locator("#map-select-button")).to_have_attribute("aria-pressed", "true")
                                 expect(page.locator("#accept-repair")).to_be_disabled()
                                 case["map_ack"] = capture(phase + "_staged", baseline)
                                 with page.expect_response(
@@ -731,22 +734,26 @@ def test_browser_candidate_day_readiness_in_original_and_accepted_child(tmp_path
                     phase = "establish_accepted_child_through_real_ui"
                     editor(5)
                     select_candidate(PFEIFFER)
-                    with page.expect_response(lambda response: response.url.endswith("/draft/impact-preview")):
-                        with page.expect_response(
-                            lambda response: response.url.endswith("/draft/operations")
-                        ) as replacement:
-                            page.locator("#draft-replace").click()
+                    with page.expect_response(
+                        lambda response: response.url.endswith("/draft/operations")
+                    ) as replacement:
+                        page.locator("#draft-replace").click()
                     assert replacement.value.status == 200
+                    result = replacement.value.json()
+                    assert result["draft_impact"]["session_revision"] == result["session"]["revision"]
                     assert replacement.value.request.post_data_json["target"] == BIXBY
                     assert replacement.value.request.post_data_json["parameters"] == {"candidate_id": PFEIFFER}
                     page.locator("#close-map-edit").click()
+                    page.locator("#map-select-button").click()
+                    expect(page.locator("#map-select-button")).to_have_attribute("aria-pressed", "true")
                     expect(page.locator("#inline-preview")).to_be_enabled()
                     with page.expect_response(
                         lambda response: response.url.endswith("/preview"), timeout=90_000
                     ) as previewed:
                         page.locator("#inline-preview").click()
                     assert previewed.value.status == 200
-                    proposal = previewed.value.json()["proposal"]
+                    response = previewed.value.json()
+                    proposal = response["proposal"]
                     execution = proposal["runtime_execution"]
                     parent = execution["child_plan"]
                     certificate, diff = execution["evaluation_certificate"], execution["plan_diff"]
@@ -776,7 +783,7 @@ def test_browser_candidate_day_readiness_in_original_and_accepted_child(tmp_path
                         and preview_ack["active_plan_content_hash"] == parent["content_hash"]
                     )
                     assert preview_ack["rendered_geometry_hash"] == _independent_geometry_hash(
-                        page, proposal["geography_plan"]
+                        page, proposal["geography_plan"], response
                     )
                     assert set(preview_ack["rendered_marker_ids"]) == (
                         set(baseline["rendered_marker_ids"]) - {BIXBY}
@@ -787,7 +794,7 @@ def test_browser_candidate_day_readiness_in_original_and_accepted_child(tmp_path
                         page.locator("#accept-repair").click()
                         expect(page.get_by_role("dialog", name="Confirm trip decision", exact=True)).to_be_visible()
                         expect(page.locator("#acceptance-message")).to_have_text(
-                            "Accept this independently evaluated repair as the durable trip plan?"
+                            "Save this route as your current itinerary?"
                         )
                         page.get_by_role("dialog", name="Confirm trip decision", exact=True).get_by_role(
                             "button", name="Save changes", exact=True
@@ -818,7 +825,7 @@ def test_browser_candidate_day_readiness_in_original_and_accepted_child(tmp_path
                     _write_json(
                         directory / "accepted_baseline_artifacts.json",
                         {
-                            "preview_response": previewed.value.json(),
+                            "preview_response": response,
                             "acceptance_response": accepted.value.json(),
                             "restored_workspace": saved["workspace"],
                             "map_ack": baseline,
@@ -827,18 +834,7 @@ def test_browser_candidate_day_readiness_in_original_and_accepted_child(tmp_path
                 assert count("/preview") == count("/accept") == 1
                 assert count("/copilot/messages") == 0
                 phase = "final_candidate_matrix"
-                asset_sources = page.evaluate(
-                    """() => {
-                  const map = """
-                    + CURRENT_MAP
-                    + """;
-                  const style = map.getStyle();
-                  return {container_id:map.getContainer().id,
-                    map_dataset:{...map.getContainer().dataset},sprite:style.sprite??null,
-                    vector_sources:Object.fromEntries(Object.entries(style.sources)
-                      .filter(([,source])=>source.type==='vector'))};
-                }"""
-                )
+                asset_sources = active_map_assets(page)
                 policy = map_cancellation_policy(
                     map_configuration, {"sources": asset_sources["vector_sources"], "sprite": asset_sources["sprite"]}
                 )

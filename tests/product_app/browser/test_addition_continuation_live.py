@@ -30,8 +30,8 @@ from test_e2e1_live_copilot_chat import (
     sync_playwright,
 )
 from waypoint_ui_fixture import (
-    CURRENT_MAP,
     OBSERVE_REAL_MAPS,
+    active_map_assets,
     browser_network_record,
     classify_browser_network,
     map_cancellation_policy,
@@ -259,7 +259,9 @@ def test_browser_accept_replacement_then_add_candidate_and_preserve_lineage(tmp_
             expect(page.locator(".map-stage")).to_have_attribute("data-rendered-map-plan-id", child["plan_id"])
             ack = capture(f"{label}_preview")
             assert ack["active_plan_content_hash"] == child["content_hash"]
-            assert ack["rendered_geometry_hash"] == _independent_geometry_hash(page, proposal["geography_plan"])
+            assert ack["rendered_geometry_hash"] == _independent_geometry_hash(
+                page, proposal["geography_plan"], payload
+            )
             assert ack["rendered_geometry_hash"] != parent_ack["rendered_geometry_hash"]
             markers = {feature["properties"]["stop_id"] for feature in proposal["geography_plan"]["stops"]["features"]}
             assert markers == set(ack["rendered_marker_ids"])
@@ -304,7 +306,7 @@ def test_browser_accept_replacement_then_add_candidate_and_preserve_lineage(tmp_
             response = received.value
             assert response.status == 200, response.text()
             payload = response.json()
-            assert dialogs == ["Accept this independently evaluated repair as the durable trip plan?"]
+            assert dialogs == ["Save this route as your current itinerary?"]
             assert json.loads(response.request.post_data)["confirmation"] == "accept_evaluated_repair"
             session = payload["session"]
             assert session["accepted_plan_id"] == proposal["child_plan_id"]
@@ -374,6 +376,9 @@ def test_browser_accept_replacement_then_add_candidate_and_preserve_lineage(tmp_
             before = json.loads(json.dumps(current_session))
             clicked_from = page.evaluate("window.__decisionControlEvents.length")
             dialogs = []
+            details = page.locator("details.decision-detail:has(#keep-original)")
+            if details.count() and not details.evaluate("el => el.open"):
+                details.locator(":scope > summary").click()
             expect(page.locator("#keep-original")).to_be_visible()
             expect(page.locator("#keep-original")).to_be_enabled()
             with page.expect_response(
@@ -448,9 +453,22 @@ def test_browser_accept_replacement_then_add_candidate_and_preserve_lineage(tmp_
                     readiness = restored_b["workspace"]["draft_capabilities"]["operations"]["add_candidate"][
                         "candidate_day_readiness"
                     ]
-                    assert [(row["candidate_id"], row["day"]) for row in readiness if row["preview_executable"]] == [
-                        (LOBOS, 5)
+                    # The current road matrix supplies the directed approaches for
+                    # all seven days. Only the selected Day 5 is evaluated below.
+                    assert [(row["candidate_id"], row["day"]) for row in readiness] == [
+                        (LOBOS, day) for day in range(1, 8)
                     ]
+                    assert all(
+                        row["parent_plan_id"] == ack_b["active_plan_id"]
+                        and row["parent_plan_content_hash"] == ack_b["active_plan_content_hash"]
+                        and row["preview_executable"] is True
+                        and row["comparison_eligibility"] == "not_evaluated"
+                        and row["status"] == "route_evidence_ready"
+                        and not row["blocking_findings"]
+                        and row["required_legs"]
+                        and all(leg["ready"] and leg["route_leg_id"] for leg in row["required_legs"])
+                        for row in readiness
+                    )
                     phase = "stage_addition_c"
                     stage("add_candidate", LOBOS)
                     same_render(capture("c_staged_parent_unchanged"), ack_b)
@@ -482,14 +500,7 @@ def test_browser_accept_replacement_then_add_candidate_and_preserve_lineage(tmp_
                     assert network_ack == initial
                     from verify_e2e1_network_observations import verify_settled_map_network
 
-                    network_assets = page.evaluate(
-                        """() => {const map="""
-                        + CURRENT_MAP
-                        + """;const style=map.getStyle();return {
-                      observed_at:new Date().toISOString(),container_id:map.getContainer().id,
-                      map_dataset:{...map.getContainer().dataset},sprite:style.sprite,
-                      vector_sources:Object.fromEntries(Object.entries(style.sources).filter(([,s])=>s.type==='vector'))};}"""
-                    )
+                    network_assets = active_map_assets(page)
                     config_file = [
                         row["file"]
                         for row in http_index
