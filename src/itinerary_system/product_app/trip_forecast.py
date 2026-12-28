@@ -200,8 +200,11 @@ def _change(bundle, departure, old=None, new=None, *, add_day=None, source=None)
     # A reschedule keeps the verified budget and nights. An explicit new
     # substitution gets a new check for the requested stop.
     # Suggestions have become pinned visits. Never re-rank other days during a repair.
+    # A new date is an ordinary edit, not another drive-only comparison.
     params = {
-        k: v for k, v in bundle["parameters"].items() if k not in ("preference_minutes", "day_preference_minutes")
+        k: v
+        for k, v in bundle["parameters"].items()
+        if k not in ("preference_minutes", "day_preference_minutes", "route_objective")
     }
     model = PersonalTripParameters
     if "indoor_id" in params or "timed_id" in params:

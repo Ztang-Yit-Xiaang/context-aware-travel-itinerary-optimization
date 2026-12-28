@@ -18,7 +18,7 @@ from ..interest_model import CULTURE_CATEGORIES, NATURE_CATEGORIES
 from .choice_learning import HISTORY_LIMIT, THEMES, ChoiceModel, PickPrediction, TripChoice, Weather, weather_scenario
 from .provider_spend import parse_within
 from .route_learning import RouteChoice, RouteContrast
-from .trip_planning import DayFitParameters, IndoorTripParameters
+from .trip_planning import DayFitParameters, IndoorTripParameters, RouteComparisonParameters
 
 Topic = Literal["nature", "culture", "coast", "hiking", "short_drives"]
 LABELS = {
@@ -183,7 +183,7 @@ class IndoorOptions(_Strict):
 class RouteOption(_Strict):
     """The full preview target stays in the conversation, never the learned history."""
 
-    parameters: DayFitParameters
+    parameters: RouteComparisonParameters | DayFitParameters
     drive: int = Field(ge=0, le=5040)
     added: list[str] = Field(min_length=1, max_length=2)
     added_ids: list[str] = Field(min_length=1, max_length=2)
