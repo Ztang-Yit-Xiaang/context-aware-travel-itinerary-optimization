@@ -8,7 +8,7 @@ pairwise logistic model so Undo can remove exactly one decision.
 from __future__ import annotations
 
 import numpy as np
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_serializer, model_validator
 
 from .choice_learning import HALF_LIFE
 from .choice_prediction import fit_choice
@@ -22,6 +22,16 @@ class RouteContrast(BaseModel):
     minutes_saved: int = Field(ge=-5040, le=5040)
     extra_visits: int = Field(ge=-2, le=2)
     extra_matches: int = Field(ge=-2, le=2)
+    # Never infer equality from counts in an older choice.
+    same_visits: bool = False
+
+    @model_serializer(mode="wrap")
+    def serialize_pair(self, handler):
+        # Keep unmarked history readable by the earlier strict reader.
+        data = handler(self)
+        if not self.same_visits:
+            data.pop("same_visits", None)
+        return data
 
     def features(self):
         # Do not let a single exceptionally large detour dominate the fit.
