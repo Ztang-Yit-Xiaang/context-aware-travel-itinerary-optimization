@@ -157,7 +157,7 @@ def decision_fixture():
             "phase": str(index),
             "events": [event],
             "confirmation_messages": [
-                "Accept this independently evaluated repair as the durable trip plan?"
+                "Save this route as your current itinerary?"
                 if accepted
                 else "Restore the original itinerary as your saved trip?"
             ],
@@ -194,6 +194,7 @@ def decision_fixture():
         "disabled",
         "wrong_selector",
         "no_confirmation",
+        "edits_only_confirmation",
         "wrong_request",
         "wrong_response",
         "stale_revision",
@@ -223,6 +224,8 @@ def test_exact_decision_controls_reject_false_durable_acceptance_credit(fault):
         row["events"][0]["selector"] = "#compare-choose"
     elif fault == "no_confirmation":
         row["confirmation_messages"] = []
+    elif fault == "edits_only_confirmation":
+        row["confirmation_messages"] = ["Save just these changes?"]
     elif fault == "wrong_request":
         records[1]["request_body_utf8"] = "{}"
     elif fault == "wrong_response":
