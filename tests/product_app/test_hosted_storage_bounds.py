@@ -467,6 +467,50 @@ def test_the_cleanup_runs_at_most_once_a_minute_for_a_store(hosted_factory, tmp_
             assert len(calls) == expected, seconds
 
 
+@pytest.mark.parametrize("recoverable", [True, False], ids=["stale-preview", "still-in-use"])
+def test_write_crossing_the_refusal_mark_can_reclaim_once_during_cooldown(
+    hosted_factory, tmp_path, monkeypatch, recoverable
+):
+    from itinerary_system.product_app import hosted
+
+    stale = tmp_path / "cache" / "trip_plans" / "discarded.json"
+
+    class Store(_NearlyFullStore):
+        @property
+        def usage(self):
+            # Simulate the byte cost only. The real service must remove the file.
+            return 10, self.size + (postgres_state.MAX_TOTAL_BYTES // 10 if stale.exists() else 0)
+
+    store = Store(tmp_path / "cache", int(postgres_state.MAX_TOTAL_BYTES * 0.8))
+    clock = [1000.0]
+    monkeypatch.setattr(hosted.time, "monotonic", lambda: clock[0])
+    with hosted_factory(store=store) as bundle:
+        headers = hosted_tests.owner_headers(bundle)
+        _chat_session(bundle)
+        conversation = bundle.cache / "conversations" / _conversation_files(bundle)[0]
+        original = conversation.read_bytes()
+        clock[0] += 5
+        write(stale.parent, stale.name, b"{}")
+        if not recoverable:
+            store.size = int(postgres_state.MAX_TOTAL_BYTES * 0.86)
+        response = bundle.client.post("/api/sessions", json={}, headers=headers)
+        assert not stale.exists()
+        if recoverable:
+            assert response.status_code == 200, response.text
+        else:
+            assert response.status_code == 503 and response.json() == {"detail": "hosted_state_capacity"}
+        # Even a fresh burst must not force another scan on every request.
+        write(stale.parent, stale.name, b"{}")
+        clock[0] += 1
+        assert bundle.client.post("/api/sessions", json={}, headers=headers).status_code == 503
+        assert stale.exists()
+        clock[0] += 60
+        retry = bundle.client.post("/api/sessions", json={}, headers=headers)
+        assert retry.status_code == (200 if recoverable else 503)
+        assert not stale.exists() and conversation.read_bytes() == original
+        assert not store.poisoned and not bundle.owner_poison_reports
+
+
 def _chat_session(bundle):
     """A session with one stored conversation, made while the store has room."""
     headers = hosted_tests.owner_headers(bundle)
