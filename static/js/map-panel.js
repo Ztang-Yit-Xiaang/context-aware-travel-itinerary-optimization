@@ -1,24 +1,24 @@
-import { previewCanBeAccepted, previewClaimText, updateAcceptanceControl } from "./acceptance.js?v=eaeb647a142349e5";
-import { state } from "./client-state.js?v=eaeb647a142349e5";
-import { dayJourneyHtml, textRoutePanelHtml, textualRouteEvidence } from "./directions.js?v=eaeb647a142349e5";
-import { resetInterestRegions, saveInterestPreferences } from "./discovery-state.js?v=eaeb647a142349e5";
-import { $, $$, escapeHtml, toast } from "./dom.js?v=eaeb647a142349e5";
-import { mapInspectorHtml, mapPreviewSummaryHtml } from "./map-inspector.js?v=eaeb647a142349e5";
-import { yosemiteGuideHtml } from "./map-summary.js?v=eaeb647a142349e5";
-import { disposeGeographicMap, renderGeographicMap } from "./map.js?v=eaeb647a142349e5";
+import { previewCanBeAccepted, previewClaimText, updateAcceptanceControl } from "./acceptance.js?v=396387d2b13cf11c";
+import { state } from "./client-state.js?v=396387d2b13cf11c";
+import { dayJourneyHtml, textRoutePanelHtml, textualRouteEvidence } from "./directions.js?v=396387d2b13cf11c";
+import { resetInterestRegions, saveInterestPreferences } from "./discovery-state.js?v=396387d2b13cf11c";
+import { $, $$, escapeHtml, toast } from "./dom.js?v=396387d2b13cf11c";
+import { mapInspectorHtml, mapPreviewSummaryHtml } from "./map-inspector.js?v=396387d2b13cf11c";
+import { yosemiteGuideHtml } from "./map-summary.js?v=396387d2b13cf11c";
+import { disposeGeographicMap, renderGeographicMap } from "./map.js?v=396387d2b13cf11c";
 import {
   candidateExplorerHtml, currentInterestResponse, interestExplorerHtml, interestLayerVisible,
   interestMapSummaryHtml, interestPlaceListHtml,
-} from "./place-cards.js?v=eaeb647a142349e5";
+} from "./place-cards.js?v=396387d2b13cf11c";
 import {
   acceptedPlan, activeAlternativeId, activeGeography, activeProposalPlan, activeRenderPlan,
   confirmedMapDraftState, copilotPreviewState, currentUnsafeStopFixes, durationInputRows,
   hasRouteCheckedOnlyDraft, humanLabel, mapEditCapability, readableRouteAnchor, routeGapFeatures,
   routeNamePair, routeSummaryForPlan, skipWeatherMessage, stopNameForId, unsafeStopFixLabel,
   validatedRouteFeatures,
-} from "./plan-view.js?v=eaeb647a142349e5";
-import { localEditMatchesTrip } from "./preview-validation.js?v=eaeb647a142349e5";
-import { stayDays } from "./trip-summary.js?v=eaeb647a142349e5";
+} from "./plan-view.js?v=396387d2b13cf11c";
+import { localEditMatchesTrip } from "./preview-validation.js?v=396387d2b13cf11c";
+import { stayDays } from "./trip-summary.js?v=396387d2b13cf11c";
 
 export function createMapPanel({
   copilot, navigate, previewDraft, undoDraft, openMapEdit, submitAcceptance, beginCustomWaypointDragPreview,

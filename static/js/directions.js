@@ -1,11 +1,11 @@
-import { state } from "./client-state.js?v=eaeb647a142349e5";
-import { escapeHtml } from "./dom.js?v=eaeb647a142349e5";
-import { draftCombinationBlocker } from "./draft-rules.js?v=eaeb647a142349e5";
+import { state } from "./client-state.js?v=396387d2b13cf11c";
+import { escapeHtml } from "./dom.js?v=396387d2b13cf11c";
+import { draftCombinationBlocker } from "./draft-rules.js?v=396387d2b13cf11c";
 import {
   planPresentationEvidence, planRouteMinutes, readableRouteAnchor, routeGapFeatures, routeLegMinutes,
   routeNamePair, routeSummaryForPlan, stopNameForId, validatedRouteFeatures,
-} from "./plan-view.js?v=eaeb647a142349e5";
-import { dayDirectionsUrls, dayDriving, durationLabel, hasSeaCrossing, stayDays } from "./trip-summary.js?v=eaeb647a142349e5";
+} from "./plan-view.js?v=396387d2b13cf11c";
+import { dayDirectionsUrls, dayDriving, durationLabel, hasSeaCrossing, stayDays } from "./trip-summary.js?v=396387d2b13cf11c";
 
 function textualRouteEvidence(plan, daySummary) {
   const routes = [...validatedRouteFeatures(plan)]
