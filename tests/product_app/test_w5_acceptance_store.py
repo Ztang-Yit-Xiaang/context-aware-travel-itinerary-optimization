@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import base64
+import hashlib
 import json
+import zlib
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 
@@ -85,6 +88,72 @@ def test_commit_is_append_only_and_idempotent(tmp_path):
     assert store.load_snapshot(first.decision["decision_id"])["plan"]["plan_id"] == "plan_child"
     assert store.plan_repository.verify_hash("plan_original")
     assert store.plan_repository.verify_hash("plan_child")
+
+
+def _packed(raw, stream=None):
+    return {
+        "schema_version": "compressed-acceptance-snapshot-v1",
+        "zlib_base64": base64.b64encode(zlib.compress(raw) if stream is None else stream).decode("ascii"),
+        "raw_bytes": len(raw),
+        "raw_sha256": hashlib.sha256(raw).hexdigest(),
+    }
+
+
+def test_restart_reads_both_snapshot_formats_without_rewriting_history(tmp_path):
+    store = AcceptanceStore(tmp_path)
+    decision = _commit(store, selected_plan=_plan("plan_child", parent_plan_id="plan_original")).decision
+    key = decision["decision_id"]
+    path = store._snapshot_path(key)
+    raw = path.read_bytes()
+    original = store.load_snapshot(key)
+    assert json.loads(raw) == original
+    path.write_text(json.dumps(_packed(raw)), encoding="utf8")
+    packed = path.read_bytes()
+
+    restored = AcceptanceStore(tmp_path)
+    assert restored.load_snapshot(key) == original
+    assert restored.history("trip_demo") == (decision,)
+    assert restored.find_idempotent("trip_demo", "acceptance-key-0001").decision == decision
+    restored._append_only_json(path, original)
+    assert path.read_bytes() == packed
+    with pytest.raises(AcceptanceError, match="acceptance_snapshot_conflict"):
+        restored._append_only_json(path, {**original, "route_legs": [1]})
+
+
+def test_packed_snapshot_requires_single_bounded_stream_and_original_evidence(tmp_path):
+    store = AcceptanceStore(tmp_path)
+    key = _commit(store, selected_plan=_plan("plan_child", parent_plan_id="plan_original")).decision["decision_id"]
+    path = store._snapshot_path(key)
+    raw = path.read_bytes()
+    stream = zlib.compress(raw)
+    packed = _packed(raw)
+    changed = json.dumps({**json.loads(raw), "route_legs": [1]}).encode()
+    for invalid in (
+        {**packed, "schema_version": "compressed-acceptance-snapshot-v2"},
+        {**packed, "extra": None},
+        {**packed, "raw_bytes": True},
+        {**packed, "raw_bytes": 0},
+        {**packed, "raw_bytes": len(raw) - 1},
+        {**packed, "raw_bytes": len(raw) + 1},
+        {**packed, "raw_bytes": 2**64},
+        {**packed, "raw_sha256": "0" * 64},
+        {**packed, "zlib_base64": packed["zlib_base64"] + "\n"},
+        {**packed, "zlib_base64": 1},
+        _packed(raw, b"not compressed"),
+        _packed(raw, stream[:-1]),
+        _packed(raw, stream + stream),
+        _packed(raw, zlib.compress(raw + b" " * 1_000_000)),
+        _packed(changed),
+        _packed(json.dumps(packed).encode()),
+        _packed(b"\xff"),
+    ):
+        path.write_text(json.dumps(invalid), encoding="utf8")
+        with pytest.raises(AcceptanceError, match="acceptance_snapshot_invalid"):
+            store.load_snapshot(key)
+    wrong_key = "decision_" + "0" * 32
+    store._snapshot_path(wrong_key).write_text(json.dumps(packed), encoding="utf8")
+    with pytest.raises(AcceptanceError, match="acceptance_snapshot_invalid"):
+        store.load_snapshot(wrong_key)
 
 
 def test_idempotency_key_cannot_select_a_different_plan(tmp_path):

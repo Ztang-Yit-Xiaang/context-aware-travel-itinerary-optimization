@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import math
 import os
 import re
 import shutil
+import zlib
 from collections.abc import Callable
 from copy import deepcopy
 from dataclasses import dataclass
@@ -18,10 +20,12 @@ from uuid import uuid4
 from ..plans.repository import PlanRepository, PlanRepositoryConflict, _plan_from_record
 from .models import utc_now
 from .persistence import LocalStateLayout, StateFileLock, StateLockTimeoutError
+from .postgres_state import MAX_FILE_BYTES
 
 POINTER_SCHEMA_VERSION = "workspace-pointer-v1"
 DECISION_SCHEMA_VERSION = "acceptance-decision-v1"
 SNAPSHOT_SCHEMA_VERSION = "acceptance-snapshot-v1"
+_COMPRESSED_SNAPSHOT = "compressed-acceptance-snapshot-v1"
 TRANSACTION_SCHEMA_VERSION = "acceptance-transaction-v1"
 RESULT_SCHEMA_VERSION = "acceptance-result-v1"
 
@@ -327,11 +331,10 @@ class AcceptanceStore:
         path = self._snapshot_path(decision_id)
         if not path.is_file():
             raise AcceptanceError("acceptance_snapshot_not_found", 404)
-        try:
-            payload = LocalStateLayout._read_json_file(path)
-        except (OSError, ValueError, TypeError, json.JSONDecodeError):
-            raise AcceptanceError("acceptance_snapshot_invalid") from None
+        payload = _snapshot_payload(path)
         self._validate_snapshot(payload)
+        if payload["decision_id"] != decision_id:
+            raise AcceptanceError("acceptance_snapshot_invalid")
         return payload
 
     def _recover_locked(self, trip_id: str) -> bool:
@@ -747,7 +750,7 @@ class AcceptanceStore:
 
     def _append_only_json(self, path: Path, payload: dict[str, Any]) -> None:
         if path.exists():
-            existing = LocalStateLayout._read_json_file(path)
+            existing = _snapshot_payload(path)
             if existing != payload:
                 raise AcceptanceError("acceptance_snapshot_conflict")
             return
@@ -798,6 +801,41 @@ class AcceptanceStore:
 
     def _snapshot_path(self, decision_id: str) -> Path:
         return self.snapshots_dir / f"{decision_id}.json"
+
+
+def _snapshot_payload(path: Path) -> Any:
+    try:
+        payload = LocalStateLayout._read_json_file(path)
+        if isinstance(payload, dict) and payload.get("schema_version") == _COMPRESSED_SNAPSHOT:
+            return json.loads(_unpack_snapshot(payload).decode("utf-8"))
+        return payload
+    except (OSError, ValueError, TypeError, RecursionError, zlib.error):
+        raise AcceptanceError("acceptance_snapshot_invalid") from None
+
+
+def _unpack_snapshot(envelope: dict[str, Any]) -> bytes:
+    """Decode exactly one bounded stream. The normal snapshot and plan checks still apply."""
+    if set(envelope) != {"schema_version", "raw_bytes", "raw_sha256", "zlib_base64"}:
+        raise AcceptanceError("acceptance_snapshot_invalid")
+    size, encoded = envelope["raw_bytes"], envelope["zlib_base64"]
+    if (
+        type(size) is not int
+        or not 0 < size <= MAX_FILE_BYTES
+        or not isinstance(encoded, str)
+        or len(encoded) > MAX_FILE_BYTES
+    ):
+        raise AcceptanceError("acceptance_snapshot_invalid")
+    stream = zlib.decompressobj()
+    raw = stream.decompress(base64.b64decode(encoded, validate=True), size + 1)
+    if (
+        len(raw) != size
+        or not stream.eof
+        or stream.unused_data
+        or stream.unconsumed_tail
+        or hashlib.sha256(raw).hexdigest() != envelope["raw_sha256"]
+    ):
+        raise AcceptanceError("acceptance_snapshot_invalid")
+    return raw
 
 
 def _trip_key(trip_id: str) -> str:
