@@ -13,6 +13,9 @@ from pydantic import BaseModel, ConfigDict, Field, model_serializer, model_valid
 from .choice_learning import HALF_LIFE
 from .choice_prediction import fit_choice
 
+_DRIVE_UNIT = 45
+_NIGHT_BOUNDS = (0.05, 3)
+
 
 class RouteContrast(BaseModel):
     """Selected option minus one other feasible option. Positive means more desirable."""
@@ -35,7 +38,12 @@ class RouteContrast(BaseModel):
 
     def features(self):
         # Do not let a single exceptionally large detour dominate the fit.
-        return (self.nights_kept, max(-3, min(3, self.minutes_saved / 45)), self.extra_visits, self.extra_matches)
+        return (
+            self.nights_kept,
+            max(-3, min(3, self.minutes_saved / _DRIVE_UNIT)),
+            self.extra_visits,
+            self.extra_matches,
+        )
 
     def informative(self):
         values = self.features()
@@ -74,8 +82,31 @@ class RouteChoice(BaseModel):
 _PRIOR = np.array([1.0, 1.0, -1 / 3, 1.0])
 
 
+def _overnight_price(weights, live):
+    """Reconcile the fit with recent saves on both sides of a one-night tradeoff."""
+    low, high = 0, None
+    saves = [row for row in live if row.decision]
+    for row in saves[-HALF_LIFE:]:
+        for pair in row.pairs:
+            if not pair.same_visits or pair.extra_visits or pair.extra_matches:
+                continue
+            if pair.nights_kept == 1:
+                low = max(low, -pair.minutes_saved)
+            elif pair.nights_kept == -1:
+                high = pair.minutes_saved if high is None else min(high, pair.minutes_saved)
+
+    # Keep the fit for one-sided, contradictory or already explained choices.
+    if high is None or not 0 < low < high:
+        return weights[0]
+    minutes = _DRIVE_UNIT * weights[0] / weights[1]
+    if low < minutes < high:
+        return weights[0]
+    price = (low + high) / 2 * weights[1] / _DRIVE_UNIT
+    return price if _NIGHT_BOUNDS[0] <= price <= _NIGHT_BOUNDS[1] else weights[0]
+
+
 def route_weights(history):
-    """MAP estimate, centered on 3N. One offer counts at most once."""
+    """Regularized fit centered on 3N. One offer counts at most once."""
     rows, strengths = [], []
     live = [row for row in history if row.active]
     for age, row in enumerate(reversed(live)):
@@ -88,13 +119,15 @@ def route_weights(history):
         return _PRIOR.copy()
     x = np.asarray(rows)
     # Never reward pointless driving, a hotel move or a worse interest match.
-    return fit_choice(
+    weights = fit_choice(
         np.stack((np.zeros_like(x), -x), axis=1),
         np.asarray(strengths),
         prior=_PRIOR,
-        bounds=[(0.05, 3), (0.1, 3), (-1, 3), (0, 3)],
+        bounds=[_NIGHT_BOUNDS, (0.1, 3), (-1, 3), (0, 3)],
     )
+    weights[0] = _overnight_price(weights, live)
+    return weights
 
 
 def route_score(card, weights):
-    return float(weights @ (-len(card.changed_nights), -card.drive / 45, len(card.added), card.matches))
+    return float(weights @ (-len(card.changed_nights), -card.drive / _DRIVE_UNIT, len(card.added), card.matches))
