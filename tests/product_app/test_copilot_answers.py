@@ -501,6 +501,36 @@ def test_dialogue_followup_uses_accepted_whole_minutes_and_typed_parameters(work
     assert dialogue_edit(staged, reading, facts, "more").state == "answered"
 
 
+@pytest.mark.parametrize("state", ["eligible", "ineligible", None])
+def test_route_comparison_scopes_an_added_stop_to_the_visible_trip(workspace, monkeypatch, state):
+    from copy import deepcopy
+
+    from itinerary_system.product_app import copilot_answers as answers
+
+    context, initial = workspace
+    facts = deepcopy(initial)
+    question = "Could you find different ways to add Point Lobos while keeping our hotels?"
+    facts["days"][0]["stops"][0]["name"] = "Point Lobos"
+    if state:
+        facts["draft_changes"] = [{"type": "replan_trip"}]
+        facts["current_preview"] = {
+            "status": state,
+            "can_accept": state == "eligible",
+            "days": [{"day": 1, "stops": [{"name": "UC Berkeley"}]}],
+        }
+
+    async def inspect(adapter, payload, history, message, instructions, schema):
+        assert message == question and question not in instructions
+        assert payload["days"][0]["stops"][0]["name"] == "Point Lobos"
+        assert ("compare additions against current_preview.days" in instructions) is (state == "eligible")
+        if state:
+            assert payload["current_preview"]["days"][0]["stops"][0]["name"] == "UC Berkeley"
+        return answers.TravelTurn.model_construct(action="discuss", routes=SimpleNamespace())
+
+    monkeypatch.setattr(answers, "_ask_trip", inspect)
+    asyncio.run(answers.read_travel_turn(None, context, (), question, facts, TravelProfile()))
+
+
 def test_dialogue_separates_accepted_draft_and_preview_and_omits_private_map_data(workspace):
     from dataclasses import replace
 

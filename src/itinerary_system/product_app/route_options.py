@@ -34,6 +34,33 @@ def _alias(name):
     return hits.pop() if len(hits) == 1 else None
 
 
+# An opening trip reference can identify the route without making the
+# traveler's choice temporary. The place that follows must still resolve.
+_TRIP_REFERENCE = r"(?:[这這]趟(?:也|[还還])|在?[这這][次趟]的?(?:行程|旅行|旅程)[中里裡内內][，,\s]*(?:我[们們]?)?)"
+
+
+def _comparison_visit(text):
+    """One named visit plus a request for routes, with no other instructions."""
+    # Match both clauses in full. A named visit in a previous saved trip can
+    # otherwise turn a comparison on the map into an answer about the old day.
+    visit = re.fullmatch(
+        rf"(?:{_TRIP_REFERENCE}|(?:我[们們]?)?(?:也|[还還])?)想(?:去|加[上入]?)\s*(.+?)[，,。]\s*"
+        r"(?:能不能|能否|可以|[请請])?(?:[给給帮幫]我)?"
+        r"(?:(?:比[较較]|[对對]比)(?:一下)?(?:[几幾][条條种種个個])?|(?:想|列出|看看)?[几幾][条條种種个個])"
+        r"(?:不同的?)?(?:走法|路[线線]|方案)(?:[，,](?:放在一起)?[让讓]我比[较較](?:一下)?)?[吗嗎]?",
+        text,
+    )
+    if visit:
+        return visit[1].strip()
+    visit = re.fullmatch(
+        r"(?:(?:i|we)(?:['’]d (?:also )?like| want) to (?:add|visit|include) (.+?)[.,] "
+        r"(?:can|could|would) you (?:compare|show me) (?:a few |some )?(?:routes|options)"
+        r"|what (?:different )?routes (?:could|can) we take (?:if we (?:add(?:ed)?|included?)|with) (.+?)(?: on this trip)?)",
+        text,
+    )
+    return (visit[1] or visit[2]).strip() if visit else None
+
+
 def route_request(message):
     """A shortcut or a complete request only. Leave extra constraints to dialogue."""
     text = message.strip().rstrip("。.!！?？").casefold()
@@ -45,9 +72,9 @@ def route_request(message):
         r"|(?:帮我|幫我)?(?:比较|比較)(?:一下)?(?:加[上入]?|多去)(.+?)的(?:路线|路線|方案)",
         text,
     )
-    if not match:
+    name = (match[1] or match[2]).strip() if match else _comparison_visit(text)
+    if not name:
         return None
-    name = match[1] or match[2]
     generic = name in {"more stops", "another stop", "an extra stop", "extra stops", "一站", "几个景点", "幾個景點"}
     if not generic and not _alias(name):
         return None
@@ -139,8 +166,7 @@ def grounded_request(reading, message):
     # Exempt only that opening clause, tied to a verified place. Keep
     # scanning for a companion, a one-off request or a privacy instruction.
     context = name and re.match(
-        r"^\s*(?:[这這]趟(?:也|[还還])|在?[这這][次趟]的?(?:行程|旅行|旅程)[中里裡内內][，,\s]*(?:我[们們]?)?)"
-        r"想(?:去|加[上入]?)\s*" + re.escape(name),
+        rf"^\s*{_TRIP_REFERENCE}想(?:去|加[上入]?)\s*" + re.escape(name),
         message,
         re.I,
     )
