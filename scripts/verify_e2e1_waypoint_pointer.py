@@ -261,7 +261,7 @@ def _canvas_focus_transition(core, receipt, overlay, raw_click, parent, readines
     core._require(
         receipt["schema_version"] == "native-canvas-focus-transition-v1"
         and receipt["action"] == "native_text_route_summary_click"
-        and receipt["selector"] == ".textual-map-alternative summary"
+        and receipt["selector"] == ".textual-map-alternative > summary"
         and receipt["click"]["trusted"] is True
         and receipt["click"]["target_is_summary"] is True
         and receipt["before"]["native_text_route_open"] is True
@@ -326,6 +326,48 @@ def _canvas_focus_transition(core, receipt, overlay, raw_click, parent, readines
     )
 
 
+def _bound_road_check(core, snap, confirmation, operation):
+    """The saved draft must reference the acknowledged road, including the actual legs."""
+    required = snap["confirmation_required"]
+    if snap["operation_intent"] == "add_custom_waypoint":
+        core._require(
+            required is True and 100 < snap["snap_distance_m"] <= 500,
+            "e2e1_waypoint_snap_warning_missing",
+        )
+    core._require(
+        type(required) is bool and confirmation["warning_acknowledged"] is required,
+        "e2e1_waypoint_snap_warning_unacknowledged",
+    )
+    core._require(
+        confirmation["expected_revision"] == snap["session_revision"]
+        and all(
+            operation["parameters"][field] == snap[field]
+            for field in (
+                "snap_preview_id",
+                "raw_coordinate",
+                "snapped_coordinate",
+                "selected_access_point",
+                "affected_route_legs",
+            )
+        ),
+        "e2e1_waypoint_snap_confirmation_unbound",
+    )
+
+
+def _draft_impact(core, session, impact):
+    """A previewable map draft still has no certified child route."""
+    core._require(
+        session["proposal"] is None
+        and impact["session_id"] == session["session_id"]
+        and impact["session_revision"] == session["revision"]
+        and impact["parent_plan_id"] == session["accepted_plan_id"]
+        and impact["is_certified"] is False
+        and impact["summary"]["operation_count"] == len(session["draft"])
+        and [op["operation_id"] for op in impact["operations"]] == [op["operation_id"] for op in session["draft"]],
+        "e2e1_waypoint_draft_impact_mismatch",
+    )
+
+
 def _verify(root, base_url, core):
     base = root / SCENARIO
     junit = ET.parse(root / "pytest_junit.xml").getroot()
@@ -372,18 +414,41 @@ def _verify(root, base_url, core):
     core._require(
         len(creates) == 1 and len(snaps) == len(confirms) == len(undos) == 2, "e2e1_waypoint_mutation_counts_invalid"
     )
+    changes = [*confirms, *undos]
+    for index, (_, request, result) in enumerate(changes):
+        session = result["session"]
+        core._require(
+            session["revision"] == request["expected_revision"] + 1
+            and session["session_id"] == confirms[0][2]["session"]["session_id"]
+            and session["revision"] == confirms[0][2]["session"]["revision"] + index,
+            "e2e1_waypoint_mutation_revision_mismatch",
+        )
+        phase = ("confirm_add", "confirm_relocation", "undo_relocation", "undo_add")[index]
+        reads = [row for row in calls if row[0]["url"].endswith("/draft/impact-preview") and row[0]["phase"] == phase]
+        inline = result.get("draft_impact")
+        core._require(
+            (inline is not None and not reads)
+            or (inline is None and len(reads) == 1 and reads[0][1]["expected_revision"] == session["revision"]),
+            "e2e1_waypoint_draft_impact_source_invalid",
+        )
+        _draft_impact(core, session, inline if inline is not None else reads[0][2])
     operations = []
     for index, expected in enumerate(("add_custom_waypoint", "relocate_custom_waypoint")):
         _, snap_request, snap = snaps[index]
-        _, _, confirm = confirms[index]
+        _, confirmation, confirm = confirms[index]
         operation = confirm["operation"]
+        _bound_road_check(core, snap, confirmation, operation)
         core._require(
             snap["operation_intent"] == snap_request["operation_intent"] == operation["type"] == expected
             and snap["persisted"] is False
             and snap["validation_state"] == "route_checked"
-            and snap["snap_preview_id"] in confirms[index][0]["url"]
-            and confirm["feedback_tier"] == "route_checked"
-            and confirm["evaluated_repair"] is False
+            and snap["draft_append_allowed"] is True
+            and snap["session_revision"] == snap_request["expected_revision"]
+            and snap["raw_coordinate"] == {key: snap_request[key] for key in ("longitude", "latitude")}
+            and confirms[index][0]["url"].endswith(f"/map/snap-previews/{snap['snap_preview_id']}/confirm")
+            and confirm["feedback_tier"] == "evaluated"
+            and confirm["evaluated_repair"] is True
+            and confirm["session"]["proposal"] is None
             and len(confirm["session"]["draft"]) == index + 1
             and confirm["session"]["draft"][-1] == operation,
             "e2e1_waypoint_confirm_identity_invalid",
@@ -419,6 +484,8 @@ def _verify(root, base_url, core):
     )
     for label, operation in zip(LABELS, (None, None, added, moved, added, None, None), strict=True):
         row = checkpoints[label]
+        if label in ("added_draft", "relocated_draft"):
+            core._require(row.get("preview_enabled") is True, "e2e1_waypoint_preview_availability_missing")
         _same_parent(core, row["map_ack"], parent)
         _overlay(core, row["overlay"], operation, parent)
     inputs = json.loads((base / "pointer_inputs.json").read_text(encoding="utf-8"))

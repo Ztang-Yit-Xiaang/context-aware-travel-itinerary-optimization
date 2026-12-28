@@ -69,6 +69,68 @@ def _overlay_fixture():
     return parent, operation, observed
 
 
+@pytest.mark.parametrize("fault", ["warning", "distance", "revision", "wrong_pin", "wrong_road"])
+def test_confirmation_is_bound_to_the_road_the_traveler_checked(fault):
+    _, operation, _ = _overlay_fixture()
+    fields = operation["parameters"]
+    fields.update(
+        snap_preview_id="snap", raw_coordinate={"longitude": -122, "latitude": 37.001}, selected_access_point="lot"
+    )
+    snap = dict(
+        deepcopy(fields),
+        operation_intent="add_custom_waypoint",
+        session_revision=4,
+        confirmation_required=True,
+        snap_distance_m=111.2,
+    )
+    confirmation = {"expected_revision": 4, "warning_acknowledged": True}
+    waypoint._bound_road_check(core, snap, confirmation, operation)
+    if fault == "warning":
+        confirmation["warning_acknowledged"] = False
+    elif fault == "distance":
+        snap["snap_distance_m"] = 6
+    elif fault == "revision":
+        confirmation["expected_revision"] += 1
+    elif fault == "wrong_pin":
+        fields["raw_coordinate"]["latitude"] += 0.001
+    else:
+        fields["affected_route_legs"][0]["geometry"]["coordinates"][0][0] -= 0.001
+    with pytest.raises(core.E2E1VerificationError, match="e2e1_waypoint_snap_"):
+        waypoint._bound_road_check(core, snap, confirmation, operation)
+
+
+@pytest.mark.parametrize(
+    "fault", ["old_session", "old_revision", "another_trip", "certified", "wrong_action", "proposal"]
+)
+def test_waypoint_impact_must_describe_the_current_uncertified_draft(fault):
+    session = dict(
+        session_id="s", revision=3, accepted_plan_id="parent", proposal=None, draft=[{"operation_id": "pin"}]
+    )
+    impact = dict(
+        session_id="s",
+        session_revision=3,
+        parent_plan_id="parent",
+        is_certified=False,
+        summary={"operation_count": 1},
+        operations=deepcopy(session["draft"]),
+    )
+    waypoint._draft_impact(core, session, impact)
+    if fault == "old_session":
+        impact["session_id"] = "other"
+    elif fault == "old_revision":
+        impact["session_revision"] -= 1
+    elif fault == "another_trip":
+        impact["parent_plan_id"] = "another"
+    elif fault == "certified":
+        impact["is_certified"] = True
+    elif fault == "wrong_action":
+        impact["operations"][0]["operation_id"] = "move"
+    else:
+        session["proposal"] = {"state": "eligible"}
+    with pytest.raises(core.E2E1VerificationError, match="e2e1_waypoint_draft_impact_mismatch"):
+        waypoint._draft_impact(core, session, impact)
+
+
 def test_route_checked_overlay_is_not_an_evaluated_child_acknowledgement():
     parent, operation, observed = _overlay_fixture()
     waypoint._overlay(core, observed, operation, parent)
@@ -270,7 +332,7 @@ def _focus_fixture():
     receipt = {
         "schema_version": "native-canvas-focus-transition-v1",
         "action": "native_text_route_summary_click",
-        "selector": ".textual-map-alternative summary",
+        "selector": ".textual-map-alternative > summary",
         "before": frame(4, True),
         "after": frame(6, False),
         "map_ack_before": deepcopy(parent),

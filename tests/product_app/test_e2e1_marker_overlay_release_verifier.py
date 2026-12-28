@@ -27,7 +27,7 @@ def fixture():
             "captured_panel_id": 1,
             "current_panel_id": 1 if phase == "capture" else 2,
             "captured_panel_connected": phase == "capture",
-            "current_context_title": "Unconfirmed relocation",
+            "current_context_title": "Move a stop",
             **(end if kind == "mouseup" else start),
         }
         for number, kind in enumerate(("gotpointercapture", "lostpointercapture", "mouseup"))

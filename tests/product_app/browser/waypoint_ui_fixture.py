@@ -10,8 +10,36 @@ from __future__ import annotations
 
 import math
 import re
+from contextlib import nullcontext
 from datetime import UTC, datetime
 from urllib.parse import urlsplit
+
+
+def undo_waypoint(page, selector, remaining):
+    """The last undo reads an empty impact separately. Nonempty drafts include it."""
+    read = (
+        nullcontext()
+        if remaining
+        else page.expect_response(lambda response: response.url.endswith("/draft/impact-preview"), timeout=30_000)
+    )
+    with read as empty, page.expect_response(lambda response: response.url.endswith("/draft/undo")) as undone:
+        page.locator(selector).click()
+    response = undone.value
+    assert response.status == 200, response.text()
+    result = response.json()
+    assert result["session"]["draft"] == ([remaining] if remaining else [])
+    if remaining:
+        impact = result["draft_impact"]
+        impact_response = response
+    else:
+        impact_response = empty.value
+        assert impact_response.status == 200, impact_response.text()
+        assert impact_response.request.post_data_json["expected_revision"] == result["session"]["revision"]
+        impact = impact_response.json()
+    assert impact["session_id"] == result["session"]["session_id"]
+    assert impact["session_revision"] == result["session"]["revision"]
+    assert impact["summary"]["operation_count"] == int(bool(remaining))
+    return response, impact_response
 
 
 def browser_network_record(request, phase, *, http_status=None):
@@ -399,6 +427,7 @@ def overlay_observation(page, operation=None):
         + CURRENT_MAP
         + """;
       const element = map.getContainer(), bounds = element.getBoundingClientRect();
+      const owner = element.closest('#geographic-map');
       const source = map.getStyle().sources['v2-draft-routes'];
       const routes = source?.data || {type:'FeatureCollection',features:[]};
       const markers = [...element.querySelectorAll('.draft-waypoint-marker')].map(marker => {
@@ -415,9 +444,9 @@ def overlay_observation(page, operation=None):
       const rendered = map.getLayer('v2-draft-route')
         ? map.queryRenderedFeatures({layers:['v2-draft-route']}).map(row => row.properties.route_leg_id) : [];
       return {scope:'read_only_real_map_observation_not_production_overlay_ack',
-        plan_id:element.dataset.renderedMapPlanId,plan_content_hash:element.dataset.renderedPlanContentHash,
-        geometry_hash:element.dataset.renderedGeometryHash,
-        accepted_marker_ids:JSON.parse(element.dataset.renderedMarkerIds || '[]'),
+        plan_id:owner.dataset.renderedMapPlanId,plan_content_hash:owner.dataset.renderedPlanContentHash,
+        geometry_hash:owner.dataset.renderedGeometryHash,
+        accepted_marker_ids:JSON.parse(owner.dataset.renderedMarkerIds || '[]'),
         draft_routes:routes,draft_route_source_loaded:source ? map.isSourceLoaded('v2-draft-routes') : true,
         rendered_draft_route_leg_ids:[...new Set(rendered)].sort(),draft_markers:markers};
     }""",

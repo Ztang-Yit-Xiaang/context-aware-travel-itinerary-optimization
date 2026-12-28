@@ -95,6 +95,37 @@ def _fixture(tmp_path, *, context="accepted_child"):
     return registry, suites, [_snapshot(context)], base, stage, preview
 
 
+@pytest.mark.parametrize(
+    ("added", "moved", "covered"),
+    [
+        (False, False, ["map_add_custom_waypoint", "map_relocate_custom_waypoint"]),
+        (True, False, ["map_relocate_custom_waypoint"]),
+        (False, True, ["map_add_custom_waypoint"]),
+        (True, True, []),
+        (None, None, []),
+    ],
+)
+def test_pointer_journey_does_not_credit_disabled_preview_without_button_evidence(tmp_path, added, moved, covered):
+    parent = _snapshot("original")
+    directory = tmp_path / "suites/waypoint-pointer/waypoint_pointer"
+    directory.mkdir(parents=True)
+    assertions = {
+        "assertions_passed": True,
+        "evaluated_repair_claimed": False,
+        "accepted_plan_id": parent["plan_id"],
+        "accepted_plan_content_hash": parent["plan_content_hash"],
+    }
+    checkpoints = {
+        key: {} if value is None else {"preview_enabled": value}
+        for key, value in (("added_draft", added), ("relocated_draft", moved))
+    }
+    (directory / "browser_assertions.json").write_text(json.dumps(assertions), encoding="utf-8")
+    (directory / "map_checkpoints.json").write_text(json.dumps(checkpoints), encoding="utf-8")
+    nodes = ["pointer::test_map_pointer_add_relocate_and_two_undos_preserve_accepted_plan"]
+    rows = coverage._waypoint_observations(tmp_path, [parent], nodes, _registry())
+    assert [row["action_id"] for row in rows] == covered
+
+
 def test_source_inventory_names_all_three_authoritative_operation_groups():
     from itinerary_system.product_app.draft_compiler import LEGACY_CAPABILITY_OPERATIONS
     from itinerary_system.product_app.interaction_contracts import TYPED_EDIT_OPERATION_NAMES

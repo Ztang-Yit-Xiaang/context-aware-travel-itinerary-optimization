@@ -117,7 +117,7 @@ def _verify(assertions, drag):
         and type(bubble["current_panel_id"]) is int
         and bubble["current_panel_id"] > 0
         and bubble["current_panel_id"] != before["hit_panel_id"]
-        and bubble["current_context_title"] == "Unconfirmed relocation",
+        and bubble["current_context_title"] == "Move a stop",
         "panel_remount_not_bound_to_release",
     )
     return {"verified": True, "real_marker_overlay_release": True, "evaluated_repair_claimed": False}

@@ -463,7 +463,12 @@ def _waypoint_observations(directory, snapshots, nodes, registry):
     ):
         return []
     observations = []
-    for operation in ("add_custom_waypoint", "relocate_custom_waypoint"):
+    checkpoints = json.loads((base / "map_checkpoints.json").read_text(encoding="utf-8"))
+    for operation, label in (("add_custom_waypoint", "added_draft"), ("relocate_custom_waypoint", "relocated_draft")):
+        # Both registered actions require a disabled Preview. An unaccepted
+        # draft can still be previewable, so absence of a child is insufficient.
+        if checkpoints.get(label, {}).get("preview_enabled") is not False:
+            continue
         mappings = [row for row in registry["rows"] if row["operation"] == operation and "original" in row["contexts"]]
         if len(mappings) != 1:
             continue
