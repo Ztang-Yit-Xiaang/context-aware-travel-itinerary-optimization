@@ -544,11 +544,33 @@ class ORSRuntimeRoutingService:
             raise RuntimeRoutingError("routing_minute_budget_exceeded")
         LocalStateLayout._atomic_json_write(path, {"schema_version": "ors-budget-v1", "requests": [*stamps, now]})
 
+    def reclaim_expired_responses(self) -> None:
+        """A full hosted store can refuse requests before the next fetch can evict stale data."""
+        if not self.cache_root.is_dir():
+            return
+        with StateFileLock(self.cache_root / "ors-provider.lock", timeout_seconds=2.0):
+            now = _nonnegative_finite(self._clock(), "routing_clock_invalid")
+            endpoints = tuple(ORS_BASE_URL + path for path in _PATHS)
+            for path in self.cache_root.glob("ors-*.json"):
+                match = re.fullmatch(r"ors-([a-f0-9]{64})\.json", path.name)
+                if not match:
+                    continue
+                try:
+                    record = self._read(path, self.max_cache_bytes)
+                    fetched = _number(record.get("fetched_at"))
+                except RuntimeRoutingError:
+                    # Unknown or damaged records stay subject to normal fail-closed reads.
+                    continue
+                if (
+                    record.get("schema_version") == "ors-response-v1"
+                    and record.get("query_hash") == match[1]
+                    and record.get("endpoint") in endpoints
+                    and now - fetched > self.cache_ttl_seconds
+                ):
+                    path.unlink()
+
     def _make_room(self, target: Path, record: dict) -> None:
-        # Match the existing atomic writer's representation, including its newline.
-        size = (
-            len(json.dumps(record, ensure_ascii=False, allow_nan=False, indent=2, sort_keys=True).encode("utf-8")) + 1
-        )
+        size = len(LocalStateLayout._json_text(record).encode("utf-8"))
         if size > self.max_cache_bytes:
             raise RuntimeRoutingError("routing_cache_limit_exceeded")
         entries = []

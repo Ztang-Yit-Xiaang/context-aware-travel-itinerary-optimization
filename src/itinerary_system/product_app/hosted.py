@@ -23,6 +23,7 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any
 from uuid import UUID, uuid5
+from weakref import WeakKeyDictionary
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -49,7 +50,7 @@ MAX_HOSTED_RESPONSE_BYTES = 16 * 1024 * 1024
 # mark, refuse writes with a plain 503 instead. One request writes far less than the gap.
 STORAGE_RECLAIM_FRACTION = 0.75
 STORAGE_REFUSE_FRACTION = 0.85
-# A cleanup reads every session, so run it at most this often per store.
+# Rate-limit regular sweeps. A write crossing the refusal mark gets one extra chance.
 STORAGE_RECLAIM_INTERVAL_SECONDS = 60.0
 
 
@@ -469,7 +470,8 @@ class HostedBoundary:
     ) -> None:
         self.app, self.settings, self.store, self.auth, self.lock = app, settings, store, auth, lock
         self.owner_runtime = owner_runtime
-        self._reclaimed_at: dict[int, float] = {}
+        # Forget the cooldown with an evicted workspace, even if Python reuses its id.
+        self._reclaimed_at: WeakKeyDictionary[Any, tuple[float, bool]] = WeakKeyDictionary()
         self.guest_workspace = guest_workspace
         self.accounts = accounts
         self.owner_poisoned = owner_poisoned
@@ -569,11 +571,14 @@ class HostedBoundary:
                 # this lock separately, only when writing the owner's ledger.
                 if store is self.store:
                     await request.enter_async_context(self.lock)
-                last_reclaim = self._reclaimed_at.get(id(store))
+                writing = scope.get("method") not in {"GET", "HEAD"}
+                full = _storage_above(store, STORAGE_REFUSE_FRACTION)
+                last_reclaim = self._reclaimed_at.get(store)
                 if _storage_above(store, STORAGE_RECLAIM_FRACTION) and (
-                    last_reclaim is None or time.monotonic() - last_reclaim >= STORAGE_RECLAIM_INTERVAL_SECONDS
+                    last_reclaim is None
+                    or time.monotonic() - last_reclaim[0] >= STORAGE_RECLAIM_INTERVAL_SECONDS
+                    or (writing and full and not last_reclaim[1])
                 ):
-                    self._reclaimed_at[id(store)] = time.monotonic()
                     runtime = (
                         self.owner_runtime
                         if store is self.store
@@ -582,8 +587,9 @@ class HostedBoundary:
                     service = getattr(runtime, "service", None)
                     if service is not None:
                         await reclaim_store(service, store)
+                        self._reclaimed_at[store] = (time.monotonic(), full)
                 held = None
-                if scope.get("method") not in {"GET", "HEAD"} and _storage_above(store, STORAGE_REFUSE_FRACTION):
+                if writing and _storage_above(store, STORAGE_REFUSE_FRACTION):
                     held = _cache_usage(store) if _frees_space(scope.get("method"), path) else None
                     if held is None:
                         await reject("hosted_state_capacity", 503)

@@ -1,5 +1,6 @@
 """Route tradeoffs are grounded in checked offers and completed traveler actions."""
 
+import json
 from copy import deepcopy
 from dataclasses import replace
 from types import SimpleNamespace
@@ -98,6 +99,27 @@ def preview(repo, owner, offer, bundles, index):
     )
     repo.record_choice(owner, "preview", op)
     return op
+
+
+@pytest.mark.parametrize("marked", [False, True], ids=["older", "comparable"])
+def test_route_comparability_round_trips_across_account_restarts(tmp_path, marked):
+    repo, owner, offer, bundles = setup(tmp_path)
+    op = preview(repo, owner, offer, bundles, 1)
+    repo.record_choice(owner, "save", op, decision="decision_" + uuid4().hex)
+    path = tmp_path / "preferences/account.json"
+    saved = json.loads(path.read_text(encoding="utf-8"))
+    pairs = saved["route_choices"][0]["pairs"]
+    for pair in pairs:
+        pair.pop("same_visits", None)
+    if marked:
+        pairs[0]["same_visits"] = True
+    path.write_text(json.dumps(saved), encoding="utf-8")
+
+    profile = ConversationRepository(tmp_path, account_preferences=True).travel_profile(session().session_id)
+    assert profile.snapshot(saved["updated_at"]).model_dump() == saved
+    assert profile.route_choices[0].pairs[0].same_visits is marked
+    with pytest.raises(ValidationError):
+        RouteContrast.model_validate({**pairs[0], "same_visits": "yes"})
 
 
 def test_one_comparison_switch_save_restart_and_nested_undo(tmp_path):
