@@ -399,6 +399,7 @@ def overlay_observation(page, operation=None):
         + CURRENT_MAP
         + """;
       const element = map.getContainer(), bounds = element.getBoundingClientRect();
+      const owner = element.closest('#geographic-map');
       const source = map.getStyle().sources['v2-draft-routes'];
       const routes = source?.data || {type:'FeatureCollection',features:[]};
       const markers = [...element.querySelectorAll('.draft-waypoint-marker')].map(marker => {
@@ -415,9 +416,9 @@ def overlay_observation(page, operation=None):
       const rendered = map.getLayer('v2-draft-route')
         ? map.queryRenderedFeatures({layers:['v2-draft-route']}).map(row => row.properties.route_leg_id) : [];
       return {scope:'read_only_real_map_observation_not_production_overlay_ack',
-        plan_id:element.dataset.renderedMapPlanId,plan_content_hash:element.dataset.renderedPlanContentHash,
-        geometry_hash:element.dataset.renderedGeometryHash,
-        accepted_marker_ids:JSON.parse(element.dataset.renderedMarkerIds || '[]'),
+        plan_id:owner.dataset.renderedMapPlanId,plan_content_hash:owner.dataset.renderedPlanContentHash,
+        geometry_hash:owner.dataset.renderedGeometryHash,
+        accepted_marker_ids:JSON.parse(owner.dataset.renderedMarkerIds || '[]'),
         draft_routes:routes,draft_route_source_loaded:source ? map.isSourceLoaded('v2-draft-routes') : true,
         rendered_draft_route_leg_ids:[...new Set(rendered)].sort(),draft_markers:markers};
     }""",

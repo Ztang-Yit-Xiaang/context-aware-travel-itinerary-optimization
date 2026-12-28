@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import math
 import os
+from contextlib import nullcontext
 from pathlib import Path
 
 import pytest
@@ -122,7 +123,7 @@ def assert_native_marker_release(events, destination, before):
     assert bubble["captured_panel_connected"] is False
     assert type(bubble["current_panel_id"]) is int and bubble["current_panel_id"] > 0
     assert bubble["current_panel_id"] != before["hit_panel_id"]
-    assert bubble["current_context_title"] == "Unconfirmed relocation"
+    assert bubble["current_context_title"] == "Move a stop"
 
 
 def release_pan_over_context(page):
@@ -144,7 +145,7 @@ def release_pan_over_context(page):
       const hit=document.elementFromPoint(end.x,end.y);
       const trace={instance:window.__e2eObservedMaps.indexOf(map),inputs:[],map_events:[],
         sources_before:map.getStyle().sources,sprite_before:map.getStyle().sprite??null,
-        ack_before:{...map.getContainer().dataset}};
+        ack_before:{...map.getContainer().closest('#geographic-map').dataset}};
       const listeners=[];
       for(const capture of [true,false]) for(const type of ['mousedown','mouseup','pointerup']) {
         const listener=event=>{
@@ -159,7 +160,7 @@ def release_pan_over_context(page):
       }
       for(const type of ['movestart','dragstart','dragend','moveend','idle']) {
         const listener=()=>trace.map_events.push({type,moving:map.isMoving(),
-          map_ready:map.getContainer().dataset.mapReady,at:new Date().toISOString()});
+          map_ready:map.getContainer().closest('#geographic-map').dataset.mapReady,at:new Date().toISOString()});
         map.on(type,listener);listeners.push(()=>map.off(type,listener));
       }
       window.__e2eContextRelease={map,trace,stop:()=>listeners.forEach(remove=>remove())};
@@ -204,8 +205,8 @@ def release_pan_over_context(page):
           const map = """
             + CURRENT_MAP
             + """;
-          return !map.isMoving() && !map.isEasing() && map.getContainer().dataset.mapReady==='true'
-            && Number(map.getContainer().dataset.mapTileCoverage)>=.95;
+          return !map.isMoving() && !map.isEasing() && map.getContainer().closest('#geographic-map').dataset.mapReady==='true'
+            && Number(map.getContainer().closest('#geographic-map').dataset.mapTileCoverage)>=.95;
         }""",
             timeout=30_000,
         )
@@ -218,7 +219,7 @@ def release_pan_over_context(page):
             + """;
           return {...trace,same_map_instance:current===map,moving:map.isMoving(),
             sources_after:map.getStyle().sources,sprite_after:map.getStyle().sprite??null,
-            ack_after:{...map.getContainer().dataset}};
+            ack_after:{...map.getContainer().closest('#geographic-map').dataset}};
         }"""
         )
         gesture["observation"] = observed
@@ -393,8 +394,10 @@ def test_map_pointer_add_relocate_and_two_undos_preserve_accepted_plan(tmp_path)
                 "map_ack": ack,
                 "overlay": overlay,
                 "draft_status": page.locator(".draft-bar").inner_text(),
-                "visible_context": page.locator(".map-context-card").inner_text(),
+                "visible_context": "\n".join(page.locator(".map-context-card:visible").all_inner_texts()),
             }
+            if name in ("added_draft", "relocated_draft"):
+                checkpoints[name]["preview_enabled"] = page.locator("#inline-preview").is_enabled()
             observation["assertions_passed"] = True
             _write_json(evidence / f"{name}.overlay_observation.json", observation)
             return ack
@@ -406,10 +409,13 @@ def test_map_pointer_add_relocate_and_two_undos_preserve_accepted_plan(tmp_path)
                 page.get_by_role("button", name=button_label, exact=True).click()
             assert response.value.status == 200, response.value.text()
             payload = response.value.json()
-            assert payload["feedback_tier"] == "route_checked" and payload["evaluated_repair"] is False
+            # The draft can now be previewed. Confirmation alone must not create a proposal.
+            assert payload["feedback_tier"] == "evaluated" and payload["evaluated_repair"] is True
             assert payload["operation"]["type"] == operation_type
-            expect(page.locator("#inline-preview")).to_be_disabled()
-            expect(page.locator(".draft-bar")).to_contain_text("evaluated repair is not enabled")
+            assert payload["session"]["proposal"] is None
+            expect(page.locator("#inline-preview")).to_be_enabled(timeout=30_000)
+            expect(page.locator(".draft-bar")).to_contain_text("ready to preview")
+            expect(page.locator("#inline-accept, #accept-repair:enabled")).to_have_count(0)
             return payload
 
         with _preserve_browser_evidence(
@@ -424,15 +430,16 @@ def test_map_pointer_add_relocate_and_two_undos_preserve_accepted_plan(tmp_path)
                 phase = "select_route"
                 page.locator('.day-card[data-day="5"]').click()
                 _hide_interest_layer(page)
-                page.locator(".textual-map-alternative summary").click()
+                page.locator(".textual-map-alternative > summary").click()
+                page.locator(".full-route > summary").click()
                 with page.expect_response(lambda response: response.url.endswith("/selection")) as selected:
                     page.locator(f'[data-geo-route-leg="{DAY_FIVE_LEG}"]').click()
                 assert selected.value.status == 200
-                expect(page.locator(".map-context-card")).to_contain_text("Road-validated route leg")
+                expect(page.locator("section.map-context-card")).to_contain_text("Road-validated route leg")
                 page.locator("#map-edit-button").click()
                 text_route = page.locator(".textual-map-alternative")
                 assert text_route.evaluate("element=>element.open") is False
-                text_route.locator("summary").click()
+                text_route.locator(":scope > summary").click()
                 assert text_route.evaluate("element=>element.open") is True
                 phase = "canvas_overlay_release"
                 inputs.append(release_pan_over_context(page))
@@ -446,15 +453,15 @@ def test_map_pointer_add_relocate_and_two_undos_preserve_accepted_plan(tmp_path)
                     "before": page.evaluate("() => (" + CONTEXT_RELEASE_GEOMETRY + ")(" + CURRENT_MAP + ")"),
                     "map_ack_before": _map_ack(page),
                     "action": "native_text_route_summary_click",
-                    "selector": ".textual-map-alternative summary",
+                    "selector": ".textual-map-alternative > summary",
                 }
                 page.evaluate("""() => {
-                  document.querySelector('.textual-map-alternative summary').addEventListener('click',event=>{
+                  document.querySelector('.textual-map-alternative > summary').addEventListener('click',event=>{
                     window.__e2eTextRouteClose={trusted:event.isTrusted,at:new Date().toISOString(),
-                      target_is_summary:!!event.target.closest('.textual-map-alternative summary')};
+                      target_is_summary:!!event.target.closest('.textual-map-alternative > summary')};
                   },{once:true});
                 }""")
-                text_route.locator("summary").click()
+                text_route.locator(":scope > summary").click()
                 wait_map(page)
                 framing["after"] = page.evaluate("() => (" + CONTEXT_RELEASE_GEOMETRY + ")(" + CURRENT_MAP + ")")
                 framing["map_ack_after"] = _map_ack(page)
@@ -464,7 +471,10 @@ def test_map_pointer_add_relocate_and_two_undos_preserve_accepted_plan(tmp_path)
                 assert framing["after"]["native_text_route_open"] is False
                 assert any(sample["hit_is_canvas"] for sample in framing["after"]["legacy_full_container_samples"])
                 assert _map_ack(page) == parent
-                coordinate = [-121.94165, 36.51710]
+                # A park pin away from the car entrance requires an acknowledgment.
+                # Normal near-road visits now preview on submit. This journey exercises
+                # the add-to-draft, drag and undo path before any trip preview.
+                coordinate = [-121.94165, 36.51560]
                 pixels = focus_with_pointer(page, coordinate)
                 inputs.append({"action": "real_canvas_click", "target_coordinate": coordinate, "pixels": pixels})
                 page.evaluate("""() => {
@@ -474,27 +484,32 @@ def test_map_pointer_add_relocate_and_two_undos_preserve_accepted_plan(tmp_path)
                       x:event.clientX,y:event.clientY};
                   },{capture:true,once:true});
                 }""")
-                page.mouse.click(pixels["x"], pixels["y"])
-                inputs[-1]["native_click"] = page.evaluate("window.__e2eRawCanvasClick")
-                expect(page.locator("#map-context-title")).to_have_text("Unconfirmed map point")
-                expect(page.locator(".draft-bar strong")).to_have_text("0 draft changes")
-                page.locator("#exploratory-meaning").select_option("possible_stop")
                 phase = "road_check_add"
                 with page.expect_response(
                     lambda response: response.url.endswith("/map/snap-preview"), timeout=60_000
                 ) as snap:
-                    page.locator("#check-road-access").click()
+                    page.mouse.click(pixels["x"], pixels["y"])
+                inputs[-1]["native_click"] = page.evaluate("window.__e2eRawCanvasClick")
+                expect(page.locator("#map-context-title")).to_have_text("Add a stop")
+                expect(page.locator(".draft-bar strong")).to_have_text("0 unsaved changes")
+                expect(page.locator("#exploratory-meaning")).to_have_value("possible_stop")
+                expect(page.locator(".road-check.verified")).to_contain_text("Road access checked")
                 assert snap.value.status == 200, snap.value.text()
                 snap_payload = snap.value.json()
                 assert snap_payload["validation_state"] == "route_checked"
                 assert snap_payload["persisted"] is False and snap_payload["operation_intent"] == "add_custom_waypoint"
                 page.locator("#waypoint-name").fill("Pointer-tested Point Lobos draft stop")
+                page.locator(".pin-options > summary").click()
                 page.locator("#waypoint-role").select_option("scenic_stop")
                 page.locator("#waypoint-duration-preferred").fill("45")
-                if snap_payload["confirmation_required"]:
-                    page.locator("#snap-warning-ack").check()
+                assert snap_payload["confirmation_required"] is True
+                assert 100 < snap_payload["snap_distance_m"] <= 500
+                warning = page.locator("#snap-warning-ack")
+                expect(warning).not_to_be_checked()
+                warning.check()
+                expect(warning).to_be_checked()
                 phase = "confirm_add"
-                added = confirm("Add custom stop", "add_custom_waypoint")
+                added = confirm("Add to draft", "add_custom_waypoint")
                 operation = added["operation"]
                 waypoint_id = operation["target"]
                 assert len(added["session"]["draft"]) == 1
@@ -596,12 +611,13 @@ def test_map_pointer_add_relocate_and_two_undos_preserve_accepted_plan(tmp_path)
                 moved_preview = moved_snap.value.json()
                 assert moved_preview["operation_intent"] == "relocate_custom_waypoint"
                 assert moved_preview["validation_state"] == "route_checked" and moved_preview["persisted"] is False
-                expect(page.locator("#map-context-title")).to_have_text("Unconfirmed relocation")
-                expect(page.locator(".draft-bar strong")).to_have_text("1 draft change")
+                expect(page.locator("#map-context-title")).to_have_text("Move a stop")
+                expect(page.locator(".road-check.verified")).to_contain_text("Road access checked")
+                expect(page.locator(".draft-bar strong")).to_have_text("1 unsaved change")
                 if moved_preview["confirmation_required"]:
                     page.locator("#snap-warning-ack").check()
                 phase = "confirm_relocation"
-                relocated = confirm("Confirm relocation", "relocate_custom_waypoint")
+                relocated = confirm("Move in draft", "relocate_custom_waypoint")
                 moved = relocated["operation"]
                 assert moved["target"] == waypoint_id
                 assert len(relocated["session"]["draft"]) == 2
@@ -620,13 +636,20 @@ def test_map_pointer_add_relocate_and_two_undos_preserve_accepted_plan(tmp_path)
                     # Undo's HTTP body is not its UI completion. The accepted
                     # parent identity is unchanged while the old draft can remain
                     # drawn until this exact new revision's impact check resolves.
-                    with page.expect_response(
-                        lambda response, expected_revision=expected_revision: (
-                            response.url.endswith("/draft/impact-preview")
-                            and response.request.post_data_json["expected_revision"] == expected_revision
-                        ),
-                        timeout=30_000,
-                    ) as impact:
+                    # A remaining operation includes its impact on the undo response.
+                    # Undoing the last operation fetches an empty impact separately.
+                    read = (
+                        nullcontext()
+                        if remaining
+                        else page.expect_response(
+                            lambda response, expected_revision=expected_revision: (
+                                response.url.endswith("/draft/impact-preview")
+                                and response.request.post_data_json["expected_revision"] == expected_revision
+                            ),
+                            timeout=30_000,
+                        )
+                    )
+                    with read as impact:
                         with page.expect_response(lambda response: response.url.endswith("/draft/undo")) as undone:
                             page.locator("#inline-undo").click()
                     assert undone.value.status == 200, undone.value.text()
@@ -634,11 +657,18 @@ def test_map_pointer_add_relocate_and_two_undos_preserve_accepted_plan(tmp_path)
                     assert payload["undone"]["operation_id"] == expected_undone["operation_id"]
                     assert payload["session"]["draft"] == ([remaining] if remaining else [])
                     assert payload["session"]["revision"] == expected_revision
-                    _write_json(evidence / f"{label}.impact_http_io.json", _http_record(impact.value))
-                    assert impact.value.status == 200, impact.value.text()
-                    assert impact.value.json()["session_revision"] == expected_revision
+                    response = undone.value if remaining else impact.value
+                    _write_json(evidence / f"{label}.impact_http_io.json", _http_record(response))
+                    assert response.status == 200, response.text()
+                    result = payload["draft_impact"] if remaining else response.json()
+                    assert result["session_id"] == payload["session"]["session_id"]
+                    assert result["session_revision"] == expected_revision
+                    assert result["summary"]["operation_count"] == int(bool(remaining))
+                    assert [op["operation_id"] for op in result["operations"]] == (
+                        [remaining["operation_id"]] if remaining else []
+                    )
                     expect(page.locator(".draft-bar strong")).to_have_text(
-                        "1 draft change" if remaining else "0 draft changes", timeout=30_000
+                        "1 unsaved change" if remaining else "0 unsaved changes", timeout=30_000
                     )
                     assert capture(label, remaining) == parent
                 phase = "reload_after_undo"
