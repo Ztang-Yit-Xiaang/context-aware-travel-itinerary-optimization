@@ -249,10 +249,25 @@ def test_pending_target_correction_and_reset_use_existing_conversation(runtime):
     evidence("correction_reset", runtime)
 
 
-def test_preference_correction_replaces_proposed_memory_not_constraints(runtime):
+@pytest.mark.parametrize("selected", [False, True], ids=["no_selection", "selected_stop"])
+def test_preference_correction_replaces_proposed_memory_not_constraints(runtime, selected):
+    if selected:
+        runtime.service.select(
+            runtime.session,
+            {
+                "expected_revision": runtime.session.revision,
+                "selected_day": 5,
+                "selected_stop_id": "bixby_creek_bridge_viewpoint",
+            },
+            runtime.token,
+        )
     runtime.send("I prefer less driving.")
     corrected = runtime.send("Actually, I prefer preserving the experience instead.")
     assert "not supported" not in corrected["assistant_message"]
+    assert runtime.transcript[-1]["context"]["selected_stop_id"] == (
+        "bixby_creek_bridge_viewpoint" if selected else None
+    )
+    assert not (corrected.get("preference_event") or {}).get("visit")
     assert "preserve experience" in corrected["assistant_message"]
     memory = runtime.service.copilot_context(runtime.session).conversation_memory
     assert memory["proposed_preferences"] == (
@@ -1039,6 +1054,9 @@ def test_chat_map_edits_do_not_treat_a_question_or_a_negated_edit_as_a_swap(runt
         )
     for text in (
         "What about UC Berkeley?",
+        "Actually, I prefer less driving instead.",
+        "Less driving instead.",
+        "我偏好少開車 instead.",
         "Keep Stanford",
         "Do not replace Stanford with UC Berkeley",
         "Visit UC Berkeley and skip Yosemite",
@@ -1053,6 +1071,10 @@ def test_chat_map_edits_do_not_treat_a_question_or_a_negated_edit_as_a_swap(runt
         demo_visit_turn(context, (), "Replace Yosemite with a quiet lakeside park").target_stop_id
         == "yosemite_national_park"
     )
+    # A verb can still nominate an unregistered place for map review.
+    request = demo_visit_turn(context, history, "Visit a quiet lakeside park instead")
+    assert request.target_stop_id == "stanford_university_main_quad"
+    assert request.place_name == "a quiet lakeside park"
     campus = runtime.send("Replace Stanford with Lawrence Hall of Science")["preference_event"]["visit"]
     assert campus["replace_id"] == "stanford_university_main_quad"
     assert campus["pin"]["name"] == "Lawrence Hall of Science"
