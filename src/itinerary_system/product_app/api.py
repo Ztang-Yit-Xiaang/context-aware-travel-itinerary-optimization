@@ -296,11 +296,17 @@ def create_product_app(
         service.validate_session_draft(session)
         service.validate_cached_role_proposal(session, x_session_token)
         session = service.workspace.authenticate(session_id, x_session_token)
+        revision = session.revision
+        workspace = service.workspace_view_for_session(session, read_only_geography=True)
+        # A returning tab can already have the saved plan ID but still point to
+        # a demo-only day. Never overwrite a longer preview or a concurrent edit.
+        if not session.draft and not session.proposal and (session.selected_day or 0) > workspace["trip"]["day_count"]:
+            service.workspace.select(session, {"expected_revision": revision, "selected_day": 1})
         return map_response(
             request,
             {
                 "session": session.public_dict(),
-                "workspace": service.workspace_view_for_session(session, read_only_geography=True),
+                "workspace": workspace,
                 "registry": service.registry.get(session.run_id).as_dict(),
             },
         )

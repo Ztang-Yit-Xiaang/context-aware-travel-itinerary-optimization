@@ -17,6 +17,29 @@ from itinerary_system.product_app.copilot import DeterministicCopilotAdapter
 ROOT = Path(__file__).resolve().parents[2]
 
 
+def test_reopening_a_tab_with_an_out_of_range_day_repairs_the_selection_once(tmp_path, monkeypatch):
+    app = create_product_app(
+        repository_root=ROOT,
+        state_root=tmp_path / "state",
+        additional_allowed_authorities=("testserver",),
+        copilot=DeterministicCopilotAdapter(),
+    )
+    with TestClient(app) as client:
+        created = client.post("/api/sessions", json={}).json()
+        old = created["session"]
+        assert old["selected_day"] == 5
+        # A stored tab made before the fix already has the right plan ID but the demo day.
+        monkeypatch.setattr(app.state.product_service, "accepted_day_count", lambda session: 1)
+        path = f"/api/sessions/{old['session_id']}"
+        headers = {"X-Session-Token": created["mutation_token"]}
+        assert client.get(path, headers={"X-Session-Token": "wrong"}).status_code == 403
+        restored = client.get(path, headers=headers).json()
+        assert restored["session"]["selected_day"] == restored["workspace"]["trip"]["day_count"] == 1
+        assert restored["session"]["accepted_plan_id"] == old["accepted_plan_id"]
+        assert restored["session"]["revision"] == old["revision"] + 1
+        assert client.get(path, headers=headers).json()["session"] == restored["session"]
+
+
 def test_selection_uses_current_accepted_days_without_preview(tmp_path: Path, monkeypatch) -> None:
     app = create_product_app(
         repository_root=ROOT,

@@ -1519,13 +1519,16 @@ class WorkspaceStore:
         session.proposal = None
         child_id = proposal.get("child_plan_id")
         if (
-            self._accepted_selection_resolver is None
-            or not preview_is_selectable(proposal)
+            not preview_is_selectable(proposal)
             or not isinstance(child_id, str)
             or not child_id.strip()
             or (proposal.get("geography_plan") or {}).get("plan_id") != child_id
-            or not (session.selected_stop_id or session.selected_segment_id)
         ):
+            return
+        self._project_accepted_selection(session)
+
+    def _project_accepted_selection(self, session: ProductSession) -> None:
+        if self._accepted_selection_resolver is None:
             return
         pointer = self._accepted_selection_resolver(session.trip_id)
         geography = pointer.get("selection_geography") or {}
@@ -1543,6 +1546,10 @@ class WorkspaceStore:
             session.selected_day = stops[session.selected_stop_id].get("day", session.selected_day)
         else:
             session.selected_stop_id = None
+        # Count ordered days, including hotel-only days with no stop marker.
+        day_count = pointer.get("day_count")
+        if day_count is not None and session.selected_day is not None and session.selected_day > day_count:
+            session.selected_day = 1
         segments = {
             feature["properties"]["route_leg_id"] for feature in geography.get("validated_legs", {}).get("features", [])
         }
@@ -1600,14 +1607,21 @@ class WorkspaceStore:
             raise WorkspaceError("acceptance_plan_invalid", 422)
 
         def mutate(current: ProductSession) -> None:
-            current.accepted_plan_id = accepted_plan_id
-            current.draft.clear()
-            current.proposal = None
-            current.permission_decisions.clear()
-            current.selected_alternative_id = None
+            self._adopt_plan(current, accepted_plan_id)
 
         self._mutate(session, expected_revision, mutate)
         return session
+
+    def _adopt_plan(self, session: ProductSession, accepted_plan_id: str) -> None:
+        proposal = session.proposal or {}
+        session.accepted_plan_id = accepted_plan_id
+        if proposal.get("child_plan_id") != accepted_plan_id or not preview_is_selectable(proposal):
+            self._project_accepted_selection(session)
+        session.draft.clear()
+        session.proposal = None
+        session.permission_decisions.clear()
+        session.selected_candidate_id = None
+        session.selected_alternative_id = None
 
     def _reconcile_accepted_plan_locked(self, session: ProductSession) -> bool:
         if self._accepted_plan_resolver is None:
@@ -1623,11 +1637,7 @@ class WorkspaceStore:
             raise WorkspaceError("acceptance_pointer_invalid", 409)
         if accepted_plan_id == session.accepted_plan_id:
             return False
-        session.accepted_plan_id = accepted_plan_id
-        session.draft.clear()
-        session.proposal = None
-        session.permission_decisions.clear()
-        session.selected_alternative_id = None
+        self._adopt_plan(session, accepted_plan_id)
         session.revision += 1
         return True
 

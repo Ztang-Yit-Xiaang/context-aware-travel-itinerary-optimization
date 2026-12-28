@@ -273,6 +273,45 @@ def test_undo_projects_selection_not_remaining_draft(
     assert store.authenticate(session.session_id, token).public_dict() == session.public_dict()
 
 
+@pytest.mark.parametrize("transition", ["withdraw", "rollback", "other_session"])
+@pytest.mark.parametrize("focused", [False, True])
+def test_returning_to_a_shorter_plan_clears_child_only_selection(tmp_path, transition, focused):
+    store, session, token, pointer = _selection_store(tmp_path)
+    pointer["day_count"] = 1
+    pointer["selection_geography"]["stops"]["features"] = []
+    store.select(
+        session,
+        {
+            "expected_revision": session.revision,
+            "selected_day": 5,
+            "selected_stop_id": "pfeiffer" if focused else None,
+            "selected_segment_id": "child-leg" if focused else None,
+            "selected_candidate_id": "child-candidate" if transition != "withdraw" else None,
+        },
+    )
+    if transition == "withdraw":
+        store.clear_draft(session)
+    else:
+        pointer["accepted_plan_id"] = pointer["selection_geography"]["plan_id"] = "short"
+        if transition == "rollback":
+            store.apply_acceptance(session, expected_revision=session.revision, accepted_plan_id="short")
+        else:
+            session = store.authenticate(session.session_id, token)
+    assert session.accepted_plan_id == pointer["accepted_plan_id"]
+    assert session.selected_day == 1
+    assert session.selected_stop_id is session.selected_segment_id is session.selected_candidate_id is None
+    assert not session.draft and session.proposal is None
+    assert store.authenticate(session.session_id, token).public_dict() == session.public_dict()
+
+
+def test_returning_to_a_hotel_only_day_keeps_its_selection(tmp_path):
+    store, session, _, pointer = _selection_store(tmp_path)
+    pointer["day_count"] = 6
+    store.select(session, {"expected_revision": session.revision, "selected_day": 6})
+    store.clear_draft(session)
+    assert session.selected_day == 6 and session.selected_stop_id is None
+
+
 @pytest.mark.parametrize("proposal", [None, {"state": "ineligible"}, {"state": "eligible"}])
 def test_ordinary_draft_mutation_preserves_draft_waypoint_selection(tmp_path: Path, proposal) -> None:
     store, session, _, _ = _selection_store(tmp_path)
