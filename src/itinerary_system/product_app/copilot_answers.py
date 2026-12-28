@@ -2062,25 +2062,25 @@ def demo_visit_turn(context, history, message):
             )
         ):
             return None
-        # A bare reply must be a known place. Do not turn unrelated chat into map pins.
-        if focus and query == text and not (swap or instead or trailing_instead):
+        from .copilot_place_translation import registered_aliases
+
+        aliases = registered_aliases(context)
+        # "Instead" can point back to a selected stop, but it can also correct a
+        # preference. A bare reply needs a place match. Explicit visit verbs can
+        # still introduce a new place for map review.
+        if focus and query == text and not (swap or instead):
             from .service_places import map_visit_key
 
-            if not map_visit_key(query) and not any(
-                query.casefold() == p["name"].casefold() for p in context.known_places
-            ):
+            if not map_visit_key(query) and not any(query.casefold() in names for names in aliases.values()):
                 return None
         # An exact registered alternative already has route evidence for this stop.
         # A different target or a custom duration still requires map review.
         if minutes is None:
-            from .copilot_place_translation import registered_aliases
-
             candidates = {
                 row["candidate_id"]
                 for row in context.capabilities.get("candidate_replacements", ())
                 if row["replaces_stop_id"] == target
             }
-            aliases = registered_aliases(context)
             matches = [pid for pid in candidates if query.casefold() in aliases.get(pid, ())]
             if len(matches) == 1:
                 action, query = "replace_registered", matches[0]
