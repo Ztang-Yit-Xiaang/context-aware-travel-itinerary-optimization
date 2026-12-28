@@ -63,7 +63,7 @@ test("the local archive covers the actual fitted canvas around the day, includin
 function controllerHarness({ point = null, pose = camera, width = 800, height = 600, initialSample = true, noExposureDependencies = false, localStyle } = {}) {
   const box = { left: 100, top: 150, width, height }, observers = [], frames = new Map(), statuses = [];
   let frameId = 0, lastMap, blocked = false, readyTiles = true;
-  const scrollListeners = new Set();
+  const scrollListeners = new Set(), observed = new Set();
   const rootScroll={scrollLeft:0,scrollTop:0},workspace={scrollLeft:0,scrollTop:0},stage={scrollLeft:0,scrollTop:0};
   const container = { dataset: {}, isConnected: true, clientWidth: width, clientHeight: height,
     closest:()=>{assert.equal(noExposureDependencies,false,"No closest dependency without selected coordinates");return workspace;},parentElement:stage,
@@ -114,7 +114,12 @@ function controllerHarness({ point = null, pose = camera, width = 800, height = 
       scrollingElement:rootScroll,
       addEventListener:(_type,listener)=>scrollListeners.add(listener),removeEventListener:(_type,listener)=>scrollListeners.delete(listener) },
       {get:(target,key)=>{assert.equal(noExposureDependencies,false,"No exposure DOM dependency without selected coordinates");return Reflect.get(target,key);}}),
-    ResizeObserver: class { constructor(callback) { observers.push(callback); } observe() {} disconnect() {} },
+    ResizeObserver: class {
+      constructor(callback) { observers.push(callback); }
+      observe(node) { observed.add(node); }
+      unobserve(node) { observed.delete(node); }
+      disconnect() { observed.clear(); }
+    },
     requestAnimationFrame: callback => { frames.set(++frameId, callback); return frameId; },
     cancelAnimationFrame: id => frames.delete(id),
     selectVisiblePlans: () => ({ original: { plan_id: "parent" }, plans: [{ plan_id: "parent" }] }),
@@ -139,7 +144,7 @@ function controllerHarness({ point = null, pose = camera, width = 800, height = 
     observers.at(-1)();
   };
   return { container, controller, statuses, stop, box, flush, notify, currentMap: () => lastMap,
-    rootScroll,workspace,
+    rootScroll,workspace,observed,
     resizeCard: target => { observers.at(-1)([{target}]); flush(); },
     ancestorScroll:()=>scrollListeners.forEach(listener=>listener({target:{contains:element=>element===container}})),
     setBlocked: value => { blocked = value; }, setTiles: value => { readyTiles = value; },
@@ -445,6 +450,31 @@ for (const [refit, point] of [[false,{x:116,y:303}],[true,{x:159,y:276}]]) {
     assert.equal(map.view.zoom, pose.zoom);
   });
 }
+
+test("a late impact receipt swaps the observed card without replacing the verified map", async () => {
+  const h = controllerHarness({point:{x:400,y:300}});
+  const oldCard = {className:"destination-details is-collapsed"};
+  let current = oldCard;
+  h.workspace.querySelector = selector => selector === ".destination-details" ? current : null;
+  const map = await h.render(null);
+  const fits = map.fits;
+  assert.ok(h.observed.has(oldCard));
+  current = {...oldCard};
+  h.controller.refreshDetails();
+  assert.ok(!h.observed.has(oldCard));
+  assert.ok(h.observed.has(current) && h.observed.has(h.container));
+  h.resizeCard(current);
+  assert.equal(map.fits, fits);
+  assert.equal(h.container.dataset.mapReady, "true");
+  current.className = "destination-details";
+  h.resizeCard(current);
+  assert.equal(map.fits, fits + 1);
+  assert.notEqual(h.container.dataset.mapReady, "true");
+  map.emit("idle");
+  assert.equal(h.container.dataset.mapReady, "true");
+  h.controller.dispose();
+  assert.equal(h.observed.size, 0);
+});
 
 test("opening a stop card can refit the automatic view but never takes over a traveler pan", async () => {
   const h = controllerHarness({point:{x:400,y:300}});

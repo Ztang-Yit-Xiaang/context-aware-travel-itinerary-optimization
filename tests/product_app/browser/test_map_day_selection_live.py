@@ -11,7 +11,7 @@ from test_workspace_stability_live import BASE_URL, _probe_selected_marker
 
 
 @pytest.mark.skipif(not BASE_URL, reason="Requires isolated real application server")
-@pytest.mark.parametrize("width,height", [(1440, 900), (1024, 768), (390, 844)])
+@pytest.mark.parametrize("width,height", [(1440, 900), (1280, 800), (1024, 768), (390, 844)])
 def test_day_selection_keeps_the_itinerary_pin_reachable(tmp_path: Path, width: int, height: int) -> None:
     mobile = width == 390
     with sync_playwright() as runtime:
@@ -24,6 +24,11 @@ def test_day_selection_keeps_the_itinerary_pin_reachable(tmp_path: Path, width: 
         try:
             page.goto(f"{BASE_URL}/app/itinerary", wait_until="domcontentloaded")
             _map_ack(page)
+            # A slow impact receipt rebuilds the controls after the map is ready.
+            # Hold only the outgoing request. The real server still evaluates it.
+            held = []
+            if width == 1280:
+                page.route("**/draft/impact-preview", lambda route: held.append(route), times=1)
             # Park visitor areas can be far from the itinerary pin. On desktop,
             # Yosemite and Stearns Wharf sit behind opposite edges of the map.
             second = (4, "sequoia_national_park") if mobile else (6, "stearns_wharf")
@@ -39,6 +44,15 @@ def test_day_selection_keeps_the_itinerary_pin_reachable(tmp_path: Path, width: 
                 _capture_ready(page, tmp_path / f"day{day}.png", full_page=False)
                 _probe_selected_marker(page, tmp_path, f"day{day}", check=True)
                 if not mobile and day == 3:
+                    if width == 1280:
+                        old_card = page.locator(".destination-details").element_handle()
+                        canvas = page.locator("#geographic-map canvas").element_handle()
+                        assert len(held) == 1
+                        with page.expect_response("**/draft/impact-preview") as receipt:
+                            held.pop().continue_()
+                        assert receipt.value.status == 200
+                        page.wait_for_function("card => !card.isConnected", arg=old_card)
+                        assert canvas.evaluate("node => node.isConnected")
                     toggle = page.locator("#collapse-destination-details")
                     expand = page.locator("#expand-destination-details")
                     for button, mode, expanded in (

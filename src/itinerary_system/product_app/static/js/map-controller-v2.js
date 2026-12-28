@@ -1222,7 +1222,7 @@ export function createGeographicMapController({
   let errorTimeout = null;
   let layersReady = false;
   let webglContextLost = false;
-  let removeWindowResize = null;
+  let mapSizeWatch = null;
   const subscriptions = [];
   const track = subscription => subscriptions.push(subscription);
   const sources = new Map();
@@ -1390,7 +1390,8 @@ export function createGeographicMapController({
         selectedExposure = {visible, cameraKey: JSON.stringify(camera()), cameraSequence, scrollKey: scrollKey()};
       }));
     }
-    const details = coordinate && container.closest(".geographic-map-stage")?.querySelector?.(".destination-details");
+    const currentDetails = () => coordinate && container.closest(".geographic-map-stage")?.querySelector?.(".destination-details");
+    let details = currentDetails();
     let cardMode = details?.className;
     const resize = () => {
       if (renderGeneration !== generation || map !== nextMap || !container.isConnected) return;
@@ -1464,9 +1465,18 @@ export function createGeographicMapController({
     resizeObserver.observe(container);
     if (details) resizeObserver.observe(details);
     window.addEventListener("resize", resize);
-    return () => {
-      window.removeEventListener("resize", resize);
-      clearExposure();
+    return {
+      refreshDetails() {
+        const next = currentDetails();
+        if (next === details) return;
+        if (details) resizeObserver.unobserve(details);
+        details = next;
+        if (details) resizeObserver.observe(details);
+      },
+      disconnect() {
+        window.removeEventListener("resize", resize);
+        clearExposure();
+      },
     };
   }
 
@@ -1722,7 +1732,7 @@ export function createGeographicMapController({
         nextMap.fitBounds(fittedBounds, fitBoundsOptions);
         rememberFit();
       };
-      removeWindowResize = observeMapSize(nextMap, renderGeneration, validateReady, selectedStop, fitView);
+      mapSizeWatch = observeMapSize(nextMap, renderGeneration, validateReady, selectedStop, fitView);
       hideVisualCanvas(nextMap);
       const draw = () => {
         if (renderGeneration !== generation || map !== nextMap) return;
@@ -1898,8 +1908,8 @@ export function createGeographicMapController({
     clearTimeout(errorTimeout);
     errorTimeout = null;
     generation += 1;
-    removeWindowResize?.();
-    removeWindowResize = null;
+    mapSizeWatch?.disconnect();
+    mapSizeWatch = null;
     for (const subscription of subscriptions.splice(0)) subscription?.unsubscribe();
     visibilityCleanup?.();
     visibilityCleanup = null;
@@ -1936,6 +1946,7 @@ export function createGeographicMapController({
 
   return Object.freeze({
     render,
+    refreshDetails: () => mapSizeWatch?.refreshDetails(),
     diagnostics,
     camera,
     subscribeCamera,
