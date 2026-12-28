@@ -135,17 +135,26 @@ def grounded_request(reading, message):
 
     # The previous message can be an explicitly unpersonalized comparison.
     # Never let an earlier exception silently switch off a later decision.
-    exception = _SITUATIONAL.search(message) or re.search(
-        r"\bjust this once\b|\b(?:skip|ignore|without|do not use|don['’]t use)\b.{0,30}\b(?:preferences?|history|choices|memory)\b"
-        r"|[仅僅只][这這]一次|(?:不用|忽略|不[参參]考|不[记記]住).{0,12}(?:偏好|[历歷]史|[选選][择擇]|[记記][忆憶])",
+    # "這趟也想去 X" and "在这次行程里…加上 X" identify the current trip.
+    # Exempt only that opening clause, tied to a verified place. Keep
+    # scanning for a companion, a one-off request or a privacy instruction.
+    context = name and re.match(
+        r"^\s*(?:[这這]趟(?:也|[还還])|在?[这這][次趟]的?(?:行程|旅行|旅程)[中里裡内內][，,\s]*(?:我[们們]?)?)"
+        r"想(?:去|加[上入]?)\s*" + re.escape(name),
         message,
         re.I,
     )
-    temporary = (
-        exception[0]
-        if exception
-        else quoted(query.temporary_quote, r"^(?!(?:(?:on|during|in) )?(?:this|the) (?:trip|itinerary|route)$).+")
+    exception = _SITUATIONAL.search(message, context.end() if context else 0) or re.search(
+        r"\bjust this once\b|\b(?:skip|ignore|without|do not use|don['’]t use)\b.{0,30}\b(?:preferences?|history|choices|memory)\b"
+        r"|[仅僅只就][这這]一[次趟]|[别別][记記]住|(?:不用|忽略|不[参參]考|不[记記]住).{0,12}(?:偏好|[历歷]史|[选選][择擇]|[记記][忆憶])",
+        message,
+        re.I,
     )
+    temporary = quoted(query.temporary_quote, r"^(?!(?:(?:on|during|in) )?(?:this|the) (?:trip|itinerary|route)$).+")
+    if exception:
+        temporary = exception[0]
+    elif context and temporary and temporary.casefold() in context[0].casefold():
+        temporary = None
     return query.model_copy(
         update={
             "place_quote": name,
