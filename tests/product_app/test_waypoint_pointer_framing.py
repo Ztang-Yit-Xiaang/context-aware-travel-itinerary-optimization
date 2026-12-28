@@ -152,7 +152,7 @@ def test_framing_does_not_replace_or_weaken_native_capture_and_bubble_assertions
 def test_text_route_closes_natively_only_after_overlay_release_evidence():
     source = BROWSER.read_text(encoding="utf-8")
     completed = source.index('assert capture("canvas_overlay_release") == parent')
-    close = source.index('text_route.locator("summary").click()', completed)
+    close = source.index('text_route.locator(":scope > summary").click()', completed)
     focus = source.index("pixels = focus_with_pointer(page, coordinate)", close)
     assert completed < close < focus
     transition = source[completed:focus]
@@ -215,7 +215,12 @@ def test_actual_capture_function_preserves_overlay_before_each_assertion(tmp_pat
         "_map_ack": lambda page: ack,
         "evidence": tmp_path,
         "checkpoints": {},
-        "page": SimpleNamespace(locator=lambda selector: SimpleNamespace(inner_text=lambda: "draft context")),
+        "page": SimpleNamespace(
+            locator={
+                ".draft-bar": SimpleNamespace(inner_text=lambda: "draft context"),
+                ".map-context-card:visible": SimpleNamespace(all_inner_texts=lambda: ["stop", "road access"]),
+            }.__getitem__
+        ),
     }
     exec(compile(ast.Module(body=[function], type_ignores=[]), str(BROWSER), "exec"), namespace)
     if failure:
@@ -225,6 +230,8 @@ def test_actual_capture_function_preserves_overlay_before_each_assertion(tmp_pat
     else:
         assert namespace["capture"]("undo", operation) == ack
         assert writes[-1]["assertions_passed"] is True
+        assert namespace["checkpoints"]["undo"]["visible_context"] == "stop\nroad access"
+        assert namespace["checkpoints"]["undo"]["draft_status"] == "draft context"
     assert writes[0]["before"] == before and writes[0]["after"] is None
     assert events[:2] == ["write_before", "assert"]
     if failure != "before":
@@ -251,8 +258,13 @@ def test_undo_waits_for_exact_server_impact_revision_and_visible_draft_before_ma
     assert 'response.request.post_data_json["expected_revision"] == expected_revision' in block
     assert block.index("as impact:") < block.index('page.locator("#inline-undo").click()')
     assert 'payload["session"]["draft"] == ([remaining] if remaining else [])' in block
-    assert 'impact.value.json()["session_revision"] == expected_revision' in block
-    acknowledgement = re.search(r'to_have_text\(\s*"1 draft change" if remaining else "0 draft changes"', block)
+    assert "response = undone.value if remaining else impact.value" in block
+    assert 'result = payload["draft_impact"] if remaining else response.json()' in block
+    assert 'result["session_id"] == payload["session"]["session_id"]' in block
+    assert 'result["summary"]["operation_count"] == int(bool(remaining))' in block
+    assert 'result["session_revision"] == expected_revision' in block
+    acknowledgement = re.search(r'to_have_text\(\s*"1 unsaved change" if remaining else "0 unsaved changes"', block)
     assert acknowledgement is not None
+    assert block.index('result["session_revision"] == expected_revision') < acknowledgement.start()
     assert acknowledgement.start() < block.index("assert capture(label, remaining) == parent")
     assert "wait_for_timeout" not in block

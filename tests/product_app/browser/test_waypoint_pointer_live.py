@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import math
 import os
+from contextlib import nullcontext
 from pathlib import Path
 
 import pytest
@@ -36,7 +37,6 @@ from waypoint_ui_fixture import (
     nearby_road_coordinate,
     overlay_observation,
     point_pixels,
-    undo_waypoint,
     wait_map,
 )
 
@@ -636,12 +636,37 @@ def test_map_pointer_add_relocate_and_two_undos_preserve_accepted_plan(tmp_path)
                     # Undo's HTTP body is not its UI completion. The accepted
                     # parent identity is unchanged while the old draft can remain
                     # drawn until this exact new revision's impact check resolves.
-                    undone, impact = undo_waypoint(page, "#inline-undo", remaining)
-                    payload = undone.json()
+                    # A remaining operation includes its impact on the undo response.
+                    # Undoing the last operation fetches an empty impact separately.
+                    read = (
+                        nullcontext()
+                        if remaining
+                        else page.expect_response(
+                            lambda response, expected_revision=expected_revision: (
+                                response.url.endswith("/draft/impact-preview")
+                                and response.request.post_data_json["expected_revision"] == expected_revision
+                            ),
+                            timeout=30_000,
+                        )
+                    )
+                    with read as impact:
+                        with page.expect_response(lambda response: response.url.endswith("/draft/undo")) as undone:
+                            page.locator("#inline-undo").click()
+                    assert undone.value.status == 200, undone.value.text()
+                    payload = undone.value.json()
                     assert payload["undone"]["operation_id"] == expected_undone["operation_id"]
                     assert payload["session"]["draft"] == ([remaining] if remaining else [])
                     assert payload["session"]["revision"] == expected_revision
-                    _write_json(evidence / f"{label}.impact_http_io.json", _http_record(impact))
+                    response = undone.value if remaining else impact.value
+                    _write_json(evidence / f"{label}.impact_http_io.json", _http_record(response))
+                    assert response.status == 200, response.text()
+                    result = payload["draft_impact"] if remaining else response.json()
+                    assert result["session_id"] == payload["session"]["session_id"]
+                    assert result["session_revision"] == expected_revision
+                    assert result["summary"]["operation_count"] == int(bool(remaining))
+                    assert [op["operation_id"] for op in result["operations"]] == (
+                        [remaining["operation_id"]] if remaining else []
+                    )
                     expect(page.locator(".draft-bar strong")).to_have_text(
                         "1 unsaved change" if remaining else "0 unsaved changes", timeout=30_000
                     )

@@ -10,36 +10,8 @@ from __future__ import annotations
 
 import math
 import re
-from contextlib import nullcontext
 from datetime import UTC, datetime
 from urllib.parse import urlsplit
-
-
-def undo_waypoint(page, selector, remaining):
-    """The last undo reads an empty impact separately. Nonempty drafts include it."""
-    read = (
-        nullcontext()
-        if remaining
-        else page.expect_response(lambda response: response.url.endswith("/draft/impact-preview"), timeout=30_000)
-    )
-    with read as empty, page.expect_response(lambda response: response.url.endswith("/draft/undo")) as undone:
-        page.locator(selector).click()
-    response = undone.value
-    assert response.status == 200, response.text()
-    result = response.json()
-    assert result["session"]["draft"] == ([remaining] if remaining else [])
-    if remaining:
-        impact = result["draft_impact"]
-        impact_response = response
-    else:
-        impact_response = empty.value
-        assert impact_response.status == 200, impact_response.text()
-        assert impact_response.request.post_data_json["expected_revision"] == result["session"]["revision"]
-        impact = impact_response.json()
-    assert impact["session_id"] == result["session"]["session_id"]
-    assert impact["session_revision"] == result["session"]["revision"]
-    assert impact["summary"]["operation_count"] == int(bool(remaining))
-    return response, impact_response
 
 
 def browser_network_record(request, phase, *, http_status=None):
