@@ -1,12 +1,12 @@
-import { syncInlineAccept } from "./acceptance.js?v=396387d2b13cf11c";
-import { state } from "./client-state.js?v=396387d2b13cf11c";
-import { resolveCompareSelection } from "./compare.js?v=396387d2b13cf11c";
-import { $, escapeHtml, formatMetric } from "./dom.js?v=396387d2b13cf11c";
-import { operationDisplayName } from "./edit-labels.js?v=396387d2b13cf11c";
+import { syncInlineAccept } from "./acceptance.js?v=f9f49d7be28193ba";
+import { state } from "./client-state.js?v=f9f49d7be28193ba";
+import { resolveCompareSelection } from "./compare.js?v=f9f49d7be28193ba";
+import { $, escapeHtml, formatMetric } from "./dom.js?v=f9f49d7be28193ba";
+import { operationDisplayName } from "./edit-labels.js?v=f9f49d7be28193ba";
 import {
   activeRenderPlan, canRunEvaluatedPreview, findSelectedStop, humanLabel, planPresentationEvidence,
   planRouteMinutes, stopNameForId,
-} from "./plan-view.js?v=396387d2b13cf11c";
+} from "./plan-view.js?v=f9f49d7be28193ba";
 
 export function createSidePanel({
   navigate, previewDraft, undoDraft, setMapInteractionMode, renderRepair, evaluatedProposalCompareContext,
