@@ -244,9 +244,10 @@ def test_current_replan_drives_every_required_leg_and_never_draws_a_stay(accepte
         assert len(cell["geometry"]) >= 2 and cell["duration_s"] > 0 and cell["distance_m"] > 0
 
 
-def test_trip_request_files_are_written_without_indentation(tmp_path):
+@pytest.mark.parametrize("schema", ["trip-planning-bundle-v1", "product-edit-route-evidence-v1"])
+def test_trip_request_files_are_written_without_indentation(tmp_path, schema):
     path = tmp_path / "trip_plans" / "request.json"
-    LocalStateLayout._atomic_json_write(path, {"schema_version": "trip-planning-bundle-v1", "rows": [[1, 2]] * 50})
+    LocalStateLayout._atomic_json_write(path, {"schema_version": schema, "rows": [[1, 2]] * 50})
     assert "\n " not in path.read_text(encoding="utf-8")
 
 
@@ -398,6 +399,44 @@ class _NearlyFullStore(hosted_tests.FakeStore):
     @property
     def usage(self):
         return (10, self.size)
+
+
+def test_guest_can_enter_after_routing_responses_expire_without_another_provider_call(
+    hosted_factory, tmp_path, settings
+):
+    from dataclasses import replace
+
+    from tests.product_app import test_ors_runtime as ors
+
+    class Store(_NearlyFullStore):
+        @property
+        def usage(self):
+            return 10, self.size + sum(path.stat().st_size for path in cache.glob("ors-*.json"))
+
+    cache = tmp_path / "cache" / "routing_ors"
+    store = Store(cache.parent, 0)
+    with hosted_factory(store=store, chosen_settings=replace(settings, public_trial=True)) as bundle:
+        headers = hosted_tests.owner_headers(bundle)
+        del headers["Authorization"]
+        clock = [1_800_000_000.0]
+        transport = ors.FakeTransport(ors.route_payload())
+        router = ors.service(cache, transport, clock)
+        bundle.app.state.product_runtime.service._planning_router = router
+        old = router.route(ors.LEG)
+        expired = cache / f"ors-{old.query_hash}.json"
+        clock[0] += 1
+        transport.payload = ors.snap_payload()
+        router.nearest("a", ors.A)
+        kept = {p: p.read_bytes() for p in cache.glob("ors-*.json") if p != expired}
+        assert len(kept) == 2 and cache / "ors-budget.json" in kept
+        # The fresh entry is exactly on the TTL boundary. Restoring from Postgres renews file mtimes.
+        clock[0] += router.cache_ttl_seconds
+        store.size = int(postgres_state.MAX_TOTAL_BYTES * 0.85) - sum(map(len, kept.values()))
+        response = bundle.client.post("/api/sessions", json={}, headers=headers)
+        assert response.status_code == 200, response.text
+        assert not expired.exists() and all(p.read_bytes() == data for p, data in kept.items())
+        router.nearest("a", ors.A)
+        assert len(transport.calls) == 2
 
 
 def _with_reclaim(monkeypatch, store, freed_to):

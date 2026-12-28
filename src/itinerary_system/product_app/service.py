@@ -45,6 +45,7 @@ from .models import (
     ProductSession,
 )
 from .nearby_places import NearbyPlaceCache
+from .ors_runtime import ORSRuntimeRoutingService
 from .product_demo import load_product_demo_package
 from .proposal_evidence import (  # noqa: F401  (re-exported: callers import these from here)
     ALL_ROLE_VALUES,
@@ -894,6 +895,8 @@ class ProductService(PlacesServiceMixin, CopilotServiceMixin):
                     if "trip_request_" + path.stem not in referenced:
                         path.unlink(missing_ok=True)
 
+        if isinstance(self._planning_router, ORSRuntimeRoutingService):
+            self._planning_router.reclaim_expired_responses()
         drop_unreferenced_requests(self.workspace.reclaim_idle_sessions())
         if self.isolate_session_trips:
             self._discard_departed_visitor_trips()

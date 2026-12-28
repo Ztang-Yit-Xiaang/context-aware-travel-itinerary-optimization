@@ -372,29 +372,33 @@ class LocalStateLayout:
                 time.sleep(0.025 * (attempt + 1))
 
     @staticmethod
+    def _json_text(payload: dict[str, Any]) -> str:
+        # Sessions and road evidence can contain thousands of coordinates. Count the same
+        # compact representation in provider cache limits that the atomic writer persists.
+        compact = payload.get("schema_version") in (
+            SESSION_SNAPSHOT_SCHEMA_VERSION,
+            MUTATION_SNAPSHOT_SCHEMA_VERSION,
+            "trip-planning-bundle-v1",
+            "product-edit-route-evidence-v1",
+            "ors-response-v1",
+        )
+        return (
+            json.dumps(
+                payload,
+                allow_nan=False,
+                ensure_ascii=False,
+                sort_keys=True,
+                indent=None if compact else 2,
+                separators=(",", ":") if compact else None,
+            )
+            + "\n"
+        )
+
+    @staticmethod
     def _write_json_file(path: Path, payload: dict[str, Any], *, exclusive: bool) -> None:
         mode = "x" if exclusive else "w"
         with path.open(mode, encoding="utf-8", newline="\n") as handle:
-            # Session reads also persist the access time. Route coordinates can
-            # otherwise generate millions of tiny writes while holding the lock.
-            # A whole-trip request holds a full road matrix; indenting it more than doubles
-            # its size in a store with a hard byte limit.
-            session = payload.get("schema_version") in (
-                SESSION_SNAPSHOT_SCHEMA_VERSION,
-                MUTATION_SNAPSHOT_SCHEMA_VERSION,
-                "trip-planning-bundle-v1",
-            )
-            handle.write(
-                json.dumps(
-                    payload,
-                    allow_nan=False,
-                    ensure_ascii=False,
-                    sort_keys=True,
-                    indent=None if session else 2,
-                    separators=(",", ":") if session else None,
-                )
-            )
-            handle.write("\n")
+            handle.write(LocalStateLayout._json_text(payload))
             handle.flush()
             os.fsync(handle.fileno())
 

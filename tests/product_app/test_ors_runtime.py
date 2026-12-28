@@ -296,6 +296,50 @@ def test_cache_preserves_original_fetch_time_after_restart_and_expiry_is_real_fe
     assert len(transport.calls) == 2
 
 
+def test_cache_sweep_only_removes_recognizable_expired_responses(tmp_path, clock):
+    routing = service(tmp_path, FakeTransport(), clock)
+    kept = {}
+    for i, changes in enumerate(
+        (
+            {"fetched_at": True},
+            {"query_hash": "wrong"},
+            {"schema_version": "other"},
+            {"endpoint": "other"},
+            {"fetched_at": clock[0] + 1},
+        )
+    ):
+        identity = str(i) * 64
+        path = tmp_path / f"ors-{identity}.json"
+        record = {
+            "schema_version": "ors-response-v1",
+            "query_hash": identity,
+            "fetched_at": 1,
+            "endpoint": ORS_BASE_URL + "/v2/snap/driving-car",
+            "payload": snap_payload(),
+            **changes,
+        }
+        kept[path] = json.dumps(record).encode()
+    kept[tmp_path / ("ors-" + "a" * 64 + ".json")] = b"{"
+    for path, data in kept.items():
+        path.write_bytes(data)
+    routing.reclaim_expired_responses()
+    assert all(path.read_bytes() == data for path, data in kept.items())
+
+
+def test_directions_cache_measures_the_exact_compact_bytes(tmp_path, clock):
+    transport = FakeTransport(route_payload())
+    original = service(tmp_path, transport, clock).route(LEG)
+    path = tmp_path / f"ors-{original.query_hash}.json"
+    data = path.read_bytes()
+    assert b"\n " not in data
+    path.unlink()
+    replay = service(tmp_path, transport, clock, max_cache_bytes=len(data)).route(LEG)
+    assert path.read_bytes() == data and replay.geometry == original.geometry
+    path.unlink()
+    with pytest.raises(RuntimeRoutingError, match="routing_cache_limit_exceeded"):
+        service(tmp_path, transport, clock, max_cache_bytes=len(data) - 1).route(LEG)
+
+
 def test_current_endpoint_has_distinct_cache_identity_and_preserves_existing_budget(tmp_path, clock):
     body = {"locations": [[A[1], A[0]]], "radius": 500.0}
     legacy_hash = _query_hash({"provider": "openrouteservice", "path": "/v2/snap/driving-car", "body": body})
