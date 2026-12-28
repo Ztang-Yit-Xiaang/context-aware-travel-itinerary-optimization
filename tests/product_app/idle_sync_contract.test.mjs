@@ -212,3 +212,53 @@ test('a write sent after the focus check finished is not delayed',async()=>{
  await f.context.api('/api/sessions/one/draft/undo',{method:'POST',body:{expected_revision:5}});
  assert.deepEqual(f.calls.map(c=>c.method),['GET','POST']);
 });
+
+// Focus can return from the browser toolbar just before a traveler picks a day.
+for (const outcome of ["unchanged", "new revision", "new conversation", "unavailable"]) {
+  test(`two selections during a focus read · ${outcome}`, async () => {
+    const f = fixture();
+    const writes = [];
+    let release;
+    const gate = new Promise(resolve => { release = resolve; });
+    f.setRead(async () => {
+      await gate;
+      if (outcome === "unavailable") throw new TypeError("offline");
+      if (outcome !== "new revision") f.current.session = structuredClone(f.state.session);
+      if (outcome === "new conversation") f.current.session.conversation_id = "other";
+      return structuredClone(f.current);
+    });
+    Object.assign(f.context, {
+      updateAcceptanceControl() {}, scheduleInterestRefresh() {},
+      mutationRecovery: {
+        async submit(action, { expected_revision, selected_day }) {
+          writes.push([action, selected_day, expected_revision]);
+          return { session: { ...f.state.session, selected_day, revision: expected_revision + 1 } };
+        },
+      },
+    });
+    vm.runInContext(browserCode("selection"), f.context);
+    f.listeners.window.focus();
+    await f.tick();
+    assert.equal(f.state.workspaceConflict?.automatic, true);
+    const first = f.context.selectContext({ selected_day: 3 });
+    const next = f.context.selectContext({ selected_day: 4 });
+    await microtasks();
+    assert.deepEqual(writes, []);
+    release();
+    await f.state.workspaceCheck;
+    const results = await Promise.all([first, next]);
+    await f.drain();
+    assert.equal(f.state.pendingSelection, null);
+    assert.equal(f.state.workspaceCheck, null);
+    if (outcome === "unchanged") {
+      assert.deepEqual(results, [true, true]);
+      assert.deepEqual(writes, [["selection", 3, 5], ["selection", 4, 6]]);
+      assert.equal(f.state.session.selected_day, 4);
+    } else {
+      assert.deepEqual(results, [false, false]);
+      assert.deepEqual(writes, []);
+      if (outcome === "unavailable") assert.equal(f.state.workspaceSyncPending, true);
+      else assert.deepEqual(f.state.session, f.current.session);
+    }
+  });
+}

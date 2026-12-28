@@ -82,10 +82,15 @@ export function createSelection({
 
   function selectContext(patch) {
     const sessionId = state.session?.session_id;
+    // Keep taps made during a focus read only if it confirms the same workspace.
+    // Every tap in the queue must observe that result, even after the read ends.
+    const check = state.workspaceCheck;
     const previous = state.pendingSelection || Promise.resolve();
     // Resolve defaults and the revision only after earlier selection writes finish.
-    const request = previous.catch(() => false).then(() => state.session?.session_id === sessionId
-      ? updateSelection({ ...patch }) : false);
+    const request = previous.catch(() => false).then(async () => {
+      if (check && !(await check)) return false;
+      return state.session?.session_id === sessionId ? updateSelection({ ...patch }) : false;
+    });
     state.pendingSelection = request;
     updateAcceptanceControl();
     return request.finally(() => {
