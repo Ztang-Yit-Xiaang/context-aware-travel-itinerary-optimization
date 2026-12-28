@@ -1,6 +1,6 @@
-import { state } from "./client-state.js?v=237cc9ccb6703b9c";
-import { sameJson } from "./data-integrity.js?v=237cc9ccb6703b9c";
-import { ENDPOINT_STOP_ROLES, EVALUATED_STOP_ROLES, exactKeys } from "./draft-rules.js?v=237cc9ccb6703b9c";
+import { state } from "./client-state.js?v=d225e0fb7d41c792";
+import { sameJson } from "./data-integrity.js?v=d225e0fb7d41c792";
+import { ENDPOINT_STOP_ROLES, EVALUATED_STOP_ROLES, exactKeys } from "./draft-rules.js?v=d225e0fb7d41c792";
 
 function acceptedStopOrderByDay() {
   const plan = state.workspace?.geography?.plans?.find(row => row.plan_id === state.session?.accepted_plan_id);
