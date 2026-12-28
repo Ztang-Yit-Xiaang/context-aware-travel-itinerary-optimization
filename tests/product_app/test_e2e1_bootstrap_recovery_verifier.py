@@ -24,7 +24,7 @@ from e2e1_source_universe import deterministic_source_inputs  # noqa: E402
 
 
 def test_bootstrap_mode_has_two_real_cases_and_exact_shared_source_registration(tmp_path, monkeypatch):
-    assert aggregate.EXPECTED_TEST_COUNT == 72 and len(aggregate.SUITES) == 23
+    assert aggregate.EXPECTED_TEST_COUNT == 74 and len(aggregate.SUITES) == 23
     suite = next(row for row in aggregate.SUITES if row[0] == "bootstrap-recovery")
     assert suite[2] == tuple(verifier.TEST + "[" + case + "]" for case in verifier.CASES)
     source = set(deterministic_source_inputs("tests/product_app/browser/test_bootstrap_recovery_live.py"))

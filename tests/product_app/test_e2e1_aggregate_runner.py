@@ -1,5 +1,6 @@
 """Orchestrator unit fixtures only: no server, browser, or provider is started."""
 
+import ast
 import json
 import sys
 import xml.etree.ElementTree as ET
@@ -11,6 +12,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
 
 import run_e2e1_aggregate as aggregate
+import verify_e2e1_vertical_slice as verifier
 from test_e2e1_runner import _evidence, _manifest, runner
 
 
@@ -25,28 +27,57 @@ def _junit(path, filename, names, outcome=None):
     ET.ElementTree(suite).write(path / "pytest_junit.xml", encoding="utf-8")
 
 
-def test_exact_inventory_includes_twenty_three_suites_and_seventy_two_cases():
+def test_exact_inventory_includes_twenty_three_suites_and_seventy_four_cases():
     assert len(aggregate.SUITES) == 23
-    assert sum(len(names) for _, _, names in aggregate.SUITES) == aggregate.EXPECTED_TEST_COUNT == 72
+    assert sum(len(names) for _, _, names in aggregate.SUITES) == aggregate.EXPECTED_TEST_COUNT == 74
     paths = {row["path"] for row in aggregate.source_rows()}
     assert {"scripts/run_e2e1_aggregate.py", aggregate.REGISTRY} <= paths
     assert all(f"tests/product_app/browser/{filename}" in paths for _, filename, _ in aggregate.SUITES)
 
 
-@pytest.mark.parametrize("fault", [None, "skipped", "failure", "error", "duplicate", "wrong_name"])
-def test_junit_inventory_rejects_count_only_or_skipped_passes(tmp_path, fault):
-    _, filename, names = aggregate.SUITES[0]
+def test_registered_suites_cover_browser_functions_even_without_playwright():
+    for _, filename, names in aggregate.SUITES:
+        source = aggregate.ROOT / "tests/product_app/browser" / filename
+        functions = {
+            node.name
+            for node in ast.parse(source.read_text(encoding="utf-8")).body
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith("test_")
+        }
+        assert {name.partition("[")[0] for name in names} == functions, filename
+        assert len(names) == len(set(names))
+
+
+@pytest.mark.parametrize("mode, count", [("vertical-slice", 8), ("map-recovery", 4)])
+@pytest.mark.parametrize(
+    "fault", [None, "skipped", "failure", "error", "duplicate", "wrong_name", "missing", "class", "count"]
+)
+def test_junit_inventory_rejects_count_only_or_skipped_passes(tmp_path, mode, count, fault):
+    _, filename, names = next(suite for suite in aggregate.SUITES if suite[0] == mode)
+    assert len(names) == count
     actual = list(names)
     if fault == "duplicate":
         actual[-1] = actual[0]
     elif fault == "wrong_name":
         actual[-1] = "plausible_but_unexecuted_test"
-    _junit(tmp_path, filename, actual, fault if fault in {"skipped", "failure", "error"} else None)
-    if fault:
+    elif fault == "missing":
+        actual.pop(0)
+    _junit(
+        tmp_path,
+        "test_other.py" if fault == "class" else filename,
+        actual,
+        fault if fault in {"skipped", "failure", "error"} else None,
+    )
+    (tmp_path / "pytest_output.txt").write_text(f"{count - (fault == 'count')} passed in 1.00s\n", encoding="utf-8")
+    if fault and fault != "count":
         with pytest.raises(aggregate.E2E1RunnerError):
             aggregate.test_inventory(tmp_path, filename, names)
     else:
-        assert len(aggregate.test_inventory(tmp_path, filename, names)) == 7
+        assert len(aggregate.test_inventory(tmp_path, filename, names)) == count
+    if fault:
+        with pytest.raises(verifier.E2E1VerificationError):
+            verifier._verify_browser_results(tmp_path, filename, names)
+    else:
+        verifier._verify_browser_results(tmp_path, filename, names)
 
 
 @pytest.mark.parametrize("flag", ["live_copilot_chat", "confirm_billed_synthetic_context"])
@@ -89,7 +120,7 @@ def test_all_unit_fixture_passes_do_not_hide_missing_runtime_coverage(tmp_path, 
     assert aggregate.run_aggregate(output_dir=output, port=8127) == 1
     manifest = json.loads((output / aggregate.MANIFEST).read_text(encoding="utf-8"))
     coverage = json.loads((output / "interaction_coverage.json").read_text(encoding="utf-8"))
-    assert manifest["passed_test_count"] == 72
+    assert manifest["passed_test_count"] == 74
     assert manifest["assertions_passed"] is False
     assert coverage["passed"] is False
     assert len(observed) == 23

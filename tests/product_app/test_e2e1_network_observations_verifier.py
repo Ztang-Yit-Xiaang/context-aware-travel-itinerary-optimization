@@ -1163,7 +1163,7 @@ def test_vertical_network_dependency_is_registered_without_changing_72_names():
     assert "scripts/verify_e2e1_network_observations.py" in deterministic_source_inputs(
         "tests/product_app/browser/test_e2e1_vertical_slice_live.py"
     )
-    assert EXPECTED_TEST_COUNT == 72 and len(SUITES) == 23
+    assert EXPECTED_TEST_COUNT == 74 and len(SUITES) == 23
 
 
 @pytest.mark.parametrize(

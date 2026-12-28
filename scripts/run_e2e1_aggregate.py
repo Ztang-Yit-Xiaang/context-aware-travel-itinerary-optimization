@@ -30,40 +30,25 @@ from run_e2e1_vertical_slice import (  # noqa: E402
     _sha256,
 )
 from verify_e2e1_owned_edits import CASES as OWNED_EDIT_CASES  # noqa: E402
-from verify_e2e1_vertical_slice import E2E1VerificationError, _verify_product_http_capture  # noqa: E402
+from verify_e2e1_vertical_slice import (  # noqa: E402
+    MAP_RECOVERY_CASES,
+    VERTICAL_SLICE_CASES,
+    E2E1VerificationError,
+    _verify_product_http_capture,
+)
 from verify_e2e1_vertical_slice import verify as verify_child  # noqa: E402
 
 REGISTRY = "configs/e2e1_interaction_coverage.json"
 MANIFEST = "aggregate_manifest.json"
 REPORT = "aggregate_exact_io_report.md"
 SUITES = (
-    (
-        "vertical-slice",
-        "test_e2e1_vertical_slice_live.py",
-        (
-            "test_registered_replacement_renders_the_exact_evaluated_child",
-            "test_copilot_one_click_preview_from_empty_draft_renders_exact_child",
-            "test_route_aware_candidate_discovery_stages_and_renders_exact_child",
-            "test_unsupported_removal_never_stages_or_changes_the_map",
-            "test_ineligible_duration_keeps_parent_map_and_drafts",
-            "test_older_preview_response_cannot_overwrite_newer_preview",
-            "test_accepted_replacement_survives_reload_with_exact_map_identity",
-        ),
-    ),
+    ("vertical-slice", "test_e2e1_vertical_slice_live.py", VERTICAL_SLICE_CASES),
     (
         "completed-response-race",
         "test_completed_preview_race_live.py",
         ("test_completed_older_child_response_cannot_replace_distinct_newer_child",),
     ),
-    (
-        "map-recovery",
-        "test_map_initialization_recovery_live.py",
-        (
-            "test_active_map_reload_recovers_without_replacing_session_or_plan[original]",
-            "test_active_map_reload_recovers_without_replacing_session_or_plan[accepted_child]",
-            "test_loaded_source_cannot_acknowledge_a_viewport_without_renderable_tiles",
-        ),
-    ),
+    ("map-recovery", "test_map_initialization_recovery_live.py", MAP_RECOVERY_CASES),
     (
         "workspace-stability",
         "test_workspace_stability_live.py",
@@ -254,7 +239,7 @@ def test_inventory(directory, filename, names):
     expected_class = "tests.product_app.browser." + filename.removesuffix(".py")
     _require(
         len(cases) == len(names)
-        and sorted(case.get("name") for case in cases) == sorted(names)
+        and sorted(case.get("name", "") for case in cases) == sorted(names)
         and all(case.get("classname") == expected_class for case in cases),
         "e2e1_aggregate_test_inventory_mismatch",
     )

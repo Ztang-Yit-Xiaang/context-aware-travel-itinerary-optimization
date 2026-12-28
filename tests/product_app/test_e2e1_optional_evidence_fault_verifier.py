@@ -505,7 +505,7 @@ def test_fault_patch_changes_only_optional_backend_projection(fault, newline):
 
 def test_fault_registration_has_single_case_and_both_guarded_generations(tmp_path, monkeypatch):
     suite = next(row for row in aggregate.SUITES if row[0] == "optional-evidence-fault")
-    assert suite[2] == (verifier.TEST,) and aggregate.EXPECTED_TEST_COUNT == 72 and len(aggregate.SUITES) == 23
+    assert suite[2] == (verifier.TEST,) and aggregate.EXPECTED_TEST_COUNT == 74 and len(aggregate.SUITES) == 23
     assert runner.MODES[suite[0]]["scenario"] == "optional_evidence_fault"
     (tmp_path / "pytest_junit.xml").write_text(
         '<testsuite><testcase classname="tests.product_app.browser.test_optional_evidence_fault_live" name="'

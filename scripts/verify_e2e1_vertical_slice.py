@@ -32,7 +32,25 @@ SCENARIOS = (
     "stale_response",
     "accepted_reload",
 )
-SOURCE_INPUTS = deterministic_source_inputs("tests/product_app/browser/test_e2e1_vertical_slice_live.py")
+VERTICAL_SLICE_BROWSER_TEST = "tests/product_app/browser/test_e2e1_vertical_slice_live.py"
+SOURCE_INPUTS = deterministic_source_inputs(VERTICAL_SLICE_BROWSER_TEST)
+# Some journeys share a scenario directory. Check individual pytest nodes, not just files.
+VERTICAL_SLICE_CASES = (
+    "test_registered_replacement_renders_the_exact_evaluated_child",
+    "test_copilot_one_click_preview_from_empty_draft_renders_exact_child",
+    "test_route_aware_candidate_discovery_stages_and_renders_exact_child",
+    "test_default_auto_preview_stages_both_edits_without_saving",
+    "test_unsupported_removal_never_stages_or_changes_the_map",
+    "test_ineligible_duration_keeps_parent_map_and_drafts",
+    "test_older_preview_response_cannot_overwrite_newer_preview",
+    "test_accepted_replacement_survives_reload_with_exact_map_identity",
+)
+MAP_RECOVERY_CASES = (
+    "test_map_canvas_stays_connected_while_editing_and_opening_copilot",
+    "test_active_map_reload_recovers_without_replacing_session_or_plan[original]",
+    "test_active_map_reload_recovers_without_replacing_session_or_plan[accepted_child]",
+    "test_loaded_source_cannot_acknowledge_a_viewport_without_renderable_tiles",
+)
 MAP_RECOVERY_BROWSER_TEST = "tests/product_app/browser/test_map_initialization_recovery_live.py"
 COMPLETED_RACE_BROWSER_TEST = "tests/product_app/browser/test_completed_preview_race_live.py"
 WORKSPACE_STABILITY_BROWSER_TEST = "tests/product_app/browser/test_workspace_stability_live.py"
@@ -1234,6 +1252,17 @@ def _verify_registered(root: Path, read: Callable[[Path], dict[str, Any]]) -> No
     _verify_one_click_registered(base, read)
 
 
+def _is_review_preview(body: dict[str, Any]) -> bool:
+    """These UI actions request a fresh edit review, never a draft replay."""
+    return (
+        isinstance(body, dict)
+        and set(body) == {"expected_revision", "include_edit_review"}
+        and type(body["expected_revision"]) is int
+        and body["expected_revision"] >= 0
+        and body["include_edit_review"] is True
+    )
+
+
 def _verify_one_click_registered(
     base: Path,
     read: Callable[[Path], dict[str, Any]],
@@ -1295,8 +1324,8 @@ def _verify_one_click_registered(
     _require(
         preview_request["method"] == "POST"
         and preview_request["headers"]["X-Session-Token"] == "OMITTED_SECRET"
-        and set(preview_body) == {"expected_revision"}
-        and isinstance(preview_body["expected_revision"], int)
+        and _is_review_preview(preview_body)
+        and preview_body["expected_revision"] == draft_response["session"]["revision"]
         and proposal["compiled_request"]["operations"] == [canonical_operation]
         and proposal["state"] == "eligible",
         "e2e1_one_click_preview_invalid",
@@ -1528,9 +1557,8 @@ def _verify_stale(root: Path, read: Callable[[Path], dict[str, Any]]) -> None:
         and json.loads(second["request_body_utf8"]) == new_request
         and json.loads(first["response_body_utf8"]) == older == {"detail": "stale_session_revision"}
         and json.loads(second["response_body_utf8"]) == newer_payload
-        and set(old_request) == set(new_request) == {"expected_revision"}
-        and type(old_request["expected_revision"]) is int
-        and type(new_request["expected_revision"]) is int
+        and _is_review_preview(old_request)
+        and _is_review_preview(new_request)
         and type(trace["older_expected_revision"]) is int
         and trace["older_expected_revision"] == old_request["expected_revision"]
         and 0 <= old_request["expected_revision"] < new_request["expected_revision"]
@@ -1540,7 +1568,7 @@ def _verify_stale(root: Path, read: Callable[[Path], dict[str, Any]]) -> None:
         and trace["rendered_map_plan_id"] == map_ack["rendered_map_plan_id"],
         "e2e1_stale_http_boundary_unbound",
     )
-    _verify_plan_ack(map_ack, newer)
+    _verify_plan_ack(map_ack, newer, newer_payload)
     declared = {
         "event": "http_error",
         "url": first["url"],
@@ -1641,6 +1669,21 @@ def _verify_accepted(root: Path, read: Callable[[Path], dict[str, Any]]) -> None
     _verify_cohort_map_network(base, read(root / MANIFEST_NAME)["base_url"], {"main": map_ack})
 
 
+def _verify_browser_results(root: Path, filename: str, names: tuple[str, ...]) -> None:
+    tree = ET.parse(root / "pytest_junit.xml").getroot()
+    cases = list(tree.iter("testcase"))
+    module = "tests.product_app.browser." + filename.removesuffix(".py")
+    _require(
+        len(cases) == len(names)
+        and {case.get("name") for case in cases} == set(names)
+        and all(case.get("classname") == module for case in cases)
+        and not any(node.tag in {"failure", "error", "skipped"} for node in tree.iter()),
+        "e2e1_browser_junit_universe_invalid",
+    )
+    output = (root / "pytest_output.txt").read_text(encoding="utf-8")
+    _require(re.search(rf"\b{len(names)} passed in \d+\.\d+s", output) is not None, "e2e1_pytest_output_invalid")
+
+
 def _verify_scenarios(
     root: Path,
     read: Callable[[Path], dict[str, Any]] = _load,
@@ -1651,8 +1694,7 @@ def _verify_scenarios(
     _verify_ineligible(root, read)
     _verify_stale(root, read)
     _verify_accepted(root, read)
-    output = (root / "pytest_output.txt").read_text(encoding="utf-8")
-    _require(re.search(r"\b7 passed in \d+\.\d+s", output) is not None, "e2e1_pytest_output_invalid")
+    _verify_browser_results(root, Path(VERTICAL_SLICE_BROWSER_TEST).name, VERTICAL_SLICE_CASES)
     for path in root.rglob("*.png"):
         _require(path.read_bytes().startswith(b"\x89PNG\r\n\x1a\n"), "e2e1_screenshot_invalid")
 
@@ -2050,23 +2092,7 @@ def _verify_map_recovery(root: Path, base_url: str) -> None:
     )
     for context in ("original", "accepted_child"):
         _verify_map_recovery_case(base / context, base_url, context)
-    tree = ET.parse(root / "pytest_junit.xml").getroot()
-    cases = list(tree.iter("testcase"))
-    expected_names = {
-        "test_active_map_reload_recovers_without_replacing_session_or_plan[" + context + "]"
-        for context in ("original", "accepted_child")
-    } | {"test_loaded_source_cannot_acknowledge_a_viewport_without_renderable_tiles"}
-    _require(
-        len(cases) == 3
-        and {case.get("name") for case in cases} == expected_names
-        and all(
-            case.get("classname") == "tests.product_app.browser.test_map_initialization_recovery_live" for case in cases
-        )
-        and not any(node.tag in {"failure", "error", "skipped"} for node in tree.iter()),
-        "e2e1_recovery_junit_universe_invalid",
-    )
-    output = (root / "pytest_output.txt").read_text(encoding="utf-8")
-    _require(re.search(r"\b3 passed\b", output) is not None, "e2e1_recovery_pytest_output_invalid")
+    _verify_browser_results(root, Path(MAP_RECOVERY_BROWSER_TEST).name, MAP_RECOVERY_CASES)
     tiles = _load(base / "tile_coverage/trace.json")
     _require(
         tiles["assertions_passed"] is True
