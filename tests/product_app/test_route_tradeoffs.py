@@ -265,6 +265,32 @@ def test_superseding_or_clearing_a_card_retracts_its_preview_before_the_next_che
         ("比较加上罗伯斯角的路线", ("point_lobos_state_natural_reserve", False)),
         ("僅這一次，比較加入羅伯斯角的路線", ("point_lobos_state_natural_reserve", True)),
         ("Compare routes with more stops", ("", False)),
+        (
+            "這趟也想去 Point Lobos，能不能想幾種不同的走法，放在一起讓我比較一下？",
+            ("point_lobos_state_natural_reserve", False),
+        ),
+        ("這趟也想去羅伯斯角，比較一下路線", ("point_lobos_state_natural_reserve", False)),
+        ("这趟还想去伯克利，给我几种走法", ("uc_berkeley", False)),
+        ("在这次行程里，我想加上 Hearst Castle，帮我比较几条路线", ("hearst_castle", False)),
+        ("我想去赫斯特城堡，可以列出幾個方案嗎？", ("hearst_castle", False)),
+        ("僅這一次，我想去羅伯斯角，幫我比較幾種走法", ("point_lobos_state_natural_reserve", True)),
+        (
+            "What different routes could we take if we included Point Lobos on this trip?",
+            ("point_lobos_state_natural_reserve", False),
+        ),
+        ("I'd also like to visit UC Berkeley. Can you compare a few routes?", ("uc_berkeley", False)),
+        ("Just this once, I want to add Hearst Castle, could you show me a few options?", ("hearst_castle", True)),
+        ("這趟不想去 Point Lobos，幫我比較幾條路線", None),
+        ("這趟也想去 Point Lobos，這次替朋友選，列出幾條路線", None),
+        ("我想去羅伯斯角，幫我比較幾條路線，請不要記住我的選擇", None),
+        ("想去伯克利，幫我比較幾種走法，不要換酒店", None),
+        ("这趟还想去伯克利，给我几种走法，只有4个小时", None),
+        ("我想去伯克利和 Point Lobos，幫我比較幾種走法", None),
+        ("我想去伯克利，天氣怎樣？", None),
+        ("這趟也想去 Point Lobos，能不能想幾種不同的走法，直接替我保存", None),
+        ("I'd like to visit UC Berkeley. Can you compare routes on day 3?", None),
+        ("What routes could we take with Point Lobos and keep our hotel?", None),
+        ("I want to visit Hearst Castle, can you compare routes and move Yosemite?", None),
         ("Compare routes with Point Lobos and skip Yosemite", None),
         ("Don't compare routes with more stops", None),
         ("Compare routes adding extra stops under four hours", None),
@@ -594,3 +620,24 @@ def test_unlocked_comparison_is_independent_of_the_previous_trip(tmp_path, monke
         assert "route_objective" not in rescheduled
         assert rescheduled["overnight_ids"] == params.overnight_ids
         assert rescheduled["day_drive_limit"] == params.day_drive_limit
+
+    # A newly displayed itinerary can exclude a place that belongs to
+    # the saved trip. The same question should now produce checked options.
+    owner = replace(session(), accepted_plan_id=saved.parent_plan_id)
+    query = route_options.route_request("這趟也想去 Point Lobos，能不能想幾種不同的走法，放在一起讓我比較一下？")
+    assert query and not query.temporary
+    assert route_options.suggest_routes(saved, owner, TravelProfile(), query, True)[1] is None
+    owner.draft = [SimpleNamespace(type="replan_trip", parameters=deepcopy(displayed["parameters"]))]
+    owner.proposal = dict(
+        state="eligible", child_plan_id=displayed["plan"]["plan_id"], runtime_execution={"planning_bundle": displayed}
+    )
+    before = deepcopy(owner.proposal)
+    note, event = route_options.suggest_routes(saved, owner, TravelProfile(), query, True)
+    assert "当前预览" in note and event.routes.plan_id == displayed["plan"]["plan_id"]
+    assert event.routes.parent_id == saved.parent_plan_id != event.routes.plan_id
+    assert len(event.routes.alternatives) >= 2 and all(
+        POINT_LOBOS in card.added_ids for card in event.routes.alternatives
+    )
+    assert owner.proposal == before and len(owner.draft) == 1
+    owner.draft[0].parameters["total_days"] += 1
+    assert route_options.suggest_routes(saved, owner, TravelProfile(), query, True)[1] is None

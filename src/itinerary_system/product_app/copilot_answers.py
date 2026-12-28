@@ -2480,6 +2480,17 @@ async def read_travel_turn(adapter, context, history, message, facts, profile):
         review = (
             "No unsaved edits, no active preview and nothing awaiting confirmation, even if older chat suggests it."
         )
+    if (
+        preview.get("status") == "eligible"
+        and preview.get("days")
+        and [row["type"] for row in facts.get("draft_changes", [])] == ["replan_trip"]
+    ):
+        review += (
+            " For new route options, compare additions against current_preview.days. "
+            "Top-level days describe the saved trip. A stop found only there is still a new visit "
+            "on the displayed itinerary. Use discuss + routes for alternative ways to fit it in. "
+            "Keep answering explicit questions about the saved trip from its own days."
+        )
     if facts["trip"].get("restored_earlier_version"):
         review += " The latest decision restored an earlier itinerary after a saved change. The saved days reflect it."
     instructions = DIALOGUE_INSTRUCTIONS + "\n\n# Current review state (mention only when relevant)\n" + review
