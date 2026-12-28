@@ -140,6 +140,7 @@ function controllerHarness({ point = null, pose = camera, width = 800, height = 
   };
   return { container, controller, statuses, stop, box, flush, notify, currentMap: () => lastMap,
     rootScroll,workspace,
+    resizeCard: target => { observers.at(-1)([{target}]); flush(); },
     ancestorScroll:()=>scrollListeners.forEach(listener=>listener({target:{contains:element=>element===container}})),
     setBlocked: value => { blocked = value; }, setTiles: value => { readyTiles = value; },
     render: async (initialCamera = point ? pose : undefined, patch = {}) => {
@@ -444,6 +445,26 @@ for (const [refit, point] of [[false,{x:116,y:303}],[true,{x:159,y:276}]]) {
     assert.equal(map.view.zoom, pose.zoom);
   });
 }
+
+test("opening a stop card can refit the automatic view but never takes over a traveler pan", async () => {
+  const h = controllerHarness({point:{x:400,y:300}});
+  const card = {className:"destination-details is-collapsed"};
+  h.workspace.querySelector = selector => selector === ".destination-details" ? card : null;
+  const map = await h.render(null);
+  const fits = map.fits;
+  h.resizeCard(card);
+  assert.equal(map.fits, fits, "loading status reflow cannot start another fit");
+  card.className = "destination-details";
+  h.resizeCard(card);
+  assert.equal(map.fits, fits + 1);
+  map.panBy([75,0], {duration:0});
+  map.emit("idle");
+  const view = structuredClone(map.view);
+  card.className = "destination-details is-collapsed";
+  h.resizeCard(card);
+  assert.deepEqual(map.view, view);
+  assert.equal(map.fits, fits + 1);
+});
 
 test("a new map resized before its first load refits within the narrower itinerary", async () => {
   const h = controllerHarness({localStyle: async () => ({style: {}, overview: false})});

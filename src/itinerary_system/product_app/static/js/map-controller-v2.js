@@ -1390,12 +1390,19 @@ export function createGeographicMapController({
         selectedExposure = {visible, cameraKey: JSON.stringify(camera()), cameraSequence, scrollKey: scrollKey()};
       }));
     }
+    const details = coordinate && container.closest(".geographic-map-stage")?.querySelector?.(".destination-details");
+    let cardMode = details?.className;
     const resize = () => {
       if (renderGeneration !== generation || map !== nextMap || !container.isConnected) return;
       const rect = container.getBoundingClientRect();
       const initialSample = observedWidth === null || observedHeight === null;
+      // Show/Hide changes the space available to an automatic fit. Ignore
+      // reflow from our own loading status and leave a manual camera alone.
+      const cardResized = cardMode !== details?.className && fittedCamera
+        && fittedCamera === JSON.stringify(camera()) && !nextMap.isMoving();
+      cardMode = details?.className;
       const sizeChanged = initialSample || Math.abs(rect.width - observedWidth) >= 0.5
-        || Math.abs(rect.height - observedHeight) >= 0.5;
+        || Math.abs(rect.height - observedHeight) >= 0.5 || cardResized;
       observedWidth = rect.width;
       observedHeight = rect.height;
       if (!sizeChanged) return;
@@ -1455,6 +1462,7 @@ export function createGeographicMapController({
     };
     resizeObserver = new ResizeObserver(resize);
     resizeObserver.observe(container);
+    if (details) resizeObserver.observe(details);
     window.addEventListener("resize", resize);
     return () => {
       window.removeEventListener("resize", resize);
@@ -1525,9 +1533,14 @@ export function createGeographicMapController({
         && interestRegions.exploration_plan_content_hash === activePlan?.content_hash
         && interestRegions.context?.day === selectedDay ? interestRegions : null;
       const search = currentInterest?.search_context;
+      const selectedStop = stops.features.find(feature => feature.properties.stop_id === selectedStopId
+        && feature.properties.plan_id === activePlanId);
       const latitudeSpan = search ? search.radius_km / 111.195 : 0;
       const longitudeSpan = search ? latitudeSpan / Math.cos(search.coordinate.latitude * Math.PI / 180) : 0;
       const interestPositions = currentInterest ? [
+        // The visitor area can be several miles from the itinerary pin. Frame
+        // both for this stop, without pulling a focused place back to the route.
+        ...(selectedStop && search?.stop_id === selectedStopId ? [selectedStop.geometry.coordinates] : []),
         ...(search ? [[search.coordinate.longitude - longitudeSpan, search.coordinate.latitude - latitudeSpan],
           [search.coordinate.longitude + longitudeSpan, search.coordinate.latitude + latitudeSpan]] : []),
         ...currentInterest.poi_predictions.map(point => [point.display_coordinate.longitude, point.display_coordinate.latitude]),
@@ -1558,18 +1571,28 @@ export function createGeographicMapController({
         get padding() {
           const pad = Math.min(54, Math.min(container.clientWidth, container.clientHeight) / 8);
           const stage = container.closest?.(".geographic-map-stage");
-          const bar = stage?.querySelector(".draft-bar:not(.is-idle)");
-          if (!bar) return pad;
+          if (!stage) return pad;
           const canvas = container.getBoundingClientRect();
-          const actions = bar.getBoundingClientRect();
-          // Mobile review controls live below the map. Reserve space only for
-          // an overlay that actually covers the lower edge of this canvas.
-          if (!actions.height || actions.top <= canvas.top || actions.top >= canvas.bottom) return pad;
+          // Fit the route between the controls on first selection, before any
+          // resize can recover an obscured marker. Mobile cards sit below it.
+          let top = pad, right = pad, bottom = pad;
+          const card = stage.querySelector(".destination-details")?.getBoundingClientRect();
+          if (card?.height && card.bottom > canvas.top && card.top < canvas.top + canvas.height / 2) {
+            if (card.height <= canvas.height / 2) {
+              top = Math.max(pad, Math.min(canvas.height * .3, card.bottom - canvas.top + 18));
+            } else if (card.left > canvas.left + canvas.width / 3) {
+              right = Math.max(pad, Math.min(canvas.width * .65, canvas.right - card.left + 18));
+            }
+          }
+          const actions = stage.querySelector(".draft-bar:not(.is-idle)")?.getBoundingClientRect();
           const legend = stage.querySelector(".map-legend")?.getBoundingClientRect();
-          const top = legend?.height && legend.top > canvas.top + canvas.height / 2
-            ? Math.min(actions.top, legend.top) : actions.top;
-          const bottom = Math.min(canvas.height * .45, canvas.bottom - top + 18);
-          return bottom > pad ? {top: pad, left: pad, right: pad, bottom} : pad;
+          const legendTop = legend?.height && legend.top > canvas.top + canvas.height / 2 ? legend.top : canvas.bottom;
+          const footerTop = actions?.height ? actions.top : legendTop;
+          if (footerTop > canvas.top && footerTop < canvas.bottom) {
+            const edge = Math.min(footerTop, legendTop);
+            bottom = Math.max(bottom, Math.min(canvas.height * .45, canvas.bottom - edge + 18));
+          }
+          return top > pad || right > pad || bottom > pad ? {top, left: pad, right, bottom} : pad;
         },
         maxZoom: 13,
         duration: 0,
@@ -1695,8 +1718,6 @@ export function createGeographicMapController({
         });
         return true;
       };
-      const selectedStop = stops.features.find(feature => feature.properties.stop_id === selectedStopId
-        && feature.properties.plan_id === activePlanId);
       const fitView = () => {
         nextMap.fitBounds(fittedBounds, fitBoundsOptions);
         rememberFit();

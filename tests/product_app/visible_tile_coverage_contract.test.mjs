@@ -84,6 +84,23 @@ test("camera padding scales to the actual pane instead of consuming half a narro
   assert.deepEqual(options(canvas).padding, {top:54, left:54, right:54, bottom:178});
   panel.top = 606;
   assert.equal(options(canvas).padding, 54, "a mobile panel below the canvas needs no extra inset");
+  const overlays = {
+    ".destination-details": {top:12, bottom:72, height:60, left:320},
+    ".map-accessibility-panel": {top:12, bottom:50, height:38, left:12},
+    ".map-legend": {top:555, bottom:586, height:31},
+  };
+  const pane = options({...canvas,
+    getBoundingClientRect: () => ({top:0, bottom:600, height:600, left:0, right:640, width:640}),
+    closest: () => ({querySelector: selector => overlays[selector] && {getBoundingClientRect: () => overlays[selector]}}),
+  });
+  assert.deepEqual(pane.padding, {top:90, left:54, right:54, bottom:63});
+  overlays[".destination-details"] = {top:12, bottom:552, height:540, left:320};
+  assert.deepEqual(pane.padding, {top:54, left:54, right:338, bottom:63});
+  overlays[".destination-details"] = {top:154, bottom:694, height:540, left:16};
+  overlays[".map-legend"] = {top:84, bottom:115, height:31};
+  assert.equal(pane.padding, 54, "a full-width reading view leaves only the strip above the legend visible");
+  for (const box of Object.values(overlays)) { box.top += 600; box.bottom += 600; }
+  assert.equal(pane.padding, 54, "no space lost when the same controls stack below a mobile map");
   assert.ok(source.includes("{ bounds: fittedBounds, fitBoundsOptions }"));
   const construction = source.match(/new window\.maplibregl\.Map\((\{[\s\S]*?\n      \})\)/);
   assert.ok(construction, "Map construction must retain the canonical fit options");
