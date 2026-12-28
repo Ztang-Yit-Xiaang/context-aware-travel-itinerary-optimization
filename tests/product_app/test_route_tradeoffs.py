@@ -310,6 +310,34 @@ def test_quoted_destination_cannot_come_from_another_trip_or_drop_the_current_re
     assert explicit.stay_quote and explicit.only_quote
 
 
+@pytest.mark.parametrize(
+    "message,quote,temporary",
+    [
+        ("這趟也想去 Point Lobos，能不能想幾種不同的走法，放在一起讓我比較一下？", None, False),
+        ("這趟也想去 Point Lobos，比較一下路線", "這趟", False),
+        ("这趟还想去 Point Lobos，给我几种走法", "这趟还想去 Point Lobos", False),
+        ("在这次行程里，我想加上 Point Lobos，帮我比较几条路线", "这次行程", False),
+        ("就這趟也想去 Point Lobos，比較一下走法", None, True),
+        ("這次想加 Point Lobos，哪幾條路適合？", None, True),
+        ("這趟也想去 Point Lobos，僅這一次，比較一下路線", "這趟", True),
+        ("這趟也想去 Point Lobos，僅這一趟，幫我比較一下", None, True),
+        ("這趟也想去 Point Lobos，請不要記住我的選擇", None, True),
+        ("這趟也想去 Point Lobos，是替朋友選的，給我幾種走法", None, True),
+        ("這趟也想去 Point Lobos，比較一下路線，別記住", None, True),
+        ("這趟也想去 Point Lobos，這次不要参考偏好", None, True),
+        ("這趟也想去 Point Lobos，替同事看看路線", "替同事", True),
+    ],
+)
+def test_trip_reference_is_not_a_one_off_route_choice(message, quote, temporary):
+    from itinerary_system.product_app.copilot_answers import TravelTurn
+
+    query = route_options.route_request("Compare routes with Point Lobos").model_copy(update={"temporary_quote": quote})
+    reading = TravelTurn.model_construct(
+        routes=query, action="discuss", minutes=None, place_name=None, destination_day=None
+    )
+    assert route_options.grounded_request(reading, message).temporary is temporary
+
+
 def test_keep_budget_scope_when_a_new_visit_is_on_a_different_day():
     from test_trip_forecast import _indoor_context
 
