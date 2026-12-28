@@ -1,5 +1,5 @@
-import { addInterestAreaLayers, addInterestPointLayers } from "./interest-regions.js?v=14bfede30606493b";
-import { stayDays } from "./trip-summary.js?v=14bfede30606493b";
+import { addInterestAreaLayers, addInterestPointLayers } from "./interest-regions.js?v=d1dcb2b293e9b64c";
+import { stayDays } from "./trip-summary.js?v=d1dcb2b293e9b64c";
 
 const EXPECTED_GEOGRAPHY_SCHEMA = "product-geography-v2";
 const EXPECTED_MAP_SCHEMA = "product-map-configuration-v2";

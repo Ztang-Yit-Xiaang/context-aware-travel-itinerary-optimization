@@ -1,6 +1,6 @@
-import { state, workspaceStorage } from "./client-state.js?v=14bfede30606493b";
-import { toast } from "./dom.js?v=14bfede30606493b";
-import { acceptedPlan, findRouteLeg, selectedDraftWaypoint } from "./plan-view.js?v=14bfede30606493b";
+import { state, workspaceStorage } from "./client-state.js?v=d1dcb2b293e9b64c";
+import { toast } from "./dom.js?v=d1dcb2b293e9b64c";
+import { acceptedPlan, findRouteLeg, selectedDraftWaypoint } from "./plan-view.js?v=d1dcb2b293e9b64c";
 
 const interestPreferencesKey = () => `itinerary-repair-copilot.interest.v1:${state.session.trip_id}`;
 function saveInterestPreferences() {

@@ -1,7 +1,7 @@
-import { SKIP_HISTORY, normalizeRoute, state } from "./client-state.js?v=14bfede30606493b";
-import { accountName, appRouteUrl, currentAppPath, signOutHosted } from "./deployment-client.js?v=14bfede30606493b";
-import { resetInterestRegions } from "./discovery-state.js?v=14bfede30606493b";
-import { $, $$, savePendingMutationInput, toast } from "./dom.js?v=14bfede30606493b";
+import { SKIP_HISTORY, normalizeRoute, state } from "./client-state.js?v=d1dcb2b293e9b64c";
+import { accountName, appRouteUrl, currentAppPath, signOutHosted } from "./deployment-client.js?v=d1dcb2b293e9b64c";
+import { resetInterestRegions } from "./discovery-state.js?v=d1dcb2b293e9b64c";
+import { $, $$, savePendingMutationInput, toast } from "./dom.js?v=d1dcb2b293e9b64c";
 
 export function createControls({
   copilot, forecast, navigate, renderAll, bindWorkspaceSynchronization, selectContext, addDraft,
