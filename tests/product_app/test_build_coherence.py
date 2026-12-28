@@ -38,6 +38,52 @@ def test_build_fingerprint_binds_product_registry_route_registration_and_descrip
     assert runtime_module.product_build_id(tmp_path) != third
 
 
+def test_module_request_scans_each_source_directory_once_and_checks_for_changes(tmp_path, monkeypatch):
+    import os
+    from collections import Counter
+
+    system = tmp_path / "src/itinerary_system"
+    product = system / "product_app"
+    scripts = product / "static/js"
+    scripts.mkdir(parents=True)
+    (system / "plans").mkdir()
+    (product / "__pycache__").mkdir()
+    files = {
+        scripts / "app.js",
+        scripts / "client-state.js",
+        product / "api.py",
+        system / "plans/diff.py",
+        system / "interest_model.py",
+        system / "interest_surface.py",
+    }
+    for path in files | {product / "__pycache__/extra.py", scripts / "ignore.txt", system / "other.js"}:
+        path.write_text("test", encoding="utf-8")
+
+    original = os.scandir
+    visited = Counter()
+
+    def counted(folder):
+        if Path(folder).is_relative_to(system):
+            visited[Path(folder)] += 1
+        return original(folder)
+
+    monkeypatch.setattr(os, "scandir", counted)
+    signature = runtime_module._build_stat_signature(tmp_path)
+    assert visited == Counter([system, product, scripts.parent, scripts, system / "plans"])
+    assert Counter(Path(path) for path, _, _ in signature if Path(path).is_relative_to(system)) == Counter(files)
+    for path, mtime, size in signature:
+        if Path(path) in files:
+            stat = Path(path).stat()
+            assert (mtime, size) == (stat.st_mtime_ns, stat.st_size)
+
+    module = scripts / "new-panel.js"
+    module.write_text("export default 1", encoding="utf-8")
+    changed = runtime_module._build_stat_signature(tmp_path)
+    assert set(changed) - set(signature) == {(str(module), module.stat().st_mtime_ns, module.stat().st_size)}
+    module.unlink()
+    assert runtime_module._build_stat_signature(tmp_path) == signature
+
+
 def test_build_fingerprint_accepts_a_relative_repository_root(tmp_path, monkeypatch):
     configs = tmp_path / "configs"
     configs.mkdir()

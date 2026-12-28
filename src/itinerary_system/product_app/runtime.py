@@ -5,11 +5,13 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import os
 import re
 import threading
 import time
 import urllib.error
 import urllib.request
+from collections.abc import Iterator
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -52,7 +54,7 @@ BUILD_FINGERPRINT_SUFFIXES = frozenset(
 )
 
 
-def _build_candidates(repository_root: Path) -> list[Path]:
+def _build_entries(repository_root: Path) -> Iterator[Path | os.DirEntry[str]]:
     """Every file whose bytes make up the browser/backend contract of one server process."""
 
     product_root = repository_root / "src" / "itinerary_system" / "product_app"
@@ -75,36 +77,52 @@ def _build_candidates(repository_root: Path) -> list[Path]:
     except (OSError, ValueError):
         # The registration bytes (or missing-file marker) still affect the identity.
         pass
-    candidates.extend(
-        path
-        for path in product_root.rglob("*")
-        if path.is_file() and "__pycache__" not in path.parts and path.suffix.lower() in BUILD_FINGERPRINT_SUFFIXES
-    )
+    yield from candidates
+    registered = {os.path.normcase(path) for path in candidates}
+
+    # Every module request still checks the entire build. A directory entry
+    # can supply its metadata without a second filesystem lookup on Windows.
+    def scan(folder: Path, *, product: bool) -> Iterator[os.DirEntry[str]]:
+        with os.scandir(folder) as entries:
+            for entry in entries:
+                if entry.is_dir(follow_symlinks=False):
+                    child = Path(entry.path)
+                    if entry.name != "__pycache__" and child != product_root:
+                        yield from scan(child, product=product)
+                    continue
+                if product:
+                    include = Path(entry.name).suffix.lower() in BUILD_FINGERPRINT_SUFFIXES
+                else:
+                    include = (
+                        os.path.normcase(entry.name).endswith(".py") and os.path.normcase(entry.path) not in registered
+                    )
+                if include and entry.is_file():
+                    yield entry
+
     # Previews also execute imported plan, routing, evaluator and solver modules.
-    # Bind their Python source so a live edit cannot mix backend generations.
-    candidates.extend(
-        path
-        for path in (repository_root / "src" / "itinerary_system").rglob("*.py")
-        if path.is_file()
-        and "__pycache__" not in path.parts
-        and not path.is_relative_to(product_root)
-        and path not in candidates
-    )
-    return sorted(candidates)
+    for source in (product_root, product_root.parent):
+        if source.is_dir():
+            yield from scan(source, product=source == product_root)
+
+
+def _build_candidates(repository_root: Path) -> list[Path]:
+    """Keep the original path ordering for the byte-level build ID."""
+    return sorted(Path(entry) for entry in _build_entries(repository_root))
 
 
 def _build_stat_signature(repository_root: Path) -> tuple[tuple[str, int | None, int | None], ...]:
     """Paths, sizes and modification times of the build files, read without opening them."""
 
     signature = []
-    for path in _build_candidates(repository_root):
+    for entry in _build_entries(repository_root):
+        name = os.fspath(entry)
         try:
-            stat = path.stat()
+            stat = entry.stat()
         except OSError:
-            signature.append((str(path), None, None))
+            signature.append((name, None, None))
         else:
-            signature.append((str(path), stat.st_mtime_ns, stat.st_size))
-    return tuple(signature)
+            signature.append((name, stat.st_mtime_ns, stat.st_size))
+    return tuple(sorted(signature, key=lambda row: row[0]))
 
 
 def product_build_id(repository_root: Path) -> str:
