@@ -236,6 +236,7 @@ def test_exact_authorization_for_menu_siblings_only():
     assert dict(params, overnight_ids=[]) == bundles[0]["parameters"]
     for forged in [
         dict(params, day_time_limit=311),
+        dict(params, route_objective="drive"),
         dict(params, overnight_ids=["unoffered"]),
         dict(params, every_day=False),
     ]:
@@ -502,3 +503,66 @@ def test_one_off_pick_withdraws_preview_and_stays_out_of_followups(tmp_path):
     assert route_options.route_pick(owner, profile, "Route 1")[1].temporary_choice
     preview(repo, owner, offer, bundles, 0)
     assert not repo.travel_profile(owner.session_id).route_choices
+
+
+def test_unlocked_comparison_is_independent_of_the_previous_trip(tmp_path, monkeypatch):
+    import test_accepted_plan_rules as accepted
+
+    from itinerary_system.product_app import trip_forecast, trip_replanner
+    from itinerary_system.product_app.trip_planning import POINT_LOBOS, PersonalTripParameters, validate_trip_parameters
+
+    monkeypatch.setattr(trip_replanner, "read_official_sources", accepted._official)
+    original = accepted._compiler(accepted._StraightRoads())
+    original.planning_state_root = tmp_path
+    stops = ["uc_berkeley", "yosemite_national_park", "stearns_wharf", "griffith_observatory"]
+    brief = PersonalTripParameters(
+        start_city="San Francisco",
+        end_city="Los Angeles",
+        total_days=4,
+        pace="active",
+        required_place_ids=stops,
+        visit_days={k: day for day, k in enumerate(stops, 1)},
+        visit_minutes={},
+        verify_official=True,
+    )
+    # An earlier save kept the first hotel. A new brief has no such lock.
+    added = [{"place_id": POINT_LOBOS, "day": 1}]
+    previous, base = accepted._replan(original, brief)
+    saved, _ = accepted._replan(previous, route_options._parameters(base, added, True))
+    _, displayed = accepted._replan(saved, brief)
+    assert not displayed["parameters"].get("overnight_ids")
+    pool = route_options._pool(saved, displayed, TravelProfile(), POINT_LOBOS)
+    assert pool[0]["place_id"] == POINT_LOBOS and pool[0]["day"] == 1
+
+    def compare(compiler, keep):
+        cards, _ = route_options._compare(compiler, displayed, pool, POINT_LOBOS, keep, one_only=True)
+        return cards
+
+    reference = compare(original, False)
+    assert len(reference) == 2 and 0 < reference[1].drive - reference[0].drive < 45
+    actual = compare(saved, False)
+    assert [(c.drive, c.signature) for c in actual] == [(c.drive, c.signature) for c in reference]
+    assert actual[0].changed_nights and not actual[1].changed_nights
+    locked = compare(saved, True)
+    assert len(locked) == 1 and locked[0].signature == actual[1].signature
+    assert locked[0].parameters.overnight_ids == indoor_options._nights(displayed)
+    # An ordinary timed edit or an older signed card still minimizes churn.
+    ordinary = actual[0].parameters.model_dump(exclude={"route_objective"})
+    params = validate_trip_parameters(ordinary)
+    assert params.model_dump() == ordinary and not params.overnight_ids
+    _, kept = accepted._replan(saved, params)
+    assert route_options.route_signature(kept) == actual[1].signature
+    for card in actual:
+        raw = card.model_dump()
+        assert raw["parameters"]["route_objective"] == "drive"
+        assert RouteOption.model_validate(raw) == card
+        params = validate_trip_parameters(raw["parameters"])
+        proposal = indoor_options._evaluate(saved, params)
+        assert proposal.state == "eligible"
+        child = proposal.runtime_execution["planning_bundle"]
+        assert route_options.route_signature(child) == card.signature
+        trip_replanner.validate_planning_bundle(saved.parent_plan, child)
+        rescheduled = trip_forecast._change(child, "2027-06-02")
+        assert "route_objective" not in rescheduled
+        assert rescheduled["overnight_ids"] == params.overnight_ids
+        assert rescheduled["day_drive_limit"] == params.day_drive_limit

@@ -52,6 +52,7 @@ from .trip_planning import (
     IndividualizedTripParameters,
     MapTripParameters,
     PersonalTripParameters,
+    RouteComparisonParameters,
     TripPlanParameters,
     pace_limits,
     resolve_trip_profile,
@@ -1250,6 +1251,9 @@ def compile_trip_replan(compiler, operations, *, read_only=False, refresh_expire
             revising = (
                 compiler.parent_plan.get("parent_plan_id") is not None
                 and (not fresh or isinstance(parameters, CheckedTripParameters))
+                # The comparison already solves a fixed-hotel alternative.
+                # A previous trip's stay penalty can erase the shorter route.
+                and not isinstance(parameters, RouteComparisonParameters)
                 and fixed_days is None
                 and not getattr(parameters, "additional_yosemite_days", 0)
             )

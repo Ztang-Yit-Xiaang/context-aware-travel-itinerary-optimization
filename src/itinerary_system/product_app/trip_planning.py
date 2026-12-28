@@ -402,6 +402,12 @@ class DayFitParameters(CheckedTripParameters):
         return self
 
 
+class RouteComparisonParameters(DayFitParameters):
+    """A whole-route comparison prices hotel changes at ranking time, not twice."""
+
+    route_objective: Literal["drive"]
+
+
 class MapVisit(BaseModel):
     """A requested visit. Only the router can supply the road access point."""
 
@@ -663,7 +669,9 @@ def validate_trip_parameters(parameters: Any) -> TripPlanParameters:
     if type(parameters) is not dict:
         raise ValueError("trip_planning_parameters_invalid")
     model = (
-        DayFitParameters
+        RouteComparisonParameters
+        if "route_objective" in parameters
+        else DayFitParameters
         if "timed_id" in parameters
         else IndoorTripParameters
         if "indoor_id" in parameters

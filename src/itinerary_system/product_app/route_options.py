@@ -19,8 +19,8 @@ from .route_learning import route_score, route_weights
 from .travel_preferences import _SITUATIONAL, PreferenceEvent, RouteOption, RouteOptions, TravelProfile
 from .trip_planning import (
     STOPS_PER_DAY,
-    DayFitParameters,
     PersonalTripParameters,
+    RouteComparisonParameters,
     pace_limits,
     validate_trip_parameters,
 )
@@ -219,8 +219,9 @@ def _parameters(bundle, visits, lock):
     total = old.get("day_time_limit")
     limited = drive is not None or total is not None
     focus = (old.get("timed_id") or old.get("indoor_id")) if limited else visits[0]["place_id"]
-    return DayFitParameters(
+    return RouteComparisonParameters(
         **base,
+        route_objective="drive",
         timed_id=focus,
         overnight_ids=checked._nights(bundle) if lock else [],
         day_drive_limit=drive if limited else int(pace_limits(validate_trip_parameters(old))[0]),
