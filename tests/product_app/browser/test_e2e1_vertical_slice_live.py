@@ -1349,7 +1349,7 @@ def test_route_aware_candidate_discovery_stages_and_renders_exact_child(
 
 
 @pytest.mark.skipif(not BASE_URL, reason="Set PRODUCT_E2E_BASE_URL to the live loopback app")
-def test_default_auto_preview_stages_both_edits_without_saving() -> None:
+def test_default_auto_preview_stages_both_edits_without_saving(tmp_path: Path) -> None:
     """The same compound request as the refusal case, with a real destination day."""
     with sync_playwright() as runtime:
         browser = runtime.chromium.launch(**({"executable_path": str(CHROME)} if CHROME.is_file() else {}))
@@ -1387,6 +1387,8 @@ def test_default_auto_preview_stages_both_edits_without_saving() -> None:
             assert "stearns_wharf" not in rendered["rendered_marker_ids"]
             expect(page.locator('.day-card[data-day="2"]')).to_contain_text("Yosemite")
             expect(page.locator('.day-card[data-day="5"]')).to_contain_text("Weather")
+            evidence = Path(os.environ.get("PRODUCT_E2E_EVIDENCE_DIR", tmp_path))
+            _capture_ready(page, evidence / "compound_preview.png")
             assert not saves and not errors
         finally:
             browser.close()

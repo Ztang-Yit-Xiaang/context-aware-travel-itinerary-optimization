@@ -45,7 +45,7 @@ DISPOSABLE = os.environ.get("PRODUCT_E2E_MAP_RECOVERY_DISPOSABLE") == "1"
 
 
 @pytest.mark.skipif(not BASE_URL or not DISPOSABLE, reason="Requires a disposable local product app")
-def test_map_canvas_stays_connected_while_editing_and_opening_copilot():
+def test_map_canvas_stays_connected_while_editing_and_opening_copilot(tmp_path: Path):
     with sync_playwright() as runtime:
         browser = runtime.chromium.launch(
             headless=True, **({"executable_path": str(CHROME)} if CHROME.is_file() else {})
@@ -124,6 +124,8 @@ def test_map_canvas_stays_connected_while_editing_and_opening_copilot():
                 timeout=30_000,
             )
             assert page.evaluate("window.jump.empty") == 0
+            evidence = Path(os.environ.get("PRODUCT_E2E_MAP_RECOVERY_EVIDENCE_DIR", tmp_path))
+            _capture_ready(page, evidence / "continuous_canvas.png")
             assert not errors
         finally:
             browser.close()

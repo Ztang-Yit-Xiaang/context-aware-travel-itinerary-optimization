@@ -65,6 +65,22 @@ def test_separate_replacement_network_domains_cannot_share_or_hide_failure_proof
         verifier._verify_cohort_map_network(tmp_path / "network_evaluated", BASE, expected, lifecycles=lifecycles)
 
 
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"expected_revision": True},
+        {"expected_revision": -1},
+        {"expected_revision": 2.0},
+        {"include_edit_review": 1},
+        {"unexpected": True},
+    ],
+)
+def test_review_preview_rejects_ambiguous_or_unexpected_fields(changes):
+    body = {"expected_revision": 2, "include_edit_review": True}
+    assert verifier._is_review_preview(body)
+    assert not verifier._is_review_preview({**body, **changes})
+
+
 def stale_network_inputs(tmp_path):
     import hashlib
 
@@ -74,7 +90,15 @@ def stale_network_inputs(tmp_path):
         "plan_id": "child",
         "content_hash": "child-hash",
         "stops": {"type": "FeatureCollection", "features": [{"type": "Feature", "properties": {"stop_id": "stop"}}]},
-        "validated_legs": {"type": "FeatureCollection", "features": []},
+        "validated_legs": {
+            "type": "FeatureCollection",
+            "features": [
+                {
+                    "geometry": {"type": "LineString", "coordinates": [[-122, 37], [-121.9999, 36.999799]]},
+                    "properties": {},
+                }
+            ],
+        },
     }
     ack = {
         "active_plan_id": "child",
@@ -93,8 +117,15 @@ def stale_network_inputs(tmp_path):
         "geography_plan": geometry,
         "compiled_request": {"source_request_id": "request-newer"},
     }
-    newer = {"session": {"session_id": session}, "proposal": proposal}
-    old_request, new_request = {"expected_revision": 2}, {"expected_revision": 3}
+    # Capture the wire response independently of the map's expanded coordinate hash above.
+    geometry["validated_legs"]["features"][0]["geometry"] = {"type": "LineString", "line_index": 0}
+    newer = {
+        "session": {"session_id": session},
+        "proposal": proposal,
+        "map_lines_v1": [{"deltas": [-122000000, 37000000, 100, -201]}],
+    }
+    old_request = {"expected_revision": 2, "include_edit_review": True}
+    new_request = {"expected_revision": 3, "include_edit_review": True}
     older = {"detail": "stale_session_revision"}
     first, second = receipt({}), receipt({})
     for item, request, response, status, time in (
@@ -175,6 +206,9 @@ def stale_network_inputs(tmp_path):
         "revision_order",
         "negative_revision",
         "old_request_rehashed",
+        "false_review",
+        "missing_review",
+        "packed_road_rehashed",
         "response_order",
         "before_release_changed",
         "source_request_id",
@@ -245,8 +279,24 @@ def test_only_exact_declared_stale_preview_409_is_partitioned_without_weakening_
             request_body_sha256=hashlib.sha256(body.encode()).hexdigest(),
             request_original_body_sha256=hashlib.sha256(body.encode()).hexdigest(),
         )
-    elif fault == "old_request_rehashed":
-        body = json.dumps({"expected_revision": 1})
+    elif fault == "packed_road_rehashed":
+        response = data["preview_b_response.json"]
+        response["map_lines_v1"][0]["deltas"][2] += 1
+        body = json.dumps(response)
+        second.update(
+            response_body_utf8=body,
+            response_body_sha256=hashlib.sha256(body.encode()).hexdigest(),
+            response_original_body_sha256=hashlib.sha256(body.encode()).hexdigest(),
+        )
+    elif fault in {"old_request_rehashed", "false_review", "missing_review"}:
+        request = data["preview_a_request.json"]
+        if fault == "false_review":
+            request["include_edit_review"] = False
+        elif fault == "missing_review":
+            del request["include_edit_review"]
+        else:
+            request = {**request, "expected_revision": 1}
+        body = json.dumps(request)
         first.update(
             request_body_utf8=body,
             request_body_sha256=hashlib.sha256(body.encode()).hexdigest(),
@@ -261,7 +311,13 @@ def test_only_exact_declared_stale_preview_409_is_partitioned_without_weakening_
     elif fault == "unrelated_post_partition":
         raw["url"] = raw["url"].replace("/preview", "/draft/operations")
     write_cohort(tmp_path / "stale_response", data)
-    if fault:
+    if fault == "packed_road_rehashed":
+        with pytest.raises(verifier.E2E1VerificationError, match="e2e1_journey_render_identity_invalid"):
+            verifier._verify_stale(tmp_path, verifier._load)
+    elif fault in {"false_review", "missing_review"}:
+        with pytest.raises(verifier.E2E1VerificationError, match="e2e1_stale_http_boundary_unbound"):
+            verifier._verify_stale(tmp_path, verifier._load)
+    elif fault:
         with pytest.raises((verifier.E2E1VerificationError, network_core.E2E1VerificationError)):
             verifier._verify_stale(tmp_path, verifier._load)
     else:

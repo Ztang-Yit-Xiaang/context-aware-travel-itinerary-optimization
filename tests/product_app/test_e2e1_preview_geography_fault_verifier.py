@@ -485,7 +485,7 @@ def test_geometry_gate_registration_and_missing_receipts_remain_fail_closed():
     assert spec["scenario"] == "preview_geography_fault"
     suite = next(row for row in aggregate.SUITES if row[0] == "preview-geography-fault")
     assert suite[2] == tuple(verifier.TEST + "[" + kind + "]" for kind in verifier.CASES)
-    assert aggregate.EXPECTED_TEST_COUNT == 72 and len(aggregate.SUITES) == 23
+    assert aggregate.EXPECTED_TEST_COUNT == 74 and len(aggregate.SUITES) == 23
     assert {
         "scripts/verify_e2e1_preview_geography_fault.py",
         "tests/product_app/browser/build_coherence_fixture.py",

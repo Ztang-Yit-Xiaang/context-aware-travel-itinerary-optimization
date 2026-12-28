@@ -28,7 +28,7 @@ def test_only_repository_known_recovery_suite_can_be_selected(monkeypatch) -> No
 def test_default_suite_remains_the_original_vertical_slice(monkeypatch) -> None:
     monkeypatch.setattr(runner.sys, "argv", ["runner"])
     assert runner.parse_args().browser_test == "vertical-slice"
-    assert len(runner.SCENARIOS) == 6  # Includes seven journeys: two share registered_replacement.
+    assert len(runner.SCENARIOS) == 6  # Eight journeys. Three share registered_replacement.
     assert runner.BROWSER_TEST.endswith("test_e2e1_vertical_slice_live.py")
 
 
