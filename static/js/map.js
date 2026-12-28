@@ -1,4 +1,4 @@
-import { createGeographicMapController } from "./map-controller-v2.js?v=dec4427cc78a1e01";
+import { createGeographicMapController } from "./map-controller-v2.js?v=9d48424d141dbd50";
 
 // Expand this response's road table before selection, comparison or export.
 // Never share mutable GeoJSON between the original, accepted and preview plans.
@@ -726,6 +726,8 @@ export async function renderGeographicMap({
       && verified.activePlanId === planId && verified.activePlanContentHash === plan.content_hash
       && verified.activeGeometryHash === container.dataset.renderedGeometryHash) {
     drawnView.onStatus = onStatus;
+    // An impact receipt keeps the canvas but replaces the card it must fit beside.
+    activeController.refreshDetails();
     onStatus(verified);
     return drawnView.render;
   }
