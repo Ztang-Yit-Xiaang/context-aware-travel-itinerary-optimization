@@ -325,6 +325,65 @@ class AcceptanceStore:
         except (OSError, ValueError):
             raise AcceptanceError("acceptance_store_unavailable", 503) from None
 
+    def compact_snapshots(self, trip_id: str, *, enough: Callable[[], bool]) -> bool:
+        """Re-encode committed evidence under the trip lock. Never repair a damaged history here."""
+        self._validate_identifier(trip_id, "acceptance_trip_invalid")
+        try:
+            with self._lock(trip_id):
+                if self._transaction_path(trip_id).exists():
+                    return False
+                try:
+                    pointer = self._read_pointer_locked(trip_id)
+                    history = self._history_locked(trip_id)
+                except (ValueError, TypeError, RecursionError):
+                    return False
+                if (
+                    not history
+                    or pointer["revision"] != len(history)
+                    or pointer["decision_id"] != history[-1]["decision_id"]
+                    or any(row["trip_id"] != trip_id or row["run_id"] != pointer["run_id"] for row in history)
+                ):
+                    return False
+                for row in history:
+                    if row["snapshot_content_hash"] and self._compact_snapshot_locked(row) and enough():
+                        return True
+        except StateLockTimeoutError:
+            # An active edit takes priority over optional storage maintenance.
+            return False
+        return False
+
+    def _compact_snapshot_locked(self, row: dict[str, Any]) -> bool:
+        path = self._snapshot_path(row["decision_id"])
+        if path.is_symlink() or not path.is_file() or not 64 * 1024 <= path.stat().st_size <= MAX_FILE_BYTES:
+            return False
+        raw = path.read_bytes()
+        try:
+            snapshot = json.loads(raw.decode("utf-8"))
+            if not isinstance(snapshot, dict) or snapshot.get("schema_version") != SNAPSHOT_SCHEMA_VERSION:
+                return False
+            self._validate_snapshot(snapshot)
+        except (ValueError, TypeError, RecursionError):
+            return False
+        if (
+            any(snapshot[field] != row[field] for field in ("decision_id", "trip_id", "run_id"))
+            or snapshot["content_hash"] != row["snapshot_content_hash"]
+            or snapshot["plan"]["plan_id"] != row["selected_plan_id"]
+            or snapshot["plan"]["content_hash"] != row["selected_plan_content_hash"]
+        ):
+            return False
+        envelope = {
+            "schema_version": _COMPRESSED_SNAPSHOT,
+            "raw_bytes": len(raw),
+            "raw_sha256": hashlib.sha256(raw).hexdigest(),
+            "zlib_base64": base64.b64encode(zlib.compress(raw, level=3)).decode("ascii"),
+        }
+        if len(LocalStateLayout._json_text(envelope)) >= len(raw):
+            return False
+        if _unpack_snapshot(envelope) != raw:
+            raise AcceptanceError("acceptance_snapshot_invalid")
+        LocalStateLayout._atomic_json_write(path, envelope)
+        return True
+
     def load_snapshot(self, decision_id: str) -> dict[str, Any]:
         if _DECISION_ID.fullmatch(decision_id) is None:
             raise AcceptanceError("acceptance_decision_invalid", 422)

@@ -881,8 +881,8 @@ class ProductService(PlacesServiceMixin, CopilotServiceMixin):
         session's proposal names it), and any other request is computed again if asked. Only if
         ``enough()`` still says the store is short do idle sessions go, and then only the ones
         that hold no draft, preview, accepted change or chat. A visitor who comes back inside
-        the session lifetime finds their work; when nothing safe is left to free, the caller
-        refuses new writes instead.
+        the session lifetime finds their work. The shared trial can then compact committed
+        visitor snapshots losslessly before refusing new writes.
         """
 
         def drop_unreferenced_requests(proposals: list[dict[str, Any]]) -> None:
@@ -911,6 +911,10 @@ class ProductService(PlacesServiceMixin, CopilotServiceMixin):
             self.workspace.reclaim_idle_sessions(evict=empty, enough=enough)
             if self.isolate_session_trips:
                 self._discard_departed_visitor_trips()
+        if self.isolate_session_trips and enough is not None and not enough():
+            for trip_id in sorted(self.workspace.live_trip_ids()):
+                if VISITOR_TRIP_MARKER in trip_id and self.acceptance.compact_snapshots(trip_id, enough=enough):
+                    break
 
     def create_session(self, run_id: str, *, read_only_geography: bool = False) -> tuple[Any, str, dict[str, Any]]:
         bundle, view = self.load(run_id)
