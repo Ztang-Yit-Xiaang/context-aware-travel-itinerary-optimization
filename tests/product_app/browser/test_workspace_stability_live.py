@@ -164,6 +164,45 @@ def metric_footer_reachability(page, root, initial, *, capture_end=False):
     assert detail["visible_ratio"] >= 0.98 and all(point["unoccluded"] for point in detail["points"])
 
 
+def _probe_selected_marker(page, root: Path, label: str, *, check: bool) -> None:
+    position = page.evaluate(
+        """() => {
+      const map = """
+        + CURRENT_MAP
+        + """;
+      const container = document.querySelector('#geographic-map');
+      const stopId = document.querySelector('[data-geo-stop][aria-pressed=true]')?.dataset.geoStop;
+      const feature = map.getStyle().sources['v2-stops'].data.features.find(item =>
+        item.properties.stop_id === stopId && item.properties.plan_id === container.dataset.renderedMapPlanId);
+      if (!feature) return {stop_id:stopId, feature_found:false};
+      const point = map.project(feature.geometry.coordinates), rect = container.getBoundingClientRect();
+      const probes = [[0,0],[-10,0],[10,0],[0,-10],[0,10]].map(([dx,dy]) => {
+        const x=point.x+dx,y=point.y+dy,hit=document.elementFromPoint(rect.left+x,rect.top+y);
+        return {x,y,unoccluded:hit===map.getCanvas(),
+          hit:hit?{tag:hit.tagName,id:hit.id,class_name:hit.className}:null};
+      });
+      const center=map.getCenter(), workspace=document.querySelector('#workspace-content');
+      return {stop_id:stopId, feature_found:true, plan_id:feature.properties.plan_id,
+        coordinates:feature.geometry.coordinates, x:point.x, y:point.y, width:rect.width, height:rect.height,
+        container_rect:{left:rect.left,top:rect.top,right:rect.right,bottom:rect.bottom},
+        viewport_position:{x:rect.left+point.x,y:rect.top+point.y},
+        root_scroll:{left:document.scrollingElement.scrollLeft,top:document.scrollingElement.scrollTop},
+        workspace_scroll:{left:workspace.scrollLeft,top:workspace.scrollTop},
+        camera:{center:[center.lng,center.lat],zoom:map.getZoom(),bearing:map.getBearing(),pitch:map.getPitch()},
+        visibility_probes:probes,
+        rendered_stop_ids:map.queryRenderedFeatures(point,{layers:['v2-stops-selected-day']})
+          .map(item=>item.properties.stop_id), observed_at:new Date().toISOString()};
+    }"""
+    )
+    _write_json(root / f"{label}.selected_marker.json", position)
+    if check:
+        assert position["feature_found"], position
+        assert 12 <= position["x"] <= position["width"] - 12, position
+        assert 12 <= position["y"] <= position["height"] - 12, position
+        assert position["stop_id"] in position["rendered_stop_ids"], position
+        assert all(probe["unoccluded"] for probe in position["visibility_probes"]), position
+
+
 @pytest.mark.skipif(not BASE_URL, reason="Requires isolated real application server")
 @pytest.mark.parametrize("width,height", [(1440, 900), (1280, 800), (1024, 768), (390, 844)])
 def test_workspace_navigation_focus_and_map_identity(tmp_path: Path, width: int, height: int) -> None:
@@ -306,42 +345,7 @@ def test_workspace_navigation_focus_and_map_identity(tmp_path: Path, width: int,
                 assert value["document_width"] <= value["viewport_width"] + 1
                 ready = json.loads((root / f"{label}.readiness.json").read_text(encoding="utf-8"))
                 if not mobile and (label.startswith("copilot_") or label == "after_module_switching"):
-                    position = page.evaluate(
-                        """() => {
-                      const map = """
-                        + CURRENT_MAP
-                        + """;
-                      const container = document.querySelector('#geographic-map');
-                      const stopId = document.querySelector('[data-geo-stop][aria-pressed=true]')?.dataset.geoStop;
-                      const feature = map.getStyle().sources['v2-stops'].data.features.find(item =>
-                        item.properties.stop_id === stopId && item.properties.plan_id === container.dataset.renderedMapPlanId);
-                      if (!feature) return {stop_id:stopId, feature_found:false};
-                      const point = map.project(feature.geometry.coordinates), rect = container.getBoundingClientRect();
-                      const probes = [[0,0],[-10,0],[10,0],[0,-10],[0,10]].map(([dx,dy]) => {
-                        const x=point.x+dx,y=point.y+dy,hit=document.elementFromPoint(rect.left+x,rect.top+y);
-                        return {x,y,unoccluded:hit===map.getCanvas(),
-                          hit:hit?{tag:hit.tagName,id:hit.id,class_name:hit.className}:null};
-                      });
-                      const center=map.getCenter(), workspace=document.querySelector('#workspace-content');
-                      return {stop_id:stopId, feature_found:true, plan_id:feature.properties.plan_id,
-                        coordinates:feature.geometry.coordinates, x:point.x, y:point.y, width:rect.width, height:rect.height,
-                        container_rect:{left:rect.left,top:rect.top,right:rect.right,bottom:rect.bottom},
-                        viewport_position:{x:rect.left+point.x,y:rect.top+point.y},
-                        root_scroll:{left:document.scrollingElement.scrollLeft,top:document.scrollingElement.scrollTop},
-                        workspace_scroll:{left:workspace.scrollLeft,top:workspace.scrollTop},
-                        camera:{center:[center.lng,center.lat],zoom:map.getZoom(),bearing:map.getBearing(),pitch:map.getPitch()},
-                        visibility_probes:probes,
-                        rendered_stop_ids:map.queryRenderedFeatures(point,{layers:['v2-stops-selected-day']})
-                          .map(item=>item.properties.stop_id), observed_at:new Date().toISOString()};
-                    }"""
-                    )
-                    _write_json(root / f"{label}.selected_marker.json", position)
-                    if label.startswith("copilot_"):
-                        assert position["feature_found"], position
-                        assert 12 <= position["x"] <= position["width"] - 12, position
-                        assert 12 <= position["y"] <= position["height"] - 12, position
-                        assert position["stop_id"] in position["rendered_stop_ids"], position
-                        assert all(probe["unoccluded"] for probe in position["visibility_probes"]), position
+                    _probe_selected_marker(page, root, label, check=label.startswith("copilot_"))
                 checkpoints.append({"label": label, **value, "readiness": ready})
                 if label in {"initial_trip", "text_route_day5", "after_module_switching"} or (
                     not mobile and label.startswith("copilot_")
