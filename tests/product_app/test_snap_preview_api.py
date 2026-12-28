@@ -441,6 +441,9 @@ def test_snap_preview_keeps_cached_health_responsive_while_routing_is_paused(
                 )
                 try:
                     assert await asyncio.to_thread(entered.wait, 5), "routing did not reach the controlled pause"
+                    # Start a fresh cache interval here. The setup work can use
+                    # almost the entire two seconds since the startup probe.
+                    fresh = await asyncio.to_thread(runtime.health, force=True)
                     warm = await asynchronous.get("/api/health")
                     started = time.monotonic()
                     health = await asynchronous.get("/api/health")
@@ -452,6 +455,7 @@ def test_snap_preview_keeps_cached_health_responsive_while_routing_is_paused(
 
                 assert health_completed_while_paused
                 assert warm.status_code == health.status_code == 200
+                assert warm.json()["components"]["routing"] == fresh.components["routing"].as_dict()
                 assert warm.json()["components"]["routing"] == health.json()["components"]["routing"]
                 assert elapsed < 0.8, "cached health waited for the paused routing request"
                 assert response.status_code == 200, response.text
