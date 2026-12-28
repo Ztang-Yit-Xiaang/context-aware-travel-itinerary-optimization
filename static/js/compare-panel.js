@@ -1,12 +1,12 @@
-import { state } from "./client-state.js?v=c74ea7499be87905";
-import { disposeCompareWorkspace, renderCompareWorkspace } from "./compare.js?v=c74ea7499be87905";
-import { appRouteUrl } from "./deployment-client.js?v=c74ea7499be87905";
-import { $, escapeHtml } from "./dom.js?v=c74ea7499be87905";
+import { state } from "./client-state.js?v=14bfede30606493b";
+import { disposeCompareWorkspace, renderCompareWorkspace } from "./compare.js?v=14bfede30606493b";
+import { appRouteUrl } from "./deployment-client.js?v=14bfede30606493b";
+import { $, escapeHtml } from "./dom.js?v=14bfede30606493b";
 import {
   acceptedPlan, activeGeography, activeProposalPlan, boundPlanAssessment, planPresentationEvidence,
   planRouteMinutes, proposalCertificate,
-} from "./plan-view.js?v=c74ea7499be87905";
-import { datedRepairDetailsHtml } from "./trip-evidence.js?v=c74ea7499be87905";
+} from "./plan-view.js?v=14bfede30606493b";
+import { datedRepairDetailsHtml } from "./trip-evidence.js?v=14bfede30606493b";
 
 export function createComparePanel({ navigate, selectContext }) {
   function originalTripAssessment() {

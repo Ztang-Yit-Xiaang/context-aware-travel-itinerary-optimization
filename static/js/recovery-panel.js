@@ -1,8 +1,8 @@
-import { state } from "./client-state.js?v=c74ea7499be87905";
-import { installDraftMutationSession, resetPoiDiscovery } from "./discovery-state.js?v=c74ea7499be87905";
-import { $, $$, escapeHtml, savePendingMutationInput, toast } from "./dom.js?v=c74ea7499be87905";
-import { selectedDraftWaypoint } from "./plan-view.js?v=c74ea7499be87905";
-import { syncPreviewRuntimeFromSession } from "./preview-validation.js?v=c74ea7499be87905";
+import { state } from "./client-state.js?v=14bfede30606493b";
+import { installDraftMutationSession, resetPoiDiscovery } from "./discovery-state.js?v=14bfede30606493b";
+import { $, $$, escapeHtml, savePendingMutationInput, toast } from "./dom.js?v=14bfede30606493b";
+import { selectedDraftWaypoint } from "./plan-view.js?v=14bfede30606493b";
+import { syncPreviewRuntimeFromSession } from "./preview-validation.js?v=14bfede30606493b";
 
 export function createRecoveryPanel({
   copilot, mutationRecovery, renderAll, loadDraftImpactPreview, refreshStaleWorkspace,

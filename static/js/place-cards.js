@@ -1,9 +1,9 @@
-import { state } from "./client-state.js?v=c74ea7499be87905";
-import { candidateStateLabel, escapeHtml, safeExternalLink, unavailable } from "./dom.js?v=c74ea7499be87905";
-import { interestPlacesInRegion } from "./interest-regions.js?v=c74ea7499be87905";
+import { state } from "./client-state.js?v=14bfede30606493b";
+import { candidateStateLabel, escapeHtml, safeExternalLink, unavailable } from "./dom.js?v=14bfede30606493b";
+import { interestPlacesInRegion } from "./interest-regions.js?v=14bfede30606493b";
 import {
   acceptedPlan, activeGeography, activeRenderPlan, humanLabel, operationEnabled, selectedPoiCandidate,
-} from "./plan-view.js?v=c74ea7499be87905";
+} from "./plan-view.js?v=14bfede30606493b";
 
 function candidateCoordinates(candidate) {
   const display = candidate.place?.display_coordinate;

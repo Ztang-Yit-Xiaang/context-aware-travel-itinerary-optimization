@@ -1,38 +1,38 @@
-import { holdPreviewLayout } from "./acceptance.js?v=c74ea7499be87905";
-import { createChangesPanel } from "./changes-panel.js?v=c74ea7499be87905";
-import { api, streamCopilotMessage } from "./client-api.js?v=c74ea7499be87905";
+import { holdPreviewLayout } from "./acceptance.js?v=14bfede30606493b";
+import { createChangesPanel } from "./changes-panel.js?v=14bfede30606493b";
+import { api, streamCopilotMessage } from "./client-api.js?v=14bfede30606493b";
 import {
   PENDING_MESSAGE_KEY, PENDING_MUTATION_KEY, SKIP_HISTORY, normalizeRoute, state, workspaceStorage,
-} from "./client-state.js?v=c74ea7499be87905";
-import { createComparePanel } from "./compare-panel.js?v=c74ea7499be87905";
-import { disposeCompareWorkspace } from "./compare.js?v=c74ea7499be87905";
-import { createControls } from "./controls.js?v=c74ea7499be87905";
-import { createCopilotController } from "./copilot.js?v=c74ea7499be87905";
-import { createDayActions } from "./day-actions.js?v=c74ea7499be87905";
-import { appRouteUrl, currentAppPath, ensureHostedLogin } from "./deployment-client.js?v=c74ea7499be87905";
-import { resetInterestRegions } from "./discovery-state.js?v=c74ea7499be87905";
-import { $, $$, escapeHtml, savePendingMutationInput, syncMapModeButtons, toast } from "./dom.js?v=c74ea7499be87905";
-import { createDraftPreview } from "./draft-preview.js?v=c74ea7499be87905";
-import { createEditControls } from "./edit-controls.js?v=c74ea7499be87905";
-import { createItinerary } from "./itinerary.js?v=c74ea7499be87905";
-import { createMapPanel } from "./map-panel.js?v=c74ea7499be87905";
-import { createMapPins } from "./map-pins.js?v=c74ea7499be87905";
-import { createMapVisits } from "./map-visits.js?v=c74ea7499be87905";
-import { disposeGeographicMap } from "./map.js?v=c74ea7499be87905";
-import { createMutationRecovery } from "./mutation-recovery.js?v=c74ea7499be87905";
-import { createNearbySearch } from "./nearby-search.js?v=c74ea7499be87905";
+} from "./client-state.js?v=14bfede30606493b";
+import { createComparePanel } from "./compare-panel.js?v=14bfede30606493b";
+import { disposeCompareWorkspace } from "./compare.js?v=14bfede30606493b";
+import { createControls } from "./controls.js?v=14bfede30606493b";
+import { createCopilotController } from "./copilot.js?v=14bfede30606493b";
+import { createDayActions } from "./day-actions.js?v=14bfede30606493b";
+import { appRouteUrl, currentAppPath, ensureHostedLogin } from "./deployment-client.js?v=14bfede30606493b";
+import { resetInterestRegions } from "./discovery-state.js?v=14bfede30606493b";
+import { $, $$, escapeHtml, savePendingMutationInput, syncMapModeButtons, toast } from "./dom.js?v=14bfede30606493b";
+import { createDraftPreview } from "./draft-preview.js?v=14bfede30606493b";
+import { createEditControls } from "./edit-controls.js?v=14bfede30606493b";
+import { createItinerary } from "./itinerary.js?v=14bfede30606493b";
+import { createMapPanel } from "./map-panel.js?v=14bfede30606493b";
+import { createMapPins } from "./map-pins.js?v=14bfede30606493b";
+import { createMapVisits } from "./map-visits.js?v=14bfede30606493b";
+import { disposeGeographicMap } from "./map.js?v=14bfede30606493b";
+import { createMutationRecovery } from "./mutation-recovery.js?v=14bfede30606493b";
+import { createNearbySearch } from "./nearby-search.js?v=14bfede30606493b";
 import {
   activeProposalPlan, activeRenderPlan, copilotPreviewState, findSelectedStop, recommendedAlternativeId,
-} from "./plan-view.js?v=c74ea7499be87905";
-import { syncPreviewRuntimeFromSession } from "./preview-validation.js?v=c74ea7499be87905";
-import { createRecoveryPanel } from "./recovery-panel.js?v=c74ea7499be87905";
-import { createSaveTrip } from "./save-trip.js?v=c74ea7499be87905";
-import { createSelection } from "./selection.js?v=c74ea7499be87905";
-import { createSessionStartup } from "./session-startup.js?v=c74ea7499be87905";
-import { createSidePanel } from "./side-panel.js?v=c74ea7499be87905";
-import { createTripChecks } from "./trip-checks.js?v=c74ea7499be87905";
-import { createForecast } from "./trip-forecast.js?v=c74ea7499be87905";
-import { createWorkspaceSync } from "./workspace-sync.js?v=c74ea7499be87905";
+} from "./plan-view.js?v=14bfede30606493b";
+import { syncPreviewRuntimeFromSession } from "./preview-validation.js?v=14bfede30606493b";
+import { createRecoveryPanel } from "./recovery-panel.js?v=14bfede30606493b";
+import { createSaveTrip } from "./save-trip.js?v=14bfede30606493b";
+import { createSelection } from "./selection.js?v=14bfede30606493b";
+import { createSessionStartup } from "./session-startup.js?v=14bfede30606493b";
+import { createSidePanel } from "./side-panel.js?v=14bfede30606493b";
+import { createTripChecks } from "./trip-checks.js?v=14bfede30606493b";
+import { createForecast } from "./trip-forecast.js?v=14bfede30606493b";
+import { createWorkspaceSync } from "./workspace-sync.js?v=14bfede30606493b";
 
 // Compose controllers once. Callbacks to later controllers are only invoked
 // after boot, so ES module imports stay acyclic and preserve one state instance.
