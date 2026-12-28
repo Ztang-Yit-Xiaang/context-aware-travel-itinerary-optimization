@@ -198,6 +198,11 @@ class RouteOption(_Strict):
             minutes_saved=other.drive - self.drive,
             extra_visits=len(self.added) - len(other.added),
             extra_matches=self.matches - other.matches,
+            same_visits=(
+                self.added_ids == other.added_ids
+                and self.parameters.visit_days == other.parameters.visit_days
+                and self.parameters.visit_minutes == other.parameters.visit_minutes
+            ),
         )
 
 

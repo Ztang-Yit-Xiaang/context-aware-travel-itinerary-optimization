@@ -245,6 +245,60 @@ def test_same_unseen_menu_can_learn_three_different_rankings():
         )
 
 
+def _overnight_pick(gap, keep, **alternative):
+    move, stay, extra = menu()[0].alternatives
+    stay = stay.model_copy(update={"drive": move.drive + gap, **alternative})
+    winner = stay if keep else move
+    return RouteChoice(
+        source="copilot_turn_" + uuid4().hex,
+        decision="decision_" + uuid4().hex,
+        pairs=[p for card in (stay, move, extra) if (p := winner.against(card)).informative()],
+    )
+
+
+@pytest.mark.parametrize("low,high", [(25, 35), (12, 20), (48, 58)])
+def test_a_saved_switch_transfers_to_new_drives_and_undo_removes_it(low, high):
+    move, stay, _ = menu()[0].alternatives
+    history = [_overnight_pick(low, True), _overnight_pick(low, True)]
+    previous = route_weights(history)
+    history.append(_overnight_pick(high, False))
+    weights = route_weights([RouteChoice.model_validate_json(p.model_dump_json()) for p in history])
+    for gap, keep in ((low - 1, True), (low, True), (high - 1, False), (high, False)):
+        other = stay.model_copy(update={"drive": move.drive + gap})
+        assert (route_score(other, weights) > route_score(move, weights)) is keep
+    history[-1].undone = True
+    assert np.array_equal(route_weights(history), previous)
+
+
+def test_only_a_comparable_save_can_bound_the_overnight_price(monkeypatch):
+    from itinerary_system.product_app import route_learning
+
+    # Fix the logistic estimate so this checks whether each observation may
+    # calibrate it, independently of the weak signal it gives the regression.
+    estimate = np.array([1.0, 1.0, -0.3, 1.1])
+    monkeypatch.setattr(route_learning, "fit_choice", lambda *args, **kw: estimate.copy())
+    keep = _overnight_pick(18, True)
+    move = _overnight_pick(28, False)
+    assert route_weights([keep, move]) == pytest.approx([23 / 45, *estimate[1:]])
+    params = menu()[0].alternatives[1].parameters
+    legacy = RouteChoice.model_validate(move.model_dump(exclude={"pairs": {"__all__": {"same_visits"}}}))
+    for candidate in (
+        _overnight_pick(28, False, added_ids=["some_other_place"]),
+        _overnight_pick(28, False, parameters=params.model_copy(update={"visit_days": {"golden_gate_bridge": 2}})),
+        _overnight_pick(28, False, parameters=params.model_copy(update={"visit_minutes": {"golden_gate_bridge": 90}})),
+        _overnight_pick(28, False, matches=1),
+        legacy,
+        move.model_copy(update={"undone": True}),
+        move.model_copy(update={"decision": None, "pick": 1}),
+        move.model_copy(update={"decision": None, "operation": "operation_" + uuid4().hex}),
+    ):
+        assert np.array_equal(route_weights([keep, candidate]), estimate)
+    assert np.array_equal(route_weights([keep, move, _overnight_pick(35, True)]), estimate)
+    assert np.array_equal(route_weights([keep, _overnight_pick(63, False)]), estimate)
+    assert np.array_equal(route_weights([keep] + [move] * route_learning.HALF_LIFE), estimate)
+    assert np.array_equal(route_weights([_overnight_pick(200, True), _overnight_pick(300, False)]), estimate)
+
+
 def test_exact_authorization_for_menu_siblings_only():
     offer, bundles = menu()
     owner = session()
