@@ -110,6 +110,25 @@ def test_named_demo_swap_uses_the_registered_route_only_for_the_matching_stop(wo
         assert not result or result.action == "replace_visit"
 
 
+def test_only_a_day_matching_a_named_registered_pair_can_skip_triage(workspace):
+    from itinerary_system.product_app.copilot_answers import registered_day_swap
+
+    context, _ = workspace
+    assert registered_day_swap(context, "Swap Bixby for Point Lobos on day 5.")
+    for message in (
+        "Swap Bixby for Point Lobos on Day 4.",
+        "Swap Bixby for Point Lobos.",
+        "Replace it with Point Lobos on Day 5.",
+        "Don't swap Bixby for Point Lobos on day 5.",
+        "Day 5: swap Bixby for another beach.",
+        "Swap Bixby for Point Lobos on day 5 if it rains.",
+        "On Day 5, swap Bixby for Point Lobos for 30 minutes.",
+        "On Day 5, swap Bixby for Point Lobos and move Griffith.",
+        "On Day 5, should we swap Bixby for Point Lobos?",
+    ):
+        assert not registered_day_swap(context, message), message
+
+
 def test_facts_cover_every_day_with_drive_and_budget(workspace):
     context, facts = workspace
     assert [row["day"] for row in facts["days"]] == list(context.allowed_days)

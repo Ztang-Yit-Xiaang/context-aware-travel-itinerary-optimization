@@ -36,6 +36,7 @@ from .copilot_answers import (
     preview_save_answer,
     read_travel_turn,
     recorded_question,
+    registered_day_swap,
     replacement_question,
 )
 from .copilot_fidelity import faithful_to_message, named_edit_batch
@@ -591,15 +592,16 @@ class CopilotServiceMixin:
         if clarification is None and len(parts) == 2 and parts[1] and recorded_question(context, parts[0]):
             if bound := following_visit_request(context, parts[0], parts[1]):
                 question, request = parts[0], bound
-        # TravelTurn has one target, so use the typed reader directly for
-        # explicit multi-stop edits. Keep questions and feedback in dialogue.
+        # Use the typed reader once for explicit batches and day-bound swaps.
+        # Keep questions and feedback in dialogue.
         batch = False
         named_visit = None
         if isinstance(context, CopilotContextV2) and clarification is None:
             named_request = resolve_registered_names(context, request)
             batch = named_edit_batch(context, named_request)
             if not looks_like_plan_question(request):
-                if batch:
+                day_swap = not batch and not question and registered_day_swap(context, named_request)
+                if batch or day_swap:
                     action = re.sub(r"^\s*(?:I want to |I'd like to |请帮我|請幫我)", "", request, flags=re.I)
                     if not personal_statement(action):
                         answer = None
@@ -608,8 +610,10 @@ class CopilotServiceMixin:
                                 self._copilot_trip_facts, session, view, context, profile, True
                             )
                             answer = local_answer(context, facts, question)
+                        # Use locally bound aliases for exact swaps. The conversation keeps the user's words.
+                        edit = request if answer else message
                         result = await self.copilot.interpret(
-                            context=context, history=history, message=request if answer else message
+                            context=context, history=history, message=named_request if day_swap else edit
                         )
                         if answer and result.state in {"proposal_ready", "clarification_required"}:
                             result = self._with_recorded_answer(question, answer, result)
