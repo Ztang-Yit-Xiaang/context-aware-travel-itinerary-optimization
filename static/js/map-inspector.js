@@ -1,26 +1,26 @@
-import { previewRouteSummary } from "./acceptance.js?v=526eb371648d587b";
-import { state } from "./client-state.js?v=526eb371648d587b";
-import { appRouteUrl } from "./deployment-client.js?v=526eb371648d587b";
-import { skipVisitButton } from "./directions.js?v=526eb371648d587b";
-import { escapeHtml, formatMetric, safeExternalLink, unavailable } from "./dom.js?v=526eb371648d587b";
-import { MAP_DRAFT_OPERATION_TYPES, typedEditCapability } from "./draft-rules.js?v=526eb371648d587b";
+import { previewRouteSummary } from "./acceptance.js?v=a2936f0fb14132d1";
+import { state } from "./client-state.js?v=a2936f0fb14132d1";
+import { appRouteUrl } from "./deployment-client.js?v=a2936f0fb14132d1";
+import { skipVisitButton } from "./directions.js?v=a2936f0fb14132d1";
+import { escapeHtml, formatMetric, safeExternalLink, unavailable } from "./dom.js?v=a2936f0fb14132d1";
+import { MAP_DRAFT_OPERATION_TYPES, typedEditCapability } from "./draft-rules.js?v=a2936f0fb14132d1";
 import {
   draftStateHtml, formatDurationConstraint, operationDisplayName, routeDistanceLabel, routeDraftOperations,
   routeDurationLabel, snapOperationIntent, sourceFreshnessHtml, stopDraftOperations,
-} from "./edit-labels.js?v=526eb371648d587b";
+} from "./edit-labels.js?v=a2936f0fb14132d1";
 import {
   destinationInformationHtml, mapPlanBase, mapVisitImpact, overnightOptions, personalDays, plannedVisits,
-} from "./map-summary.js?v=526eb371648d587b";
+} from "./map-summary.js?v=a2936f0fb14132d1";
 import {
   acceptedPlan, durationInputRows, findRouteLeg, findSelectedStop, humanLabel, insertionSlotLabel,
   mapEditCapability, roadCheckedPreviewCanConfirm, routeNamePair, selectedAcceptedRouteFeature,
   selectedDraftWaypoint, stopNameForId,
-} from "./plan-view.js?v=526eb371648d587b";
-import { interestLayerVisible } from "./place-cards.js?v=526eb371648d587b";
-import { diffChangedDays } from "./route-validation.js?v=526eb371648d587b";
-import { datedRepairDetailsHtml, timeWindowLabel } from "./trip-evidence.js?v=526eb371648d587b";
-import { checkedDayBudget } from "./trip-forecast.js?v=526eb371648d587b";
-import { dayDriving, durationLabel } from "./trip-summary.js?v=526eb371648d587b";
+} from "./plan-view.js?v=a2936f0fb14132d1";
+import { interestLayerVisible } from "./place-cards.js?v=a2936f0fb14132d1";
+import { diffChangedDays } from "./route-validation.js?v=a2936f0fb14132d1";
+import { datedRepairDetailsHtml, timeWindowLabel } from "./trip-evidence.js?v=a2936f0fb14132d1";
+import { checkedDayBudget } from "./trip-forecast.js?v=a2936f0fb14132d1";
+import { dayDriving, durationLabel } from "./trip-summary.js?v=a2936f0fb14132d1";
 
 function mapInspectorHtml(geography, displayedPlan) {
   const interaction = state.mapInteraction;

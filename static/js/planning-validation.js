@@ -1,7 +1,7 @@
-import { computedStableContentHash, sameJson } from "./data-integrity.js?v=526eb371648d587b";
-import { exactStringArray } from "./draft-rules.js?v=526eb371648d587b";
-import { normalizeDirectCertificateRecord } from "./schedule-validation.js?v=526eb371648d587b";
-import { stayDays } from "./trip-summary.js?v=526eb371648d587b";
+import { computedStableContentHash, sameJson } from "./data-integrity.js?v=a2936f0fb14132d1";
+import { exactStringArray } from "./draft-rules.js?v=a2936f0fb14132d1";
+import { normalizeDirectCertificateRecord } from "./schedule-validation.js?v=a2936f0fb14132d1";
+import { stayDays } from "./trip-summary.js?v=a2936f0fb14132d1";
 
 function planningCanonicalText(value) {
   if (value === null || typeof value === "boolean" || typeof value === "string") return JSON.stringify(value);

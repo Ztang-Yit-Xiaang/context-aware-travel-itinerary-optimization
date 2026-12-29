@@ -1,11 +1,11 @@
-import { api, isBuildMismatch, renderBuildRecovery } from "./client-api.js?v=526eb371648d587b";
-import { PENDING_MUTATION_KEY, SESSION_STORAGE_KEY, state, workspaceStorage } from "./client-state.js?v=526eb371648d587b";
-import { accountName, loadTripHealth, signOutHosted } from "./deployment-client.js?v=526eb371648d587b";
-import { interestPreferencesKey } from "./discovery-state.js?v=526eb371648d587b";
-import { $, escapeHtml, restorePendingMutationInput, toast } from "./dom.js?v=526eb371648d587b";
-import { activeProposalPlan, findSelectedStop, recommendedAlternativeId } from "./plan-view.js?v=526eb371648d587b";
-import { syncPreviewRuntimeFromSession } from "./preview-validation.js?v=526eb371648d587b";
-import { restoreInterestPreferences } from "./workspace-storage.js?v=526eb371648d587b";
+import { api, isBuildMismatch, renderBuildRecovery } from "./client-api.js?v=a2936f0fb14132d1";
+import { PENDING_MUTATION_KEY, SESSION_STORAGE_KEY, state, workspaceStorage } from "./client-state.js?v=a2936f0fb14132d1";
+import { accountName, loadTripHealth, signOutHosted } from "./deployment-client.js?v=a2936f0fb14132d1";
+import { interestPreferencesKey } from "./discovery-state.js?v=a2936f0fb14132d1";
+import { $, escapeHtml, restorePendingMutationInput, toast } from "./dom.js?v=a2936f0fb14132d1";
+import { activeProposalPlan, findSelectedStop, recommendedAlternativeId } from "./plan-view.js?v=a2936f0fb14132d1";
+import { syncPreviewRuntimeFromSession } from "./preview-validation.js?v=a2936f0fb14132d1";
+import { restoreInterestPreferences } from "./workspace-storage.js?v=a2936f0fb14132d1";
 
 export function createSessionStartup({
   copilot, mutationRecovery, renderAll, loadDraftImpactPreview, recoverPendingMutation, selectContext,

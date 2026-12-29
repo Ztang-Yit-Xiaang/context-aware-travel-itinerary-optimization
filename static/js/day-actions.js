@@ -1,12 +1,12 @@
-import { state } from "./client-state.js?v=526eb371648d587b";
-import { resolveCompareSelection } from "./compare.js?v=526eb371648d587b";
-import { savedDriveLink, skipVisitButton } from "./directions.js?v=526eb371648d587b";
-import { $, $$, escapeHtml } from "./dom.js?v=526eb371648d587b";
+import { state } from "./client-state.js?v=a2936f0fb14132d1";
+import { resolveCompareSelection } from "./compare.js?v=a2936f0fb14132d1";
+import { savedDriveLink, skipVisitButton } from "./directions.js?v=a2936f0fb14132d1";
+import { $, $$, escapeHtml } from "./dom.js?v=a2936f0fb14132d1";
 import {
   acceptedPlan, activeRenderPlan, canRunEvaluatedPreview, currentUnsafeStopFixes, planPresentationEvidence,
   planRouteMinutes, readableRouteAnchor, recommendedAlternativeId,
-} from "./plan-view.js?v=526eb371648d587b";
-import { dayDriving, durationLabel, stayDays, tripDifference, weatherReplacement } from "./trip-summary.js?v=526eb371648d587b";
+} from "./plan-view.js?v=a2936f0fb14132d1";
+import { dayDriving, durationLabel, stayDays, tripDifference, weatherReplacement } from "./trip-summary.js?v=a2936f0fb14132d1";
 
 export function createDayActions({
   addDraft, previewDraft, openMapEdit, selectMapStop, setMapInteractionMode,
