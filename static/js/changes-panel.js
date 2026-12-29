@@ -1,13 +1,13 @@
-import { acceptedChangeCanBeUndone, previewCanBeAccepted, previewClaimText } from "./acceptance.js?v=716081887ea49012";
-import { state } from "./client-state.js?v=716081887ea49012";
-import { $, escapeHtml, formatMetric } from "./dom.js?v=716081887ea49012";
-import { mapPreviewSummaryHtml } from "./map-inspector.js?v=716081887ea49012";
+import { acceptedChangeCanBeUndone, previewCanBeAccepted, previewClaimText } from "./acceptance.js?v=526eb371648d587b";
+import { state } from "./client-state.js?v=526eb371648d587b";
+import { $, escapeHtml, formatMetric } from "./dom.js?v=526eb371648d587b";
+import { mapPreviewSummaryHtml } from "./map-inspector.js?v=526eb371648d587b";
 import {
   acceptedPlan, activeRenderPlan, currentUnsafeStopFixes, humanLabel, planPresentationEvidence,
   unsafeStopFixLabel,
-} from "./plan-view.js?v=716081887ea49012";
-import { localEditMatchesTrip } from "./preview-validation.js?v=716081887ea49012";
-import { datedRepairDetailsHtml, evaluatedEditEvidenceHtml } from "./trip-evidence.js?v=716081887ea49012";
+} from "./plan-view.js?v=526eb371648d587b";
+import { localEditMatchesTrip } from "./preview-validation.js?v=526eb371648d587b";
+import { datedRepairDetailsHtml, evaluatedEditEvidenceHtml } from "./trip-evidence.js?v=526eb371648d587b";
 
 export function createChangesPanel({
   navigate, renderAll, selectContext, submitAcceptance, undoLastAcceptedChange, bindMapVisitEditor,

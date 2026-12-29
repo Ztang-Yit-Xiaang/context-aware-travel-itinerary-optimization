@@ -1,7 +1,7 @@
-import { computedStableContentHash, sameJson } from "./data-integrity.js?v=716081887ea49012";
-import { exactStringArray } from "./draft-rules.js?v=716081887ea49012";
-import { normalizeDirectCertificateRecord } from "./schedule-validation.js?v=716081887ea49012";
-import { stayDays } from "./trip-summary.js?v=716081887ea49012";
+import { computedStableContentHash, sameJson } from "./data-integrity.js?v=526eb371648d587b";
+import { exactStringArray } from "./draft-rules.js?v=526eb371648d587b";
+import { normalizeDirectCertificateRecord } from "./schedule-validation.js?v=526eb371648d587b";
+import { stayDays } from "./trip-summary.js?v=526eb371648d587b";
 
 function planningCanonicalText(value) {
   if (value === null || typeof value === "boolean" || typeof value === "string") return JSON.stringify(value);
@@ -77,6 +77,28 @@ async function normalizeTripPlanningExecution(value, proposal, draft) {
     sources.set("grant_grove_roads", "https://www.nps.gov/seki/planyourvisit/road-conditions.htm");
     sources.set("point_lobos_hours", "https://www.parks.ca.gov/?page_id=571");
     if (bundle.official_sources.find(row => row.source_id === "grant_grove_roads")?.park_access !== "open") return null;
+  }
+  if (Object.hasOwn(bundle, "official_scope")) {
+    // Only fully pinned briefs, catalog indoor options and whole-route comparisons can use this source set.
+    const p = bundle.parameters;
+    const days = new Set([...Object.values(p.visit_days || {}), ...(p.stay_days || [])]);
+    const absent = [["pfeiffer_big_sur_state_park", "big_sur_park"], ["hearst_castle", "hearst_castle"]]
+      .filter(([id]) => !p.required_place_ids.includes(id));
+    const context = await computedStableContentHash({
+      parent: bundle.parent_content_hash, parameters: p, official: bundle.official_sources,
+    });
+    if (bundle.official_scope !== "fixed-visits-v1" || !p.end_city || p.start_date !== undefined
+        || !sameJson(value.official_sources, bundle.official_sources) || p.web_visits?.length
+        || (p.timed_id && p.route_objective !== "drive")
+        || (Object.hasOwn(p, "indoor_id") && (p.timed_id || !p.required_place_ids.includes(p.indoor_id)))
+        || days.size !== p.total_days || !p.required_place_ids.length
+        || p.required_place_ids.some(key => !Object.hasOwn(p.visit_days, key))
+        || !exactStringArray([...bundle.plan.sequence].sort(), [...p.required_place_ids].sort())
+        || bundle.plan.sequence.includes("bixby_creek_bridge_viewpoint")
+        || !absent.length || absent.some(([id]) => !bundle.excluded_stop_ids?.includes(id))
+        || !context || bundle.plan.context_snapshot_id !== "context_trip_" + context
+        || bundle.route_matrix.context_snapshot_id !== bundle.plan.context_snapshot_id) return null;
+    for (const [, source] of absent) sources.delete(source);
   }
   if (bundle.plan.sequence.includes("redwood_national_park")) {
     sources.set("redwood_lodging", "https://www.nps.gov/redw/planyourvisit/lodging.htm");

@@ -1,16 +1,16 @@
-import { API_ERROR_COPY, api, apiErrorMessage, quietWorkspaceCheck } from "./client-api.js?v=716081887ea49012";
-import { state } from "./client-state.js?v=716081887ea49012";
+import { API_ERROR_COPY, api, apiErrorMessage, quietWorkspaceCheck } from "./client-api.js?v=526eb371648d587b";
+import { state } from "./client-state.js?v=526eb371648d587b";
 import {
   copilotOperationForIntent, sameCopilotDraftOperation,
-} from "./copilot.js?v=716081887ea49012";
-import { installDraftMutationSession, resetInterestRegions, resetPoiDiscovery } from "./discovery-state.js?v=716081887ea49012";
-import { $, toast } from "./dom.js?v=716081887ea49012";
-import { draftCombinationBlocker } from "./draft-rules.js?v=716081887ea49012";
-import { canRunEvaluatedPreview, hasRouteCheckedOnlyDraft, selectedDraftWaypoint } from "./plan-view.js?v=716081887ea49012";
+} from "./copilot.js?v=526eb371648d587b";
+import { installDraftMutationSession, resetInterestRegions, resetPoiDiscovery } from "./discovery-state.js?v=526eb371648d587b";
+import { $, toast } from "./dom.js?v=526eb371648d587b";
+import { draftCombinationBlocker } from "./draft-rules.js?v=526eb371648d587b";
+import { canRunEvaluatedPreview, hasRouteCheckedOnlyDraft, selectedDraftWaypoint } from "./plan-view.js?v=526eb371648d587b";
 import {
   normalizeEvaluatedPreviewResponse, previewRequestIsCurrent, previewStateForSession,
   syncPreviewRuntimeFromSession,
-} from "./preview-validation.js?v=716081887ea49012";
+} from "./preview-validation.js?v=526eb371648d587b";
 
 export function createDraftPreview({
   copilot, mutationRecovery, renderAll, draftImpactRequestIsCurrent, loadDraftImpactPreview,
