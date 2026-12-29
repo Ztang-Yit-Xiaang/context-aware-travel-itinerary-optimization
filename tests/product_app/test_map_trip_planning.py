@@ -297,6 +297,34 @@ def test_trip_brief_keeps_only_grounded_personal_tastes(monkeypatch, prose, subj
         assert event is None
 
 
+@pytest.mark.parametrize(
+    "text",
+    [
+        "San Francisco to Los Angeles\nDay 1: Golden Gate Bridge\nDay 2: Stearns Wharf",
+        "  2 days, California coast\r\n  • Day 1 Golden Gate Bridge\r\n  • Day 2 Stearns Wharf",
+        "從舊金山到洛杉磯，兩天\n第 1 天：金門大橋\n第 2 天：斯特恩碼頭",
+        "两天自驾行程\n第一站\n第1天：金门大桥\n第2天：斯特恩码头",
+    ],
+)
+def test_chat_keeps_the_entire_schedule_including_its_header(text):
+    assert personal_brief(text) == text
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "How long would I drive?\nDay 1: Golden Gate Bridge\nDay 2: Stearns Wharf",
+        "Please review this itinerary\nDay 1: Berkeley\nDay 2: Yosemite",
+        "幫我看看這趟合理嗎？\n第1天：金門大橋\n第2天：優勝美地",
+        "Change my existing trip\nDay 1: remove Golden Gate Bridge\nDay 2: skip Stanford",
+        "Move Yosemite from Day 3 to Day 2\nDay 5: skip Bixby",
+        "4 days from SF to LA\nDay 1: Golden Gate Bridge\nDay 2: Stearns Wharf\nWhat would this cost?",
+    ],
+)
+def test_copied_rows_do_not_turn_a_question_or_edit_into_a_new_trip(text):
+    assert personal_brief(text) is None
+
+
 @pytest.mark.parametrize("heading", ["• Day 2", "1. Day 2", "- 第 2 天", "* Day 2"])
 def test_copied_day_headings_keep_visit_constraints(heading):
     text = f"Day 1 Golden Gate Bridge\n{heading} Stearns Wharf, 45 minutes"

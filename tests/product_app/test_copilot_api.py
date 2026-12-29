@@ -816,6 +816,52 @@ def test_openai_review_state_follows_the_trip_even_when_undo_restores_old_chat(a
     ask("這次能只儲存我的更改嗎？我還能去哪裡？", "not eligible to save")
 
 
+def test_openai_chat_schedule_matches_the_planner_without_mutating_the_trip(api):
+    from types import SimpleNamespace
+
+    from itinerary_system.product_app.openai_copilot import OpenAICopilotAdapter
+    from itinerary_system.product_app.trip_brief import INTRO, _local_brief
+
+    text = (
+        "4 days from San Francisco to Los Angeles. Active pace.\n"
+        "Day 1: Golden Gate Bridge\nDay 2: Yosemite National Park\n"
+        "Day 3: Stearns Wharf\nDay 4: Griffith Observatory"
+    )
+    client, service = api
+    sent = []
+
+    async def parse(**kwargs):
+        sent.append(kwargs["text_format"].__name__)
+        return SimpleNamespace(output_parsed=_local_brief(text))
+
+    service.copilot = OpenAICopilotAdapter(
+        model="test", api_key="unused", client=SimpleNamespace(responses=SimpleNamespace(parse=parse))
+    )
+    proposals = []
+    for prefix in ("", INTRO):
+        session, headers = _session(client)
+        response = _message(client, session, headers, text=prefix + text)
+        assert response.status_code == 200, response.text[:200]
+        data = response.json()
+        assert data["session"] == session
+        assert not data["turn"].get("preference_event")
+        proposal = data["turn"]["interpretation"]
+        assert proposal["state"] == "proposal_ready"
+        (intent,) = proposal["intents"]
+        assert intent["type"] == "replan_trip"
+        params = intent["parameters"]
+        assert params["total_days"] == 4 and params["pace"] == "active"
+        assert params["visit_days"] == {
+            "golden_gate_bridge": 1,
+            "yosemite_national_park": 2,
+            "stearns_wharf": 3,
+            "griffith_observatory": 4,
+        }
+        proposals.append(params)
+    assert proposals[0] == proposals[1]
+    assert sent == ["_Brief", "_Brief"]
+
+
 def test_openai_trip_length_is_not_a_destination_or_a_new_brief(api):
     from types import SimpleNamespace
 
