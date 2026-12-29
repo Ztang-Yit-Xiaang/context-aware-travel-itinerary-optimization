@@ -253,9 +253,12 @@ test("an older choice read cannot mask a save or overwrite the session and chat"
   const h = harness(() => calls++ === 0 ? reply("chat", "current") : reads[calls - 2].promise);
   assert.equal(await h.controller.restore({ announce: false }), true);
   const slow = h.controller.refreshChoices();
+  assert.equal(h.element("#tastes-summary").textContent, "", "Previous counts must not flash during undo");
+  assert.match(h.element("#tastes-scope").textContent, /Loading/);
   const fast = h.controller.refreshChoices();
   reads[0].resolve(reply("preview", "old"));
   await slow;
+  assert.equal(h.element("#tastes-summary").textContent, "", "Superseded reads must not end the loading state");
   reads[1].resolve(reply("save", "different"));
   await fast;
   const summary = () => h.element("#tastes-summary").textContent;
@@ -269,6 +272,7 @@ test("an older choice read cannot mask a save or overwrite the session and chat"
   reads[2].resolve(cross);
   await foreign;
   assert.match(summary(), /1 saved/);
+  assert.match(h.element("#tastes-scope").textContent, /last available/);
   assert.deepEqual(h.state.session, session());
 });
 

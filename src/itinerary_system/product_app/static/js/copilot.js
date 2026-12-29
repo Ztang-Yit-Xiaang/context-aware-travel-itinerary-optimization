@@ -413,6 +413,7 @@ export function createCopilotController({
   let lastConversation = null;
   let preferenceVersion = null;
   let choiceRead = 0;
+  let pendingChoices = null;
   let ephemeralTurn = null;
   const localNotes = [];
   let renderedTurnCount = 0;
@@ -487,6 +488,7 @@ export function createCopilotController({
     previewActionActive = false;
     ephemeralTurn = null;
     lastConversation = null;
+    pendingChoices = null;
     lastInterpretation = null;
     conversationSessionId = getState().session?.session_id ?? null;
     conversationId = getState().session?.conversation_id ?? null;
@@ -1089,7 +1091,7 @@ export function createCopilotController({
     const version = conversation?.preferences
       ? JSON.stringify([conversation.preferences.version, conversation.preferences.trip_choices, conversation.preferences.route_choices, conversation.preferences.route_evidence])
       : turns.findLast(turn => turn.preference_event)?.turn_id ?? null;
-    renderPreferences(conversation?.preferences);
+    renderPreferences(pendingChoices === conversation ? null : conversation?.preferences);
     if (version !== preferenceVersion) {
       preferenceVersion = version;
       // The map and forecast already requested this account's preferences
@@ -2441,6 +2443,10 @@ export function createCopilotController({
     const id = ++choiceRead;
     const matches = () => id === choiceRead && current === lastConversation && originIsCurrent(origin)
       && !requestActive && operation === getState().session.draft?.[0]?.operation_id;
+    // Saving or undoing updates the itinerary before this read returns. Do
+    // not present counts from the preceding version as the current choices.
+    pendingChoices = current;
+    renderPreferences(null);
     try {
       const payload = await api("/api/sessions/" + encodeURIComponent(origin.sessionId) + "/conversation");
       if (!matches() || !validConversation(payload) || !payload.preferences
@@ -2451,6 +2457,14 @@ export function createCopilotController({
       renderConversation({ ...current, preferences: payload.preferences });
     } catch {
       if (matches()) toast("Couldn't refresh travel preferences. Reopen your trip to check them.", true);
+    } finally {
+      if (id === choiceRead) {
+        pendingChoices = null;
+        if (current === lastConversation && originIsCurrent(origin)) {
+          renderPreferences(current.preferences);
+          $("#tastes-scope").textContent = "Showing the last available preferences. Reopen your trip to check for changes.";
+        }
+      }
     }
   }
 

@@ -2031,6 +2031,8 @@ body { background: var(--wash); }
 }
 .road-frames { flex: 1; min-width: 0; display: grid; }
 .road-frame { grid-area: 1 / 1; align-self: center; }
+/* Keep the controls still when a long stop or hotel name wraps on mobile. */
+.road-frame[hidden] { display: block !important; visibility: hidden; animation: none; }
 .road-frame > span { color: #ffdaa2; font-size: 12px; font-weight: 800; letter-spacing: .11em; text-transform: uppercase; }
 .road-frame h3 {
   margin: 10px 0 16px; color: white; font: bold clamp(23px,3.4cqi,40px)/1.1 Georgia, serif;

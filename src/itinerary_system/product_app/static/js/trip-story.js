@@ -136,6 +136,7 @@ export function connectStory(root) {
   const ink = story.querySelector(".road-ink");
   let index = cards.findIndex(card => !card.hidden);
   let timer;
+  let paused = false;
   function show(i) {
     index = i;
     const day = buttons[i].dataset.showDay;
@@ -150,10 +151,11 @@ export function connectStory(root) {
       pin.classList.toggle("is-current", pin.dataset.tracePin === day);
     });
   }
-  function pause() {
+  function pause(canResume = false) {
     clearInterval(timer);
     timer = null;
-    if (play) play.textContent = "Play trip";
+    paused = canResume && index + 1 < cards.length;
+    if (play) play.textContent = paused ? "Resume" : "Play trip";
     story.querySelector(".road-frames").setAttribute("aria-live", "polite");
   }
   show(index);
@@ -162,12 +164,12 @@ export function connectStory(root) {
     show(i);
   }));
   play?.addEventListener("click", () => {
-    if (timer) return pause();
+    if (timer) return pause(true);
     play.textContent = "Pause";
     story.querySelector(".road-frames").setAttribute("aria-live", "off");
-    show(0);
+    if (!paused) show(0);
     timer = setInterval(() => {
-      if (!story.isConnected || document.hidden || index + 1 === cards.length) return pause();
+      if (!story.isConnected || document.hidden || index + 1 === cards.length) return pause(document.hidden);
       show(index + 1);
     }, 3800);
   });
