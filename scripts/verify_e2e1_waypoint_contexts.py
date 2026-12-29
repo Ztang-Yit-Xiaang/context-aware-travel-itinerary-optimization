@@ -613,6 +613,11 @@ def mutation_order(records, session_id, context):
             )
             if row["phase"] != kind:
                 action = row["phase"]
+                require(
+                    isinstance(action, str)
+                    and (action == "exploratory_cancel" or action.endswith(("_automatic", "_explore", "_recheck"))),
+                    "waypoint_phase_disconnected",
+                )
         else:
             operation = result["operation" if is_confirm else "undone"]
             kind, action = operation["type"], "confirm" if is_confirm else "undo"
@@ -626,6 +631,7 @@ def mutation_order(records, session_id, context):
             if not is_confirm:
                 require(set(request) == {"expected_revision", "mutation_id"}, "undo_request_invalid")
                 if session["draft"]:
+                    require(isinstance(result.get("draft_impact"), dict), "undo_impact_missing")
                     _draft_impact(core, session, result["draft_impact"])
                 receipt = result.get("mutation_receipt")
                 require(

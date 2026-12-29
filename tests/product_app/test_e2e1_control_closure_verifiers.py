@@ -199,11 +199,11 @@ def cancel_case(context="original"):
         "focus_returned_to_edit": True,
         "before_map": deepcopy(identity),
         "after_map": deepcopy(identity),
-        "raw_coordinate": [-121.94165, 36.51710],
+        "raw_coordinate": [-121.94285, 36.51560],
         "pixels": {"x": 300, "y": 400},
         "exploratory_click": {"trusted": True, "target": "geographic-map canvas", "x": 300, "y": 400},
         "cancel_click": {"trusted": True, "id": "cancel-exploratory"},
-        "requests": [],
+        "requests": [{"method": "POST", "url": "http://127.0.0.1:8127/api/sessions/s/map/snap-preview"}],
     }, identity
 
 
@@ -228,7 +228,10 @@ def test_cancel_is_only_an_exploratory_draft_free_action(context):
         "wrong_canvas",
         "pixel_disconnected",
         "pixel_nan",
+        "missing_snap",
+        "duplicate_snap",
         "api_mutation",
+        "extra_mutation",
     ],
 )
 def test_cancel_receipt_rejects_false_input_or_changed_plan(fault):
@@ -257,8 +260,14 @@ def test_cancel_receipt_rejects_false_input_or_changed_plan(fault):
         value["pixels"]["x"] += 20
     elif fault == "pixel_nan":
         value["pixels"]["x"] = float("nan")
-    elif fault == "api_mutation":
-        value["requests"] = [{"method": "POST", "url": "http://127.0.0.1:8127/api/sessions/s/draft/operations"}]
+    elif fault == "missing_snap":
+        value["requests"].clear()
+    elif fault == "duplicate_snap":
+        value["requests"] *= 2
+    elif fault in {"api_mutation", "extra_mutation"}:
+        if fault == "api_mutation":
+            value["requests"].clear()
+        value["requests"].append({"method": "POST", "url": "http://127.0.0.1:8127/api/sessions/s/draft/operations"})
     with pytest.raises(core.E2E1VerificationError):
         waypoint.exploratory_cancel(value, "original", identity)
 

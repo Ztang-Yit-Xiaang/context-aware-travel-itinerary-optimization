@@ -25,7 +25,7 @@ KINDS = ("add_route_waypoint", "add_custom_waypoint", "relocate_custom_waypoint"
 
 def _case(kind=KINDS[0], context="original"):
     target, snap_id = "waypoint_" + "1" * 32, "snap_" + "2" * 32
-    point = {"longitude": -121.94165, "latitude": 36.51710}
+    point = {"longitude": -121.94285, "latitude": 36.51560}
     route = {"route_leg_id": "canonical_leg", "origin_id": "predecessor", "destination_id": verifier.BIXBY}
     insertion = {
         "route_leg_id": "canonical_leg",
@@ -159,8 +159,8 @@ def _case(kind=KINDS[0], context="original"):
         remaining.append(previous)
     result = {
         "confirmed": True,
-        "feedback_tier": "route_checked",
-        "evaluated_repair": False,
+        "feedback_tier": "evaluated",
+        "evaluated_repair": True,
         "operation": operation,
         "session": {
             "session_id": "session",
@@ -175,10 +175,10 @@ def _case(kind=KINDS[0], context="original"):
         "operation": kind,
         "variant": "default",
         "source": "confirmed_map_interaction",
-        "selector": "#confirm-map-waypoint-form button[type=submit]",
-        "feedback_tier": "route_checked",
+        "selector": "button[form=confirm-map-waypoint-form][type=submit]",
+        "feedback_tier": "evaluated",
         "scope": "route_checked_draft_only",
-        "evaluated_repair": False,
+        "evaluated_repair": True,
         "operation_input": request,
         "operation_output": operation,
         "parent": parent,
@@ -288,16 +288,24 @@ def _controls(context):
         )
 
     for case, meaning in ((route, "route_waypoint"), (custom, "possible_stop")):
+        explore = {
+            "operation_intent": "explore_only",
+            "validation_state": "snap_only",
+            "persisted": False,
+            "draft_append_allowed": False,
+            "snap_preview_id": "snap_" + ("3" if case is route else "4") * 32,
+        }
+        add(
+            "check_road_access",
+            state(meaning="explore_only"),
+            state(meaning="explore_only", snap="Road found"),
+            http=http("/map/snap-preview", {**case[3], "operation_intent": "explore_only"}, explore),
+        )
         add(
             "exploratory_meaning",
             state(meaning="explore_only"),
-            state(meaning=meaning, snap="No road-access check has run."),
+            state(meaning=meaning, form=True, snap="Road access checked"),
             value=meaning,
-        )
-        add(
-            "check_road_access",
-            state(meaning=meaning),
-            state(meaning=meaning, form=True, snap="Road-check result: route_checked."),
             http=http("/map/snap-preview", case[3], case[4]),
         )
         if case is custom:
@@ -327,7 +335,7 @@ def _controls(context):
         "selected_waypoints": [operation["target"]],
         "selected_markers": [operation["parameters"]["name"] + ". Custom draft stop."],
         "title": operation["parameters"]["name"],
-        "toast": "Drag the selected custom waypoint marker to propose a new raw location.",
+        "movement": "Cancel move",
     }
     for binding in ("select_draft_waypoint", "relocate_draft_waypoint", "select_draft_marker", "relocate_custom"):
         add(
@@ -432,7 +440,7 @@ def test_waypoint_control_visible_result_is_not_a_click_only_claim(fault, tmp_pa
     elif fault == "wrong_marker_name":
         first("select_draft_marker")["after"]["ui"]["selected_markers"] = ["other"]
     elif fault == "missing_relocation_hint":
-        first("relocate_custom")["after"]["ui"]["toast"] = ""
+        first("relocate_custom")["after"]["ui"]["movement"] = ""
     elif fault == "road_check_staged":
         first("check_road_access")["after"]["draft"] = ["unexpected"]
     elif fault == "confirm_parent_only":
@@ -456,7 +464,8 @@ def test_road_checked_confirmations_keep_their_exact_draft_only_semantics(tmp_pa
     case = _case(kind, context)
     output = verifier.confirmation(*case)
     assert output == case[2]["operation"]
-    _write_io(tmp_path, case, {"verified": True, "operation": output, "evaluated_repair": False})
+    assert case[2]["session"]["proposal"] is None
+    _write_io(tmp_path, case, {"verified": True, "operation": output, "evaluated_repair": True})
 
 
 @pytest.mark.parametrize(
@@ -582,7 +591,7 @@ def test_coherently_changed_road_and_form_evidence_is_rejected(tmp_path, fault, 
     elif fault == "empty_draft":
         result["session"]["draft"] = []
     elif fault == "false_evaluation":
-        result["evaluated_repair"] = True
+        result["evaluated_repair"] = False
     elif fault == "wrong_selector":
         trace["selector"] = "fabricated"
     elif fault == "wrong_name":
@@ -646,36 +655,85 @@ def _undo_receipt(request, revision):
 
 def _mutations(context):
     result, revision = [], 2
-    actions = [(KINDS[0], action) for action in ("snap", "confirm", "undo")]
-    actions += [
-        (KINDS[1], "snap"),
-        (KINDS[1], "confirm"),
-        (KINDS[2], "snap"),
-        (KINDS[2], "confirm"),
-        (KINDS[2], "undo"),
-        (KINDS[1], "undo"),
-    ]
-    for kind, action in actions:
+    draft = []
+
+    def snap(kind, phase):
+        result.append(
+            _record(
+                "/map/snap-preview",
+                {"expected_revision": revision, "operation_intent": kind},
+                {"operation_intent": kind, "session_revision": revision, "persisted": False},
+                phase,
+            )
+        )
+
+    def mutate(kind, action):
+        nonlocal revision
         request = {"expected_revision": revision}
-        if action == "snap":
-            path, response = "/map/snap-preview", {"operation_intent": kind, "session_revision": revision}
+        revision += 1
+        if action == "confirm":
+            path = "/map/snap-previews/snap_" + "2" * 32 + "/confirm"
+            draft.append({"operation_id": "draft_" + kind, "type": kind})
+            response = {"operation": draft[-1]}
         else:
-            path = "/map/snap-previews/snap_" + "2" * 32 + "/confirm" if action == "confirm" else "/draft/undo"
-            revision += 1
-            response = {
-                "operation" if action == "confirm" else "undone": {"type": kind},
-                "session": {"session_id": "session", "revision": revision},
-            }
-        if action == "undo":
+            path = "/draft/undo"
             request["mutation_id"] = "mutation_" + f"{len(result):032x}"
-            response["mutation_receipt"] = _undo_receipt(request, revision)
+            response = {"undone": draft.pop(), "mutation_receipt": _undo_receipt(request, revision)}
+            if draft:
+                response["draft_impact"] = {
+                    "session_id": "session",
+                    "session_revision": revision,
+                    "parent_plan_id": "parent",
+                    "is_certified": False,
+                    "summary": {"operation_count": len(draft)},
+                    "operations": draft,
+                }
+        response["session"] = {
+            "session_id": "session",
+            "revision": revision,
+            "proposal": None,
+            "accepted_plan_id": "parent",
+            "draft": draft,
+        }
         result.append(_record(path, request, response, kind))
+
+    snap(KINDS[1], "exploratory_cancel")
+    for kind in KINDS:
+        if kind != KINDS[2]:
+            snap(KINDS[1], kind + "_automatic")
+            snap("explore_only", kind + "_explore")
+            snap("explore_only", kind + "_recheck")
+        snap(kind, kind)
+        mutate(kind, "confirm")
+        if kind != KINDS[1]:
+            mutate(kind, "undo")
+    mutate(KINDS[1], "undo")
     return result
 
 
 @pytest.mark.parametrize("context", verifier.CONTEXTS)
 def test_http_mutations_preserve_real_add_relocate_reverse_undo_order(context):
     verifier.mutation_order(_mutations(context), "session", context)
+
+
+@pytest.mark.parametrize("fault", ["certified", "stale", "wrong_operation", "wrong_count", "proposal"])
+def test_undo_relocation_binds_uncertified_impact_to_the_remaining_draft(fault):
+    rows = _mutations("original")
+    result = json.loads(rows[-2]["response_body_utf8"])
+    impact = result["draft_impact"]
+    if fault == "certified":
+        impact["is_certified"] = True
+    elif fault == "stale":
+        impact["session_revision"] -= 1
+    elif fault == "wrong_operation":
+        impact["operations"][0]["operation_id"] = "draft_relocate_custom_waypoint"
+    elif fault == "wrong_count":
+        impact["summary"]["operation_count"] = 2
+    else:
+        result["session"]["proposal"] = {"state": "eligible"}
+    rows[-2]["response_body_utf8"] = json.dumps(result)
+    with pytest.raises(core.E2E1VerificationError, match="e2e1_waypoint_draft_impact_mismatch"):
+        verifier.mutation_order(rows, "session", "original")
 
 
 @pytest.mark.parametrize(
@@ -688,6 +746,11 @@ def test_http_mutations_preserve_real_add_relocate_reverse_undo_order(context):
         ("other_response_session", "mutation_revision_or_session_disconnected"),
         ("stale_revision", "waypoint_revision_regressed"),
         ("wrong_snap_revision", "snap_revision_disconnected"),
+        ("persisted_snap", "snap_revision_disconnected"),
+        ("wrong_snap_intent", "snap_revision_disconnected"),
+        ("missing_explore", "waypoint_operation_order_invalid"),
+        ("duplicate_recheck", "waypoint_operation_order_invalid"),
+        ("missing_impact", "undo_impact_missing"),
         ("wrong_undo_revision", "mutation_revision_or_session_disconnected"),
         ("extra_undo_input", "undo_request_invalid"),
         ("wrong_phase", "waypoint_phase_disconnected"),
@@ -725,8 +788,23 @@ def test_http_counterexamples_rejected_before_claiming_waypoint_coverage(fault, 
         rows[-1]["response_body_utf8"] = json.dumps(response)
     elif fault == "stale_revision":
         rows[-1]["request_body_utf8"] = json.dumps({"expected_revision": 1})
-    elif fault == "wrong_snap_revision":
-        rows[0]["response_body_utf8"] = json.dumps({"operation_intent": KINDS[0], "session_revision": 0})
+    elif fault in {"wrong_snap_revision", "persisted_snap", "wrong_snap_intent"}:
+        response = json.loads(rows[0]["response_body_utf8"])
+        if fault == "persisted_snap":
+            response["persisted"] = True
+        elif fault == "wrong_snap_intent":
+            response["operation_intent"] = KINDS[0]
+        else:
+            response["session_revision"] = 0
+        rows[0]["response_body_utf8"] = json.dumps(response)
+    elif fault == "missing_explore":
+        rows.pop(2)
+    elif fault == "duplicate_recheck":
+        rows.insert(3, deepcopy(rows[3]))
+    elif fault == "missing_impact":
+        response = json.loads(rows[-2]["response_body_utf8"])
+        del response["draft_impact"]
+        rows[-2]["response_body_utf8"] = json.dumps(response)
     elif fault == "extra_undo_input":
         request = json.loads(rows[-1]["request_body_utf8"])
         rows[-1]["request_body_utf8"] = json.dumps({**request, "target": "other"})
@@ -746,7 +824,7 @@ def _click():
         "action": "native_canvas_click",
         "operation": KINDS[0],
         "route_leg": case[6],
-        "raw_coordinate": [-121.94165, 36.51710],
+        "raw_coordinate": [-121.94285, 36.51560],
         "pixels": {"x": 200, "y": 300, "zoom": 13, "canvas": {"x": 100, "y": 200, "width": 400, "height": 400}},
         "trusted_dom_event": {"trusted": True, "x": 200, "y": 300, "target": "geographic-map canvas"},
     }, case
