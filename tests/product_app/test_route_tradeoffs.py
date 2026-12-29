@@ -381,6 +381,52 @@ def test_shortcuts_match_only_complete_requests(text, expected):
     ) == expected
 
 
+def test_model_expansion_keeps_the_current_place_quote_without_guessing():
+    from itinerary_system.product_app.copilot_answers import TravelTurn
+
+    # A real turn came back with the registered name even though the traveler
+    # used the short form. Use the same entity on the current trip only.
+    text = "We’re wondering where we could fit Point Lobos into that drive. Can you lay out a couple of different full itineraries for us to compare?"
+    assert route_options.route_request(text) is None
+    place = {"place_id": "point_lobos_state_natural_reserve", "name": "Point Lobos State Natural Reserve"}
+    context = SimpleNamespace(known_places=(place,))
+    request = route_options.route_request("Compare routes with Point Lobos").model_copy(
+        update={"place_quote": place["name"], "stay_quote": "same hotel"}
+    )
+    reading = TravelTurn.model_construct(
+        routes=request, action="discuss", minutes=None, place_name=None, destination_day=None
+    )
+
+    grounded = route_options.grounded_request(reading, text, context)
+    assert grounded.place_quote == "Point Lobos" and not grounded.stay_quote and not grounded.temporary
+    zh = route_options.grounded_request(reading, "這趟也想去羅伯斯角，有哪些走法？", context)
+    assert route_options.grounded_request(reading, "想看看经过罗伯斯角的路线", context).place_quote == "罗伯斯角"
+    assert zh.place_quote == "羅伯斯角" and not zh.temporary
+    once = route_options.grounded_request(reading, "只限本次，给我几条去罗伯斯角的路线，别记住", context)
+    assert once.place_quote == "罗伯斯角" and once.temporary
+
+    for other in (
+        "Compare routes",
+        "Add Yosemite",
+        "Point Lobosville",
+        "Yosemite or Point Lobos?",
+        "Day 3 at Point Lobos",
+    ):
+        assert route_options.grounded_request(reading, other, context) is None
+    for places in ((), (place, {"name": place["name"], "place_id": "different"})):
+        assert route_options.grounded_request(reading, text, SimpleNamespace(known_places=places)) is None
+
+    campus = {"place_id": "stanford_university_main_quad", "name": "Stanford University Main Quad"}
+    reading = reading.model_copy(update={"routes": request.model_copy(update={"place_quote": campus["name"]})})
+    context = SimpleNamespace(known_places=(campus,))
+    assert route_options.grounded_request(reading, "想去斯坦福大学，给几条路线", context).place_quote == "斯坦福大学"
+    for quote in (campus["name"], "斯坦福大学", "史丹佛大學"):
+        request = request.model_copy(update={"place_quote": quote})
+        reading = reading.model_copy(update={"routes": request})
+        for text in ("想去斯坦福大学医院，给几条路线", "想去史丹佛大學醫院，給幾條路線"):
+            assert route_options.grounded_request(reading, text, context) is None
+
+
 def test_quoted_destination_cannot_come_from_another_trip_or_drop_the_current_request():
     from itinerary_system.product_app.copilot_answers import TravelTurn
 
@@ -546,7 +592,10 @@ def test_fixed_visit_scope_requires_every_day_and_no_unchecked_site():
     assert _unvisited_sites(comparison) == {park, castle}
 
 
-def test_fixed_catalog_venue_can_start_a_comparison_without_unrelated_park_news():
+def test_fixed_catalog_venue_can_start_a_comparison_without_unrelated_park_news(monkeypatch):
+    from test_plan_rules_after_edits import Trip, _open_official_sources
+
+    from itinerary_system.product_app import trip_replanner
     from itinerary_system.product_app.trip_planning import IndoorTripParameters
     from itinerary_system.product_app.trip_replanner import _unvisited_sites
 
@@ -571,6 +620,23 @@ def test_fixed_catalog_venue_can_start_a_comparison_without_unrelated_park_news(
     }
     # Day two still needs suggestions. Its candidates can require either page.
     assert not _unvisited_sites(IndoorTripParameters(total_days=2, **visit))
+
+    def read(**scope):
+        assert scope["highway"] and not scope["big_sur"] and not scope["hearst"]
+        return _open_official_sources(**scope)
+
+    monkeypatch.setattr(trip_replanner, "read_official_sources", read)
+    trip = Trip()
+    params = IndoorTripParameters(total_days=1, **visit)
+    proposal = trip.preview({"type": "replan_trip", "target": "trip", "parameters": params.model_dump()})
+    assert proposal["state"] == "eligible"
+    bundle = proposal["runtime_execution"]["planning_bundle"]
+    assert [row["source_id"] for row in bundle["official_sources"]] == ["highway_1"]
+    trip_replanner.validate_planning_bundle(trip.plan, bundle)
+    _check_scope_in_client(proposal, [{**bundle, "official_sources": []}])
+    trip.accept()
+    assert trip.plan["sequence"] == [stop]
+    assert trip.compiler._planning_baseline_bundle["parameters"]["day_time_limit"] == 240
 
 
 def _check_scope_in_client(proposal, invalid):
@@ -641,6 +707,80 @@ def test_whole_trip_evidence_rejects_unbound_scope_and_missing_bulletins(monkeyp
         with pytest.raises(WorkspaceError, match="trip_planning_official_evidence_mismatch"):
             trip_replanner.validate_planning_bundle(trip.plan, bundle, restoring_accepted=True)
     _check_scope_in_client(proposal, invalid)
+
+
+def test_fixed_visits_check_the_road_and_refuse_missing_destination_evidence(monkeypatch):
+    import io
+    import urllib.response
+
+    from test_plan_rules_after_edits import Trip
+
+    from itinerary_system.product_app import trip_replanner
+    from itinerary_system.product_app.official_travel import OFFICIAL_URLS
+    from itinerary_system.product_app.trip_planning import PersonalTripParameters
+
+    calls = []
+    unavailable = {"big_sur_park", "hearst_castle"}
+
+    def read(request, timeout):
+        key = next(k for k, url in OFFICIAL_URLS.items() if url == request.full_url)
+        calls.append(key)
+        if key in unavailable:
+            raise TimeoutError()
+        assert key == "highway_1"
+        page = b"<p>Latest reported: SR 1</p><p>[IN THE CENTRAL CALIFORNIA AREA]</p><p>SR 1 is closed in Monterey.</p>"
+        return urllib.response.addinfourl(io.BytesIO(page), {}, request.full_url, 200)
+
+    monkeypatch.setattr("urllib.request.build_opener", lambda *_: SimpleNamespace(open=read))
+    trip = Trip()
+
+    def visit(stop):
+        request = PersonalTripParameters(
+            start_city="San Francisco",
+            end_city="San Francisco",
+            total_days=1,
+            required_place_ids=[stop],
+            visit_days={stop: 1},
+            visit_minutes={},
+            pace="active",
+            verify_official=True,
+        )
+        return {"type": "replan_trip", "target": "trip", "parameters": request.model_dump()}
+
+    parent = trip.plan
+    proposal = trip.preview(visit("golden_gate_bridge"))
+    assert calls == ["highway_1"] and proposal["state"] == "eligible"
+    record = proposal["runtime_execution"]["planning_bundle"]
+    assert record["official_scope"] == "fixed-visits-v1"
+    assert record["enforced_avoid_big_sur"] and record["official_sources"][0]["big_sur_highway_closure"]
+    assert {"pfeiffer_big_sur_state_park", "hearst_castle"} <= set(record["excluded_stop_ids"])
+    invalid = []
+    changed = [{**record["official_sources"][0], "excerpt": "different bulletin"}]
+    for changes in ({"official_sources": []}, {"official_sources": changed}, {"excluded_stop_ids": []}):
+        crossed = {**record, **changes}
+        del crossed["content_hash"]
+        crossed["content_hash"] = trip_replanner._hash(crossed)
+        with pytest.raises(WorkspaceError, match="trip_planning_official_evidence_mismatch"):
+            trip_replanner.validate_planning_bundle(parent, crossed)
+        invalid.append(crossed)
+    _check_scope_in_client(proposal, invalid)
+    trip.accept()
+    compiler = trip.compiler
+    assert compiler._planning_baseline_bundle["content_hash"] == record["content_hash"]
+    assert not {"pfeiffer_big_sur_state_park", "hearst_castle"} & compiler._candidates.keys()
+
+    for place, source in (
+        ("pfeiffer_big_sur_state_park", "big_sur_park"),
+        ("hearst_castle", "hearst_castle"),
+        ("uc_berkeley", "highway_1"),
+    ):
+        if source == "highway_1":
+            unavailable.add(source)
+        calls.clear()
+        with pytest.raises(WorkspaceError, match="official_source_unavailable"):
+            compiler.compile([visit(place)], accepted_plan_id=compiler.parent_plan_id)
+        assert calls[-1] == source
+    assert trip.plan["sequence"] == ["golden_gate_bridge"]
 
 
 def _personal_trip(tmp_path, monkeypatch, length):

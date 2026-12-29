@@ -58,8 +58,10 @@ class _CoastRoads(_StraightRoads):
         return reply
 
 
-def _official(*, big_sur, hearst, channel_islands=False, redwood=False, yosemite=False, visitor_access=False):
-    names = (["big_sur_park"] if big_sur else []) + (["highway_1"] if big_sur or visitor_access else [])
+def _official(
+    *, big_sur, hearst, channel_islands=False, redwood=False, yosemite=False, visitor_access=False, highway=False
+):
+    names = (["big_sur_park"] if big_sur else []) + (["highway_1"] if big_sur or visitor_access or highway else [])
     names += ["hearst_castle"] if hearst else []
     names += list(official_travel.VISITOR_ACCESS_URLS) if visitor_access else []
     assert not (channel_islands or redwood or yosemite)

@@ -15,6 +15,7 @@ from . import indoor_options as checked
 from . import trip_forecast as weather
 from .california_places import BRIEF_ALIASES, OPEN_DAY_STOPS
 from .copilot_answers import _DURATION, RouteInquiry
+from .copilot_place_translation import continues_place_name, registered_aliases
 from .route_learning import route_score, route_weights
 from .travel_preferences import _SITUATIONAL, PreferenceEvent, RouteOption, RouteOptions, TravelProfile
 from .trip_planning import (
@@ -127,7 +128,30 @@ def route_pick(session, profile, message):
     return note, event.model_copy(update={"temporary_choice": temporary, "choice_index": index})
 
 
-def grounded_request(reading, message):
+def _place_quote(name, message, context):
+    def mention(label):
+        match = re.search(rf"(?<![a-z0-9_]){re.escape(label)}(?![a-z0-9_])", message, re.I)
+        if not match:
+            return None
+        tail = message[match.end() :]
+        if continues_place_name(tail) and not re.match(r"的?(?:走法|路[线線]|方案)", tail):
+            return None
+        return match[0]
+
+    if _alias(name) and (match := mention(name)):
+        return match
+    if context is None:
+        return None
+    # The model sometimes expands a short name. Require one registered
+    # identity and one matching destination in this turn, never just history.
+    keys = {key for key, labels in registered_aliases(context).items() if name.casefold() in labels}
+    if len(keys) != 1:
+        return None
+    mentions = {key: match for key, labels in BRIEF_ALIASES.items() for label in labels if (match := mention(label))}
+    return next(iter(mentions.values())) if mentions.keys() == keys else None
+
+
+def grounded_request(reading, message, trip_context=None):
     """Resolve a place only from the traveler's own words and our catalog."""
     query = reading.routes
     if (
@@ -150,8 +174,10 @@ def grounded_request(reading, message):
     ):
         return None
     name = query.place_quote or reading.place_name
-    if name and (not _alias(name) or name.casefold() not in message.casefold()):
-        return None
+    if name:
+        name = _place_quote(name, message, trip_context)
+        if not name:
+            return None
 
     # The model can infer "keep hotels" and "only one" simply from the
     # previous cards. Require evidence in this request for both restrictions.

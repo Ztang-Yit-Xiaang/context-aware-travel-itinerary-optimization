@@ -1261,10 +1261,18 @@ def compile_trip_replan(compiler, operations, *, read_only=False, refresh_expire
                     }
                     for day, stop_ids in enumerate(fixed_stops, 1)
                 ]
+            unvisited = _unvisited_sites(parameters)
+            if unvisited:
+                # Check the actual solver domain as well as the signed request. A later
+                # edit cannot introduce a venue without a new access check.
+                if set(stops) != required or required != set(parameters.required_place_ids):
+                    raise WorkspaceError("trip_planning_request_requirements_mismatch", 409)
+                excluded.update(unvisited)
             official = _official_sources(
                 compiler,
-                big_sur=not dated,
-                hearst=not dated,
+                big_sur=not dated and "pfeiffer_big_sur_state_park" not in unvisited,
+                hearst=not dated and "hearst_castle" not in unvisited,
+                **({"highway": True} if unvisited else {}),
                 channel_islands=CHANNEL_ISLANDS in required,
                 redwood="redwood_national_park" in required,
                 yosemite=bool(getattr(parameters, "additional_yosemite_days", 0)),
@@ -1498,6 +1506,7 @@ def compile_trip_replan(compiler, operations, *, read_only=False, refresh_expire
                 "end_anchor_id": end,
                 "required_stop_ids": sorted(required),
                 "excluded_stop_ids": sorted(excluded),
+                **({"official_scope": _FIXED_VISITS} if unvisited else {}),
                 "official_sources": official,
                 "enforced_avoid_big_sur": avoid_big_sur,
                 "user_avoid_regions": user_avoid,
@@ -1547,7 +1556,11 @@ def compile_trip_replan(compiler, operations, *, read_only=False, refresh_expire
                         if "redwood_national_park" in plan.sequence
                         else []
                     ),
-                    "Pfeiffer Big Sur access is excluded when official notices conflict, report closure, or cannot establish park access.",
+                    (
+                        "Highway 1 was checked. Park and castle bulletins apply only to scheduled visits on this fixed route."
+                        if unvisited
+                        else "Pfeiffer Big Sur access is excluded when official notices conflict, report closure, or cannot establish park access."
+                    ),
                     "Official bulletins apply at retrieval time; recheck for the actual travel dates.",
                     *(
                         [

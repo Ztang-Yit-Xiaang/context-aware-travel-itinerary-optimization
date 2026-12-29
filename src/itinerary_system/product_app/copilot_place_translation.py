@@ -136,7 +136,7 @@ def registered_aliases(context: Any) -> dict[str, frozenset[str]]:
     }
 
 
-def _continues_name(suffix: str) -> bool:
+def continues_place_name(suffix: str) -> bool:
     # "斯坦福大学医院" names the hospital. Taking just the campus prefix
     # would silently change the target before interpretation.
     tail = _REQUEST_WORDS.sub(" ", suffix.removeprefix("的"), count=1)
@@ -163,7 +163,7 @@ def resolve_registered_names(context: Any, message: str) -> str:
             len(owners) == 1
             and (pid := next(iter(owners))) in places
             and _only_a_name(alias)
-            and not _continues_name(message[match.end() :])
+            and not continues_place_name(message[match.end() :])
         ):
             return f" {places[pid]} "
         return alias
@@ -177,7 +177,7 @@ def _names_another_place(aliases: dict[str, frozenset[str]], span: str, place_id
     folded = span.casefold()
     own = [name for name in aliases.get(place_id, ()) if name in folded]
     prefix = max((name for name in own if folded.startswith(name)), key=len, default="")
-    if prefix and _continues_name(folded[len(prefix) :]):
+    if prefix and continues_place_name(folded[len(prefix) :]):
         return True
     return any(
         alias in folded and not any(alias != name and alias in name for name in own)
@@ -202,7 +202,7 @@ def apply_place_mentions(context: Any, message: str, parsed: PlaceTranslationSch
             return message
         if not _only_a_name(span):
             return message  # The span would swallow an action, a negation or a value.
-        if any(_continues_name(message[m.end() :]) for m in re.finditer(re.escape(span), message)):
+        if any(continues_place_name(message[m.end() :]) for m in re.finditer(re.escape(span), message)):
             return message
         if _names_another_place(aliases, span, mention.place_id):
             return message  # A registered name of one place cannot be mapped to another place.
