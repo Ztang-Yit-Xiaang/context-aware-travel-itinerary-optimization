@@ -3,8 +3,8 @@ import {
   synchronizeMapCameras,
 } from "./map-controller-v2.js?v=20260817-e2e3";
 
-import { durationLabel, tripDifference } from "./trip-summary.js";
-import { tripChanges } from "./trip-story.js";
+import { tripDifference } from "./trip-summary.js";
+import { timeLabel, tripChanges } from "./trip-story.js";
 
 let activeCompare = null;
 let compareGeneration = 0;
@@ -99,7 +99,7 @@ function optionCard(option, selectedId, plan, difference) {
   const title = eligible && swap ? swap : label;
   const total = difference ? null : routeMinutes(plan);
   const description = !eligible ? "Review what prevents this route from working."
-    : !difference ? (total !== null ? durationLabel(total) + " driving" : "Drive time unavailable")
+    : !difference ? (total !== null ? timeLabel(total) + " driving" : "Drive time unavailable")
     : driveChange(difference.minutes);
   const exposure = difference?.weather ? `Exposure ${difference.weather.mean.toFixed(4)}` : "Exposure unavailable";
   return `<article class="alternative-card ${option.role === "recommended" && rankingEligible ? "recommended" : ""} ${eligible ? "" : "ineligible"}" data-option-card="${escapeHtml(option.plan_id)}">
@@ -186,12 +186,12 @@ function setPaneStatus(pane, payload) {
   const status = pane.querySelector("[data-compare-map-status]");
   if (!status) return;
   status.textContent = payload.state === "failed"
-    ? `Map unavailable (${payload.code}). Use the text route evidence in this pane.`
+    ? "Map unavailable. Use the text route evidence in this pane."
     : payload.state === "ready_with_gaps"
-      ? "Map ready with explicit unvalidated route gaps."
+      ? "Some stretches are unverified. Review the route details below."
       : payload.state === "ready"
-        ? "Map ready with road-validated route evidence."
-        : "Loading or rechecking map tiles and route layers…";
+        ? "Map ready · Roads checked"
+        : "Loading the route…";
   status.setAttribute("role", payload.state === "failed" ? "alert" : "status");
   status.dataset.mapState = payload.state;
   status.dataset.mapStatusCode = payload.code || "";
@@ -205,17 +205,14 @@ function setPaneStatus(pane, payload) {
 }
 
 function mapPane(kind, title, plan, unavailableCode = null) {
-  const identity = plan
-    ? `<span class="status-pill success">Route evidence available</span>`
-    : `<span class="status-pill warning">Choose an available option</span>`;
   return `<article class="evidence-card" data-compare-map-pane="${kind}">
     <h3>${escapeHtml(title)}</h3>
-    <p>${kind === "baseline" && plan ? '<span class="status-pill">Current trip</span>' : identity}</p>
-    <p data-compare-map-status role="status">${plan ? "Loading map tiles and route layers…" : "No selected route is available for this pane."}</p>
+    <p data-compare-map-status role="status">${plan ? "Loading the route…" : "No route is available for this map."}</p>
     <div class="map-stage compare-map-stage" ${plan ? "" : "hidden"}>
       <div class="compare-map-canvas" data-compare-map-canvas></div>
     </div>
-    <details><summary>Text route evidence</summary><div data-compare-text><p>${plan ? "Preparing text route evidence…" : "Unavailable"}</p></div></details>
+    <details><summary>Stops and roads${!plan ? "" : kind === "baseline"
+      ? '<span class="status-pill">Current trip</span>' : '<span class="status-pill">Option</span>'}</summary><div data-compare-text><p>${plan ? "Loading stops…" : "Unavailable"}</p></div></details>
   </article>`;
 }
 
@@ -313,10 +310,10 @@ export function disposeCompareWorkspace() {
   activeCompare = null;
 }
 
-function driveChange(minutes) {
+export function driveChange(minutes) {
   if (minutes === null) return "Drive time unavailable";
   if (minutes === 0) return "Same drive time";
-  return `${durationLabel(Math.abs(minutes))} ${minutes > 0 ? "more" : "less"} driving`;
+  return `${timeLabel(Math.abs(minutes))} ${minutes > 0 ? "more" : "less"} driving`;
 }
 
 function comparisonDifference(baseline, resolution, assessments) {
@@ -365,6 +362,8 @@ export function renderCompareWorkspace({
   const selectedId = resolution.state === "selected" ? resolution.option.plan_id : null;
   const baselineUnavailable = baseline ? null : "compare_baseline_identity_mismatch";
   const selectedDifference = comparisonDifference(baseline, resolution, assessments);
+  const optionTitle = selectedDifference?.added.length === 1 && selectedDifference.added[0].name
+    ? `Route via ${selectedDifference.added[0].name}` : "Selected route";
   const options = (workspace?.alternatives || []).map(option => {
     if (option.plan_id === selectedId) return optionCard(option, selectedId, resolution.plan, selectedDifference);
     const other = resolveCompareSelection(workspace, {selected_alternative_id: option.plan_id});
@@ -378,16 +377,16 @@ export function renderCompareWorkspace({
     ${comparisonOverview(selectedDifference)}
     ${repairDetails}
     <div class="action-stack compare-actions">
-      <button type="button" class="primary" id="compare-choose" ${resolution.state === "selected" ? "" : "disabled"} title="Choose option for Trip preview">View option on trip</button>
-      <button type="button" id="compare-evidence" title="View advanced Evidence" ${resolution.evidenceExact ? "" : "disabled"}>${repairDetails ? "View repair details and visit times" : "View evidence"}</button>
+      <button type="button" class="primary" id="compare-choose" ${resolution.state === "selected" ? "" : "disabled"} title="Choose option for Trip preview">View on my trip</button>
+      <button type="button" id="compare-evidence" title="View advanced Evidence" ${resolution.evidenceExact ? "" : "disabled"}>${repairDetails ? "Review changes and visit times" : "Review trip checks"}</button>
     </div>
     <div class="action-stack" data-compare-mobile-toggle hidden aria-label="Compare map view">
-      <button type="button" data-compare-mobile-view="baseline" aria-pressed="false">Baseline map</button>
-      <button type="button" data-compare-mobile-view="option" aria-pressed="true">Option map</button>
+      <button type="button" data-compare-mobile-view="baseline" aria-pressed="false">Current route</button>
+      <button type="button" data-compare-mobile-view="option" aria-pressed="true">Other route</button>
     </div>
     <div class="evidence-grid" data-compare-map-grid>
       ${mapPane("baseline", "Current trip route", baseline, baselineUnavailable)}
-      ${mapPane("option", "Selected repair route", resolution.state === "selected" ? resolution.plan : null, resolution.code)}
+      ${mapPane("option", optionTitle, resolution.state === "selected" ? resolution.plan : null, resolution.code)}
     </div>
     <details class="compare-explanation"><summary>How comparison works</summary>
       <h3>Current accepted trip</h3>
@@ -398,14 +397,17 @@ export function renderCompareWorkspace({
       ${diffSummary(resolution)}
       ${selectedMetricsTable(baseline, resolution, assessments)}
     </details>
+    <div class="action-stack compare-actions">
+      <button type="button" id="context-choose" class="primary" title="Choose option for Trip preview" ${resolution.state === "selected" ? "" : "disabled"}>View on my trip</button>
+      <button type="button" id="context-evidence" ${resolution.evidenceExact ? "" : "disabled"}>Review trip checks</button>
+    </div>
   </div>`;
   container.querySelector("#compare-back").addEventListener("click", onBack);
   container.querySelectorAll("[data-compare-option]").forEach((button) => {
     button.addEventListener("click", () => onSelectAlternative(button.dataset.compareOption));
     if (focusedOption && button.dataset.compareOption === focusedOption) button.focus({ preventScroll: true });
   });
-  const chooseButton = container.querySelector("#compare-choose");
-  chooseButton.addEventListener("click", async () => {
+  async function choose() {
     if (resolution.state !== "selected") return;
     if (session?.selected_alternative_id !== resolution.option.plan_id) {
       const selected = await onSelectAlternative(resolution.option.plan_id);
@@ -413,11 +415,14 @@ export function renderCompareWorkspace({
     }
     onChooseAlternative(resolution.option.plan_id);
     onBack();
-  });
-  const evidenceButton = container.querySelector("#compare-evidence");
-  evidenceButton.addEventListener("click", () => {
+  }
+  container.querySelector("#compare-choose").addEventListener("click", choose);
+  container.querySelector("#context-choose")?.addEventListener("click", choose);
+  function evidence() {
     if (resolution.evidenceExact) onOpenEvidence(resolution.option.plan_id);
-  });
+  }
+  container.querySelector("#compare-evidence").addEventListener("click", evidence);
+  container.querySelector("#context-evidence")?.addEventListener("click", evidence);
   const root = rootOrContainer(container);
   const generation = compareGeneration;
   requestAnimationFrame(() => {

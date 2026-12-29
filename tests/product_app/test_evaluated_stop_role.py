@@ -919,6 +919,42 @@ def test_role_selection_stale_request_preserves_snapshot(tmp_path: Path) -> None
         assert snapshot.read_bytes() == before
 
 
+@pytest.mark.parametrize(("target", "role"), [("golden_gate_bridge", "origin"), ("stearns_wharf", "destination")])
+def test_standalone_endpoint_preview_reloads_without_new_roads_and_rejects_tampering(tmp_path, roads, target, role):
+    from test_evaluated_stop_day import append, preview
+
+    with _client(tmp_path) as first:
+        created = first.post("/api/sessions", json={}).json()
+        headers = {"X-Session-Token": created["mutation_token"]}
+        draft = append(first, created["session"], headers, "set_stop_role", target, {"role": role})
+        payload = preview(first, draft, headers)
+    sid = draft["session_id"]
+    proposal = payload["proposal"]
+    assert proposal["execution_mode"] == "atomic_combined_independent_evaluation"
+    assert proposal["runtime_execution"]["evaluation_executed"]
+    snapshot = tmp_path / "sessions" / f"{sid}.json"
+    original = snapshot.read_bytes()
+    calls = len(roads)
+    with _client(tmp_path) as restarted:
+        restored = restarted.get(f"/api/sessions/{sid}", headers=headers)
+        assert restored.status_code == 200, restored.text[:160]
+        assert restored.json()["session"]["proposal"] == proposal
+        before = json.loads(original)
+        after = json.loads(snapshot.read_bytes())
+        assert after["session"].pop("last_accessed_at") >= before["session"].pop("last_accessed_at")
+        assert after == before
+    changed = json.loads(original)
+    bad = changed["session"]["proposal"]
+    bad["runtime_execution"]["child_plan"]["sequence"].reverse()
+    _attach_role_proposal_integrity(bad, created["mutation_token"])
+    snapshot.write_text(json.dumps(changed), encoding="utf-8")
+    with _client(tmp_path) as restarted:
+        rejected = restarted.get(f"/api/sessions/{sid}", headers=headers)
+        assert rejected.status_code == 409
+        assert rejected.json()["detail"] == "draft_role_proposal_invalid"
+    assert len(roads) == calls
+
+
 def test_global_trip_endpoints_change_actual_routes_days_and_survive_restart(tmp_path, roads):
     from test_evaluated_stop_day import accept, append, preview
 

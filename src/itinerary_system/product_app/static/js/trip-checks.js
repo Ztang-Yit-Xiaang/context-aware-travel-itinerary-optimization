@@ -18,7 +18,7 @@ import { dayDriving, durationLabel, stayDays } from "./trip-summary.js";
 import { connectStory, savedTripChanges, tripChanges, tripStory } from "./trip-story.js";
 
 export function createTripChecks({
-  navigate, undoLastAcceptedChange, evidencePresentationContext, originalTripAssessment,
+  navigate, undoLastAcceptedChange, evidencePresentationContext, originalTripAssessment, registeredWeatherChoice,
 }) {
   async function downloadEvidenceBundle(runId, planId, button) {
     if (button.disabled) return;
@@ -101,11 +101,14 @@ export function createTripChecks({
       }
       return `<li>${escapeHtml(message || humanLabel(code))} ${codeLabel}</li>`;
     }).join("");
+    const result = `<span class="status-pill warning">${escapeHtml(certificate.evaluation_status)}</span>`;
     return `<article class="evidence-card"><h3>${proposal.edit_review ? "Existing weather alert" : "Why the preview is ineligible"}</h3>
-    <span class="status-pill warning">${escapeHtml(certificate.evaluation_status)}</span>
+    ${proposal.edit_review ? "" : result}
     ${findings ? `<ul>${findings}</ul>` : `<p>${escapeHtml(humanLabel(proposal.reason || "Unavailable"))}</p>`}
     ${reference ? `<details><summary>Preview reference</summary><code class="preview-reference">${escapeHtml(reference)}</code></details>` : ""}
-    <p>${proposal.edit_review ? escapeHtml(proposal.repair.result) + " Your saved trip stays the same until you confirm." : "The accepted itinerary remains active."}</p></article>`;
+    ${proposal.edit_review ? `<p>Review the changes on the map. Your saved trip stays the same until you confirm.</p>
+    <details><summary>Full trip result</summary>${result}<p>${escapeHtml(proposal.repair.result)}</p></details>`
+      : "<p>The accepted itinerary remains active.</p>"}</article>`;
   }
 
   function visitChecksHtml(plan) {
@@ -161,13 +164,13 @@ export function createTripChecks({
         optimizer: "Finding a feasible itinerary", geography: "Verifying the route", evaluation: "Checking itinerary limits",
         publish: "Saving the preview", browser_response: "Checking the preview response", network: "Receiving the preview",
       };
-      const details = diagnostic ? `<dl class="repair-impact">
-      <dt>Step</dt><dd>${escapeHtml(stages[diagnostic.stage] || "Preview")}</dd>
+      const details = diagnostic ? `<p>Step · ${escapeHtml(stages[diagnostic.stage] || "Preview")}</p>
+      <details><summary>Technical details</summary><dl class="repair-impact">
       <dt>Error code</dt><dd><code>${escapeHtml(diagnostic.code)}</code></dd>
       ${diagnostic.id ? `<dt>Preview reference</dt><dd><code class="preview-reference">${escapeHtml(diagnostic.id)}</code></dd>` : ""}
-      </dl>` : "";
+      </dl></details>` : "";
       $("#workspace-content").innerHTML = `<div class="route-view">
-      <header class="route-heading"><div><span class="eyebrow">Draft evidence</span><h2>${title}</h2></div><button class="secondary" id="evidence-back">Back to trip</button></header>
+      <header class="route-heading"><div><span class="eyebrow">Trip preview</span><h2>${title}</h2></div><button class="secondary" id="evidence-back">Back to trip</button></header>
       <article class="evidence-card" role="status"><p>${escapeHtml(detail)}</p>${details}</article></div>`;
       $("#evidence-back").addEventListener("click", () => navigate("/app/itinerary"));
       return;
@@ -193,7 +196,7 @@ export function createTripChecks({
     if (ineligible) {
       $("#workspace-content").innerHTML = `<div class="route-view"${exactPreview
         ? ` data-evidence-scope="preview" data-evidence-plan-id="${escapeHtml(proposal.child_plan_id)}" data-plan-content-hash="${escapeHtml(proposal.child_plan_content_hash)}" data-evaluation-id="${escapeHtml(proposal.certificate_id)}"` : ""}>
-      <header class="route-heading"><div><span class="eyebrow">Draft evidence</span><h2>${exactPreview && proposal.edit_review ? "Changes and remaining alert" : exactPreview ? "Ineligible preview evidence" : "Evidence unavailable"}</h2></div><button class="secondary" id="evidence-back">Back to trip</button></header>
+      <header class="route-heading"><div><span class="eyebrow">Trip preview</span><h2>${exactPreview && proposal.edit_review ? "Changes and remaining alert" : exactPreview ? "Ineligible preview evidence" : "Evidence unavailable"}</h2></div><button class="secondary" id="evidence-back">Back to trip</button></header>
       ${exactPreview ? ineligiblePreviewResultHtml(proposal, exactPreview)
           + tripStory(proposal.geography_plan, readableRouteAnchor, state.session.selected_day, "Preview")
           + '<details class="check-details"><summary>Visit times and technical checks</summary>'
@@ -223,7 +226,7 @@ export function createTripChecks({
           return `<tr><th scope="row">Day ${p.day} · ${escapeHtml(p.name)}</th><td>${score}</td><td>${check}</td></tr>`;
         }).join("");
         const conflicts = (plan.stops?.features || []).map(f => f.properties).filter(p => p.inspector_metadata?.weather_feasible === false);
-        $("#workspace-content").innerHTML = `<div class="route-view" data-evidence-scope="original" data-evidence-plan-id="${escapeHtml(plan.plan_id)}">
+        $("#workspace-content").innerHTML = `<div class="route-view" data-evidence-scope="original" data-evidence-plan-id="${escapeHtml(plan.plan_id)}" data-plan-content-hash="${escapeHtml(plan.content_hash)}" data-evaluation-id="${escapeHtml(assessment.certificate.certificate_id)}">
           <header class="route-heading"><div><span class="eyebrow">Current trip</span><h2>Weather and route checks</h2>
           <p>Simulated weather · Check the forecast before you leave.</p></div>
           <button type="button" class="secondary" id="evidence-back">Back to trip</button></header>
@@ -254,7 +257,7 @@ export function createTripChecks({
         : "evidence_option_not_selected";
       $("#workspace-content").innerHTML = `<div class="route-view">
       <header class="route-heading"><div><span class="eyebrow">Structured evidence</span><h2>Evidence unavailable</h2><p>Evidence is shown only for the exact option selected in Compare. No first-option fallback was used.</p></div><button class="secondary" id="evidence-back">Back to Compare</button></header>
-      <article class="evidence-card"><h3>Choose a route to review</h3><p>Open Compare, select an option and choose View evidence.</p><details><summary>Technical details</summary><code>${escapeHtml(code)}</code></details></article>
+      <article class="evidence-card"><h3>Choose a route to review</h3><p>Open Compare, select a route and review its trip checks.</p><details><summary>Technical details</summary><code>${escapeHtml(code)}</code></details></article>
     </div>`;
       $("#evidence-back").addEventListener("click", () => navigate("/app/compare"));
       return;
@@ -347,22 +350,26 @@ export function createTripChecks({
   function renderRepairHistory() {
     const proposal = state.session.proposal;
     const hasDraft = state.session.draft.length > 0;
-    const canUndo = !proposal && !hasDraft && acceptedChangeCanBeUndone();
-    const action = proposal ? "Review on map" : hasDraft ? "See changes on trip"
-      : canUndo ? "Undo last accepted change" : "Open Copilot";
     const saved = state.workspace?.accepted_plan_pointer;
     const current = saved && !state.workspaceSyncPending && !state.workspaceConflict
       && saved.accepted_plan_id === state.session.accepted_plan_id
       ? state.workspace.geography?.plans?.find(p => p.plan_id === saved.accepted_plan_id
         && p.content_hash === saved.accepted_plan_content_hash) : null;
-    const preview = current && proposal?.parent_plan_id === current.plan_id
-      && proposal.parent_plan_content_hash === current.content_hash ? activeProposalPlan() : null;
+    const option = current && !proposal && !hasDraft && state.tripPreviewPlanId
+      && state.session.selected_alternative_id === state.tripPreviewPlanId
+      ? registeredWeatherChoice(current)?.alternative : null;
+    const preview = option || (current && proposal?.parent_plan_id === current.plan_id
+      && proposal.parent_plan_content_hash === current.content_hash ? activeProposalPlan() : null);
+    const canUndo = !option && !proposal && !hasDraft && acceptedChangeCanBeUndone();
+    const action = proposal || option ? "Review on map" : hasDraft ? "See changes on trip"
+      : canUndo ? "Undo last accepted change" : "Open Copilot";
     const comparison = preview ? tripChanges(current, preview, readableRouteAnchor)
       : !proposal && !hasDraft && current ? savedTripChanges(current, state.workspace, readableRouteAnchor) : "";
     const fixes = currentUnsafeStopFixes();
     const heading = preview ? "What would change" : proposal ? "Check your changes" : hasDraft ? "Changes to preview"
       : canUndo ? "Your saved changes" : "Make a change";
-    const nextStep = preview ? "Review the route on the map. Your current trip stays in place until you confirm."
+    const nextStep = option ? "Your trip is unchanged. Choose Preview replacement on the map to check this option before saving."
+      : preview ? "Review the route on the map. Your current trip stays in place until you confirm."
       : proposal ? "Open the map to review what needs attention."
       : hasDraft ? "Preview the changes together to check the roads, schedule and weather."
       : canUndo ? "Your changes are saved. We’ll ask before restoring the previous trip."
@@ -371,7 +378,7 @@ export function createTripChecks({
       <header class="route-heading"><div><span class="eyebrow">Your changes</span><h2>${heading}</h2></div>
       <button class="secondary" id="repairs-back">Back to trip</button></header>
       <div class="review-advice changes-advice">
-        <div><strong>${preview ? "Ready to review" : hasDraft ? "Not yet saved" : canUndo ? "Saved to your trip" : "No pending edits"}</strong>
+        <div><strong>${option ? "Viewing an option" : preview ? "Ready to review" : hasDraft ? "Not yet saved" : canUndo ? "Saved to your trip" : "No pending edits"}</strong>
           <p>${nextStep}</p></div>
         <div class="action-stack">
           ${fixes.length ? `<button type="button" class="primary" data-unsafe-stop-fix>${escapeHtml(unsafeStopFixLabel(fixes))}</button>` : ""}
@@ -381,7 +388,7 @@ export function createTripChecks({
       ${comparison}
       ${canUndo && current && !comparison ? "<p>We couldn’t verify the earlier route for a day-by-day comparison.</p>" : ""}
       ${hasDraft && !comparison ? `<article class="evidence-card"><h3>What you asked for</h3><ol class="draft-list">${state.session.draft.map(op => `<li>${op.type === "replan_trip" ? "Plan a new route" : `<strong>${escapeHtml(operationDisplayName(op.type))}</strong> · ${escapeHtml(draftTargetLabel(op))}`}</li>`).join("")}</ol></article>` : ""}
-      ${tripStory(preview || current, readableRouteAnchor, state.session.selected_day, preview ? "Preview" : canUndo ? "Saved trip" : "Current trip")}
+      ${tripStory(preview || current, readableRouteAnchor, state.session.selected_day, option ? "Option" : preview ? "Preview" : canUndo ? "Saved trip" : "Current trip")}
       <details class="check-details"><summary>Saved trip reference</summary>
         ${proposal?.message ? `<p>${escapeHtml(proposal.message)}</p>` : ""}
         <p>Revision ${state.session.revision} · <code>${escapeHtml(state.session.accepted_plan_id)}</code></p>
@@ -389,7 +396,7 @@ export function createTripChecks({
     </div>`;
     connectStory($("#workspace-content"));
     $("#repairs-action").addEventListener("click", () => {
-      if (proposal || state.session.draft.length) navigate("/app/itinerary");
+      if (option || proposal || state.session.draft.length) navigate("/app/itinerary");
       else if (canUndo) void undoLastAcceptedChange();
       else $("#open-copilot").click();
     });

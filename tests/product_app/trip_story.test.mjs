@@ -24,6 +24,8 @@ test("the alert day is shown first with the journey, actual roads and labels saf
   assert.match(html, /data-story-day="2" >[\s\S]*Cliff &amp; &lt;Bay&gt;/);
   assert.match(html, /data-story-day="1" hidden/);
   assert.match(html, /Stay at &lt;Inn&gt;/);
+  assert.match(html, /No weather alerts for Day 1 in the saved check/);
+  assert.doesNotMatch(html, /No weather alerts for Day 2/);
   assert.match(html, /Finish at Harbor/);
   assert.match(html, /1 hour 30 minutes driving · 45 minutes visiting/);
   assert.equal(html.match(/data-trace="/g).length, 2);

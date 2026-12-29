@@ -258,7 +258,7 @@ def conversation_gate(receipts):
 
 
 def negative_gate(receipts, variants):
-    from verify_e2e1_capability_controls import cross_family_negative
+    from verify_e2e1_capability_controls import cross_family_negative, negative_directions
     from verify_e2e1_vertical_slice import E2E1VerificationError
 
     for context in ("original", "accepted_child"):
@@ -287,7 +287,7 @@ def negative_gate(receipts, variants):
         )
         require(
             cross == assertions["cross_family_cases"]
-            and [row["first"] for row in cross] == (["duration", "replacement"] if context == "original" else [])
+            and [row["first"] for row in cross] == negative_directions(typed, context)
             and all(row["context"] == context for row in cross),
             "cross_family_directions_missing",
         )
@@ -297,7 +297,7 @@ def negative_gate(receipts, variants):
             except E2E1VerificationError as error:
                 raise ReceiptError(str(error)) from error
     return {
-        "scope": "all observed draft-only variants; both original-context unsupported-duration/replacement directions blocked before second staging",
+        "scope": "All draft-only variants and both unsupported orders blocked before second staging",
         "forced_mixed_draft_preview_claimed": False,
     }
 
@@ -706,10 +706,10 @@ def interest_control(row, records, receipts, prefix, parent):
         and all(installed_at <= event["at"] / 1000 <= restored_at for event in row["trusted_events"])
         and installed["error_code"] == "nearby_refresh_cooldown"
         and payload["place_data"]["status"] == "bundled_fallback"
-        and payload["place_data"]["error_code"] == installed["error_code"]
+        and payload["place_data"]["error_code"] == "nearby_online_disabled_for_hosting"
         and payload["place_data"]["cache_persisted"] is False
         and "saved place catalog" in disclosure
-        and "online refresh is temporarily paused" in disclosure,
+        and "online refresh is unavailable; showing saved places" in disclosure,
         "interest_private_fallback_fixture_unbound",
     )
     points = {point["place_id"]: point for point in payload["poi_predictions"]}
@@ -861,7 +861,8 @@ def interest_control(row, records, receipts, prefix, parent):
             and row["selector"] == "#explore-interest-place"
             and row["input_attributes"].get("id") == "explore-interest-place"
             and row["dom_result"]["visible"] is True
-            and row["dom_result"]["attributes"].get("id") == "check-road-access"
+            and "data-confirm-pin" in row["dom_result"]["attributes"]
+            and row["dom_result"]["attributes"].get("form") == "confirm-map-waypoint-form"
             and after["selected_place"] == selected
             and all(after[key] == before[key] for key in ("preference", "mass", "scope"))
             and all(after[key] in {None, before[key]} for key in ("area", "radius"))
@@ -1555,7 +1556,7 @@ GENERAL_OUTCOMES = {
     "inspect_route": {"selector": '[data-editor-kind="route"]', "visible": True},
     "help": {"selector": "#info-dialog", "visible": True},
     "about_close": {"selector": "#info-dialog", "visible": False},
-    "layers": {"selector": "#toast-region", "text": "original route"},
+    "layers": {"selector": "#layers-button", "attribute": "aria-pressed", "value": "false"},
     "map_edit": {"selector": "#map-edit-button", "attribute": "aria-pressed", "value": "true"},
     "map_select": {"selector": "#map-select-button", "attribute": "aria-pressed", "value": "true"},
     "context_edit": {"selector": "#map-edit-button", "attribute": "aria-pressed", "value": "true"},
@@ -1643,7 +1644,7 @@ def verify_general_journey(row, binding, observations, events, parent):
             and row["dom_result"]["attributes"].get("data-plan-content-hash") == parent["active_plan_content_hash"],
             "text_route_identity_invalid",
         )
-        require(row["dom_result"]["visible"] is True, "text_route_summary_not_visible")
+        require(row["dom_result"]["visible"] is expected["open"], "text_route_summary_visibility_mismatch")
     elif kind == "quick_prompt":
         before = [
             control
@@ -1671,13 +1672,13 @@ def verify_general_journey(row, binding, observations, events, parent):
             )
             expected = {"selector": result_selector, "attribute": "aria-pressed", "value": "true"}
     if kind in {"compare_choose", "context_choose"}:
-        from verify_e2e1_vertical_slice import _completed_race_geometry_hash
+        from verify_e2e1_vertical_slice import _completed_race_geometry_hash, expanded_geography
 
         plan, ack = row["selected_plan"], row["selected_map"]
         require(
             ack["active_plan_id"] == ack["rendered_map_plan_id"] == plan["plan_id"]
             and ack["active_plan_content_hash"] == plan["content_hash"]
-            and ack["rendered_geometry_hash"] == _completed_race_geometry_hash(plan)
+            and ack["rendered_geometry_hash"] == _completed_race_geometry_hash(expanded_geography(plan, row))
             and set(ack["rendered_marker_ids"])
             == {feature["properties"]["stop_id"] for feature in plan["stops"]["features"]},
             "chosen_map_not_exact_selected_plan",
@@ -1693,13 +1694,20 @@ def verify_general_journey(row, binding, observations, events, parent):
                 "evidence_unavailable_branch_not_observed",
             )
         else:
-            require(
-                evidence["heading"] == "Your route, day by day" and len(evidence["evidence"]) == 1,
-                "evidence_exact_branch_not_observed",
-            )
+            require(len(evidence["evidence"]) == 1, "evidence_exact_branch_not_observed")
             shown = evidence["evidence"][0]
             workspace = row["workspace_before"]
-            exact = workspace["alternative_evidence"].get(shown["evidencePlanId"])
+            if shown.get("evidenceScope") == "original":
+                require(
+                    evidence["heading"] == "Weather and route checks"
+                    and shown["evidencePlanId"] == parent["active_plan_id"]
+                    and shown["planContentHash"] == parent["active_plan_content_hash"],
+                    "original_checks_wrong_route",
+                )
+                exact = workspace["plan_assessments"].get(shown["evidencePlanId"])
+            else:
+                require(evidence["heading"] == "Your route, day by day", "evidence_exact_branch_not_observed")
+                exact = workspace["alternative_evidence"].get(shown["evidencePlanId"])
             require(
                 exact is not None
                 and exact["plan_id"] == shown["evidencePlanId"]
@@ -1888,7 +1896,7 @@ def verify_selection_journey(row, records, parent):
         all(request.get(key) == value and after.get(key) == value for key, value in expected.items()),
         "selection_semantics_invalid",
     )
-    from verify_e2e1_vertical_slice import _completed_race_geometry_hash
+    from verify_e2e1_vertical_slice import _completed_race_geometry_hash, expanded_geography
 
     if kind == "compare_select":
         maps = row["compare_maps"]
@@ -1902,7 +1910,7 @@ def verify_selection_journey(row, records, parent):
                 data["mapReady"] == "true"
                 and 0.95 <= float(data["mapTileCoverage"]) <= 1
                 and data["renderedPlanContentHash"] == shown["content_hash"]
-                and data["renderedGeometryHash"] == _completed_race_geometry_hash(shown)
+                and data["renderedGeometryHash"] == _completed_race_geometry_hash(expanded_geography(shown, row))
                 and set(json.loads(data["renderedMarkerIds"]))
                 == {feature["properties"]["stop_id"] for feature in shown["stops"]["features"]},
                 "selection_compare_map_identity_invalid",
@@ -2841,12 +2849,15 @@ def existing_control_proofs(receipts):
         parent = read(base + "browser_assertions.json")["parent"]
         index = read(base + "http_index.json")
         records = [read(base + row["file"]) for row in index]
-        workspaces = [
-            json.loads(row["response_body_utf8"])["workspace"]
-            for row in records
-            if "workspace" in json.loads(row["response_body_utf8"])
-        ]
-        plans = {plan["plan_id"]: plan for workspace in workspaces for plan in workspace["geography"]["plans"]}
+        from verify_e2e1_vertical_slice import expanded_geography
+
+        responses = [json.loads(row["response_body_utf8"]) for row in records]
+        plans = {
+            plan["plan_id"]: expanded_geography(plan, response)
+            for response in responses
+            if "workspace" in response
+            for plan in response["workspace"]["geography"]["plans"]
+        }
         verify_compare_responsive(rows, context, parent, list(plans.values()))
         for name in rows[0]["http_files"]:
             require(read(base + name)["method"] == "GET", "responsive_api_mutation")

@@ -361,5 +361,24 @@ def test_offline_phone_review_keeps_text_route_and_draft_actions_reachable(layou
             chosen.wait_for()
             assert chosen.evaluate("el => el === document.activeElement")
             assert "Same overnight stays" in page.locator(".trip-changes").inner_text()
+            for opener, width, height in (
+                ("#context-choose", 390, 844),
+                ("#repairs-action", 320, 568),
+                ("#repairs-action", 660, 320),
+            ):
+                page.set_viewport_size({"width": width, "height": height})
+                page.locator(opener).tap()
+                preview = page.locator("#preview-weather")
+                preview.wait_for()
+                if height >= 568:
+                    assert 64 <= page.locator(".weather-choice").bounding_box()["y"] <= 100
+                assert preview.evaluate("""el => {
+                    const r = el.getBoundingClientRect();
+                    return el === document.activeElement &&
+                        el.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
+                }""")
+                page.locator('.mobile-nav [data-route="/app/repairs"]').tap()
+                assert "Viewing an option" in page.locator(".changes-advice").inner_text()
+                assert "Point Lobos" in page.locator(".trip-changes").inner_text()
         finally:
             page.close()

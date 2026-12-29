@@ -51,6 +51,17 @@ const proposalKeys = [
 // A refused preview may also offer one replacement per weather-unsafe stop.
 const keysFor = (value, keys) => [...keys, ...(value?.state === "ineligible" && Object.hasOwn(value, "unsafe_stop_fixes") ? ["unsafe_stop_fixes"] : [])];
 
+// Endpoint-only drafts carry a complete route receipt and retain session integrity.
+const endpoint = actual.endpoint;
+const checkEndpoint = new Function("state", `${contractCode}\nreturn normalizeEvaluatedPreviewResponse;`)({
+  workspace: actual.workspace, session: endpoint.before_session, token: process.env.ACTUAL_ENDPOINT_TOKEN,
+});
+assert.ok(await checkEndpoint(structuredClone(endpoint.preview), endpoint.expected));
+const foreign = structuredClone(endpoint.preview);
+foreign.proposal.role_proposal_integrity.digest = await normalizers.computedRoleProposalIntegrityDigest(foreign.proposal);
+foreign.session.proposal = structuredClone(foreign.proposal);
+assert.equal(await checkEndpoint(foreign, endpoint.expected), null, "An endpoint signature belongs to its own session");
+
 const row = actual.eligible;
 const proposal = row.preview.proposal;
 assert.ok(normalizers.exactKeys(proposal, keysFor(proposal, proposalKeys)));

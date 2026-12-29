@@ -89,7 +89,8 @@ async function computedRoleProposalIntegrityDigest(value) {
       || typeof state.token !== "string" || !state.token) return null;
   const payload = { ...value };
   delete payload.role_proposal_integrity;
-  const serialized = pythonStableJson(payload);
+  const serialized = payload.execution_mode === "atomic_combined_independent_evaluation"
+    ? canonicalJson(payload) : pythonStableJson(payload);
   if (serialized === null) return null;
   const encoder = new TextEncoder();
   const key = await globalThis.crypto.subtle.importKey(

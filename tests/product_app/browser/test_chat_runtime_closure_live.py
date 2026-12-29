@@ -25,6 +25,7 @@ from test_e2e1_live_copilot_chat import (
     _hide_interest_layer,
     _http_record,
     _independent_geometry_hash,
+    _manual_preview_state,
     _map_ack,
     _open_visit_details,
     _preserve_browser_evidence,
@@ -34,8 +35,8 @@ from test_e2e1_live_copilot_chat import (
     sync_playwright,
 )
 from waypoint_ui_fixture import (
-    CURRENT_MAP,
     OBSERVE_REAL_MAPS,
+    active_map_assets,
     browser_network_record,
     classify_browser_network,
     map_cancellation_policy,
@@ -173,7 +174,7 @@ def test_keep_and_chat_families_preserve_runtime_truth(tmp_path, plan_context):
         browser = runtime.chromium.launch(
             headless=True, **({"executable_path": str(CHROME)} if CHROME.is_file() else {})
         )
-        context = browser.new_context(viewport={"width": 1440, "height": 900})
+        context = browser.new_context(viewport={"width": 1440, "height": 900}, storage_state=_manual_preview_state())
         context.add_init_script(OBSERVE_REAL_MAPS)
         page = context.new_page()
         page.on("console", lambda message: errors.append(message.text) if message.type == "error" else None)
@@ -215,6 +216,9 @@ def test_keep_and_chat_families_preserve_runtime_truth(tmp_path, plan_context):
                             observed[key] = payload[key]
                     if row["url"].endswith("/draft/impact-preview"):
                         observed["impact"] = payload
+                    elif "draft_impact" in payload:
+                        assert payload["draft_impact"]["session_revision"] == payload["session"]["revision"]
+                        observed["impact"] = payload["draft_impact"]
 
         page.on("response", record)
         page.add_init_script("""(() => {
@@ -534,7 +538,7 @@ def test_keep_and_chat_families_preserve_runtime_truth(tmp_path, plan_context):
             assert all(result["operation"][key] == actual[key] for key in ("type", "target", "parameters", "source"))
             assert result["session"]["draft"][-1] == result["operation"] and len(result["session"]["draft"]) == count
             expect(page.locator(".draft-bar strong")).to_have_text(
-                f"{count} draft change" + ("s" if count != 1 else ""), timeout=15_000
+                f"{count} unsaved change" + ("s" if count != 1 else ""), timeout=15_000
             )
             assert result["session"]["accepted_plan_id"] == parent["active_plan_id"]
             assert _identity(_map_ack(page)) == _identity(parent)
@@ -575,6 +579,8 @@ def test_keep_and_chat_families_preserve_runtime_truth(tmp_path, plan_context):
                 "data-plan-content-hash", ack["active_plan_content_hash"]
             )
             expand(page.locator(".textual-map-alternative"))
+            if page.locator(".full-route").count():
+                expand(page.locator(".full-route"))
             text = page.locator(".text-route-summary")
             expect(text).to_be_visible()
             expect(text).to_have_attribute("data-plan-id", ack["active_plan_id"])
@@ -586,7 +592,15 @@ def test_keep_and_chat_families_preserve_runtime_truth(tmp_path, plan_context):
                 )
                 card = page.locator(f'.day-card[data-day="{day}"]')
                 expect(card.locator(".day-copy strong")).to_have_text(
-                    " · ".join(stop["name"] for stop in ordered) or "No recorded stop"
+                    " · ".join(
+                        (
+                            stop["name"]
+                            if stop["visit_duration_minutes"] is None
+                            else f"{stop['name']} ({stop['visit_duration_minutes']:g} min)"
+                        )
+                        for stop in ordered
+                    )
+                    or "Transfer day"
                 )
                 expect(card).to_have_attribute("data-stop", ordered[0]["stop_id"] if ordered else "")
             return {
@@ -685,34 +699,49 @@ def test_keep_and_chat_families_preserve_runtime_truth(tmp_path, plan_context):
                     assert change["to_earliest_arrival"] == parameters["earliest_arrival"]
                     assert change["to_latest_departure"] == parameters["latest_departure"]
             assert set(child_stops) == expected_markers
-            state = "PREVIEW_RENDERED" if outcome == "eligible" else "PREVIEW_INELIGIBLE"
+            can_review = outcome == "eligible" or bool(proposal.get("edit_review"))
+            state = "PREVIEW_RENDERED" if can_review else "PREVIEW_INELIGIBLE"
             expect(page.locator(".map-stage")).to_have_attribute("data-preview-state", state, timeout=45_000)
             rendered = _map_ack(page)
-            geometry_hash = _independent_geometry_hash(page, geography)
+            geometry_hash = _independent_geometry_hash(page, geography, payload)
             if outcome == "eligible":
                 assert certificate["failures"] == []
+            else:
+                assert [row["code"] for row in certificate["failures"]] == ["weather_infeasible"]
+                assert not proposal["acceptance_eligible"] and not proposal["decision_eligible"]
+                if can_review:
+                    assert proposal["edit_review"]["alerts"] == [{"day": 5, "stop_id": BIXBY}]
+                    expect(page.locator(".edit-alert")).to_contain_text("Day 5")
+            if can_review:
                 assert rendered["active_plan_id"] == rendered["rendered_map_plan_id"] == proposal["child_plan_id"]
                 assert rendered["active_plan_content_hash"] == proposal["child_plan_content_hash"]
                 assert rendered["rendered_geometry_hash"] == geometry_hash
                 assert set(rendered["rendered_marker_ids"]) == expected_markers
-                expect(page.locator("#accept-repair")).to_be_enabled()
+                expect(page.locator("#inline-accept")).to_be_enabled(timeout=30_000)
             else:
-                assert [row["code"] for row in certificate["failures"]] == ["weather_infeasible"]
                 assert _identity(rendered) == _identity(parent)
-                expect(page.locator("#accept-repair")).to_be_disabled()
+                expect(page.locator("#inline-accept, #accept-repair:enabled")).to_have_count(0)
             if chat:
                 result = page.locator(".copilot-preview-result")
                 expect(result).to_have_attribute("data-preview-state", state)
-                expect(result).to_contain_text("Preview ready" if outcome == "eligible" else "Preview not eligible")
+                expect(result).to_contain_text(
+                    "Preview ready"
+                    if outcome == "eligible"
+                    else "Changes ready · weather alert remains"
+                    if can_review
+                    else "Check the weather change"
+                )
                 expect(page.locator("#copilot-lifecycle")).to_have_attribute(
-                    "data-state", "preview_rendered" if outcome == "eligible" else "preview_ineligible"
+                    "data-state", "preview_rendered" if can_review else "preview_ineligible"
                 )
                 disposition = read_context(label + "_after_preview").conversation_memory["last_proposal"]["disposition"]
                 assert disposition == ("previewed" if outcome == "eligible" else "staged")
                 generated_finish("proposal_preview", generated_input, response=completed.value, map_ack=rendered)
             close_chat()
-            surfaces = surface(rendered, geography if outcome == "eligible" else parent_geography)
+            surfaces = surface(rendered, geography if can_review else parent_geography)
             _capture_ready(page, case / "preview_result.png")
+            if page.locator("#finish-map-edit").is_visible():
+                page.locator("#finish-map-edit").click()
             advanced = page.locator("#repair-panel .evaluated-edit-evidence")
             expand(advanced)
             for identifier in (proposal["child_plan_id"], proposal["diff_id"], proposal["certificate_id"]):
@@ -776,7 +805,17 @@ def test_keep_and_chat_families_preserve_runtime_truth(tmp_path, plan_context):
                 held_payload = json.loads(held["body_utf8"])
                 assert held["error"] is None and held["status"] == 200 and held["released_at"] is None
                 assert held["application_json_read_at"] is None and held["release_count"] == 0
-                assert held_payload["session"] == late_conversation_race["before_undo"]["persisted_session"]
+                from scripts.verify_e2e1_vertical_slice import expanded_geography
+
+                persisted = late_conversation_race["before_undo"]["persisted_session"]
+                held_proposal = held_payload["session"]["proposal"]
+                assert persisted == {
+                    **held_payload["session"],
+                    "proposal": {
+                        **held_proposal,
+                        "geography_plan": expanded_geography(held_proposal["geography_plan"], held_payload),
+                    },
+                }
                 assert (
                     held_payload["session"]["draft"] == operations and held_payload["session"]["proposal"] == proposal
                 )
@@ -838,9 +877,9 @@ def test_keep_and_chat_families_preserve_runtime_truth(tmp_path, plan_context):
                 if race:
                     race["undo_response_received_at"] = page.evaluate("new Date().toISOString()")
                 expect(page.locator(".draft-bar strong")).to_have_text(
-                    f"{len(completed.value.json()['session']['draft'])} draft changes"
+                    f"{len(completed.value.json()['session']['draft'])} unsaved changes"
                     if len(completed.value.json()["session"]["draft"]) != 1
-                    else "1 draft change"
+                    else "1 unsaved change"
                 )
             assert completed.value.json()["session"]["draft"] == []
             assert _identity(_map_ack(page)) == _identity(parent)
@@ -918,9 +957,9 @@ def test_keep_and_chat_families_preserve_runtime_truth(tmp_path, plan_context):
                 def preserved_ui():
                     ack = _map_ack(page)
                     assert _identity(ack) == _identity(parent) and ack["preview_state"] == "PARENT_RENDERED"
-                    expect(page.locator(".draft-bar strong")).to_have_text("0 draft changes")
+                    expect(page.locator(".draft-bar strong")).to_have_text("0 unsaved changes")
                     expect(page.locator("#inline-preview")).to_be_disabled()
-                    expect(page.locator("#accept-repair")).to_be_disabled()
+                    expect(page.locator("#inline-accept, #accept-repair:enabled")).to_have_count(0)
                     expect(page.locator("#repair-panel .evaluated-edit-evidence")).to_have_count(0)
                     surfaces = surface(parent, parent_geography)
                     return {
@@ -929,7 +968,7 @@ def test_keep_and_chat_families_preserve_runtime_truth(tmp_path, plan_context):
                         "surfaces": surfaces,
                         "draft_label": page.locator(".draft-bar strong").inner_text(),
                         "preview_disabled": page.locator("#inline-preview").is_disabled(),
-                        "accept_disabled": page.locator("#accept-repair").is_disabled(),
+                        "accept_disabled": page.locator("#inline-accept, #accept-repair:enabled").count() == 0,
                         "evaluated_draft_evidence_count": page.locator(
                             "#repair-panel .evaluated-edit-evidence"
                         ).count(),
@@ -986,18 +1025,25 @@ def test_keep_and_chat_families_preserve_runtime_truth(tmp_path, plan_context):
                 }
                 _write_json(evidence / "chat_window_preview" / "late_conversation_undo_race.json", race)
 
-        def negative(message, label, *, expected="unsupported"):
+        def unstaged(message, label, *, expected="unsupported", intent_type=None):
             before = len(mutations())
             map_before = _map_ack(page)
             payload = send(message, label)
             assert payload["turn"]["interpretation"]["state"] == expected
             intents = payload["turn"]["interpretation"]["intents"]
-            assert [row["type"] for row in intents] == [
-                "unsupported_request" if expected == "unsupported" else "request_clarification"
-            ]
             last = page.locator(".message-assistant").last
-            assert last.get_by_role("button", name="Add to draft", exact=False).count() == 0
-            assert last.get_by_role("button", name="Preview this repair", exact=False).count() == 0
+            if expected == "proposal_ready":
+                assert [row["type"] for row in intents] == [intent_type]
+                for action in ("Add to draft", "Preview this repair"):
+                    expect(last.get_by_role("button", name=action)).to_be_enabled()
+            else:
+                assert [row["type"] for row in intents] == [
+                    intent_type or ("unsupported_request" if expected == "unsupported" else "request_clarification")
+                ]
+                assert last.get_by_role("button", name="Add to draft", exact=False).count() == 0
+                assert last.get_by_role("button", name="Preview this repair", exact=False).count() == 0
+                if expected == "answered":
+                    expect(last.get_by_role("button", name="Review route on map")).to_be_enabled()
             assert payload["session"]["draft"] == [] and len(mutations()) == before
             assert _identity(_map_ack(page)) == _identity(parent)
             negatives.append(
@@ -1128,14 +1174,14 @@ def test_keep_and_chat_families_preserve_runtime_truth(tmp_path, plan_context):
                     )
                     operations = stage_chat(ready)
                     proposal, rendered = preview("chat_baseline_replace", operations, "eligible", chat=True)
-                    expect(page.locator("#accept-repair")).to_be_enabled()
+                    expect(page.locator("#inline-accept")).to_be_enabled(timeout=30_000)
                     with page.expect_response(
                         lambda response: response.url.endswith("/accept"), timeout=60_000
                     ) as accepted:
-                        page.locator("#accept-repair").click()
+                        page.locator("#inline-accept").click()
                         expect(page.get_by_role("dialog", name="Confirm trip decision", exact=True)).to_be_visible()
                         expect(page.locator("#acceptance-message")).to_have_text(
-                            "Accept this independently evaluated repair as the durable trip plan?"
+                            "Save this route as your current itinerary?"
                         )
                         page.get_by_role("dialog", name="Confirm trip decision", exact=True).get_by_role(
                             "button", name="Save changes", exact=True
@@ -1179,7 +1225,7 @@ def test_keep_and_chat_families_preserve_runtime_truth(tmp_path, plan_context):
                     recalled = send("What preferences do you remember?", "memory_after_acceptance")
                     assert "none for this accepted plan" in recalled["turn"]["assistant_message"]
                     assert "reduce driving" not in recalled["turn"]["assistant_message"]
-                    missing = negative(
+                    missing = unstaged(
                         "I want to go to Bixby Creek Bridge.",
                         "removed_bixby_after_acceptance",
                         expected="clarification_required",
@@ -1193,7 +1239,7 @@ def test_keep_and_chat_families_preserve_runtime_truth(tmp_path, plan_context):
                     assert kept_proposal["runtime_execution"]["repair_request"]["candidate_pois"] == []
                     # Preserving an existing stop is not a required geography change.
                     undo(operations, "keep_only_accepted")
-                    other = negative(
+                    other = unstaged(
                         "Do the same for the other stop.", "pronoun_missing_target", expected="clarification_required"
                     )
                     assert "Which accepted stop" in other["turn"]["assistant_message"]
@@ -1205,7 +1251,7 @@ def test_keep_and_chat_families_preserve_runtime_truth(tmp_path, plan_context):
                         for intent in answer["turn"]["interpretation"]["intents"]
                     ] == [("keep_stop", STEARNS)]
                     assert answer["session"]["draft"] == []
-                    review = negative("Review the current repair.", "accepted_review_truthful_unsupported")
+                    review = unstaged("Review the current repair.", "accepted_review_truthful_unsupported")
                     assert "original plan, not the accepted child" in review["turn"]["assistant_message"]
                     assert "advisory" not in review
                     _capture_ready(page, evidence / "accepted_context_chat.png")
@@ -1335,43 +1381,42 @@ def test_keep_and_chat_families_preserve_runtime_truth(tmp_path, plan_context):
                     operations = stage_chat(response)
                     preview("chat_addition_preview", operations, "eligible", chat=True)
                     undo(operations, "chat_addition")
-                    negative(
+                    unstaged(
                         "Replace Pfeiffer Big Sur State Park with Point Lobos State Natural Reserve.",
-                        "accepted_replacement_not_registered",
+                        "accepted_map_replacement",
+                        expected="answered",
+                        intent_type="answer_question",
                     )
                 else:
-                    negative("Add Pfeiffer Big Sur State Park to day 5.", "original_addition_missing_routes")
+                    unstaged(
+                        "Add Pfeiffer Big Sur State Park to day 5.",
+                        "original_addition",
+                        expected="proposal_ready",
+                        intent_type="add_candidate",
+                    )
+                for label, message, kind in [
+                    ("lock", "Lock Stearns Wharf.", "lock_stop"),
+                    ("move", "Move Stearns Wharf to day 7.", "move_day"),
+                    ("duration_mode", "Spend at least 60 minutes at Griffith Observatory.", "set_stop_duration"),
+                ]:
+                    unstaged(message, "offered_" + label, expected="proposal_ready", intent_type=kind)
                 for label, message in [
-                    ("lock", "Lock Stearns Wharf."),
                     ("flexible", "Mark Stearns Wharf flexible."),
-                    ("move", "Move Stearns Wharf to day 7."),
-                    ("duration_mode", "Spend at least 60 minutes at Griffith Observatory."),
                     ("structural_role", "Set Stearns Wharf role to lodging."),
                 ]:
-                    negative(message, "unsupported_" + label)
+                    unstaged(message, "unsupported_" + label)
                 for label, message in [
                     ("driving_limit", "Reduce driving."),
                     ("compound_duration", "Spend 1 hour 30 minutes at Stearns Wharf."),
                     ("alternative_duration", "Set Stearns Wharf duration to 60 or 90 minutes."),
                 ]:
-                    negative(message, label, expected="clarification_required")
+                    unstaged(message, label, expected="clarification_required")
                 close_chat()
                 assert _identity(_map_ack(page)) == _identity(parent)
                 surface(parent, parent_geography)
                 _capture_ready(page, evidence / "final_preserved_parent.png")
                 phase = "final_network_observation"
-                asset_sources = page.evaluate(
-                    """() => {
-                  const map = """
-                    + CURRENT_MAP
-                    + """;
-                  const style = map.getStyle();
-                  return {container_id:map.getContainer().id,map_dataset:{...map.getContainer().dataset},
-                    sprite:style.sprite??null,
-                    vector_sources:Object.fromEntries(Object.entries(style.sources)
-                      .filter(([,source])=>source.type==='vector'))};
-                }"""
-                )
+                asset_sources = active_map_assets(page)
                 assert asset_sources["container_id"] == "geographic-map"
                 assert asset_sources["map_dataset"]["mapReady"] == "true"
                 assert float(asset_sources["map_dataset"]["mapTileCoverage"]) >= 0.95

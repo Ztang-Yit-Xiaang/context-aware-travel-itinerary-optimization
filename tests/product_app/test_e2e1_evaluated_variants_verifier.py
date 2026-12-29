@@ -98,13 +98,66 @@ def _fixture(outcome="eligible"):
         "staged": deepcopy(parent),
         "restored": deepcopy(parent),
     }
-    return proposal, staged, trace
+    return {"proposal": proposal}, staged, trace
 
 
 @pytest.mark.parametrize("outcome", ["eligible", "ineligible"])
 def test_eligible_child_or_weather_blocked_parent_are_distinct_valid_states(outcome):
-    proposal, staged, trace = _fixture(outcome)
-    verifier.artifact_chain(proposal, staged, trace, outcome)
+    payload, staged, trace = _fixture(outcome)
+    verifier.artifact_chain(payload, staged, trace, outcome)
+
+
+@pytest.mark.parametrize("fault", [None, "edited_alert_day", "wrong_certificate", "decision", "parent_shown"])
+def test_unrelated_alert_can_render_only_its_bound_local_preview(fault):
+    payload, staged, trace = _fixture("ineligible")
+    proposal = payload["proposal"]
+    proposal["decision_eligible"] = fault == "decision"
+    proposal["edit_review"] = {
+        "alerts": [{"day": 5, "stop_id": "bixby_creek_bridge_viewpoint"}],
+        "certificate_content_hash": "other" if fault == "wrong_certificate" else proposal["certificate_content_hash"],
+        "edited_days": [5 if fault == "edited_alert_day" else 3],
+    }
+    if fault != "parent_shown":
+        _, _, child = _fixture("eligible")
+        trace["rendered"] = child["rendered"]
+        trace["reloaded"] = child["reloaded"]
+    if fault is None:
+        verifier.artifact_chain(payload, staged, trace, "ineligible")
+    else:
+        with pytest.raises(core.E2E1VerificationError):
+            verifier.artifact_chain(payload, staged, trace, "ineligible")
+
+
+@pytest.mark.parametrize("fault", [None, "wrong_line", "missing_table", "wrong_mode", "wrong_diff"])
+def test_atomic_endpoint_uses_the_runtime_evaluation_and_its_own_line_table(fault):
+    payload, staged, trace = _fixture()
+    proposal = payload["proposal"]
+    for operation in (staged, proposal["compiled_request"]["operations"][0]):
+        operation["parameters"] = {"role": "origin"}
+    if fault != "wrong_mode":
+        proposal["execution_mode"] = "atomic_combined_independent_evaluation"
+    runtime = {field: proposal.pop(field) for field in ("plan_diff", "evaluation_certificate")}
+    proposal["runtime_execution"] = runtime
+    geography = proposal["geography_plan"]
+    geography["validated_legs"]["features"] = [{"properties": {}, "geometry": {"type": "LineString", "line_index": 0}}]
+    payload["map_lines_v1"] = [{"coordinates": [[-120, 36], [-120, 37]]}]
+    line_hash = core._completed_race_geometry_hash(core.expanded_geography(geography, payload))
+    trace["child_geometry_hash"] = line_hash
+    for ack in (trace["rendered"], trace["reloaded"]):
+        ack["rendered_geometry_hash"] = line_hash
+    if fault == "wrong_line":
+        payload["map_lines_v1"][0]["coordinates"][0][1] = 35
+    elif fault == "missing_table":
+        del payload["map_lines_v1"]
+    elif fault == "wrong_diff":
+        runtime["plan_diff"]["diff_id"] = "other"
+    elif fault == "wrong_mode":
+        proposal["plan_diff"] = runtime["plan_diff"]
+    if fault is None:
+        verifier.artifact_chain(payload, staged, trace, "eligible")
+    else:
+        with pytest.raises(core.E2E1VerificationError):
+            verifier.artifact_chain(payload, staged, trace, "eligible")
 
 
 @pytest.mark.parametrize(
@@ -127,7 +180,8 @@ def test_eligible_child_or_weather_blocked_parent_are_distinct_valid_states(outc
 )
 def test_schema_valid_but_disconnected_artifacts_are_rejected(fault):
     outcome = "ineligible" if fault in {"ineligible_child_shown", "wrong_ineligibility_reason"} else "eligible"
-    proposal, staged, trace = _fixture(outcome)
+    payload, staged, trace = _fixture(outcome)
+    proposal = payload["proposal"]
     if fault == "request":
         trace["request_id"] = "other"
     elif fault == "operation":
@@ -158,7 +212,7 @@ def test_schema_valid_but_disconnected_artifacts_are_rejected(fault):
     else:
         trace["restored"]["preview_state"] = "PREVIEW_RENDERED"
     with pytest.raises(core.E2E1VerificationError):
-        verifier.artifact_chain(proposal, staged, trace, outcome)
+        verifier.artifact_chain(payload, staged, trace, outcome)
 
 
 def _window_fixture():

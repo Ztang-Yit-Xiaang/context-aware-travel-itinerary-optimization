@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
+from test_evaluated_stop_day import roads as roads
 
 from itinerary_system.product_app.api import create_product_app
 from itinerary_system.product_app.models import ComponentHealthV1
@@ -81,7 +82,7 @@ def test_role_editor_separates_trip_role_from_place_identity_and_categories() ->
     assert ".typed-operation-form > button { min-height: 44px;" in css
 
 
-def test_actual_role_api_payload_passes_js_and_forgeries_fail(tmp_path: Path) -> None:
+def test_actual_role_api_payload_passes_js_and_forgeries_fail(tmp_path: Path, roads) -> None:
     app = create_product_app(
         repository_root=ROOT,
         registry_path=REGISTRY,
@@ -189,6 +190,25 @@ def test_actual_role_api_payload_passes_js_and_forgeries_fail(tmp_path: Path) ->
         assert stale.status_code == 409
         assert stale.json() == {"detail": "stale_session_revision"}
 
+        endpoint = client.post("/api/sessions", json={}).json()
+        assert endpoint["workspace"]["accepted_plan_pointer"] == workspace["accepted_plan_pointer"]
+        endpoint_headers = {"X-Session-Token": endpoint["mutation_token"]}
+        endpoint_before = _append_role(client, endpoint["session"], endpoint_headers, role="destination")
+        endpoint_impact = client.post(
+            f"/api/sessions/{endpoint_before['session_id']}/draft/impact-preview",
+            headers=endpoint_headers,
+            json={"expected_revision": endpoint_before["revision"]},
+        )
+        assert endpoint_impact.status_code == 200
+        endpoint_response = client.post(
+            f"/api/sessions/{endpoint_before['session_id']}/preview",
+            headers=endpoint_headers,
+            json={"expected_revision": endpoint_before["revision"]},
+        )
+        assert endpoint_response.status_code == 200
+        endpoint_preview = endpoint_response.json()
+        assert endpoint_preview["proposal"]["execution_mode"] == "atomic_combined_independent_evaluation"
+
     impact = impact_response.json()
     contract_path = tmp_path / "actual-evaluated-role-contract.json"
     contract_path.write_text(
@@ -200,7 +220,13 @@ def test_actual_role_api_payload_passes_js_and_forgeries_fail(tmp_path: Path) ->
                     "map_edit_capabilities": workspace["map_edit_capabilities"],
                     "timeline": workspace["timeline"],
                     "geography": workspace["geography"],
+                    "plan_assessments": workspace["plan_assessments"],
                     "role_constraint_evidence": workspace["role_constraint_evidence"],
+                },
+                "endpoint": {
+                    "before_session": endpoint_before,
+                    "preview": endpoint_preview,
+                    "expected": _expected(endpoint_before, endpoint_impact.json()),
                 },
                 "eligible": {
                     "before_session": before,
@@ -220,6 +246,7 @@ def test_actual_role_api_payload_passes_js_and_forgeries_fail(tmp_path: Path) ->
     environment = os.environ.copy()
     environment["ACTUAL_EVALUATED_ROLE_CONTRACT_PATH"] = str(contract_path)
     environment["ACTUAL_EVALUATED_ROLE_TOKEN"] = created["mutation_token"]
+    environment["ACTUAL_ENDPOINT_TOKEN"] = endpoint["mutation_token"]
     completed = subprocess.run(
         ["node", str(NODE_TEST)],
         cwd=ROOT,

@@ -11,7 +11,7 @@ from urllib.parse import urlsplit
 
 import verify_e2e1_vertical_slice as core
 from verify_e2e1_self_managed import _http, _proposal
-from verify_e2e1_waypoint_pointer import _overlay, _pointer, _same_parent
+from verify_e2e1_waypoint_pointer import _draft_impact, _overlay, _pointer, _same_parent
 
 SCENARIO = "waypoint_contexts"
 TEST = "test_route_checked_waypoint_contexts_preserve_accepted_plan"
@@ -59,7 +59,7 @@ def exploratory_cancel(value, context, parent):
     ):
         require(value["after_map"][key] == parent[key], "cancel_parent_identity_invalid")
     require(
-        value["raw_coordinate"] == [-121.94165, 36.51710]
+        value["raw_coordinate"] == [-121.94285, 36.51560]
         and value["exploratory_click"]["trusted"] is True
         and value["cancel_click"]["trusted"] is True
         and value["cancel_click"]["id"] == "cancel-exploratory"
@@ -70,7 +70,8 @@ def exploratory_cancel(value, context, parent):
             and abs(value["pixels"][key] - value["exploratory_click"][key]) <= 1
             for key in ("x", "y")
         )
-        and all(row["method"] == "GET" for row in value["requests"]),
+        and [row["method"] for row in value["requests"] if row["method"] != "GET"] == ["POST"]
+        and all(row["method"] == "GET" or row["url"].endswith("/map/snap-preview") for row in value["requests"]),
         "cancel_input_or_mutation_invalid",
     )
 
@@ -159,20 +160,20 @@ def control_proofs(rows, events, requests, records, context, parent):
             )
             suffix = (
                 "/map/snap-preview"
-                if binding == "check_road_access"
+                if binding in {"check_road_access", "exploratory_meaning"}
                 else "/confirm"
                 if binding == "confirm_waypoint"
                 else "/draft/undo"
             )
             require(
-                binding in {"check_road_access", "confirm_waypoint", "remove_custom"}
+                binding in {"check_road_access", "exploratory_meaning", "confirm_waypoint", "remove_custom"}
                 and http["url"].endswith(suffix)
                 and sum(item["url"] == http["url"] and item["method"] == "POST" for item in mutations) == 1
                 and all(
                     item["method"] == "POST"
                     and (
                         item["url"] == http["url"]
-                        or binding != "check_road_access"
+                        or binding not in {"check_road_access", "exploratory_meaning"}
                         and item["url"].endswith("/draft/impact-preview")
                     )
                     for item in mutations
@@ -198,19 +199,34 @@ def control_proofs(rows, events, requests, records, context, parent):
                 require(operation["parameters"]["name"] in event["label"], "control_marker_label_unbound")
             if binding in {"relocate_draft_waypoint", "relocate_custom"}:
                 require(
-                    "Drag the selected custom waypoint marker" in (after["ui"]["toast"] or ""),
+                    after["ui"]["movement"] == "Cancel move",
                     "control_relocation_guidance_missing",
                 )
-        elif binding == "exploratory_meaning":
+        elif binding in {"exploratory_meaning", "check_road_access"}:
             require(
-                http is None
-                and operation is None
-                and event["value"] in {"route_waypoint", "possible_stop"}
-                and before["ui"]["meaning"] == "explore_only"
-                and after["ui"]["meaning"] == event["value"]
-                and after["ui"]["form"] is False
-                and "No road-access check has run" in after["ui"]["snap"],
-                "control_meaning_result_invalid",
+                http is not None and operation is None and before["draft"] == after["draft"] == [],
+                "control_snap_staged_draft",
+            )
+            snap = json.loads(http["response_body_utf8"])
+            request = json.loads(http["request_body_utf8"])
+            meaning = after["ui"]["meaning"]
+            intent = {
+                "possible_stop": "add_custom_waypoint",
+                "route_waypoint": "add_route_waypoint",
+                "explore_only": "explore_only",
+            }.get(meaning)
+            recheck = binding == "check_road_access"
+            require(
+                before["ui"]["meaning"] == "explore_only"
+                and intent is not None
+                and (meaning == "explore_only" if recheck else meaning == event["value"] != "explore_only")
+                and snap["validation_state"] == ("snap_only" if recheck else "route_checked")
+                and snap["persisted"] is False
+                and snap["draft_append_allowed"] is (not recheck)
+                and snap["operation_intent"] == request["operation_intent"] == intent
+                and after["ui"]["form"] is (not recheck)
+                and ("Road found" if recheck else "Road access checked") in after["ui"]["snap"],
+                "control_snap_result_invalid",
             )
         elif binding == "waypoint_duration":
             fields = after["ui"]["duration_fields"]
@@ -232,25 +248,7 @@ def control_proofs(rows, events, requests, records, context, parent):
                     item["disabled"] is not enabled and item["visible"] is enabled and item["required"] is enabled,
                     "control_duration_result_invalid",
                 )
-        elif binding == "check_road_access":
-            require(
-                http is not None and operation is None and before["draft"] == after["draft"] == [],
-                "control_snap_staged_draft",
-            )
-            snap = json.loads(http["response_body_utf8"])
-            request = json.loads(http["request_body_utf8"])
-            meaning = before["ui"]["meaning"]
-            require(
-                meaning in {"route_waypoint", "possible_stop"}
-                and snap["validation_state"] == "route_checked"
-                and snap["persisted"] is False
-                and snap["operation_intent"]
-                == request["operation_intent"]
-                == ("add_route_waypoint" if meaning == "route_waypoint" else "add_custom_waypoint")
-                and after["ui"]["form"] is True
-                and "route_checked" in after["ui"]["snap"],
-                "control_snap_result_invalid",
-            )
+
         else:
             require(http is not None and operation in confirmed, "control_operation_unbound")
             result = json.loads(http["response_body_utf8"])
@@ -263,8 +261,8 @@ def control_proofs(rows, events, requests, records, context, parent):
             if binding == "confirm_waypoint":
                 require(
                     result["confirmed"] is True
-                    and result["evaluated_repair"] is False
-                    and result["feedback_tier"] == "route_checked"
+                    and result["evaluated_repair"] is True
+                    and result["feedback_tier"] == "evaluated"
                     and result["operation"] == operation
                     and after["draft"] == [*before["draft"], operation],
                     "control_confirmation_result_invalid",
@@ -325,16 +323,16 @@ def confirmation(trace, request, result, snap_request, snap, parent, route_leg, 
     parameters = operation["parameters"]
     require(
         trace["scope"] == "route_checked_draft_only"
-        and trace["evaluated_repair"] is False
+        and trace["evaluated_repair"] is True
         and trace["assertions_passed"] is True
         and trace["variant"] == "default"
-        and trace["feedback_tier"] == result["feedback_tier"] == "route_checked"
-        and result["evaluated_repair"] is False
+        and trace["feedback_tier"] == result["feedback_tier"] == "evaluated"
+        and result["evaluated_repair"] is True
         and trace["parent"] == parent
         and trace["source"] == operation["source"] == "confirmed_map_interaction"
         and trace["operation_output"] == operation
         and trace["operation_input"] == request
-        and trace["selector"] == "#confirm-map-waypoint-form button[type=submit]",
+        and trace["selector"] == "button[form=confirm-map-waypoint-form][type=submit]",
         "draft_scope_or_io_mismatch",
     )
     require(
@@ -545,7 +543,7 @@ def native_click(row, kind, route_leg, snap_request):
         row["action"] == "native_canvas_click"
         and row["operation"] == kind
         and row["route_leg"] == route_leg
-        and row["raw_coordinate"] == [-121.94165, 36.51710]
+        and row["raw_coordinate"] == [-121.94285, 36.51560]
         and click["trusted"] is True
         and click["target"] == "geographic-map canvas"
         and all(
@@ -607,7 +605,19 @@ def mutation_order(records, session_id, context):
         require(type(revision) is int and revision >= previous_revision, "waypoint_revision_regressed")
         if path.endswith("/map/snap-preview"):
             kind, action = result["operation_intent"], "snap"
-            require(result["session_revision"] == revision, "snap_revision_disconnected")
+            require(
+                result["session_revision"] == revision
+                and result["persisted"] is False
+                and kind == request["operation_intent"],
+                "snap_revision_disconnected",
+            )
+            if row["phase"] != kind:
+                action = row["phase"]
+                require(
+                    isinstance(action, str)
+                    and (action == "exploratory_cancel" or action.endswith(("_automatic", "_explore", "_recheck"))),
+                    "waypoint_phase_disconnected",
+                )
         else:
             operation = result["operation" if is_confirm else "undone"]
             kind, action = operation["type"], "confirm" if is_confirm else "undo"
@@ -620,9 +630,13 @@ def mutation_order(records, session_id, context):
             )
             if not is_confirm:
                 require(set(request) == {"expected_revision", "mutation_id"}, "undo_request_invalid")
+                if session["draft"]:
+                    require(isinstance(result.get("draft_impact"), dict), "undo_impact_missing")
+                    _draft_impact(core, session, result["draft_impact"])
                 receipt = result.get("mutation_receipt")
                 require(
-                    set(result) == {"undone", "session", "mutation_receipt"}
+                    set(result)
+                    == {"undone", "session", "mutation_receipt"} | ({"draft_impact"} if session["draft"] else set())
                     and revision >= 0
                     and isinstance(request["mutation_id"], str)
                     and re.fullmatch(r"mutation_[0-9a-f]{32}", request["mutation_id"]) is not None
@@ -651,11 +665,22 @@ def mutation_order(records, session_id, context):
                 )
             revision = session["revision"]
         previous_revision = revision
-        if action != "undo":
+        if action in {"snap", "confirm"}:
             require(row["phase"] == kind, "waypoint_phase_disconnected")
         actual.append((kind, action))
-    expected = [("add_route_waypoint", action) for action in ("snap", "confirm", "undo")]
-    expected += [("add_custom_waypoint", action) for action in ("snap", "confirm")]
+    expected = [("add_custom_waypoint", "exploratory_cancel")]
+    for kind in ("add_route_waypoint", "add_custom_waypoint"):
+        expected.extend(
+            [
+                ("add_custom_waypoint", kind + "_automatic"),
+                ("explore_only", kind + "_explore"),
+                ("explore_only", kind + "_recheck"),
+                (kind, "snap"),
+                (kind, "confirm"),
+            ]
+        )
+        if kind == "add_route_waypoint":
+            expected.append((kind, "undo"))
     expected += [("relocate_custom_waypoint", action) for action in ("snap", "confirm", "undo")]
     expected += [("add_custom_waypoint", "undo")]
     require(actual == expected, "waypoint_operation_order_invalid")
@@ -709,7 +734,7 @@ def accepted_baseline(records, parent, reload):
         == [{key: value for key, value in operation.items() if key != "created_at"}],
         "baseline_replacement_disconnected",
     )
-    _proposal(proposal, parent)
+    _proposal(proposal, parent, payload=preview)
     execution = proposal["runtime_execution"]
     certificate = execution["evaluation_certificate"]
     require(
@@ -812,7 +837,7 @@ def _verify(root, base_url):
             ("/draft/operations", baseline_count),
             ("/preview", baseline_count),
             ("/accept", baseline_count),
-            ("/map/snap-preview", len(expected)),
+            ("/map/snap-preview", len(expected) + 7),
             ("/confirm", len(expected)),
             ("/draft/undo", len(expected)),
         ):
@@ -835,18 +860,11 @@ def _verify(root, base_url):
         require(created["session"]["session_id"] == snapshot["session_id"], "created_session_disconnected")
         capability_binding(snapshot, parent, [created, *views])
         candidates = [
-            plan
-            for view in views
+            core.expanded_geography(plan, view)
+            for view in [created, *views]
             for plan in view["workspace"]["geography"]["plans"]
             if plan["plan_id"] == parent["active_plan_id"]
         ]
-        if not candidates:
-            _, created = one(records, "/api/sessions")
-            candidates = [
-                plan
-                for plan in created["workspace"]["geography"]["plans"]
-                if plan["plan_id"] == parent["active_plan_id"]
-            ]
         require(candidates and all(plan == candidates[0] for plan in candidates), "canonical_parent_geography_missing")
         geography = candidates[0]
         require(
@@ -869,9 +887,10 @@ def _verify(root, base_url):
             capability = snapshot["capabilities"]["map_edit_capabilities"]["operations"][kind]
             require(
                 capability["enabled"] is True
-                and capability["preview_executable"] is False
-                and capability["evaluated_repair"] is False,
-                "capability_overclaims_evaluation",
+                and capability["preview_executable"] is True
+                and capability["feedback_tier"] == "evaluated"
+                and capability["evaluated_repair"] is True,
+                "capability_not_previewable",
             )
             snap_request, snap = one(records, "/map/snap-preview", phase=kind)
             request, result = one(records, "/map/snap-previews/" + snap["snap_preview_id"] + "/confirm", phase=kind)
@@ -936,7 +955,13 @@ def _verify(root, base_url):
                 "capture_checkpoint_disconnected",
             )
             if operation:
-                require("evaluated repair is not enabled" in row["draft_status"], "draft_presented_as_evaluated")
+                count = 2 if label == "custom_relocated" else 1
+                require(
+                    f"{count} ready to preview" in row["draft_status"]
+                    and "Preview route" in row["draft_status"]
+                    and "Review & save" not in row["draft_status"],
+                    "draft_preview_state_invalid",
+                )
         for kind in expected:
             label = "undo_custom_relocation" if kind == "relocate_custom_waypoint" else "undo_" + kind
             result = core._load(base / (label + ".json"))

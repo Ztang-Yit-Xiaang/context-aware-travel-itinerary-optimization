@@ -16,7 +16,9 @@ CONTEXTS = ("original", "accepted_child")
 VARIANTS = (
     *(("role", role, "stearns_wharf") for role in ("attraction", "activity", "meal", "rest_stop", "scenic_stop")),
     *(("time_window", mode, "stearns_wharf") for mode in ("earliest_only", "latest_only", "both")),
-    ("duration", "exact", "griffith_observatory"),
+    ("role", "origin", "golden_gate_bridge"),
+    ("role", "destination", "griffith_observatory"),
+    *(("duration", mode, "griffith_observatory") for mode in ("exact", "preferred", "minimum", "maximum", "range")),
     ("order", "default", "sequoia_national_park"),
 )
 
@@ -84,16 +86,27 @@ def identity(first, second):
     )
 
 
-def artifact_chain(proposal, staged, trace, outcome):
+def artifact_chain(payload, staged, trace, outcome):
+    proposal = payload["proposal"]
     parent = trace["parent"]
     certificate = (
         proposal.get("evaluation_certificate")
+        or (proposal.get("runtime_execution") or {}).get("evaluation_certificate")
         or proposal.get("certificate_schedule_evidence", {}).get("certificate_record")
         or proposal.get("certificate_role_evidence", {}).get("certificate_record")
     )
-    diff, geography = proposal["plan_diff"], proposal["geography_plan"]
+    diff, geography = (
+        (
+            proposal["runtime_execution"]
+            if proposal.get("execution_mode") == "atomic_combined_independent_evaluation"
+            else proposal
+        )["plan_diff"],
+        core.expanded_geography(proposal["geography_plan"], payload),
+    )
+    endpoint = staged["type"] == "set_stop_role" and staged["parameters"]["role"] in {"origin", "destination"}
     require(
-        proposal["execution_mode"] == "typed_direct_edit_independent_evaluation"
+        proposal["execution_mode"]
+        == ("atomic_combined_independent_evaluation" if endpoint else "typed_direct_edit_independent_evaluation")
         and proposal["state"] == proposal["eligibility"] == trace["comparison_eligibility"] == outcome
         and proposal["parent_plan_id"] == trace["parent_plan_id"] == parent["active_plan_id"]
         and proposal["parent_plan_content_hash"]
@@ -138,12 +151,23 @@ def artifact_chain(proposal, staged, trace, outcome):
         and trace["child_geometry_hash"] == core._completed_race_geometry_hash(geography),
         "route_not_canonical_complete",
     )
-    if outcome == "eligible":
-        core._verify_plan_ack(trace["rendered"], proposal)
+    review = proposal.get("edit_review")
+    if review:
+        require(
+            outcome == "ineligible"
+            and not proposal["decision_eligible"]
+            and review["alerts"] == [{"day": 5, "stop_id": "bixby_creek_bridge_viewpoint"}]
+            and review["certificate_content_hash"] == certificate["content_hash"]
+            and 5 not in review["edited_days"],
+            "local_edit_alert_not_bound",
+        )
+    if outcome == "eligible" or review:
+        core._verify_plan_ack(trace["rendered"], proposal, payload)
     else:
         require(identity(trace["rendered"], parent), "ineligible_child_rendered")
     require(
-        trace["rendered"]["preview_state"] == ("PREVIEW_RENDERED" if outcome == "eligible" else "PREVIEW_INELIGIBLE")
+        trace["rendered"]["preview_state"]
+        == ("PREVIEW_RENDERED" if outcome == "eligible" or review else "PREVIEW_INELIGIBLE")
         and trace["reloaded"] == trace["rendered"]
         and identity(trace["staged"], parent)
         and identity(trace["restored"], parent)
@@ -170,7 +194,11 @@ def semantics(kind, mode, target, operation, preconditions, proposal, parent_geo
         and operation["source"] == "map",
         "semantic_input_mismatch",
     )
-    diff = proposal["plan_diff"]
+    diff = (
+        proposal["runtime_execution"]
+        if proposal.get("execution_mode") == "atomic_combined_independent_evaluation"
+        else proposal
+    )["plan_diff"]
     if kind == "role":
         require(
             parameters == {"role": mode}
@@ -179,19 +207,47 @@ def semantics(kind, mode, target, operation, preconditions, proposal, parent_geo
             and len(diff["role_changes"]) == 1
             and diff["role_changes"][0]["stop_id"] == target
             and diff["role_changes"][0]["from_role"] == before.get("itinerary_role")
-            and diff["role_changes"][0]["to_role"] == mode
-            and proposal["role_impact"]["semantic_scope"]["place_identity_unchanged"] is True
-            and proposal["role_impact"]["semantic_scope"]["semantic_fit_claim"] == "unavailable",
+            and diff["role_changes"][0]["to_role"] == mode,
             "role_semantics_mismatch",
         )
+        if mode in {"origin", "destination"}:
+            edge = 0 if mode == "origin" else -1
+            require(
+                proposal["runtime_execution"]["child_plan"]["ordered_days"][edge]["stop_ids"][edge] == target
+                and diff["road_changes"]
+                and not diff["lodging_changes"],
+                "endpoint_role_not_applied",
+            )
+        else:
+            require(
+                proposal["role_impact"]["semantic_scope"]["place_identity_unchanged"] is True
+                and proposal["role_impact"]["semantic_scope"]["semantic_fit_claim"] == "unavailable",
+                "role_scope_mismatch",
+            )
     elif kind == "duration":
+        bounds = {
+            "exact": (60, 60, 60),
+            "preferred": (60, None, None),
+            "minimum": (None, 60, None),
+            "maximum": (None, None, 30),
+            "range": (None, 60, 90),
+        }
+        preferred, low, high = bounds[mode]
+        minutes = 30 if mode == "maximum" else 60
         require(
             parameters
-            == {"duration": {"mode": "exact", "preferred_minutes": 60, "minimum_minutes": 60, "maximum_minutes": 60}}
-            and after["visit_duration_minutes"] == 60
+            == {
+                "duration": {
+                    "mode": mode,
+                    "preferred_minutes": preferred,
+                    "minimum_minutes": low,
+                    "maximum_minutes": high,
+                }
+            }
+            and after["visit_duration_minutes"] == minutes
             and len(diff["duration_changes"]) == 1
             and diff["duration_changes"][0]["stop_id"] == target
-            and diff["duration_changes"][0]["to_minutes"] == 60,
+            and diff["duration_changes"][0]["to_minutes"] == minutes,
             "duration_semantics_mismatch",
         )
     elif kind == "order":
@@ -262,7 +318,17 @@ def surfaces(record, geography, proposal, evaluation_id):
             (row["properties"] for row in geography["stops"]["features"] if int(row["properties"]["day"]) == day),
             key=lambda stop: stop["stop_order"],
         )
-        names = " · ".join(row["name"] for row in stops) or "No recorded stop"
+        names = (
+            " · ".join(
+                (
+                    row["name"]
+                    if row["visit_duration_minutes"] is None
+                    else f"{row['name']} ({row['visit_duration_minutes']:g} min)"
+                )
+                for row in stops
+            )
+            or "Transfer day"
+        )
         expected.append({"day": day, "stop_ids": [row["stop_id"] for row in stops], "visible_names": names})
         require(names in record["timeline_text"], "timeline_visible_names_missing")
     require(
@@ -310,7 +376,7 @@ def _verify(root, base_url):
             and assertions["baseline_acceptance_through_real_ui"] is (context == "accepted_child")
             and assertions["assertions_passed"] is True
             and assertions["variants"] == traces
-            and len(traces) == 10,
+            and len(traces) == len(VARIANTS),
             "scope_or_variant_count_invalid",
         )
         require(
@@ -349,28 +415,37 @@ def _verify(root, base_url):
         require(bindings, "capabilities_http_unbound")
         workspace = bindings[0]["workspace"]
         parent_geography = next(
-            plan for plan in workspace["geography"]["plans"] if plan["plan_id"] == parent["active_plan_id"]
+            core.expanded_geography(plan, bindings[0])
+            for plan in workspace["geography"]["plans"]
+            if plan["plan_id"] == parent["active_plan_id"]
         )
         require(
             parent_geography["content_hash"] == parent["active_plan_content_hash"]
             and core._completed_race_geometry_hash(parent_geography) == parent["rendered_geometry_hash"],
             "parent_geography_mismatch",
         )
-        parent_certificate = (
-            workspace.get("alternative_evidence", {}).get(parent["active_plan_id"], {}).get("certificate")
+        assessment = workspace["plan_assessments"][parent["active_plan_id"]]
+        parent_certificate = assessment["certificate"]
+        require(
+            assessment["plan_id"] == parent_certificate["plan_id"] == parent["active_plan_id"]
+            and assessment["plan_content_hash"]
+            == parent_certificate["plan_content_hash"]
+            == parent["active_plan_content_hash"]
+            and assessment["certificate_id"] == parent_certificate["certificate_id"]
+            and assessment["certificate_content_hash"] == parent_certificate["content_hash"]
+            and (
+                context == "original"
+                or workspace["alternative_evidence"][parent["active_plan_id"]]["certificate"] == parent_certificate
+            ),
+            "parent_evaluation_unbound",
         )
-        parent_evaluation = (
-            parent_certificate["certificate_id"]
-            if parent_certificate
-            and parent_certificate["plan_id"] == parent["active_plan_id"]
-            and parent_certificate["plan_content_hash"] == parent["active_plan_content_hash"]
-            else ""
-        )
+        parent_evaluation = parent_certificate["certificate_id"]
         typed = snapshot["capabilities"]["typed_edit_capabilities"]["operations"]
         require(
             set(typed["set_stop_role"]["supported_evaluated_roles"])
             == {mode for kind, mode, _ in VARIANTS if kind == "role"}
-            and typed["set_stop_duration"]["supported_evaluated_modes"] == ["exact"]
+            and set(typed["set_stop_duration"]["supported_evaluated_modes"])
+            == {mode for kind, mode, _ in VARIANTS if kind == "duration"}
             and all(
                 typed["set_stop_" + kind]["enabled"] is True for kind in ("role", "time_window", "duration", "order")
             ),
@@ -378,7 +453,8 @@ def _verify(root, base_url):
         )
         inventory = core._load(base / "runtime_control_inventory.json")
         require(
-            inventory["context"] == context and len(inventory["observations"]) == 10, "control_inventory_incomplete"
+            inventory["context"] == context and len(inventory["observations"]) == len(VARIANTS),
+            "control_inventory_incomplete",
         )
         earliest_proposal = None
         for position, (kind, mode, target) in enumerate(VARIANTS):
@@ -414,7 +490,7 @@ def _verify(root, base_url):
                 "session_draft_binding_invalid",
             )
             outcome = "ineligible" if context == "original" else "eligible"
-            certificate, diff, geography = artifact_chain(proposal, staged["operation"], trace, outcome)
+            certificate, diff, geography = artifact_chain(payload, staged["operation"], trace, outcome)
             require(
                 core._load(case / "evaluation_summary.json") == certificate
                 and core._load(case / "plan_diff.json") == diff
@@ -451,9 +527,13 @@ def _verify(root, base_url):
             _one_http(phase_records, "/preview", request=timing["request_body"], response=payload)
             impact = core._load(case / "draft_impact_response.json")
             require(
-                any(
-                    row["url"].endswith("/draft/impact-preview") and json.loads(row["response_body_utf8"]) == impact
-                    for row in phase_records
+                (
+                    staged.get("draft_impact") == impact
+                    if "draft_impact" in staged
+                    else any(
+                        row["url"].endswith("/draft/impact-preview") and json.loads(row["response_body_utf8"]) == impact
+                        for row in phase_records
+                    )
                 )
                 and impact["session_revision"] == staged["session"]["revision"]
                 and impact["is_certified"] is False
@@ -491,12 +571,12 @@ def _verify(root, base_url):
                 and session["proposal"] == proposal,
                 "preview_reload_not_persisted",
             )
-            displayed = parent_geography if context == "original" else geography
+            displayed = geography if outcome == "eligible" or proposal.get("edit_review") else parent_geography
             surfaces(
                 core._load(case / "visible_surfaces.json"),
                 displayed,
                 proposal,
-                parent_evaluation if context == "original" else certificate["certificate_id"],
+                parent_evaluation if displayed is parent_geography else certificate["certificate_id"],
             )
             labels = ["staged_parent", "preview_result", "after_reload", "undo_restored_parent"]
             if context == "accepted_child":
@@ -522,10 +602,10 @@ def _verify(root, base_url):
         baseline_count = int(context == "accepted_child")
         for suffix, expected_count in (
             ("/api/sessions", 1),
-            ("/draft/operations", 10 + baseline_count),
-            ("/preview", 10 + baseline_count),
+            ("/draft/operations", len(VARIANTS) + baseline_count),
+            ("/preview", len(VARIANTS) + baseline_count),
             ("/accept", baseline_count),
-            ("/draft/undo", 10),
+            ("/draft/undo", len(VARIANTS)),
         ):
             require(
                 sum(row["url"].endswith(suffix) for row in posts) == expected_count,
@@ -538,7 +618,7 @@ def _verify(root, base_url):
             baseline_records = [row for row in records if row["phase"] == "baseline_replace_accept"]
             _one_http(baseline_records, "/preview", response=baseline)
             _one_http(baseline_records, "/accept", response=accepted)
-            _proposal(baseline["proposal"], parent)
+            _proposal(baseline["proposal"], parent, payload=baseline)
             decision = accepted["result"]["decision"]
             require(
                 decision["selected_plan_id"] == parent["active_plan_id"]
@@ -588,7 +668,7 @@ def _verify(root, base_url):
     return {
         "verified": True,
         "test_count": 2,
-        "evaluated_variants": 20,
+        "evaluated_variants": len(VARIANTS) * len(CONTEXTS),
         "scope": "evaluated_preview_reload_undo",
         "variant_acceptance_claimed": False,
         "provider_calls": 0,

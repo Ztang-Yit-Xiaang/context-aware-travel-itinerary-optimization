@@ -69,7 +69,10 @@ def selection_prior_sources(row, records):
         sessions
         and workspaces
         and sessions[-1] == row["session_before"]
-        and projected_workspace == row["workspace_before"],
+        and projected_workspace == row["workspace_before"]
+        and (
+            row.get("binding_id") != "compare_select" or row.get("map_lines_v1") == workspaces[-1].get("map_lines_v1")
+        ),
         "selection_prior_workspace_http_unbound",
     )
     owner = workspaces[-1]["session"]
@@ -90,7 +93,7 @@ def expected_drafts(typed):
     ]
     rows += [("set_attribute_constraint", "attribute:" + value) for value in words["attributes"]]
     rows += [("report_route_issue", value) for value in words["route_issue_types"]]
-    require(len(rows) == len(set(rows)) == 21, "draft_variant_universe_changed")
+    require(len(rows) == len(set(rows)) == 15, "draft_variant_universe_changed")
     return set(rows)
 
 
@@ -178,7 +181,12 @@ def draft_impact_recovery(value, records, parent, context, owner, journeys):
             and record["request_body_sha256"] == hashlib.sha256(record["request_body_utf8"].encode()).hexdigest()
             and record["response_body_sha256"] == hashlib.sha256(record["response_body_utf8"].encode()).hexdigest()
             and json.loads(record["response_body_utf8"]) == result
-            and set(result) == {"session", "mutation_receipt", "operation" if action == "operations" else "undone"}
+            and set(result)
+            == (
+                {"session", "mutation_receipt", "operation", "draft_impact"}
+                if action == "operations"
+                else {"session", "mutation_receipt", "undone"}
+            )
             and set(payload) == fields
             and type(revision) is int
             and revision >= 0
@@ -231,25 +239,61 @@ def draft_impact_recovery(value, records, parent, context, owner, journeys):
         and retries[0]["session_before"] == retries[0]["session_after"] == session,
         "recovery_retry_session_unbound",
     )
+    from e2e1_runtime_gate_coverage import current_impact_read
+
+    reads = [row for row in records if row["phase"] == value["retry_phase"] and row["method"] == "POST"]
+    impact = stage["draft_impact"]
+    require(
+        len(reads) == 1
+        and current_impact_read(reads[0], session, parent) == impact
+        and [row["operation_id"] for row in impact["operations"]] == [operation["operation_id"]]
+        and impact["is_certified"] is False,
+        "recovery_impact_unbound",
+    )
     _same_map(value["map_after_undo"], parent)
     return 1
 
 
+def negative_directions(typed, context):
+    if context != "original":
+        return []
+    # Follow the captured capabilities. Once ranges are executable the
+    # negative must pair one with a genuinely draft-only operation.
+    duration = typed["operations"]["set_stop_duration"]
+    return ["duration", "commitment" if "range" in duration["supported_evaluated_modes"] else "replacement"]
+
+
 def cross_family_negative(row, typed):
+    from verify_e2e1_control_actions import parameter_fields
+
     first = row["first"]
-    require(first in {"duration", "replacement"}, "cross_family_direction_invalid")
+    directions = negative_directions(typed, "original")
+    require(first in directions, "cross_family_direction_invalid")
     operations = [row["first_operation"], row["second_operation"]]
-    expected = (
-        ["set_stop_duration", "replace_nearby"] if first == "duration" else ["replace_nearby", "set_stop_duration"]
-    )
+    other = "set_stop_commitment" if "commitment" in directions else "replace_nearby"
+    expected = ["set_stop_duration", other] if first == "duration" else [other, "set_stop_duration"]
     require([operation["type"] for operation in operations] == expected, "cross_family_operations_invalid")
-    duration = operations[0 if first == "duration" else 1]
+    duration, paired = operations if first == "duration" else reversed(operations)
     capability = typed["operations"]["set_stop_duration"]
     mode = duration["parameters"]["duration"]["mode"]
-    require(
-        mode in capability["draft_only_modes"] and mode not in capability["supported_evaluated_modes"],
-        "cross_family_supported_mode_mislabeled",
-    )
+    if other == "set_stop_commitment":
+        commitment = typed["operations"][other]
+        require(
+            mode == "range"
+            and mode not in capability["draft_only_modes"]
+            and commitment["enabled"] is True
+            and commitment["feedback_tier"] == "draft_only"
+            and commitment["preview_executable"] is False
+            and "prefer_keep" not in commitment["protected_strengths"]
+            and paired["parameters"] == {"strength": "prefer_keep", "scope_lifetime": "current_repair_session"}
+            and paired["target"] != duration["target"],
+            "cross_family_commitment_not_draft_only",
+        )
+    else:
+        require(
+            mode in capability["draft_only_modes"] and mode not in capability["supported_evaluated_modes"],
+            "cross_family_supported_mode_mislabeled",
+        )
     control = row["second_control"]["control"]
     require(
         row["assertions_passed"] is True
@@ -261,18 +305,66 @@ def cross_family_negative(row, typed):
         and control["path"] == "/app/itinerary",
         "cross_family_blocked_input_invalid",
     )
-    if first == "duration":
+    if expected[1] == "replace_nearby":
         require(
             control["id"] == "draft-replace"
             and row["selected_candidate_id"] == operations[1]["parameters"]["candidate_id"],
             "cross_family_candidate_input_unbound",
         )
     else:
-        from verify_e2e1_control_actions import parameter_fields
-
-        require(control["operation"] == "set_stop_duration", "cross_family_duration_control_unbound")
-        parameter_fields("set_stop_duration", duration["parameters"], control["fields"])
+        require(control["operation"] == expected[1], "cross_family_control_unbound")
+        parameter_fields(expected[1], operations[1]["parameters"], control["fields"])
     return mode
+
+
+def compatible_pairs(records, parent):
+    """Bind both supported orders to the two stages, the joint impact and both undos."""
+    labels = []
+    for first in ("duration", "replacement"):
+        phase = f"compatible_{first}_first"
+        posts = [
+            row
+            for row in records
+            if row["phase"] == phase
+            and row["method"] == "POST"
+            and row["url"].endswith(("/draft/operations", "/draft/undo"))
+        ]
+        require(
+            [row["url"].rsplit("/", 1)[1] for row in posts] == ["operations", "operations", "undo", "undo"],
+            "compatible_stage_count_invalid",
+        )
+        one, both, revert, clear = [json.loads(row["response_body_utf8"]) for row in posts]
+        a, b = one["operation"], both["operation"]
+        duration, swap = (a, b) if first == "duration" else (b, a)
+        require(
+            duration["type"] == "set_stop_duration"
+            and duration["target"] == "griffith_observatory"
+            and duration["parameters"]["duration"]
+            == {"mode": "range", "preferred_minutes": None, "minimum_minutes": 45, "maximum_minutes": 90}
+            and swap["type"] == "replace_nearby"
+            and swap["target"] == "bixby_creek_bridge_viewpoint"
+            and swap["parameters"]["candidate_id"] == "pfeiffer_big_sur_state_park"
+            and all(
+                row["session"]["accepted_plan_id"] == parent["active_plan_id"] for row in (one, both, revert, clear)
+            )
+            and one["session"]["draft"] == revert["session"]["draft"] == [a]
+            and both["session"]["draft"] == [a, b]
+            and clear["session"]["draft"] == []
+            and revert["undone"] == b
+            and clear["undone"] == a,
+            "compatible_pair_unbound",
+        )
+        impact = both["draft_impact"]
+        require(
+            impact["session_revision"] == both["session"]["revision"]
+            and impact["parent_plan_content_hash"] == parent["active_plan_content_hash"]
+            and impact["summary"]["can_run_evaluated_preview"] is True
+            and impact["is_certified"] is False
+            and [item["operation_id"] for item in impact["operations"]] == [a["operation_id"], b["operation_id"]],
+            "compatible_impact_unbound",
+        )
+        labels.append(phase)
+    return labels
 
 
 def _operation(row, records, parent, context):
@@ -316,12 +408,7 @@ def _operation(row, records, parent, context):
     )
     impact = row["impact"]
     require(
-        any(
-            http["url"].endswith("/draft/impact-preview")
-            and http["phase"] == phase
-            and json.loads(http["response_body_utf8"]) == impact
-            for http in records
-        ),
+        staged["draft_impact"] == impact,
         "impact_http_unbound",
     )
     require(
@@ -489,7 +576,8 @@ def _verify(root, base_url):
         )
         require(
             plan["content_hash"] == snapshots["plan_content_hash"]
-            and core._completed_race_geometry_hash(plan) == parent["rendered_geometry_hash"]
+            and core._completed_race_geometry_hash(core.expanded_geography(plan, bindings[0]))
+            == parent["rendered_geometry_hash"]
             and set(parent["rendered_marker_ids"])
             == {row["properties"]["stop_id"] for row in plan["stops"]["features"]},
             "parent_geometry_unbound",
@@ -513,7 +601,7 @@ def _verify(root, base_url):
         general_events = core._load(base / "general_control_events.json")["events"]
         source_bindings = {row["binding_id"]: row for row in registry["source_bindings"] + registry["native_controls"]}
         plans = {
-            plan["plan_id"]: plan
+            plan["plan_id"]: core.expanded_geography(plan, response)
             for response in responses
             if isinstance(response, dict) and "workspace" in response
             for plan in response["workspace"]["geography"]["plans"]
@@ -533,9 +621,18 @@ def _verify(root, base_url):
                 "compare_select",
             }:
                 selection_prior_sources(row, records)
+            if row["binding_id"].startswith("evidence_back_"):
+                require(
+                    any(
+                        row["workspace_before"]
+                        == {key: payload["workspace"][key] for key in ("alternative_evidence", "plan_assessments")}
+                        for payload in bindings
+                    ),
+                    "review_not_bound_to_workspace",
+                )
             if row["binding_id"] in {"compare_choose", "context_choose"}:
                 require(
-                    row["selected_plan"] == plans.get(row["selected_plan"]["plan_id"]),
+                    core.expanded_geography(row["selected_plan"], row) == plans.get(row["selected_plan"]["plan_id"]),
                     "choice_plan_not_bound_to_backend",
                 )
             for name in row["http_files"]:
@@ -569,7 +666,7 @@ def _verify(root, base_url):
             )
         operations = load(base / "operation_assertions.json")
         require(
-            len(operations) == assertions["draft_only_variant_count"] == 21
+            len(operations) == assertions["draft_only_variant_count"] == 15
             and {(row["operation"], row["variant"]) for row in operations}
             == expected_drafts(caps["typed_edit_capabilities"]),
             "draft_variant_coverage_incomplete",
@@ -582,7 +679,7 @@ def _verify(root, base_url):
         cross = load(base / "cross_family_assertions.json")
         require(
             cross == assertions["cross_family_cases"]
-            and [row["first"] for row in cross] == (["duration", "replacement"] if context == "original" else []),
+            and [row["first"] for row in cross] == negative_directions(caps["typed_edit_capabilities"], context),
             "cross_family_universe_invalid",
         )
         for row in cross:
@@ -603,7 +700,7 @@ def _verify(root, base_url):
                 == row["first_operation"],
                 "cross_family_stage_invalid",
             )
-            blocked_kind = "replace_nearby" if row["first"] == "duration" else "set_stop_duration"
+            blocked_kind = row["second_operation"]["type"]
             require(
                 any(
                     control["disabled"] and control["visible"] and "combin" in control["title"].lower()
@@ -614,6 +711,8 @@ def _verify(root, base_url):
                 "cross_family_disabled_dom_unbound",
             )
             labels.append(phase)
+        pairs = compatible_pairs(records, parent) if context == "original" else []
+        labels.extend(pairs)
         previews = [
             json.loads(http["response_body_utf8"])
             for http in records
@@ -637,7 +736,7 @@ def _verify(root, base_url):
         )
         require(
             len([http for http in records if http["method"] == "POST" and http["url"].endswith("/draft/operations")])
-            == 22 + len(cross) + len(previews) + recovery_count,
+            == len(operations) + 1 + len(cross) + 2 * len(pairs) + len(previews) + recovery_count,
             "unobserved_draft_mutation",
         )
         if previews:
@@ -646,7 +745,7 @@ def _verify(root, base_url):
                 and accepts[0] == core._load(base / "baseline_acceptance_response.json"),
                 "baseline_http_unbound",
             )
-            _proposal(previews[0]["proposal"], parent)
+            _proposal(previews[0]["proposal"], parent, payload=previews[0])
             decision = accepts[0]["result"]["decision"]
             require(
                 decision["selected_plan_id"] == parent["active_plan_id"]
@@ -669,7 +768,13 @@ def _verify(root, base_url):
             {"sources": assets["vector_sources"], "sprite": assets["sprite"]},
             asset_observation=assets,
         )
-    return {"verified": True, "test_count": 2, "draft_only_variants": 42, "evaluated_variant_coverage_claimed": False}
+    return {
+        "verified": True,
+        "test_count": 2,
+        "draft_only_variants": 30,
+        "compatible_pairs": 2,
+        "evaluated_variant_coverage_claimed": False,
+    }
 
 
 def verify(root, base_url):

@@ -266,6 +266,7 @@ def test_cross_family_negative_requires_actual_unsupported_mode_and_disabled_inp
         "missing_undo",
         "unmatched_undo",
         "unrestored_draft",
+        "mismatched_impact",
         "foreign_owner",
         "retry_revision_mismatch",
         "bad_nonce",
@@ -288,7 +289,25 @@ def test_draft_impact_recovery_addition_requires_exact_restored_operation(contex
     owner = {"session_id": "session", "run_id": "run", "trip_id": "trip", "accepted_plan_id": parent_id}
     expected = {"type": "set_stop_role", "target": "griffith_observatory", "parameters": {"role": "scenic_stop"}}
     operation = {**deepcopy(expected), "source": "map", "operation_id": "operation", "evidence_refs": []}
-    stage = {"operation": operation, "session": {**owner, "revision": 18, "draft": [operation]}}
+    from test_e2e1_runtime_gate_coverage import domain_http
+
+    impact = {
+        "schema_version": "product-draft-impact-preview-v1",
+        "session_id": "session",
+        "session_revision": 18,
+        "parent_plan_id": parent_id,
+        "parent_plan_content_hash": "parent-hash",
+        "summary": {"operation_count": 1},
+        "operations": [{"operation_id": "operation"}],
+        "is_certified": False,
+    }
+    stage = {
+        "operation": operation,
+        "session": {**owner, "revision": 18, "draft": [operation]},
+        "draft_impact": deepcopy(impact),
+    }
+    if fault == "mismatched_impact":
+        stage["draft_impact"]["operations"][0]["operation_id"] = "foreign"
     undone = {"undone": deepcopy(operation), "session": {**owner, "revision": 19, "draft": []}}
     phase = "general_retry_draft_impact_94"
     value = {
@@ -358,6 +377,13 @@ def test_draft_impact_recovery_addition_requires_exact_restored_operation(contex
 
     records = [
         wire("operations", stage_request, stage, value["phase"]),
+        domain_http(
+            "/api/sessions/session/draft/impact-preview",
+            impact,
+            request={"expected_revision": 18},
+            method="POST",
+            phase=phase,
+        ),
         wire("undo", undo_request, undone, value["undo_phase"]),
     ]
     retry_session = deepcopy(stage["session"])
@@ -389,6 +415,7 @@ def test_draft_impact_recovery_addition_requires_exact_restored_operation(contex
             "missing_undo": "recovery_stage_or_undo_unbound",
             "unmatched_undo": "recovery_mutation_envelope_unbound",
             "unrestored_draft": "recovery_operation_or_owner_changed",
+            "mismatched_impact": "recovery_impact_unbound",
             "foreign_owner": "recovery_operation_or_owner_changed",
             "retry_revision_mismatch": "recovery_retry_session_unbound",
             "bad_nonce": "recovery_mutation_envelope_unbound",

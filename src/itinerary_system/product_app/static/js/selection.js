@@ -68,6 +68,12 @@ export function createSelection({
       if (payload.workspace) state.workspace = payload.workspace;
       if (payload.registry) state.registry = payload.registry;
       state.session = payload.session;
+      // Return the map and trip checks to the same route in one render. A
+      // failed selection must leave the viewed option in place.
+      if (Object.hasOwn(patch, "selected_alternative_id")
+          && state.tripPreviewPlanId !== state.session.selected_alternative_id) {
+        state.tripPreviewPlanId = null;
+      }
       syncPreviewRuntimeFromSession();
       renderAll();
       if (patch.choice_operation_id) void copilot.refreshChoices();

@@ -244,6 +244,21 @@ test("Indoor cards switch only a matching preview and never replace unrelated ed
   assert.equal(indoorPreviewTarget(fromPreview, unrelated).revise, "op");
 });
 
+test("a family choice in rain stays tentative and separate from everyday trips", async () => {
+  const h = harness(() => ({ session: session(), conversation: conversation("current"), preferences: {
+    scope: "account", route_evidence: [
+      { setting: {weather: "rain", family: true}, count: 1, confidence: "early", tradeoff: "stays" },
+      { setting: {}, count: 2, confidence: "repeated", tradeoff: "visits" },
+      { setting: {rushed: true}, count: 3, confidence: "mixed", tradeoff: null },
+    ],
+  } }));
+  assert.ok(await h.controller.restore({announce: false}));
+  const text = h.element("#tastes-summary").textContent;
+  assert.match(text, /For rainy family trips, you saved one route with fewer hotel changes\. It’s too soon/);
+  assert.match(text, /For everyday trips, your last 2 saves favored more stops/);
+  assert.match(text, /For trips on a tight schedule, I’m still unsure/);
+});
+
 test("an older choice read cannot mask a save or overwrite the session and chat", async () => {
   const reads = [deferred(), deferred(), deferred()];
   const reply = (kind, label) => ({ session: session(), conversation: conversation(label),

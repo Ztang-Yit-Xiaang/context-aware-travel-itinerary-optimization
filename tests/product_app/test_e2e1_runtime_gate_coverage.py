@@ -364,7 +364,7 @@ def test_all_current_literal_dynamic_and_responsive_bindings_have_exact_explicit
     }
     assert all(row["required_execution_selectors"] == [row["source_selector"]] for row in recovery.values())
     dynamic = [row for row in mapped if row["source_selector"] is None]
-    assert len(dynamic) == 29
+    assert len(dynamic) == 27
     assert {
         row["binding_id"]: row["required_execution_selectors"]
         for row in dynamic
@@ -372,6 +372,14 @@ def test_all_current_literal_dynamic_and_responsive_bindings_have_exact_explicit
     } == {
         "review_trip_day": ["[data-show-day]"],
         "review_trip_play": ["[data-story-play]"],
+    }
+    assert {
+        row["binding_id"]: row["source_selector"]
+        for row in mapped
+        if row["binding_id"] in {"compare_choose", "compare_evidence"}
+    } == {
+        "compare_choose": "#compare-choose",
+        "compare_evidence": "#compare-evidence",
     }
     by_id = {row["binding_id"]: row for row in mapped}
     assert {
@@ -504,7 +512,14 @@ def selection_fixture(kind):
             "plan_id": name,
             "content_hash": "hash-" + name,
             "stops": {"features": [{"properties": {"stop_id": "stop", "day": 6}}]},
-            "validated_legs": {"features": [{"properties": {"route_leg_id": "leg", "day": 6}}]},
+            "validated_legs": {
+                "features": [
+                    {
+                        "properties": {"route_leg_id": "leg", "day": 6},
+                        "geometry": {"type": "LineString", "coordinates": [[-120, 34], [-121, 35]]},
+                    }
+                ]
+            },
         }
         for name in ("a", "b", "c")
     ]
@@ -643,6 +658,22 @@ def test_selection_cannot_substitute_unrelated_canonical_objects(fault):
         gates.verify_selection_journey(row, records, parent)
 
 
+def test_compare_receipt_checks_compact_leg_against_rendered_hash_and_its_own_table():
+    import verify_e2e1_vertical_slice as core
+
+    row, records, parent = selection_fixture("compare_select")
+    leg = row["workspace_before"]["geography"]["plans"][0]["validated_legs"]["features"][0]
+    row["map_lines_v1"] = [{"coordinates": leg["geometry"]["coordinates"]}]
+    leg["geometry"] = {"type": "LineString", "line_index": 0}
+    gates.verify_selection_journey(row, records, parent)
+    row["map_lines_v1"][0]["coordinates"][1][0] += 0.1
+    with pytest.raises(gates.ReceiptError):
+        gates.verify_selection_journey(row, records, parent)
+    del row["map_lines_v1"]
+    with pytest.raises(core.E2E1VerificationError, match="e2e1_line_index_invalid"):
+        gates.verify_selection_journey(row, records, parent)
+
+
 def test_real_input_plus_specific_semantic_result_is_required():
     _, binding, parent, event, observation, journey = general_fixture()
     gates.verify_general_journey(journey, binding, [observation], [event], parent)
@@ -665,8 +696,8 @@ def test_native_dialog_close_selector_binds_real_ancestor_not_pseudo_id():
 
 
 @pytest.mark.parametrize("variant,open_state", [("open", True), ("closed", False)])
-@pytest.mark.parametrize("fault", [None, "wrong_open", "hidden_summary", "foreign_plan"])
-def test_text_route_details_bind_native_open_state_while_summary_remains_visible(variant, open_state, fault):
+@pytest.mark.parametrize("fault", [None, "wrong_open", "wrong_visibility", "foreign_plan"])
+def test_text_route_content_visibility_matches_native_open_state(variant, open_state, fault):
     _, binding, parent, event, observation, journey = general_fixture()
     selector = ".textual-map-alternative > summary"
     binding.update(binding_id="text_route_details", selectors=[selector], event="click")
@@ -679,18 +710,18 @@ def test_text_route_details_bind_native_open_state_while_summary_remains_visible
         variant=variant,
         outcome={"selector": ".text-route-summary", "open": open_state},
         dom_result={
-            "visible": True,
+            "visible": open_state,
             "open": open_state,
             "attributes": {"data-plan-id": "parent", "data-plan-content-hash": "p-hash"},
         },
     )
     if fault == "wrong_open":
         journey["dom_result"]["open"] = not open_state
-    elif fault == "hidden_summary":
-        journey["dom_result"]["visible"] = False
+    elif fault == "wrong_visibility":
+        journey["dom_result"]["visible"] = not open_state
     elif fault == "foreign_plan":
         journey["dom_result"]["attributes"]["data-plan-id"] = "foreign"
-    if fault in {"wrong_open", "hidden_summary", "foreign_plan"}:
+    if fault in {"wrong_open", "wrong_visibility", "foreign_plan"}:
         with pytest.raises(gates.ReceiptError):
             gates.verify_general_journey(journey, binding, [observation], [event], parent)
     else:
@@ -1249,13 +1280,17 @@ def interest_domain_fixture(directory, kind="interest_regions_open"):
         "poi_predictions": [point],
         "required_points": [],
         "surface": {"status": "unavailable", "density_geojson": collection, "regions_geojson": collection},
-        "place_data": {"status": "bundled_fallback", "error_code": "nearby_refresh_cooldown", "cache_persisted": False},
+        "place_data": {
+            "status": "bundled_fallback",
+            "error_code": "nearby_online_disabled_for_hosting",
+            "cache_persisted": False,
+        },
     }
     after = {
         "map": parent,
         "enabled": True,
         "panel_visible": True,
-        "status_text": "not calibrated. Continuous region unavailable. Saved place catalog. Online refresh is temporarily paused",
+        "status_text": "not calibrated. Continuous region unavailable. Saved place catalog. Online refresh is unavailable; showing saved places",
         "preference": 1,
         "mass_level": 0.8,
         "radius_km": 5,
@@ -1390,7 +1425,7 @@ def interest_domain_fixture(directory, kind="interest_regions_open"):
             "layer_pressed": str(value["enabled"]).lower(),
             "panel_visible": value["panel_visible"],
             "status": value["status_text"],
-            "disclosure": ["Saved place catalog. Online refresh is temporarily paused"],
+            "disclosure": ["Saved place catalog. Online refresh is unavailable; showing saved places"],
             "preference": str(value["preference"]),
             "mass": str(value["mass_level"]),
             "radius": str(value["radius_km"]),
@@ -1488,7 +1523,10 @@ def interest_domain_fixture(directory, kind="interest_regions_open"):
     }
     if kind == "interest_place_explore":
         row["selector"] = "#explore-interest-place"
-        row["dom_result"] = {"visible": True, "attributes": {"id": "check-road-access"}}
+        row["dom_result"] = {
+            "visible": True,
+            "attributes": {"data-confirm-pin": "", "form": "confirm-map-waypoint-form"},
+        }
         row["semantic"]["after"].update(area=None, radius=None)
     if kind == "interest_regions_retry":
         row["selector"] = "#retry-interest-regions"
@@ -1627,6 +1665,7 @@ def test_interest_domain_binds_actual_response_and_specific_action(tmp_path, kin
             "wrong_pin",
             "changed_interest_layer",
             "road_control_hidden",
+            "road_check_still_pending",
             "visible_wrong_radius",
             "changed_selection",
             "changed_boundary_filter",
@@ -1637,6 +1676,8 @@ def test_interest_domain_binds_actual_response_and_specific_action(tmp_path, kin
                 forged["semantic"]["before"]["radius"] = "2"
             elif fault == "wrong_after_parent":
                 after["map_ack"]["active_plan_id"] = "foreign"
+            elif fault == "road_check_still_pending":
+                forged["dom_result"]["attributes"] = {"id": "check-road-access"}
             elif fault == "road_control_hidden":
                 forged["dom_result"]["visible"] = False
             elif fault == "visible_wrong_radius":

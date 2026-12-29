@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import os
 import re
+from contextlib import nullcontext
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -29,8 +30,8 @@ from test_e2e1_live_copilot_chat import (
     sync_playwright,
 )
 from waypoint_ui_fixture import (
-    CURRENT_MAP,
     OBSERVE_REAL_MAPS,
+    active_map_assets,
     assert_overlay,
     browser_network_record,
     classify_browser_network,
@@ -141,7 +142,7 @@ def test_route_checked_waypoint_contexts_preserve_accepted_plan(tmp_path: Path, 
                 "map_ack": ack,
                 "overlay": overlay,
                 "draft_status": page.locator(".draft-bar").inner_text(),
-                "context": page.locator(".map-context-card").inner_text(),
+                "context": "\n".join(page.locator(".map-context-card:visible").all_inner_texts()),
             }
             _write_json(evidence / "checkpoints.json", checkpoints)
             return ack
@@ -165,33 +166,45 @@ def test_route_checked_waypoint_contexts_preserve_accepted_plan(tmp_path: Path, 
             expect(page.locator(selector)).to_have_value(value)
 
         def visible_route_leg(route_leg_id):
-            details = page.locator(".textual-map-alternative")
-            if details.get_attribute("open") is None:
-                details.locator(":scope > summary").click()
-            control = page.locator(f'[data-geo-route-leg="{route_leg_id}"]')
-            expect(control).to_be_visible()
-            return control
+            return visible_text_route_control(f'[data-geo-route-leg="{route_leg_id}"]')
 
         def visible_text_route_control(selector):
-            details = page.locator(".textual-map-alternative")
-            if details.get_attribute("open") is None:
-                details.locator(":scope > summary").click()
+            for panel in (".textual-map-alternative", ".full-route"):
+                details = page.locator(panel)
+                if details.count() and details.get_attribute("open") is None:
+                    details.locator(":scope > summary").click()
             control = page.locator(selector)
             expect(control).to_be_visible()
             return control
+
+        def close_text_route():
+            details = page.locator(".textual-map-alternative")
+            if details.get_attribute("open") is not None:
+                details.locator(":scope > summary").click()
+
+        def snap_response(action, state):
+            with page.expect_response(
+                lambda response: response.url.endswith("/map/snap-preview"), timeout=60_000
+            ) as result:
+                action()
+            assert result.value.status == 200, result.value.text()
+            snap = result.value.json()
+            assert snap["validation_state"] == state and snap["persisted"] is False
+            expect(page.locator(".road-check.checking")).to_have_count(0)
+            return result.value
 
         def control_state():
             ui = page.evaluate("""() => ({
                   title:document.querySelector('#map-context-title')?.textContent,
                   meaning:document.querySelector('#exploratory-meaning')?.value??null,
-                  snap:document.querySelector('.snap-preview-state')?.textContent??null,
+                  snap:document.querySelector('.road-check')?.textContent??null,
                   form:!!document.querySelector('#confirm-map-waypoint-form'),
                   duration:document.querySelector('#waypoint-duration-mode')?.value??null,
                   duration_fields:[...document.querySelectorAll('#waypoint-duration-fields input')].map(el=>({
                     id:el.id,disabled:el.disabled,required:el.required,visible:el.getClientRects().length>0})),
                   selected_waypoints:[...document.querySelectorAll('[data-draft-waypoint][aria-pressed=true]')].map(el=>el.dataset.draftWaypoint),
                   selected_markers:[...document.querySelectorAll('.draft-waypoint-marker.is-selected')].map(el=>el.getAttribute('aria-label')),
-                  toast:document.querySelector('#toast-region')?.textContent??null
+                  movement:document.querySelector('#relocate-custom-waypoint')?.textContent??null
                 })""")
             return {"map": _map_ack(page), "draft": observed["session"]["draft"], "ui": ui}
 
@@ -255,7 +268,7 @@ def test_route_checked_waypoint_contexts_preserve_accepted_plan(tmp_path: Path, 
             assert completed.value.status == 200, completed.value.text()
             payload = completed.value.json()
             operation = payload["operation"]
-            assert payload["feedback_tier"] == "route_checked" and payload["evaluated_repair"] is False
+            assert payload["feedback_tier"] == "evaluated" and payload["evaluated_repair"] is True
             assert operation["type"] == kind and operation["source"] == "confirmed_map_interaction"
             assert operation["parameters"]["snap_preview_id"] == snap["snap_preview_id"]
             assert operation["parameters"]["raw_coordinate"] == snap["raw_coordinate"]
@@ -266,9 +279,9 @@ def test_route_checked_waypoint_contexts_preserve_accepted_plan(tmp_path: Path, 
             assert payload["session"]["accepted_plan_id"] == parent["active_plan_id"]
             assert payload["session"]["proposal"] is None and len(payload["session"]["draft"]) == expected_count
             assert payload["session"]["draft"][-1] == operation
-            expect(page.locator("#inline-preview")).to_be_disabled()
-            expect(page.locator("#accept-repair")).to_be_disabled()
-            expect(page.locator(".draft-bar")).to_contain_text("evaluated repair is not enabled")
+            expect(page.locator("#inline-preview")).to_be_enabled(timeout=30_000)
+            expect(page.locator("#inline-accept, #accept-repair:enabled")).to_have_count(0)
+            expect(page.locator(".draft-bar")).to_contain_text("ready to preview")
             _write_json(
                 evidence / f"{kind}_confirmation.json",
                 {"request": completed.value.request.post_data_json, "response": payload},
@@ -279,10 +292,10 @@ def test_route_checked_waypoint_contexts_preserve_accepted_plan(tmp_path: Path, 
                     "operation": kind,
                     "variant": "default",
                     "source": operation["source"],
-                    "selector": "#confirm-map-waypoint-form button[type=submit]",
-                    "feedback_tier": "route_checked",
+                    "selector": "button[form=confirm-map-waypoint-form][type=submit]",
+                    "feedback_tier": "evaluated",
                     "scope": "route_checked_draft_only",
-                    "evaluated_repair": False,
+                    "evaluated_repair": True,
                     "operation_input": completed.value.request.post_data_json,
                     "operation_output": operation,
                     "parent": parent,
@@ -301,7 +314,18 @@ def test_route_checked_waypoint_contexts_preserve_accepted_plan(tmp_path: Path, 
 
         def undo(expected, remaining, label, *, selector="#inline-undo"):
             control_before = begin_control() if selector == "#remove-custom-waypoint" else None
-            with page.expect_response(lambda response: response.url.endswith("/draft/impact-preview")):
+            expected_revision = observed["session"]["revision"] + 1
+            read = (
+                nullcontext()
+                if remaining
+                else page.expect_response(
+                    lambda response: (
+                        response.url.endswith("/draft/impact-preview")
+                        and response.request.post_data_json["expected_revision"] == expected_revision
+                    )
+                )
+            )
+            with read as impact:
                 with page.expect_response(lambda response: response.url.endswith("/draft/undo")) as undone:
                     page.locator(selector).click()
             assert undone.value.status == 200
@@ -310,6 +334,17 @@ def test_route_checked_waypoint_contexts_preserve_accepted_plan(tmp_path: Path, 
             assert result["session"]["accepted_plan_id"] == parent["active_plan_id"]
             assert result["session"]["proposal"] is None
             assert result["session"]["draft"] == ([remaining] if remaining else [])
+            assert result["session"]["revision"] == expected_revision
+            changes = result["draft_impact"] if remaining else impact.value.json()
+            assert changes["session_revision"] == expected_revision
+            assert changes["session_id"] == result["session"]["session_id"]
+            assert changes["summary"]["operation_count"] == int(bool(remaining))
+            assert [op["operation_id"] for op in changes["operations"]] == (
+                [remaining["operation_id"]] if remaining else []
+            )
+            expect(page.locator(".draft-bar strong")).to_have_text(
+                "1 unsaved change" if remaining else "0 unsaved changes"
+            )
             assert capture(label, remaining) == parent
             _write_json(evidence / f"{label}.json", result)
             if control_before:
@@ -350,17 +385,17 @@ def test_route_checked_waypoint_contexts_preserve_accepted_plan(tmp_path: Path, 
                     preview_ack = _map_ack(page)
                     assert preview_ack["rendered_map_plan_id"] == proposal["child_plan_id"]
                     assert preview_ack["rendered_geometry_hash"] == _independent_geometry_hash(
-                        page, proposal["geography_plan"]
+                        page, proposal["geography_plan"], previewed.value.json()
                     )
                     _capture_ready(page, evidence / "baseline_preview_ready.png")
-                    expect(page.locator("#accept-repair")).to_be_enabled()
+                    expect(page.locator("#inline-accept")).to_be_enabled()
                     with page.expect_response(
                         lambda response: response.url.endswith("/accept"), timeout=60_000
                     ) as accepted:
-                        page.locator("#accept-repair").click()
+                        page.locator("#inline-accept").click()
                         expect(page.get_by_role("dialog", name="Confirm trip decision", exact=True)).to_be_visible()
                         expect(page.locator("#acceptance-message")).to_have_text(
-                            "Accept this independently evaluated repair as the durable trip plan?"
+                            "Save this route as your current itinerary?"
                         )
                         page.get_by_role("dialog", name="Confirm trip decision", exact=True).get_by_role(
                             "button", name="Save changes", exact=True
@@ -391,8 +426,9 @@ def test_route_checked_waypoint_contexts_preserve_accepted_plan(tmp_path: Path, 
                 kinds = ["add_route_waypoint", "add_custom_waypoint"]
                 for kind in kinds + ["relocate_custom_waypoint"]:
                     assert capabilities["operations"][kind]["enabled"] is True
-                    assert capabilities["operations"][kind]["preview_executable"] is False
-                    assert capabilities["operations"][kind]["evaluated_repair"] is False
+                    assert capabilities["operations"][kind]["preview_executable"] is True
+                    assert capabilities["operations"][kind]["evaluated_repair"] is True
+                    assert capabilities["operations"][kind]["feedback_tier"] == "evaluated"
                 _write_json(
                     evidence / "capability_snapshot.json",
                     {
@@ -407,23 +443,43 @@ def test_route_checked_waypoint_contexts_preserve_accepted_plan(tmp_path: Path, 
                 baseline_preview_count, baseline_accept_count = count("/preview"), count("/accept")
                 for kind in kinds:
                     phase = kind
-                    page.locator('.day-card[data-day="5"]').click()
-                    route_leg_control = visible_route_leg(incoming["route_leg_id"])
-                    with page.expect_response(lambda response: response.url.endswith("/selection")) as selected:
-                        route_leg_control.click()
-                    assert selected.value.status == 200
+                    # Day and leg are two serialized selections. Matching the day's
+                    # response for the leg races the pin click against the second write.
+                    for segment in (None, incoming["route_leg_id"]):
+                        with page.expect_response(
+                            lambda response: response.url.endswith("/draft/impact-preview")
+                        ) as impact:
+                            with page.expect_response(
+                                lambda response, leg=segment: (
+                                    response.url.endswith("/selection")
+                                    and response.request.post_data_json.get("selected_day") == 5
+                                    and response.request.post_data_json.get("selected_segment_id") == leg
+                                )
+                            ) as selected:
+                                if segment is None:
+                                    page.locator('.day-card[data-day="5"]').click()
+                                else:
+                                    visible_route_leg(segment).click()
+                        assert selected.value.status == 200
+                        selected_session = selected.value.json()["session"]
+                        assert selected_session["selected_segment_id"] == segment
+                        assert impact.value.json()["session_revision"] == selected_session["revision"]
                     page.locator("#map-edit-button").click()
                     # This is an exploratory raw point already used by the
                     # existing public fixture, not claimed as road-valid input.
-                    raw_coordinate = [-121.94165, 36.51710]
+                    close_text_route()
+                    raw_coordinate = [-121.94285, 36.51560]
                     pixels = focus_with_pointer(page, raw_coordinate)
                     if kind == kinds[0]:
                         phase = "exploratory_cancel"
                         before_cancel = _map_ack(page)
                         request_start = len(requests)
-                        page.mouse.click(pixels["x"], pixels["y"])
+                        automatic = snap_response(
+                            lambda pixels=pixels: page.mouse.click(pixels["x"], pixels["y"]), "route_checked"
+                        )
+                        assert automatic.json()["operation_intent"] == "add_custom_waypoint"
                         exploratory_click = page.evaluate("window.__waypointContextCanvasClicks.at(-1)")
-                        expect(page.locator("#map-context-title")).to_have_text("Unconfirmed map point")
+                        expect(page.locator("#map-context-title")).to_have_text("Add a stop")
                         expect(page.locator("#cancel-exploratory")).to_be_enabled()
                         page.locator("#cancel-exploratory").click()
                         expect(page.locator("#cancel-exploratory")).to_have_count(0)
@@ -433,7 +489,9 @@ def test_route_checked_waypoint_contexts_preserve_accepted_plan(tmp_path: Path, 
                         assert after_cancel == before_cancel
                         assert observed["session"]["draft"] == []
                         request_window = requests[request_start:]
-                        assert all(row["method"] == "GET" for row in request_window)
+                        assert [row for row in request_window if row["method"] != "GET"] == [
+                            {"method": "POST", "url": automatic.url}
+                        ]
                         cancel_click = page.evaluate("window.__waypointCancelClicks.at(-1)")
                         assert exploratory_click["trusted"] is True and cancel_click["trusted"] is True
                         _write_json(
@@ -474,34 +532,41 @@ def test_route_checked_waypoint_contexts_preserve_accepted_plan(tmp_path: Path, 
                             "pixels": pixels,
                         }
                     )
-                    page.mouse.click(pixels["x"], pixels["y"])
+                    phase = f"{kind}_automatic"
+                    automatic = snap_response(
+                        lambda pixels=pixels: page.mouse.click(pixels["x"], pixels["y"]), "route_checked"
+                    )
+                    assert automatic.json()["operation_intent"] == "add_custom_waypoint"
                     click = page.evaluate("window.__waypointContextCanvasClicks.at(-1)")
                     assert click and click["trusted"] is True
                     assert abs(click["x"] - pixels["x"]) <= 1 and abs(click["y"] - pixels["y"]) <= 1
                     inputs[-1]["trusted_dom_event"] = click
-                    expect(page.locator("#map-context-title")).to_have_text("Unconfirmed map point")
-                    expect(page.locator(".draft-bar strong")).to_have_text("0 draft changes")
+                    expect(page.locator("#map-context-title")).to_have_text("Add a stop")
+                    expect(page.locator(".draft-bar strong")).to_have_text("0 unsaved changes")
                     meaning = "route_waypoint" if kind == "add_route_waypoint" else "possible_stop"
+                    phase = f"{kind}_explore"
+                    snap_response(lambda: native_option("#exploratory-meaning", "explore_only"), "snap_only")
+                    expect(page.locator("#confirm-map-waypoint-form")).to_have_count(0)
+                    phase = f"{kind}_recheck"
                     control_before = begin_control()
-                    native_option("#exploratory-meaning", meaning)
-                    finish_control("exploratory_meaning", "#exploratory-meaning", control_before)
+                    checked = snap_response(lambda: page.locator("#check-road-access").click(), "snap_only")
+                    finish_control("check_road_access", "#check-road-access", control_before, response=checked)
+                    phase = kind
                     control_before = begin_control()
-                    with page.expect_response(
-                        lambda response: response.url.endswith("/map/snap-preview"), timeout=60_000
-                    ) as snapped:
-                        page.locator("#check-road-access").click()
-                    assert snapped.value.status == 200, snapped.value.text()
-                    snap = snapped.value.json()
-                    assert snap["validation_state"] == "route_checked" and snap["persisted"] is False
+                    snapped = snap_response(
+                        lambda meaning=meaning: native_option("#exploratory-meaning", meaning), "route_checked"
+                    )
+                    snap = snapped.json()
                     assert snap["operation_intent"] == kind
-                    expect(page.locator(".draft-bar strong")).to_have_text("0 draft changes")
+                    expect(page.locator(".draft-bar strong")).to_have_text("0 unsaved changes")
                     expect(page.locator("#confirm-map-waypoint-form")).to_be_visible()
-                    finish_control("check_road_access", "#check-road-access", control_before, response=snapped.value)
+                    finish_control("exploratory_meaning", "#exploratory-meaning", control_before, response=snapped)
                     name = (
                         f"{plan_context} real-pointer {'via point' if kind == 'add_route_waypoint' else 'custom stop'}"
                     )
                     page.locator("#waypoint-name").fill(name)
                     if kind == "add_custom_waypoint":
+                        page.locator(".pin-options > summary").click()
                         page.locator("#waypoint-role").select_option("scenic_stop")
                         for mode in ("range", "exact"):
                             control_before = begin_control()
@@ -516,9 +581,7 @@ def test_route_checked_waypoint_contexts_preserve_accepted_plan(tmp_path: Path, 
                         )
                     if snap["confirmation_required"]:
                         page.locator("#snap-warning-ack").check()
-                    added = confirm(
-                        "Add route waypoint" if kind == "add_route_waypoint" else "Add custom stop", kind, snap, 1
-                    )
+                    added = confirm("Add to draft", kind, snap, 1)
                     assert added["parameters"]["name"] == name
                     if kind == "add_route_waypoint":
                         assert (
@@ -554,8 +617,9 @@ def test_route_checked_waypoint_contexts_preserve_accepted_plan(tmp_path: Path, 
                             expect(page.locator("#map-context-title")).to_have_text(added["parameters"]["name"])
                             wait_selected_marker(added)
                             if binding == "relocate_draft_waypoint":
-                                expect(page.locator("#toast-region")).to_contain_text(
-                                    "Drag the selected custom waypoint marker"
+                                expect(page.locator("#relocate-custom-waypoint")).to_have_text("Cancel move")
+                                expect(page.locator(".map-context-card .road-check")).to_contain_text(
+                                    "drag the purple pin"
                                 )
                             finish_control(
                                 binding,
@@ -568,6 +632,7 @@ def test_route_checked_waypoint_contexts_preserve_accepted_plan(tmp_path: Path, 
                         route_leg_control = visible_route_leg(incoming["route_leg_id"])
                         with page.expect_response(lambda response: response.url.endswith("/draft/impact-preview")):
                             route_leg_control.click()
+                        close_text_route()
                         focus_with_pointer(page, [point["longitude"], point["latitude"]])
                         control_before = begin_control()
                         page.locator(".draft-waypoint-marker").click()
@@ -576,9 +641,8 @@ def test_route_checked_waypoint_contexts_preserve_accepted_plan(tmp_path: Path, 
                         finish_control("select_draft_marker", ".draft-waypoint-marker", control_before, operation=added)
                         control_before = begin_control()
                         page.locator("#relocate-custom-waypoint").click()
-                        expect(page.locator("#toast-region")).to_contain_text(
-                            "Drag the selected custom waypoint marker"
-                        )
+                        expect(page.locator("#relocate-custom-waypoint")).to_have_text("Cancel move")
+                        expect(page.locator(".map-context-card .road-check")).to_contain_text("drag the purple pin")
                         wait_selected_marker(added)
                         finish_control("relocate_custom", "#relocate-custom-waypoint", control_before, operation=added)
                         target = nearby_road_coordinate(added)
@@ -587,6 +651,7 @@ def test_route_checked_waypoint_contexts_preserve_accepted_plan(tmp_path: Path, 
                         # trusted mouse-down cannot land outside the clipped map
                         # container; the nearby route coordinate then remains a
                         # visible, unobstructed release target.
+                        close_text_route()
                         focus_with_pointer(page, [point["longitude"], point["latitude"]])
                         wait_map(page)
                         destination = point_pixels(page, target)
@@ -638,11 +703,11 @@ def test_route_checked_waypoint_contexts_preserve_accepted_plan(tmp_path: Path, 
                             (gesture[-1]["x"] - gesture[0]["x"]) ** 2 + (gesture[-1]["y"] - gesture[0]["y"]) ** 2
                         ) ** 0.5 > 8
                         inputs[-1]["trusted_dom_events"] = gesture
-                        expect(page.locator("#map-context-title")).to_have_text("Unconfirmed relocation")
-                        expect(page.locator(".draft-bar strong")).to_have_text("1 draft change")
+                        expect(page.locator("#map-context-title")).to_have_text("Move a stop")
+                        expect(page.locator(".draft-bar strong")).to_have_text("1 unsaved change")
                         if movement["confirmation_required"]:
                             page.locator("#snap-warning-ack").check()
-                        relocated = confirm("Confirm relocation", "relocate_custom_waypoint", movement, 2)
+                        relocated = confirm("Move in draft", "relocate_custom_waypoint", movement, 2)
                         assert relocated["target"] == added["target"]
                         for field in ("name", "role", "duration", "day", "insertion"):
                             assert relocated["parameters"][field] == added["parameters"][field]
@@ -664,19 +729,7 @@ def test_route_checked_waypoint_contexts_preserve_accepted_plan(tmp_path: Path, 
                 assert capture("parent_after_final_reload") == parent
                 assert observed["session"]["draft"] == [] and observed["session"]["proposal"] is None
                 assert observed["session"]["accepted_plan_id"] == parent["active_plan_id"]
-                asset_sources = page.evaluate(
-                    """() => {
-                  const map = """
-                    + CURRENT_MAP
-                    + """;
-                  const style=map.getStyle();
-                  return {container_id:map.getContainer().id,
-                    map_dataset:{...map.getContainer().dataset},
-                    sprite:style.sprite??null,
-                    vector_sources:Object.fromEntries(Object.entries(style.sources)
-                      .filter(([,source])=>source.type==='vector'))};
-                }"""
-                )
+                asset_sources = active_map_assets(page)
                 assert asset_sources["container_id"] == "geographic-map"
                 network_policy = map_cancellation_policy(
                     map_configuration, {"sources": asset_sources["vector_sources"], "sprite": asset_sources["sprite"]}

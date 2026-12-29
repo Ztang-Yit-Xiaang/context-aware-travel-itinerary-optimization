@@ -412,13 +412,68 @@ def _requested_pfeiffer(compiler):
     return row
 
 
-def _replace_saved_weather(bundle, score, **snapshot_fields):
+def _replace_saved_weather(bundle, score, *, stop_updates=None, **snapshot_fields):
     child = deepcopy(bundle.child_plan)
     child.update(snapshot_fields)
     stop = next(stop for stop in child["selected_stops"] if (stop.get("stop_id") or stop.get("poi_id")) == PFEIFFER)
+    stop.update(stop_updates or {})
     stop["weather_risk"] = score
     child["content_hash"] = stable_content_hash({key: value for key, value in child.items() if key != "content_hash"})
     return replace(bundle, child_plan=child)
+
+
+@pytest.mark.parametrize("preference, risk", [("reduce_driving", 0.12), ("reduce_contextual_risk", 0.18)])
+def test_single_day_feedback_has_the_same_checked_weather_as_a_direct_replacement(
+    saved_weather_compiler, preference, risk
+):
+    request, candidate = saved_weather_compiler._compile_request(
+        ({"type": "route_feedback", "target": "selected_route", "parameters": {"preference": preference}},)
+    )
+    assert candidate and candidate.replaced_stop_id == BIXBY
+    assert request.confirmed_constraints["affected_days"] == [5]
+    (visit,) = request.candidate_pois
+    assert visit["weather_risk"] == pytest.approx(risk)
+    assert visit["weather_feasible"] is True
+
+
+@pytest.mark.parametrize("verdict", [True, False])
+def test_candidate_carries_the_recorded_check_without_inferring_it_from_the_score(saved_weather_compiler, verdict):
+    source = saved_weather_compiler._candidates[PFEIFFER].bundle
+    saved_weather_compiler._bundles_by_plan = {
+        "source": _replace_saved_weather(source, 0.18, stop_updates={"weather_feasible": verdict})
+    }
+    assert _requested_pfeiffer(saved_weather_compiler)["weather_feasible"] is verdict
+
+
+@pytest.mark.parametrize("verdict", [None, 1, "true", False])
+def test_unverified_or_disputed_weather_never_becomes_a_pass(saved_weather_compiler, verdict):
+    source = saved_weather_compiler._candidates[PFEIFFER].bundle
+    other = _replace_saved_weather(source, 0.18, stop_updates={"weather_feasible": verdict})
+    saved_weather_compiler._bundles_by_plan = {"other": other}
+    if verdict is False:
+        saved_weather_compiler._bundles_by_plan["source"] = source
+    assert _requested_pfeiffer(saved_weather_compiler).get("weather_feasible") is None
+
+
+@pytest.mark.parametrize("changed", [{"day": 4}, {"latitude": 37.0}, {"longitude": -122.0}])
+def test_other_dates_and_coordinates_supply_no_replacement_weather(saved_weather_compiler, changed):
+    source = saved_weather_compiler._candidates[PFEIFFER].bundle
+    saved_weather_compiler._bundles_by_plan = {"source": _replace_saved_weather(source, 0.18, stop_updates=changed)}
+    candidate = _requested_pfeiffer(saved_weather_compiler)
+    assert candidate.get("weather_risk") is candidate.get("weather_feasible") is None
+
+
+def test_planned_trip_does_not_import_demo_weather(saved_weather_compiler):
+    saved_weather_compiler._planning_baseline_bundle = {"start_date": "2026-12-28"}
+    candidate = _requested_pfeiffer(saved_weather_compiler)
+    assert candidate.get("weather_risk") is candidate.get("weather_feasible") is None
+
+
+def test_candidate_keeps_explicit_weather_conflict(saved_weather_compiler):
+    compiler = saved_weather_compiler
+    source = compiler._candidates[PFEIFFER]
+    compiler._candidates[PFEIFFER] = replace(source, record={**source.record, "weather_feasible": False})
+    assert _requested_pfeiffer(compiler)["weather_feasible"] is False
 
 
 @pytest.mark.parametrize("missing", [True, False], ids=["absent", "null"])
@@ -438,7 +493,9 @@ def test_explicit_candidate_weather_is_never_overwritten_by_saved_score(saved_we
     compiler = saved_weather_compiler
     record = {**compiler._candidates[PFEIFFER].record, "weather_risk": explicit}
     compiler._candidates[PFEIFFER] = replace(compiler._candidates[PFEIFFER], record=record)
-    assert _requested_pfeiffer(compiler)["weather_risk"] == explicit
+    candidate = _requested_pfeiffer(compiler)
+    assert candidate["weather_risk"] == explicit
+    assert candidate.get("weather_feasible") is None
 
 
 @pytest.mark.parametrize("snapshot_field", ["context_snapshot_id", "catalog_snapshot_id"])
@@ -449,7 +506,9 @@ def test_candidate_weather_cannot_be_borrowed_from_a_foreign_snapshot(saved_weat
             compiler._bundles_by_plan[key] = _replace_saved_weather(
                 bundle, 0.18, **{snapshot_field: compiler.parent_plan[snapshot_field] + "_foreign"}
             )
-    assert _requested_pfeiffer(compiler).get("weather_risk") is None
+    candidate = _requested_pfeiffer(compiler)
+    assert candidate.get("weather_risk") is None
+    assert candidate.get("weather_feasible") is None
 
 
 @pytest.mark.parametrize("scores", [(0.18, 0.42), (0.42, 0.18)])
@@ -459,7 +518,9 @@ def test_conflicting_saved_same_snapshot_scores_remain_unknown_regardless_of_ord
     compiler._bundles_by_plan = {
         str(index): _replace_saved_weather(source, score) for index, score in enumerate(scores)
     }
-    assert _requested_pfeiffer(compiler).get("weather_risk") is None
+    candidate = _requested_pfeiffer(compiler)
+    assert candidate.get("weather_risk") is None
+    assert candidate.get("weather_feasible") is None
 
 
 def test_repeated_identical_saved_scores_are_one_unique_value(saved_weather_compiler):
@@ -474,7 +535,9 @@ def test_invalid_saved_weather_is_not_used_to_fill_a_candidate(saved_weather_com
     compiler = saved_weather_compiler
     source = compiler._candidates[PFEIFFER].bundle
     compiler._bundles_by_plan = {"controlled_source": _replace_saved_weather(source, invalid)}
-    assert _requested_pfeiffer(compiler).get("weather_risk") is None
+    candidate = _requested_pfeiffer(compiler)
+    assert candidate.get("weather_risk") is None
+    assert candidate.get("weather_feasible") is None
 
 
 def test_registered_preview_and_accepted_chain_keep_numeric_and_evidence_ownership(tmp_path, monkeypatch):
@@ -559,6 +622,7 @@ def test_registered_preview_and_accepted_chain_keep_numeric_and_evidence_ownersh
         stop for stop in proposal_b["runtime_execution"]["child_plan"]["selected_stops"] if stop["stop_id"] == PFEIFFER
     )
     assert actual_pfeiffer["weather_risk"] == pytest.approx(0.18)
+    assert actual_pfeiffer["weather_feasible"] is True
     assert assessment_b["preservation"]["preserved_stop_count"] == 7
     assert assessment_b["preservation"]["reference_stop_count"] == 8
     assert assessment_b["preservation"]["rate"] == 7 / 8
@@ -573,7 +637,11 @@ def test_registered_preview_and_accepted_chain_keep_numeric_and_evidence_ownersh
 
     current = service()
     session = current.workspace.get(session.session_id)
-    assert current.workspace_view_for_session(session)["plan_assessments"][session.accepted_plan_id] == assessment_b
+    view = current.workspace_view_for_session(session)
+    assert view["plan_assessments"][session.accepted_plan_id] == assessment_b
+    saved = next(plan for plan in view["geography"]["plans"] if plan["plan_id"] == session.accepted_plan_id)
+    day_five = next(row["properties"] for row in saved["stops"]["features"] if row["properties"]["day"] == 5)
+    assert day_five["inspector_metadata"]["weather_feasible"] is True
     minutes = 60
     proposal_c = preview(
         {

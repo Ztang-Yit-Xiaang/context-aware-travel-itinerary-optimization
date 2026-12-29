@@ -55,9 +55,23 @@ def _case(orphan=False, count=1):
         "selected_segment_id": "child-leg",
         "selected_day": 5,
         "draft": [{"operation_id": str(index), "type": "keep_stop", "target": "wharf"} for index in range(count)],
-        "proposal": {"state": "eligible", "child_plan_id": "child", "geography_plan": {"plan_id": "child"}},
+        "proposal": {
+            "state": "eligible",
+            "child_plan_id": "child",
+            "geography_plan": {
+                "plan_id": "child",
+                "validated_legs": {
+                    "features": [{"geometry": {"type": "LineString", "coordinates": [[-120, 34], [-119, 34]]}}]
+                },
+            },
+        },
     }
-    records = [_http("GET", "", None, {"session": before})]
+    # The browser records expanded coordinates. The response references only its own lines.
+    compact = deepcopy(before)
+    leg = compact["proposal"]["geography_plan"]["validated_legs"]["features"][0]
+    line = {"coordinates": leg["geometry"].pop("coordinates")}
+    leg["geometry"]["line_index"] = 0
+    records = [_http("GET", "", None, {"session": compact, "map_lines_v1": [line]})]
     current = before
     undos = []
     for _ in range(count):
@@ -89,12 +103,18 @@ def _case(orphan=False, count=1):
                 ).encode("utf-8")
             ).hexdigest(),
         }
-        wire = _http(
-            "POST",
-            "/draft/undo",
-            request,
-            {"undone": current["draft"][-1], "session": after, "mutation_receipt": mutation_receipt},
-        )
+        response = {"undone": current["draft"][-1], "session": after, "mutation_receipt": mutation_receipt}
+        if after["draft"]:
+            response["draft_impact"] = {
+                "schema_version": "product-draft-impact-preview-v1",
+                "session_id": after["session_id"],
+                "session_revision": after["revision"],
+                "parent_plan_id": after["accepted_plan_id"],
+                "is_certified": False,
+                "certification_status": "not_certified",
+                "operations": after["draft"],
+            }
+        wire = _http("POST", "/draft/undo", request, response)
         undos.append(wire)
         records.append(wire)
         current = after
@@ -148,6 +168,9 @@ def test_selection_receipt_preserves_valid_context_and_clears_orphans(tmp_path, 
     "mutation",
     [
         "before_session",
+        "swapped_line",
+        "stale_impact",
+        "wrong_remaining_operation",
         "wire_list",
         "wire_hash",
         "request_revision",
@@ -186,11 +209,25 @@ def test_selection_receipt_preserves_valid_context_and_clears_orphans(tmp_path, 
     ],
 )
 def test_selection_receipt_rejects_inconsistent_or_fabricated_evidence(tmp_path, mutation):
-    case = _case(count=2 if mutation == "reused_mutation_id" else 1)
+    case = _case(count=2 if mutation in {"reused_mutation_id", "stale_impact", "wrong_remaining_operation"} else 1)
     _, receipt, records, geography = case
     expected_code = None
     if mutation == "before_session":
         receipt["before_session"]["selected_stop_id"] = "foreign"
+    elif mutation == "swapped_line":
+        envelope = json.loads(records[0]["response_body_utf8"])
+        envelope["map_lines_v1"][0]["coordinates"][0][0] = -121
+        records[0] = _http("GET", "", None, envelope)
+        expected_code = "undo_selection_http_unbound"
+    elif mutation in {"stale_impact", "wrong_remaining_operation"}:
+        response = json.loads(records[1]["response_body_utf8"])
+        if mutation == "stale_impact":
+            response["draft_impact"]["session_revision"] -= 1
+        else:
+            response["draft_impact"]["operations"][0]["target"] = "foreign"
+        records[1] = _http("POST", "/draft/undo", json.loads(records[1]["request_body_utf8"]), response)
+        receipt["undo_http"] = deepcopy(records[1:])
+        expected_code = "undo_remaining_impact_mismatch"
     elif mutation == "wire_list":
         receipt["undo_http"] = []
     elif mutation in {
