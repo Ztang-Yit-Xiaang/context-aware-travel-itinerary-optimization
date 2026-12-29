@@ -339,5 +339,27 @@ def test_offline_phone_review_keeps_text_route_and_draft_actions_reachable(layou
             page.locator("#inline-undo").tap()
             page.locator("#preview-weather").wait_for()
             assert "Bixby" in page.locator('.day-card[data-day="5"]').inner_text()
+
+            page.locator('.mobile-nav [data-route="/app/evidence"]').tap()
+            tour = page.locator(".road-story")
+            tour.wait_for()
+            assert tour.locator('[data-show-day="5"]').get_attribute("aria-pressed") == "true"
+            tour.locator('[data-show-day="3"]').tap()
+            assert "Yosemite" in tour.locator(".road-frame:visible").inner_text()
+            assert tour.evaluate("""el => [...el.querySelectorAll(".road-frame, button")].every(node => {
+                const style = getComputedStyle(node);
+                return style.animationName === "none" &&
+                    (style.transitionProperty === "none" || style.transitionDuration === "0s");
+            })""")
+
+            page.locator('.mobile-nav [data-route="/app/compare"]').tap()
+            page.locator('[data-compare-option][aria-pressed="true"]').wait_for()
+            alternative = page.locator('[data-compare-option][aria-pressed="false"]').first
+            route_id = alternative.get_attribute("data-compare-option")
+            alternative.press("Enter")
+            chosen = page.locator(f'[data-compare-option="{route_id}"][aria-pressed="true"]')
+            chosen.wait_for()
+            assert chosen.evaluate("el => el === document.activeElement")
+            assert "Same overnight stays" in page.locator(".trip-changes").inner_text()
         finally:
             page.close()

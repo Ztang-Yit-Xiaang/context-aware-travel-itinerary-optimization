@@ -7,7 +7,7 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 import pytest
-from test_e2e1_live_copilot_chat import CHROME, expect, sync_playwright
+from test_e2e1_live_copilot_chat import CHROME, _wait_evidence_route, expect, sync_playwright
 
 BASE = os.environ.get("PRODUCT_E2E_BASE_URL", "")
 # The user never tells Copilot how to rank. These policies control only which
@@ -167,6 +167,11 @@ def test_route_picks_transfer_to_other_itineraries_and_undo(tmp_path, criterion)
                 assert _rendered(page) == snapshot
                 expect(page.locator("#day-list")).to_contain_text("Point Lobos")
                 page.get_by_role("button", name=re.compile("^Trip checks ·")).click()
+                review = page.locator("#workspace-content [data-evidence-scope='accepted']")
+                expect(review).to_have_attribute("data-evidence-plan-id", snapshot[0])
+                expect(review.locator(".road-story")).to_be_visible()
+                expect(review.locator(".visit-checks")).to_be_hidden()
+                assert _wait_evidence_route(page) == "Your route, day by day"
                 expect(page.get_by_text(re.compile(r"eligible with \d+/\d+ road-validated legs"))).to_be_visible()
                 row = page.get_by_role("row", name=re.compile("Point Lobos"))
                 expect(row).to_be_visible()

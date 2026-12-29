@@ -296,6 +296,88 @@ def restored_service(tmp_path, accepted_state):
     return service, service.workspace.get(session_id), original_id
 
 
+def test_changes_show_the_previous_private_trip_after_restart_without_exporting_the_route(
+    tmp_path, accepted_state, monkeypatch
+):
+    root = tmp_path / "chain"
+    shutil.copytree(accepted_state[0], root)
+
+    def client():
+        return TestClient(
+            create_product_app(
+                repository_root=ROOT,
+                registry_path=ROOT / "configs/product_app_registry.json",
+                state_root=root,
+                additional_allowed_authorities=("testserver",),
+                copilot=DeterministicCopilotAdapter(),
+            )
+        )
+
+    with client() as api:
+        first = api.post("/api/sessions", json={"run_id": RUN_ID}).json()
+        url = f"/api/sessions/{first['session']['session_id']}"
+        headers = {"X-Session-Token": first["mutation_token"]}
+        version = first["session"]["revision"]
+
+        def post(path, payload):
+            nonlocal version
+            result = api.post(url + path, headers=headers, json={**payload, "expected_revision": version})
+            assert result.status_code == 200, result.text
+            version = result.json()["session"]["revision"]
+            return result.json()
+
+        for minutes in (60, 75):
+            post("/draft/operations", duration(minutes))
+            preview = post("/preview", {})
+            assert preview["proposal"]["state"] == "eligible"
+            saved = post(
+                "/accept", dict(confirmation="accept_evaluated_repair", idempotency_key=f"save_duration_{minutes}_trip")
+            )
+            if minutes == 60:
+                before = preview["proposal"]["geography_plan"]
+                key = saved["result"]["decision"]["decision_id"]
+        assert all(p["plan_id"] != before["plan_id"] for p in saved["workspace"]["geography"]["plans"])
+        prior = saved["workspace"]["comparison_parent"]
+        assert prior["plan_id"] == before["plan_id"] and prior["content_hash"] == before["content_hash"]
+        assert "coordinates" not in json.dumps(prior) and "planning_bundle" not in prior
+        assert [f["properties"]["duration_s"] for f in prior["validated_legs"]["features"]] == [
+            f["properties"]["duration_s"] for f in before["validated_legs"]["features"]
+        ]
+        assert (
+            next(
+                f["properties"]["visit_duration_minutes"]
+                for f in prior["stops"]["features"]
+                if f["properties"]["stop_id"] == PFEIFFER
+            )
+            == 60
+        )
+        assert (
+            prior["stay_names"]["best_western_yosemite_way_station"] == "Best Western Plus Yosemite Way Station Motel"
+        )
+        assert first["workspace"]["comparison_parent"]["stay_names"] == prior["stay_names"]
+
+    with client() as api:
+        assert api.get(url, headers=headers).json()["workspace"]["comparison_parent"] == prior
+        assert api.post("/api/sessions", json={"run_id": RUN_ID}).json()["workspace"]["comparison_parent"] == prior
+        service = api.app.state.product_service
+        original = service.acceptance.load_snapshot
+        for change in (
+            dict(trip_id="another_trip"),
+            dict(run_id="another_run"),
+            dict(content_hash="another_hash"),
+            dict(geography_plan=preview["proposal"]["geography_plan"]),
+        ):
+
+            def mismatched(decision, change=change):
+                data = original(decision)
+                return {**data, **change} if decision == key else data
+
+            monkeypatch.setattr(service.acceptance, "load_snapshot", mismatched)
+            restored = api.get(url, headers=headers)
+            assert restored.status_code == 200
+            assert "comparison_parent" not in restored.json()["workspace"]
+
+
 def test_poi_discovery_uses_the_accepted_snapshot_geography(tmp_path, accepted_state):
     service, session, _ = restored_service(tmp_path, accepted_state)
     view = service.workspace_view_for_session(session)

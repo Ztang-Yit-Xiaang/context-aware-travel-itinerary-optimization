@@ -38,6 +38,7 @@ SUITES = (
     "preview_claim_contract",
     "preview_withdrawal_selection_contract",
     "selection_reconciliation_independent_review",
+    "trip_story",
     "visible_tile_coverage_contract",
     "workspace_storage",
 )

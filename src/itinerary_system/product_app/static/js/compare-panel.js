@@ -4,7 +4,7 @@ import { appRouteUrl } from "./deployment-client.js";
 import { $, escapeHtml } from "./dom.js";
 import {
   acceptedPlan, activeGeography, activeProposalPlan, boundPlanAssessment, planPresentationEvidence,
-  planRouteMinutes, proposalCertificate,
+  planRouteMinutes, proposalCertificate, readableRouteAnchor,
 } from "./plan-view.js";
 import { datedRepairDetailsHtml } from "./trip-evidence.js";
 
@@ -117,6 +117,7 @@ export function createComparePanel({ navigate, selectContext }) {
       workspace: sourceWorkspace,
       session: context?.session || state.session,
       assessments,
+      readName: readableRouteAnchor,
       repairDetails: context?.scope === "preview" && state.session.proposal.runtime_execution?.official_visit_schedule
         ? datedRepairDetailsHtml(state.session.proposal, acceptedPlan(state.workspace.geography)) : "",
       mapConfig: state.mapConfig,

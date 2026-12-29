@@ -1394,7 +1394,16 @@ def test_addition_actual_network_prelude_rejects_missing_or_foreign_proof(tmp_pa
 
 @pytest.mark.parametrize(
     "mode",
-    ["eligible", "ineligible", "unknown_view", "missing_lineage", "missing_unavailable_reason", "hidden_heading"],
+    [
+        "eligible",
+        "ineligible",
+        "unknown_view",
+        "missing_lineage",
+        "missing_unavailable_reason",
+        "hidden_heading",
+        "hidden_summary",
+        "hidden_lineage",
+    ],
 )
 def test_cleanup_accepts_only_actual_known_evidence_route_views(mode):
     import ast
@@ -1406,6 +1415,8 @@ def test_cleanup_accepts_only_actual_known_evidence_route_views(mode):
     node = r"""
       import { pathToFileURL } from "node:url";
       const { declarations } = await import(pathToFileURL(process.argv[1]));
+      const {connectStory, tripStory} = await import(new URL(
+        "../../src/itinerary_system/product_app/static/js/trip-story.js", pathToFileURL(process.argv[1])));
       const code = declarations("trip-checks", "visitChecksHtml", "renderEvidence");
       const content={innerHTML:''};const back={addEventListener(){}};
       const normal=process.argv[2]==='eligible';
@@ -1414,12 +1425,12 @@ def test_cleanup_accepts_only_actual_known_evidence_route_views(mode):
           comparison_eligibility:'eligible'},source_hashes:{},methods:{}}}:{state:'missing',evidenceExact:false};
       const state={session:{selected_alternative_id:null,run_id:'fixture'},workspace:{}};
       new Function('state','evidencePresentationContext','resolveCompareSelection','$','escapeHtml','objectDl',
-        'routeSummaryForPlan','navigate','downloadEvidenceBundle',code+';renderEvidence();')(
+        'routeSummaryForPlan','navigate','downloadEvidenceBundle','connectStory','tripStory','readableRouteAnchor',code+';renderEvidence();')(
         state,()=>null,()=>resolution,key=>key==='#workspace-content'?content:key==='#evidence-back'?back:null,
-        value=>String(value??''),()=>'',()=>'',()=>{},()=>{});
+        value=>String(value??''),()=>'',()=>'',()=>{},()=>{},connectStory,tripStory,String);
       process.stdout.write(content.innerHTML);
     """
-    branch = "eligible" if mode in {"eligible", "missing_lineage"} else "ineligible"
+    branch = "eligible" if mode in {"eligible", "missing_lineage", "hidden_summary", "hidden_lineage"} else "ineligible"
     rendered = subprocess.run(
         ["node", "--input-type=module", "-e", node, str(client), branch],
         capture_output=True,
@@ -1435,6 +1446,10 @@ def test_cleanup_accepts_only_actual_known_evidence_route_views(mode):
         rendered = re.sub(r"<code>.*?</code>", "<code></code>", rendered)
     elif mode == "hidden_heading":
         rendered = rendered.replace("<h2>", "<h2 hidden>")
+    elif mode == "hidden_summary":
+        rendered = rendered.replace("<summary>", "<summary hidden>")
+    elif mode == "hidden_lineage":
+        rendered = rendered.replace("<h3>5 · Technical lineage", "<h3 hidden>5 · Technical lineage")
 
     # Minimal generic DOM/locator adapter over actual renderEvidence HTML; no mode-based locator results.
     class DOM(HTMLParser):
@@ -1478,6 +1493,14 @@ def test_cleanup_accepts_only_actual_known_evidence_route_views(mode):
             assert len(self.items) == 1
             return self.items[0]["text"]
 
+        def click(self):
+            Expect(self).to_be_visible()
+            node = self.items[0]
+            parent = node["parents"][-1]
+            assert node["tag"] == "summary" and parent["tag"] == "details"
+            assert "open" not in parent["attrs"]
+            parent["attrs"]["open"] = ""
+
     class Page:
         def locator(self, selector):
             parts = selector.split()
@@ -1498,6 +1521,10 @@ def test_cleanup_accepts_only_actual_known_evidence_route_views(mode):
                     found.append(item)
             return Locator(found)
 
+        def get_by_text(self, text, *, exact):
+            assert exact
+            return Locator([n for n in dom.nodes if n["text"] == text])
+
         def get_by_role(self, role, *, name, exact):
             assert role == "heading" and exact
             return Locator(
@@ -1510,7 +1537,11 @@ def test_cleanup_accepts_only_actual_known_evidence_route_views(mode):
 
         def to_be_visible(self, **kwargs):
             assert len(self.locator.items) == 1
-            assert not any("hidden" in n["attrs"] for n in [self.locator.items[0]] + self.locator.items[0]["parents"])
+            item = self.locator.items[0]
+            assert not any("hidden" in n["attrs"] for n in [item] + item["parents"])
+            for parent in item["parents"]:
+                if parent["tag"] == "details" and "open" not in parent["attrs"]:
+                    assert item["tag"] == "summary" and item["parents"][-1] is parent
 
         def to_have_text(self, value, **kwargs):
             self.to_be_visible()
@@ -1523,7 +1554,7 @@ def test_cleanup_accepts_only_actual_known_evidence_route_views(mode):
     exec(compile(ast.Module(body=[function], type_ignores=[]), str(source), "exec"), namespace)
     if mode in {"eligible", "ineligible"}:
         title = namespace[function.name](Page())
-        assert title == ("Evidence and lineage" if mode == "eligible" else "Evidence unavailable")
+        assert title == ("Your route, day by day" if mode == "eligible" else "Evidence unavailable")
         if mode == "ineligible":
             assert not Page().locator("[data-evidence-plan-id]").items
     else:

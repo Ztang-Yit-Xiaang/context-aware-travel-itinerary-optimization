@@ -39,7 +39,7 @@ function operationDisplayName(type) {
     set_stop_role: "Role change",
     set_stop_day: "Day change",
     set_stop_order: "Order change",
-    set_stop_duration: "Duration rule",
+    set_stop_duration: "Visit length",
     set_stop_time_window: "Time window",
     set_stop_commitment: "Commitment",
     set_attribute_constraint: "Attribute constraint",

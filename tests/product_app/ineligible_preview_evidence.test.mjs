@@ -1,6 +1,7 @@
 import { browserCode, declarations } from "./client-source.mjs";
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import {connectStory, tripStory} from "../../src/itinerary_system/product_app/static/js/trip-story.js";
 
 const source = browserCode("data-integrity", "dom", "draft-rules", "edit-labels", "plan-view", "side-panel", "trip-checks", "trip-evidence");
 const mapOperations = declarations("draft-rules", "MAP_DRAFT_OPERATION_TYPES");
@@ -28,8 +29,8 @@ test("Changes offers the existing confirmation flow for a saved edit only when n
     "#open-copilot":{click:() => calls.push("open")}};
   let saved = false;
   const render = new Function("state", "$", "escapeHtml", "currentUnsafeStopFixes", "navigate",
-    "acceptedChangeCanBeUndone", "undoLastAcceptedChange", selection + "\nreturn renderRepairHistory;")(
-    state, key => nodes[key], String, () => [], route => calls.push(route), () => saved, () => calls.push("confirm"));
+    "acceptedChangeCanBeUndone", "undoLastAcceptedChange", "connectStory", "tripStory", "readableRouteAnchor", selection + "\nreturn renderRepairHistory;")(
+    state, key => nodes[key], String, () => [], route => calls.push(route), () => saved, () => calls.push("confirm"), connectStory, tripStory, String);
   render();
   assert.doesNotMatch(content.innerHTML, /Undo last accepted change/);
   action.click();
@@ -91,10 +92,10 @@ function setup() {
   const back = { addEventListener(_event, callback) { this.click = callback; } };
   const fallback = () => assert.fail("Ineligible Evidence must never resolve a different option");
   const render = new Function("state", "$", "navigate", "activeGeography", "officialVisitScheduleHtml",
-    "evidencePresentationContext", "resolveCompareSelection",
+    "evidencePresentationContext", "resolveCompareSelection", "connectStory", "tripStory",
     `${functions}\nreturn () => { renderEvidence(); renderEvidenceContextPanel(); };`)(
     state, selector => ({ "#workspace-content": content, "#repair-panel": panel, "#evidence-back": back })[selector],
-    route => navigations.push(route), () => state.workspace.geography, () => "", fallback, fallback,
+    route => navigations.push(route), () => state.workspace.geography, () => "", fallback, fallback, connectStory, tripStory,
   );
   return { state, proposal, content, panel, render, back, navigations };
 }

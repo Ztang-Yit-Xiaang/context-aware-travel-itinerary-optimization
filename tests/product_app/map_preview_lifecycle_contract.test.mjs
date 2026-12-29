@@ -38,6 +38,38 @@ test("a hotel keeps its sourced label through preview and save, never borrowing 
   assert.equal(label(id, {plan_id: "saved", content_hash: "stale"}), "Portola Hotel Monterey");
 });
 
+test("Compare keeps sourced stay names only for a verified option of the current trip", () => {
+  const id = "portola_hotel_monterey";
+  const full = "Portola Hotel & Spa at Monterey Bay";
+  const parent = {accepted_plan_id: "saved", accepted_plan_content_hash: "first"};
+  const proof = {parent_plan_id: "saved", parent_plan_content_hash: "first"};
+  const state = {
+    session: {accepted_plan_id: "saved"},
+    workspace: {accepted_plan_pointer: parent, trip_place_labels: {[id]: full}},
+  };
+  const option = {plan_id: "choice", content_hash: "second", role: "alternative"};
+  let assessment = proof;
+  const label = loadFunction(declarations("plan-view", "readableRouteAnchor"), "readableRouteAnchor", {
+    state,
+    planPresentationEvidence: plan => ({
+      assessment: plan.plan_id === option.plan_id && plan.content_hash === option.content_hash ? assessment : null,
+    }),
+  });
+  for (const role of ["alternative", "registered_repair"]) {
+    assert.equal(label(id, {...option, role}), full);
+  }
+  const fallback = "Portola Hotel Monterey";
+  assert.equal(label(id, {...option, content_hash: "other"}), fallback);
+  assert.equal(label(id, {...option, role: "original"}), fallback);
+  for (const invalid of [null, {...proof, parent_plan_id: "other"}, {...proof, parent_plan_content_hash: "stale"}]) {
+    assessment = invalid;
+    assert.equal(label(id, option), fallback);
+  }
+  assessment = proof;
+  state.session.accepted_plan_id = "other";
+  assert.equal(label(id, option), fallback);
+});
+
 test("only a direct edit of this trip keeps its title, date and sourced hotel names", () => {
   const id = "portola_hotel_monterey", name = "Portola Hotel & Spa at Monterey Bay";
   const profile = {end_city:"Los Angeles", departure_date:"2027-02-01"};

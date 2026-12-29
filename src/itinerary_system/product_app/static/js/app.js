@@ -269,11 +269,12 @@ function renderAll() {
   $("#map-interest-button").hidden = !["/app/map", "/app/itinerary"].includes(state.route);
   syncMapModeButtons();
   const shell = $("#app-shell");
+  if (state.route === "/app/repairs" && shell.dataset.view !== "repairs") $("#toggle-checks").setAttribute("aria-expanded", "false");
   shell.dataset.view = state.route.split("/").at(-1);
   const reviewing = Boolean(state.session.draft.length || state.session.proposal);
   shell.classList.toggle("has-draft", reviewing);
   void forecast.update();
-  $("#toggle-checks").hidden = !["/app/itinerary", "/app/map"].includes(state.route);
+  $("#toggle-checks").hidden = !["/app/itinerary", "/app/map", "/app/repairs"].includes(state.route);
   const candidates = Boolean(state.poiDiscovery.response?.candidates?.length);
   const layers = $("#layers-button");
   layers.querySelector("span").textContent = candidates ? "Candidates" : "Legend";

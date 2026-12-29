@@ -356,6 +356,10 @@ def journey(
                                 view = page.locator('#workspace-content [data-evidence-scope="original"]')
                                 expect(view).to_have_attribute("data-evidence-plan-id", expected_ack["active_plan_id"])
                                 expect(view.locator("h2")).to_have_text("Weather and route checks")
+                                expect(view.locator(".review-advice")).to_contain_text("Bixby Creek Bridge")
+                                expect(view.locator(".weather-stops")).to_be_hidden()
+                                view.locator(".check-details > summary").click()
+                                expect(view.locator(".weather-stops")).to_be_visible()
                                 expect(view.locator(".evidence-card h3").first).to_have_text(
                                     "Independent evaluation · FAILED"
                                 )
