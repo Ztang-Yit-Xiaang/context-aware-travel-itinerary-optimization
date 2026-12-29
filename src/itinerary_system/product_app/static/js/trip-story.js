@@ -134,7 +134,11 @@ export function connectStory(root) {
   const buttons = [...story.querySelectorAll("[data-show-day]")];
   const play = story.querySelector("[data-story-play]");
   const ink = story.querySelector(".road-ink");
-  let index = cards.findIndex(card => !card.hidden);
+  // Changes opens on the first changed day that is still on this route.
+  // Review trip keeps its weather-first overview.
+  const changed = root.querySelector(".day-difference[data-change-day]")?.dataset.changeDay;
+  const firstChange = cards.findIndex(card => card.dataset.storyDay === changed);
+  let index = firstChange >= 0 ? firstChange : cards.findIndex(card => !card.hidden);
   let timer;
   let paused = false;
   function show(i) {
@@ -193,7 +197,7 @@ function visitLabel(row, otherDays) {
   return row.stops.map(stop => {
     const duration = stop.visit_duration_minutes;
     const visit = !Number.isFinite(duration) || duration < 0 ? stop.name : `${stop.name} (${timeLabel(duration)})`;
-    const moved = otherDays.find(d => d.day !== row.day && d.stops.some(p => p.stop_id && p.stop_id === stop.stop_id));
+    const moved = otherDays.find(d => d.day !== stop.day && d.stops.some(p => p.stop_id && p.stop_id === stop.stop_id));
     return moved ? `${visit} · moves to Day ${moved.day}` : visit;
   }).join(", then ") || "Travel day";
 }
@@ -228,7 +232,7 @@ function dayChange(day, from, to, readName) {
   change("Driving", a && timeLabel(a.minutes), b && timeLabel(b.minutes));
   if (a && b && (a.conflict || b.conflict || a.missing !== b.missing)) change("Weather", weatherNote(a), weatherNote(b));
   if (!items.length) return "";
-  return `<div class="day-difference"><h4>Day ${day}${!a ? " added" : !b ? " removed" : ""}</h4><ul>${items.join("")}</ul></div>`;
+  return `<div class="day-difference" data-change-day="${day}"><h4>Day ${day}${!a ? " added" : !b ? " removed" : ""}</h4><ul>${items.join("")}</ul></div>`;
 }
 
 export function savedTripChanges(current, workspace, readName) {

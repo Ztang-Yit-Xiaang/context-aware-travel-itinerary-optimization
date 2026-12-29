@@ -4,7 +4,7 @@ import { resolveCompareSelection } from "./compare.js?v=20260813-w5-accept1";
 import { $, escapeHtml, formatMetric } from "./dom.js";
 import { operationDisplayName } from "./edit-labels.js";
 import {
-  activeRenderPlan, canRunEvaluatedPreview, findSelectedStop, humanLabel, planPresentationEvidence,
+  activeProposalPlan, activeRenderPlan, canRunEvaluatedPreview, findSelectedStop, humanLabel, planPresentationEvidence,
   planRouteMinutes, stopNameForId,
 } from "./plan-view.js";
 
@@ -40,11 +40,16 @@ export function createSidePanel({
 
   function renderDraftContextPanel() {
     const impact = state.typedImpact.response?.summary;
-    const checked = !state.workspaceSyncPending && !state.workspaceConflict
-      && state.session.proposal?.state === "eligible";
+    const proposal = state.workspaceSyncPending || state.workspaceConflict ? null : state.session.proposal;
+    const alertRemains = proposal?.edit_review && activeProposalPlan();
+    const checked = proposal?.state === "eligible" || alertRemains;
+    const status = !state.session.draft.length ? "No pending changes"
+      : alertRemains ? "Preview ready · Weather alert remains"
+      : checked ? "Preview ready" : impact?.can_run_evaluated_preview ? "Ready to preview" : "Review your edits";
+    const tone = !state.session.draft.length ? "" : alertRemains || (!checked && !impact?.can_run_evaluated_preview) ? "warning" : "success";
     const operations = state.session.draft.map((operation) => `<li><strong>${operation.type === "replan_trip" ? "Plan a new route" : escapeHtml(operationDisplayName(operation.type))}</strong>${operation.type !== "replan_trip" ? `<span>${escapeHtml(stopNameForId(operation.target))}</span>` : ""}</li>`).join("");
     $("#repair-panel").innerHTML = `<span class="eyebrow">Your changes</span><h2 id="repair-heading">${state.session.draft.length ? "Before saving" : "Edit your trip"}</h2>
-    <span class="status-pill ${!state.session.draft.length ? "" : impact?.can_run_evaluated_preview ? "success" : "warning"}">${!state.session.draft.length ? "No pending changes" : checked ? "Preview ready" : impact?.can_run_evaluated_preview ? "Ready to preview" : "Review your edits"}</span>
+    <span class="status-pill ${tone}">${status}</span>
     <article class="repair-card"><h3>${operations ? "What you asked for" : "Start with a stop"}</h3>${operations ? `<ul class="selection-draft-list">${operations}</ul>` : "<p>Select a stop on the map and choose Edit to get started.</p>"}</article>
     <div class="action-stack" ${state.session.draft.length ? "" : "hidden"}><button id="context-undo" type="button" ${state.session.draft.length && !state.undoPending ? "" : "disabled"}>Undo latest</button><button id="context-preview" class="primary" type="button" ${canRunEvaluatedPreview() ? "" : "disabled"}>${checked ? "Preview again" : "Preview changes"}</button></div>`;
     $("#context-undo").addEventListener("click", undoDraft);

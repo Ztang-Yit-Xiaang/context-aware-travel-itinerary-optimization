@@ -67,6 +67,36 @@ test("a new stop appears once, without repeating unchanged visits around it", ()
   assert.match(tripChanges(before, after, String), /Forest \(45 minutes\)[\s\S]*Forest \(30 minutes\), then Garden/);
 });
 
+test("changing visit length or order on the same day never implies changing days", () => {
+  const before = route("A"), after = route("B");
+  after.stops.features[0].properties.visit_duration_minutes = 120;
+  for (const saved of [false, true]) {
+    const html = tripChanges(before, after, String, saved);
+    assert.match(html, /Forest \(45 minutes\)[\s\S]*Forest \(2 hours\)/);
+    assert.doesNotMatch(html, /moves to Day/);
+    assert.match(html, /data-change-day="1"/);
+  }
+
+  for (const [i, trip] of [before, after].entries()) {
+    Object.assign(trip.stops.features[0].properties, {stop_order: i, visit_duration_minutes: 45});
+    const extra = structuredClone(trip.stops.features[0]);
+    Object.assign(extra.properties, {stop_id: "garden", name: "Garden", stop_order: 1 - i});
+    trip.stops.features.push(extra);
+  }
+  const reordered = tripChanges(before, after, String);
+  assert.match(reordered, /Forest \(45 minutes\), then Garden[\s\S]*Garden \(45 minutes\), then Forest/);
+  assert.doesNotMatch(reordered, /moves to Day/);
+});
+
+test("a visit really moved to another day identifies the destination once", () => {
+  const before = route("A"), after = route("B");
+  after.stops.features[0].properties.day = 2;
+  const html = tripChanges(before, after, String);
+  assert.match(html, /Forest \(45 minutes\) · moves to Day 2/);
+  assert.equal(html.match(/moves to Day/g).length, 1);
+  assert.doesNotMatch(html, /moves to Day 1/);
+});
+
 test("only the exact parent supplies the earlier nights, including after a second save", () => {
   const before = route("B", "old_inn");
   before.stay_names = {old_inn: "Bay & Pine Inn", new_inn: "Never use on the saved route"};
