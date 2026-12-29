@@ -137,7 +137,7 @@ const mutationRecovery = createMutationRecovery({
   onChange: value => {
     state.mutationRecovery = value;
     if (value.blocked) savePendingMutationInput();
-    if (state.session && !$("#app-shell").hidden) renderAll();
+    if (state.session && !$("#app-shell").hidden) renderAll({ statusOnly: true });
   },
 });
 
@@ -254,7 +254,7 @@ function navigate(route, showingPreview = false) {
   }
 }
 
-function renderAll() {
+function renderAll({ statusOnly = false } = {}) {
   // Revising a checked option clears the server proposal until the next
   // road check. Keep the previous view read-only during this one transition.
   const switching = state.planningVisit?.switching;
@@ -267,7 +267,11 @@ function renderAll() {
   switching?.release();
   restoreMutationControls();
   renderTrip();
-  renderWorkspace();
+  // A save notice or draft impact does not change either comparison map.
+  // Rebuilding here would cancel in-flight tiles and reset the traveler's view.
+  if (!statusOnly || state.route !== "/app/compare" || !$("#workspace-content [data-compare-workspace]")) {
+    renderWorkspace();
+  }
   renderContextPanel();
   renderMetrics();
   copilot.update();

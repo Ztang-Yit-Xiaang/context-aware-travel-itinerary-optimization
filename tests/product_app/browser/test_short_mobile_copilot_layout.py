@@ -303,6 +303,44 @@ def offline_trip(layout_browser, tmp_path, monkeypatch):
             page.close()
 
 
+def test_compare_replaces_the_route_pair_only_for_the_committed_option(offline_trip):
+    page = offline_trip
+
+    def select(control):
+        with (
+            page.expect_response(lambda r: r.url.endswith("/draft/impact-preview")) as impact,
+            page.expect_response(lambda r: r.url.endswith("/selection") and r.request.method == "POST") as saved,
+        ):
+            control.click()
+        assert saved.value.status == impact.value.status == 200
+        selection = saved.value.json()["session"]
+        assert impact.value.json()["session_revision"] == selection["revision"]
+        selected = selection["selected_alternative_id"]
+        page.locator(f'[data-compare-option="{selected}"][aria-pressed="true"]').wait_for()
+        page.wait_for_load_state("networkidle")
+        return selected
+
+    current = select(page.locator('.mobile-nav [data-route="/app/compare"]'))
+    page.locator("#workspace-content").evaluate(
+        """root => {
+            window.renderedOptions = [];
+            new MutationObserver(records => {
+                for (const record of records) for (const node of record.addedNodes) {
+                    if (node.matches?.('[data-compare-workspace]')) {
+                        const chosen = node.querySelector('[data-compare-option][aria-pressed="true"]');
+                        window.renderedOptions.push(chosen?.dataset.compareOption);
+                    }
+                }
+            }).observe(root, {childList: true});
+        }"""
+    )
+    chosen = select(page.locator('[data-compare-option][aria-pressed="false"]').first)
+    assert chosen and chosen != current
+    assert page.evaluate("window.renderedOptions") == [chosen]
+    assert page.locator("[data-compare-map-pane]").count() == 2
+    assert "Same overnight stays" in page.locator(".trip-changes").inner_text()
+
+
 def test_copilot_notices_keep_the_message_and_reply_visible(offline_trip):
     page = offline_trip
     page.set_viewport_size({"width": 1440, "height": 920})
@@ -316,9 +354,13 @@ def test_copilot_notices_keep_the_message_and_reply_visible(offline_trip):
     for width, height, bottom in ((1440, 920, 0), (821, 680, 0), (390, 844, 0), (390, 844, 500), (660, 320, 0)):
         page.set_viewport_size({"width": width, "height": height})
         if width == 821:
-            for _ in range(6):
-                page.locator("#dock-resizer").press("ArrowLeft")
-            assert page.locator("#copilot-dock").bounding_box()["width"] == 560
+            handle = page.locator("#dock-resizer")
+            dock = page.locator("#copilot-dock")
+            for expected in range(460, 561, 20):
+                handle.press("ArrowLeft")
+                assert handle.get_attribute("aria-valuenow") == str(expected)
+                assert dock.bounding_box()["width"] == expected
+            assert dock.bounding_box()["width"] == 560
         if bottom:
             page.locator("#copilot-dock").evaluate(
                 """(dock, bottom) => {
