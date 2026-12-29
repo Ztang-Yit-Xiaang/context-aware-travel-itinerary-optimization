@@ -1221,13 +1221,16 @@ def _verify_runtime_execution(proposal: dict[str, Any]) -> dict[str, Any]:
     return receipt
 
 
-def _verify_combined_mutation(request: dict[str, Any], response: dict[str, Any], *, expected_revision: int) -> None:
-    code = "e2e1_live_combined_staging_invalid"
+def _verify_draft_mutation(
+    request: dict[str, Any], response: dict[str, Any], *, expected_revision: int, combined: bool
+) -> list[dict[str, Any]]:
+    code = "e2e1_live_combined_staging_invalid" if combined else "e2e1_live_staging_invalid"
+    payload_fields = {"operations"} if combined else {"type", "target", "parameters", "source"}
+    operation_field = "operations" if combined else "operation"
     _require(
-        set(request) == {"expected_revision", "operations", "mutation_id"}
-        and set(response) == {"operations", "session", "mutation_receipt"}
-        and isinstance(request["operations"], list)
-        and isinstance(response["operations"], list)
+        set(request) == {"expected_revision", "mutation_id", *payload_fields}
+        and set(response) == {operation_field, "session", "mutation_receipt", "draft_impact"}
+        and (not combined or isinstance(request["operations"], list) and isinstance(response["operations"], list))
         and isinstance(request["mutation_id"], str)
         and re.fullmatch(r"mutation_[0-9a-f]{32}", request["mutation_id"]) is not None
         and type(expected_revision) is int
@@ -1253,6 +1256,42 @@ def _verify_combined_mutation(request: dict[str, Any], response: dict[str, Any],
         and session["revision"] == receipt["committed_revision"],
         code,
     )
+    operations = response["operations"] if combined else [response["operation"]]
+    impact = response["draft_impact"]
+    # Staging can promise a preview, never a certificate. Bind its ordered rows
+    # to the committed draft before checking the independently evaluated child.
+    _require(
+        len(operations) == (2 if combined else 1)
+        and (not combined or len(request["operations"]) == len(operations))
+        and session.get("draft") == operations
+        and isinstance(impact, dict)
+        and impact.get("schema_version") == "product-draft-impact-preview-v1"
+        and bool(session.get("session_id"))
+        and impact.get("session_id") == session["session_id"]
+        and bool(session.get("accepted_plan_id"))
+        and impact.get("parent_plan_id") == session["accepted_plan_id"]
+        and type(impact.get("session_revision")) is int
+        and impact["session_revision"] == session["revision"]
+        and impact.get("certification_status") == "not_certified"
+        and impact.get("is_certified") is False
+        and isinstance(impact.get("operations"), list)
+        and len(impact["operations"]) == len(operations)
+        and all(
+            isinstance(row, dict)
+            and isinstance(op, dict)
+            and all(row.get(k) and row[k] == op.get(k) for k in ("operation_id", "type", "target"))
+            and row.get("preview_executable") is True
+            and row.get("blocking_codes") == []
+            for row, op in zip(impact["operations"], operations, strict=True)
+        )
+        and isinstance(impact.get("summary"), dict)
+        and impact["summary"].get("can_run_evaluated_preview") is True
+        and type(impact["summary"].get("operation_count")) is int
+        and impact["summary"]["operation_count"] == len(operations)
+        and impact["summary"].get("blocking_codes") == [],
+        code,
+    )
+    return operations
 
 
 def _verify_bundle(root: Path, manifest: dict[str, Any]) -> None:
@@ -1344,9 +1383,9 @@ def _verify_bundle(root: Path, manifest: dict[str, Any]) -> None:
     _require(turn["interpretation"] == interpretation, "e2e1_live_turn_projection_mismatch")
     _verify_approved_interpretation(provider_projection, interpretation, prompt=prompt)
 
-    if combined:
-        _verify_combined_mutation(draft_request, draft_response, expected_revision=provider_context["session_revision"])
-    operations = draft_response["operations"] if combined else [draft_response["operation"]]
+    operations = _verify_draft_mutation(
+        draft_request, draft_response, expected_revision=provider_context["session_revision"], combined=combined
+    )
     operation = operations[0]
     draft_operations = draft_request["operations"] if combined else [draft_request]
     first_request = draft_operations[0]
@@ -1358,12 +1397,6 @@ def _verify_bundle(root: Path, manifest: dict[str, Any]) -> None:
         "e2e1_live_draft_binding_invalid",
     )
     if combined:
-        _require(
-            len(draft_operations) == len(operations) == 2
-            and draft_response["session"]["draft"] == operations
-            and draft_response["session"]["revision"] == draft_request["expected_revision"] + 1,
-            "e2e1_live_combined_staging_invalid",
-        )
         for requested, staged in zip(draft_operations, operations, strict=True):
             _require(
                 all(staged.get(key) == value for key, value in requested.items()) and requested["source"] == "copilot",
@@ -1394,6 +1427,10 @@ def _verify_bundle(root: Path, manifest: dict[str, Any]) -> None:
         "e2e1_live_preview_request_invalid",
     )
     proposal = preview_response["session"]["proposal"]
+    _require(
+        draft_response["draft_impact"].get("parent_plan_content_hash") == proposal["parent_plan_content_hash"],
+        "e2e1_live_draft_parent_mismatch",
+    )
     _require(
         proposal["compiled_request"]["operations"]
         == [{key: value for key, value in row.items() if key != "created_at"} for row in operations],

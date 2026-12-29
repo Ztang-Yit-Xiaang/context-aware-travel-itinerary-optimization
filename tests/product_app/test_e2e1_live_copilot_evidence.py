@@ -467,7 +467,30 @@ def current_combined_mutation():
     ]
     response = {
         "operations": operations,
-        "session": {"revision": 2, "draft": copy.deepcopy(operations)},
+        "session": {
+            "revision": 2,
+            "draft": copy.deepcopy(operations),
+            "session_id": "current",
+            "accepted_plan_id": "parent",
+        },
+        "draft_impact": {
+            "schema_version": "product-draft-impact-preview-v1",
+            "session_id": "current",
+            "session_revision": 2,
+            "parent_plan_id": "parent",
+            "parent_plan_content_hash": "parent_hash",
+            "certification_status": "not_certified",
+            "is_certified": False,
+            "operations": [
+                {
+                    **{k: op[k] for k in ("operation_id", "type", "target")},
+                    "preview_executable": True,
+                    "blocking_codes": [],
+                }
+                for op in operations
+            ],
+            "summary": {"can_run_evaluated_preview": True, "operation_count": 2, "blocking_codes": []},
+        },
         "mutation_receipt": {
             "action": "operations",
             "committed_revision": 2,
@@ -479,8 +502,26 @@ def current_combined_mutation():
     return {"request": request, "response": response}
 
 
+def test_single_swap_must_bind_the_returned_draft_and_receipt(current_combined_mutation) -> None:
+    request = current_combined_mutation["request"]
+    request.update(request.pop("operations")[0])
+    response = current_combined_mutation["response"]
+    response["operation"] = response.pop("operations")[0]
+    response["session"]["draft"].pop()
+    response["draft_impact"]["operations"].pop()
+    response["draft_impact"]["summary"]["operation_count"] = 1
+    receipt = response["mutation_receipt"]
+    receipt["request_sha256"] = verifier._canonical_sha256({"action": "operations", "payload": request})
+    assert verifier._verify_draft_mutation(request, response, expected_revision=1, combined=False) == [
+        response["operation"]
+    ]
+    response["session"]["draft"] = []
+    with pytest.raises(verifier.LiveE2E1VerificationError, match="e2e1_live_staging_invalid"):
+        verifier._verify_draft_mutation(request, response, expected_revision=1, combined=False)
+
+
 def test_combined_current_mutation_envelope_matches_server_receipt(current_combined_mutation) -> None:
-    verifier._verify_combined_mutation(**current_combined_mutation, expected_revision=1)
+    verifier._verify_draft_mutation(**current_combined_mutation, expected_revision=1, combined=True)
 
 
 @pytest.mark.parametrize(
@@ -488,6 +529,10 @@ def test_combined_current_mutation_envelope_matches_server_receipt(current_combi
     [
         pytest.param(("request", "unexpected"), True, id="request_extra"),
         pytest.param(("response", "unexpected"), True, id="response_extra"),
+        pytest.param(("response", "draft_impact", "is_certified"), True, id="premature_certificate"),
+        pytest.param(("response", "draft_impact", "session_id"), "unrelated", id="foreign_impact"),
+        pytest.param(("response", "draft_impact", "operations", 0, "target"), "unrelated", id="wrong_target"),
+        pytest.param(("response", "draft_impact", "summary", "operation_count"), 1, id="wrong_impact_count"),
         pytest.param(("request", "mutation_id"), "mutation_bad", id="nonce_short"),
         pytest.param(("request", "mutation_id"), "mutation_" + "A" * 32, id="nonce_uppercase"),
         pytest.param(("request", "mutation_id"), 123, id="nonce_type"),
@@ -511,7 +556,7 @@ def test_combined_current_mutation_rejects_tampering(current_combined_mutation, 
         target = target[key]
     target[path[-1]] = value
     with pytest.raises(verifier.LiveE2E1VerificationError, match="e2e1_live_combined_staging_invalid"):
-        verifier._verify_combined_mutation(**current_combined_mutation, expected_revision=1)
+        verifier._verify_draft_mutation(**current_combined_mutation, expected_revision=1, combined=True)
 
 
 @pytest.mark.parametrize(
@@ -521,6 +566,7 @@ def test_combined_current_mutation_rejects_tampering(current_combined_mutation, 
         pytest.param(("response", "mutation_receipt"), id="legacy_response"),
         pytest.param(("response", "mutation_receipt", "mutation_id"), id="receipt_nonce"),
         pytest.param(("response", "mutation_receipt", "action"), id="receipt_action"),
+        pytest.param(("response", "draft_impact"), id="draft_impact"),
         pytest.param(("response", "mutation_receipt", "request_sha256"), id="receipt_digest"),
         pytest.param(("response", "mutation_receipt", "expected_revision"), id="receipt_expected"),
         pytest.param(("response", "mutation_receipt", "committed_revision"), id="receipt_committed"),
@@ -532,7 +578,7 @@ def test_combined_current_mutation_requires_complete_envelope(current_combined_m
         target = target[key]
     del target[path[-1]]
     with pytest.raises(verifier.LiveE2E1VerificationError, match="e2e1_live_combined_staging_invalid"):
-        verifier._verify_combined_mutation(**current_combined_mutation, expected_revision=1)
+        verifier._verify_draft_mutation(**current_combined_mutation, expected_revision=1, combined=True)
 
 
 @pytest.mark.parametrize("revision", [True, 1.0, -1, 2], ids=["bool", "float", "negative", "other_context"])
@@ -546,7 +592,7 @@ def test_combined_current_mutation_rejects_self_consistent_wrong_revision(curren
     )
     response["session"]["revision"] = revision + 1
     with pytest.raises(verifier.LiveE2E1VerificationError, match="e2e1_live_combined_staging_invalid"):
-        verifier._verify_combined_mutation(request, response, expected_revision=1)
+        verifier._verify_draft_mutation(request, response, expected_revision=1, combined=True)
 
 
 @pytest.mark.parametrize("mutation", ["payload_only", "nonce_omitted", "wrong_action", "changed_operation"])
@@ -566,7 +612,7 @@ def test_combined_current_mutation_hash_binds_action_and_entire_payload(current_
     else:
         request["operations"][1]["parameters"]["duration"]["preferred_minutes"] = 91
     with pytest.raises(verifier.LiveE2E1VerificationError, match="e2e1_live_combined_staging_invalid"):
-        verifier._verify_combined_mutation(request, response, expected_revision=1)
+        verifier._verify_draft_mutation(request, response, expected_revision=1, combined=True)
 
 
 def test_historical_combined_paid_bundle_rejects_legacy_mutation_envelope(
@@ -599,7 +645,7 @@ def test_historical_combined_paid_bundle_rejects_legacy_mutation_envelope(
     sse = "\n\n".join(f"data: {json.dumps(event)}" for event in events) + "\n\n"
     mutation = copy.deepcopy(current_combined_mutation)
     # The current complete envelope is valid before removing only its legacy-missing fields.
-    verifier._verify_combined_mutation(**mutation, expected_revision=1)
+    verifier._verify_draft_mutation(**mutation, expected_revision=1, combined=True)
     del mutation["request"]["mutation_id"]
     del mutation["response"]["mutation_receipt"]
     for name, endpoint, payload, response_text in (
