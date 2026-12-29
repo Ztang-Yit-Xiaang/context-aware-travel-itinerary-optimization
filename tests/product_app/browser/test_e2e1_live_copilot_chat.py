@@ -1380,6 +1380,10 @@ def test_live_website_copilot_stages_and_renders_exact_evaluated_child() -> None
             expect(day_five).to_contain_text("Pfeiffer Big Sur State Park")
             assert "Bixby Creek Bridge" not in day_five.inner_text()
             metric_strip = page.locator("#metric-strip")
+            checks_toggle = page.locator("#toggle-checks")
+            expect(checks_toggle).to_have_attribute("aria-expanded", "false")
+            checks_toggle.click()
+            expect(metric_strip).to_be_visible()
             expect(metric_strip).to_have_attribute("data-plan-id", proposal["child_plan_id"])
             expect(metric_strip).to_have_attribute("data-plan-content-hash", proposal["child_plan_content_hash"])
             expect(metric_strip).to_have_attribute("data-evaluation-id", proposal["certificate_id"])
@@ -1394,6 +1398,12 @@ def test_live_website_copilot_stages_and_renders_exact_evaluated_child() -> None
             from verify_e2e1_live_copilot_chat import _verify_visible_metrics
 
             _verify_visible_metrics(visible_metrics, proposal)
+            checks = visible_metrics["scope"]["checks"]
+            expect(page.locator("[data-trip-status]")).to_have_text(
+                {"checked": "Trip checked", "notes": "Trip notes"}[checks]
+            )
+            checks_toggle.click()
+            expect(metric_strip).to_be_hidden()
             _write_json(evidence_dir / "product_preview_http_io.json", preview_http)
             _write_json(evidence_dir / "preview_response.json", preview_payload)
             plan_diff = runtime_execution["plan_diff"]

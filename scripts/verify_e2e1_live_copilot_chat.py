@@ -23,6 +23,7 @@ if str(SCRIPT_ROOT) not in sys.path:
     sys.path.insert(0, str(SCRIPT_ROOT))
 
 from e2e1_source_universe import live_source_inputs  # noqa: E402 - standalone script path bootstrap
+from verify_e2e1_vertical_slice import expanded_geography  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE_ROOT = ROOT / "src"
@@ -1004,6 +1005,16 @@ def _verify_assessed_visible_metrics(
     """Bind the assessed metric strip to the child plan, its certificate and its saved-plan assessment."""
     assessment = proposal["repair"].get("plan_assessment")
     certificate = (proposal.get("runtime_execution") or {}).get("evaluation_certificate") or {}
+    # The traveler-facing badge is part of the same identity-bound UI snapshot.
+    status = certificate.get("evaluation_status")
+    checks = {"PASSED": "checked", "FAILED": "review", "PASSED_WITH_WARNINGS": "notes"}.get(status, "unknown")
+    if checks == "checked" and isinstance(assessment, dict):
+        visits = proposal["geography_plan"].get("stops", {}).get("features", [])
+        weather = assessment.get("weather", {})
+        if weather.get("state") != "complete" or any(
+            type(s["properties"].get("inspector_metadata", {}).get("weather_feasible")) is not bool for s in visits
+        ):
+            checks = "notes"
     _require(
         isinstance(assessment, dict)
         and assessment.get("schema_version") == "plan-assessment-v1"
@@ -1016,7 +1027,12 @@ def _verify_assessed_visible_metrics(
         and certificate.get("plan_id") == proposal["child_plan_id"]
         and certificate.get("plan_content_hash") == proposal["child_plan_content_hash"]
         and snapshot.get("scope")
-        == {**identity, "evaluationId": proposal["certificate_id"], "assessmentHash": assessment.get("content_hash")},
+        == {
+            **identity,
+            "evaluationId": proposal["certificate_id"],
+            "assessmentHash": assessment.get("content_hash"),
+            "checks": checks,
+        },
         "e2e1_live_visible_metrics_identity_mismatch",
     )
     rows = snapshot.get("metrics", [])
@@ -1314,7 +1330,11 @@ def _verify_bundle(root: Path, manifest: dict[str, Any]) -> None:
         "e2e1_live_product_prompt_mismatch",
     )
     _require(
-        set(copilot_request) == {"expected_revision", "client_message_id", "message"}
+        set(copilot_request) == {"expected_revision", "client_message_id", "conversation_id", "message"}
+        and isinstance(copilot_request["conversation_id"], str)
+        and re.fullmatch(r"conversation_[0-9a-f]{32}", copilot_request["conversation_id"])
+        and copilot_request["conversation_id"] == copilot_response["session"].get("conversation_id")
+        and type(copilot_request["expected_revision"]) is int
         and copilot_request["expected_revision"] == provider_context["session_revision"]
         and copilot_request["client_message_id"] == turn["client_message_id"]
         and turn == stored_turn,
@@ -1367,7 +1387,10 @@ def _verify_bundle(root: Path, manifest: dict[str, Any]) -> None:
             "e2e1_live_combined_controls_invalid",
         )
     _require(
-        preview_request == {"expected_revision": draft_response["session"]["revision"]},
+        set(preview_request) == {"expected_revision", "include_edit_review"}
+        and preview_request["include_edit_review"] is True
+        and type(preview_request["expected_revision"]) is int
+        and preview_request["expected_revision"] == draft_response["session"]["revision"],
         "e2e1_live_preview_request_invalid",
     )
     proposal = preview_response["session"]["proposal"]
@@ -1434,7 +1457,7 @@ def _verify_bundle(root: Path, manifest: dict[str, Any]) -> None:
         <= received,
         "e2e1_live_runtime_not_current_request",
     )
-    geography = proposal["geography_plan"]
+    geography = expanded_geography(proposal["geography_plan"], preview_response)
     digest = _independent_geometry_hash(geography)
     _require(
         geography["plan_id"] == receipt["child_plan_id"]
@@ -1460,12 +1483,14 @@ def _verify_bundle(root: Path, manifest: dict[str, Any]) -> None:
         and reload_http["response_body_sha256"] == _hash_text(reload_http["response_body_utf8"]),
         "e2e1_live_reload_http_binding_invalid",
     )
-    restored = json.loads(reload_http["response_body_utf8"])["session"]
+    reload_payload = json.loads(reload_http["response_body_utf8"])
+    restored = reload_payload["session"]
     _require(
         restored["session_id"] == copilot_session_id
         and restored["selected_stop_id"] == preview_response["session"]["selected_stop_id"] == CANDIDATE
         and restored["proposal"]["runtime_execution"] == receipt
-        and _independent_geometry_hash(restored["proposal"]["geography_plan"]) == digest,
+        and _independent_geometry_hash(expanded_geography(restored["proposal"]["geography_plan"], reload_payload))
+        == digest,
         "e2e1_live_restore_binding_invalid",
     )
     _verify_acceptance_observation(
@@ -1971,6 +1996,10 @@ def _verify_acceptance_observation(
         }
         and observation["schema_version"] == "e2e1-live-acceptance-observation-v1"
         and observation["session_id"] == initial_session_id == session_id
+        and all(
+            state.get("conversation_id") == initial_payload["session"].get("conversation_id")
+            for state in sessions.values()
+        )
         and observation["accepted_plan_checkpoints"] == expected
         and set(expected.values()) == {proposal["parent_plan_id"]}
         and observation["initial_plan_id"] == observation["preview_parent_id"] == proposal["parent_plan_id"]

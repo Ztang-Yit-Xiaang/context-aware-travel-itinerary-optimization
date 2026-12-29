@@ -593,7 +593,9 @@ def test_historical_combined_paid_bundle_rejects_legacy_mutation_envelope(
         "interpretation": interpretation,
     }
     events = verifier._sse_events(_sse_raw())
+    conversation_id = "conversation_" + "1" * 32
     events[-1]["payload"]["turn"] = turn
+    events[-1]["payload"]["session"] = {"conversation_id": conversation_id}
     sse = "\n\n".join(f"data: {json.dumps(event)}" for event in events) + "\n\n"
     mutation = copy.deepcopy(current_combined_mutation)
     # The current complete envelope is valid before removing only its legacy-missing fields.
@@ -604,7 +606,12 @@ def test_historical_combined_paid_bundle_rejects_legacy_mutation_envelope(
         (
             "copilot",
             "copilot/messages",
-            {"expected_revision": 1, "client_message_id": CLIENT_MESSAGE_ID, "message": live.COMBINED_PROMPT},
+            {
+                "expected_revision": 1,
+                "client_message_id": CLIENT_MESSAGE_ID,
+                "conversation_id": conversation_id,
+                "message": live.COMBINED_PROMPT,
+            },
             sse,
         ),
         ("draft", "draft/operations", mutation["request"], json.dumps(mutation["response"])),
@@ -1089,7 +1096,7 @@ def test_live_assessed_metrics_bind_the_saved_plan_assessment_and_its_arithmetic
     }
     identity = {"planId": "child", "planContentHash": "child_hash"}
     snapshot = {
-        "scope": {**identity, "evaluationId": "certificate", "assessmentHash": "assessment_hash"},
+        "scope": {**identity, "evaluationId": "certificate", "assessmentHash": "assessment_hash", "checks": "checked"},
         "metrics": [
             {"scope": dict(identity), "label": label, "value": value}
             for label, value in (
@@ -1102,7 +1109,11 @@ def test_live_assessed_metrics_bind_the_saved_plan_assessment_and_its_arithmetic
         ],
     }
     verifier._verify_visible_metrics(snapshot, proposal)
-    for field, value in (("assessmentHash", "foreign_assessment"), ("evaluationId", "foreign_certificate")):
+    for field, value in (
+        ("checks", "notes"),
+        ("assessmentHash", "foreign_assessment"),
+        ("evaluationId", "foreign_certificate"),
+    ):
         forged = copy.deepcopy(snapshot)
         forged["scope"][field] = value
         with pytest.raises(verifier.LiveE2E1VerificationError, match="metrics_identity_mismatch"):
@@ -1112,6 +1123,13 @@ def test_live_assessed_metrics_bind_the_saved_plan_assessment_and_its_arithmetic
         forged["metrics"][index]["value"] = "Wrong value"
         with pytest.raises(verifier.LiveE2E1VerificationError, match="metrics_values_mismatch"):
             verifier._verify_visible_metrics(forged, proposal)
+    incomplete = copy.deepcopy(proposal)
+    incomplete["geography_plan"]["stops"] = {"features": [{"properties": {}}]}
+    with pytest.raises(verifier.LiveE2E1VerificationError, match="metrics_identity_mismatch"):
+        verifier._verify_visible_metrics(snapshot, incomplete)
+    with_notes = copy.deepcopy(snapshot)
+    with_notes["scope"]["checks"] = "notes"
+    verifier._verify_visible_metrics(with_notes, incomplete)
     for path, value in (
         (("weather", "mean"), 0.2),
         (("preservation", "rate"), 0.75),
