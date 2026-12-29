@@ -101,11 +101,14 @@ export function createTripChecks({
       }
       return `<li>${escapeHtml(message || humanLabel(code))} ${codeLabel}</li>`;
     }).join("");
+    const result = `<span class="status-pill warning">${escapeHtml(certificate.evaluation_status)}</span>`;
     return `<article class="evidence-card"><h3>${proposal.edit_review ? "Existing weather alert" : "Why the preview is ineligible"}</h3>
-    <span class="status-pill warning">${escapeHtml(certificate.evaluation_status)}</span>
+    ${proposal.edit_review ? "" : result}
     ${findings ? `<ul>${findings}</ul>` : `<p>${escapeHtml(humanLabel(proposal.reason || "Unavailable"))}</p>`}
     ${reference ? `<details><summary>Preview reference</summary><code class="preview-reference">${escapeHtml(reference)}</code></details>` : ""}
-    <p>${proposal.edit_review ? escapeHtml(proposal.repair.result) + " Your saved trip stays the same until you confirm." : "The accepted itinerary remains active."}</p></article>`;
+    ${proposal.edit_review ? `<p>Review the changes on the map. Your saved trip stays the same until you confirm.</p>
+    <details><summary>Full trip result</summary>${result}<p>${escapeHtml(proposal.repair.result)}</p></details>`
+      : "<p>The accepted itinerary remains active.</p>"}</article>`;
   }
 
   function visitChecksHtml(plan) {
@@ -161,13 +164,13 @@ export function createTripChecks({
         optimizer: "Finding a feasible itinerary", geography: "Verifying the route", evaluation: "Checking itinerary limits",
         publish: "Saving the preview", browser_response: "Checking the preview response", network: "Receiving the preview",
       };
-      const details = diagnostic ? `<dl class="repair-impact">
-      <dt>Step</dt><dd>${escapeHtml(stages[diagnostic.stage] || "Preview")}</dd>
+      const details = diagnostic ? `<p>Step · ${escapeHtml(stages[diagnostic.stage] || "Preview")}</p>
+      <details><summary>Technical details</summary><dl class="repair-impact">
       <dt>Error code</dt><dd><code>${escapeHtml(diagnostic.code)}</code></dd>
       ${diagnostic.id ? `<dt>Preview reference</dt><dd><code class="preview-reference">${escapeHtml(diagnostic.id)}</code></dd>` : ""}
-      </dl>` : "";
+      </dl></details>` : "";
       $("#workspace-content").innerHTML = `<div class="route-view">
-      <header class="route-heading"><div><span class="eyebrow">Draft evidence</span><h2>${title}</h2></div><button class="secondary" id="evidence-back">Back to trip</button></header>
+      <header class="route-heading"><div><span class="eyebrow">Trip preview</span><h2>${title}</h2></div><button class="secondary" id="evidence-back">Back to trip</button></header>
       <article class="evidence-card" role="status"><p>${escapeHtml(detail)}</p>${details}</article></div>`;
       $("#evidence-back").addEventListener("click", () => navigate("/app/itinerary"));
       return;
@@ -193,7 +196,7 @@ export function createTripChecks({
     if (ineligible) {
       $("#workspace-content").innerHTML = `<div class="route-view"${exactPreview
         ? ` data-evidence-scope="preview" data-evidence-plan-id="${escapeHtml(proposal.child_plan_id)}" data-plan-content-hash="${escapeHtml(proposal.child_plan_content_hash)}" data-evaluation-id="${escapeHtml(proposal.certificate_id)}"` : ""}>
-      <header class="route-heading"><div><span class="eyebrow">Draft evidence</span><h2>${exactPreview && proposal.edit_review ? "Changes and remaining alert" : exactPreview ? "Ineligible preview evidence" : "Evidence unavailable"}</h2></div><button class="secondary" id="evidence-back">Back to trip</button></header>
+      <header class="route-heading"><div><span class="eyebrow">Trip preview</span><h2>${exactPreview && proposal.edit_review ? "Changes and remaining alert" : exactPreview ? "Ineligible preview evidence" : "Evidence unavailable"}</h2></div><button class="secondary" id="evidence-back">Back to trip</button></header>
       ${exactPreview ? ineligiblePreviewResultHtml(proposal, exactPreview)
           + tripStory(proposal.geography_plan, readableRouteAnchor, state.session.selected_day, "Preview")
           + '<details class="check-details"><summary>Visit times and technical checks</summary>'
@@ -254,7 +257,7 @@ export function createTripChecks({
         : "evidence_option_not_selected";
       $("#workspace-content").innerHTML = `<div class="route-view">
       <header class="route-heading"><div><span class="eyebrow">Structured evidence</span><h2>Evidence unavailable</h2><p>Evidence is shown only for the exact option selected in Compare. No first-option fallback was used.</p></div><button class="secondary" id="evidence-back">Back to Compare</button></header>
-      <article class="evidence-card"><h3>Choose a route to review</h3><p>Open Compare, select an option and choose View evidence.</p><details><summary>Technical details</summary><code>${escapeHtml(code)}</code></details></article>
+      <article class="evidence-card"><h3>Choose a route to review</h3><p>Open Compare, select a route and review its trip checks.</p><details><summary>Technical details</summary><code>${escapeHtml(code)}</code></details></article>
     </div>`;
       $("#evidence-back").addEventListener("click", () => navigate("/app/compare"));
       return;

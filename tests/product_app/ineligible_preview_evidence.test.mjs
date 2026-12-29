@@ -3,13 +3,13 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {connectStory, tripStory} from "../../src/itinerary_system/product_app/static/js/trip-story.js";
 
-const source = browserCode("data-integrity", "dom", "draft-rules", "edit-labels", "plan-view", "side-panel", "trip-checks", "trip-evidence");
+const source = browserCode("data-integrity", "dom", "draft-rules", "edit-labels", "plan-view", "side-panel", "trip-checks", "trip-evidence", "acceptance");
 const mapOperations = declarations("draft-rules", "MAP_DRAFT_OPERATION_TYPES");
 const functions = mapOperations + "\n" + [
   "escapeHtml", "unavailable", "exactStringArray", "canonicalJson", "sameJson",
   "draftHashRecords", "proposalCertificate", "acceptedPlan", "stopNameForId",
   "operationDisplayName", "humanLabel", "formatMetric", "timeWindowLabel", "scheduleClockLabel",
-  "ineligiblePreviewEvidence", "ineligiblePreviewResultHtml", "evaluatedEditEvidenceHtml",
+  "ineligiblePreviewEvidence", "ineligiblePreviewResultHtml", "evaluatedEditEvidenceHtml", "previewCaution",
   "visitChecksHtml", "readableRouteAnchor", "renderEvidence", "renderEvidenceContextPanel",
 ].map(name => {
   const start = source.indexOf(`function ${name}(`);
@@ -128,6 +128,24 @@ test("Trip checks offers the same compare action before and after saving an edit
   assert.deepEqual(routes, ["/app/compare", "/app/compare"]);
 });
 
+test("an inherited alert names the affected visit and keeps the full evaluation available on request", () => {
+  const { state, proposal } = setup();
+  const parent = state.workspace.geography.plans[0];
+  parent.stops.features.push({properties: {stop_id: "cliff", name: "Cliff & Bay"}});
+  proposal.geography_plan.stops = structuredClone(parent.stops);
+  proposal.edit_review = {alerts: [{day: 5, stop_id: "cliff"}]};
+  proposal.repair = {result: "Set the visit to 120 min."};
+  const certificate = proposal.certificate_schedule_evidence.certificate_record;
+  certificate.failures = [{code: "weather_infeasible", evidence_refs: ["cliff"]}];
+  const render = new Function("state", `${functions}\nreturn ineligiblePreviewResultHtml;`)(state);
+  const html = render(proposal, {parent, certificate});
+  const overview = html.split("<details>")[0];
+  assert.match(overview, /Weather alert remains on Day 5 · Cliff &amp; Bay/);
+  assert.match(overview, /Your saved trip stays the same until you confirm/);
+  assert.doesNotMatch(overview, /FAILED|120 min|weather_infeasible|All checks passed/);
+  assert.match(html, /<details><summary>Full trip result<\/summary>[\s\S]*FAILED[\s\S]*120 min[\s\S]*<\/details>/);
+});
+
 test("standalone Evidence shows the case 07 deadline and measured result above the technical trace", () => {
   const { state, content, panel, render, back, navigations } = setup();
   const before = structuredClone(state);
@@ -160,6 +178,9 @@ test("Evidence opened during Preview shows progress, then the current result or 
   render();
   assert.match(content.innerHTML, /Preview could not be completed.*Official checks could not finish/s);
   assert.match(content.innerHTML, /Checking official sources.*official_source_unavailable.*a{32}/s);
+  const overview = content.innerHTML.split("<details>")[0];
+  assert.match(overview, /Checking official sources/);
+  assert.doesNotMatch(overview, /official_source_unavailable|a{32}/);
   assert.match(panel.innerHTML, /Preview incomplete/);
   assert.doesNotMatch(content.innerHTML, /875\.89|data-evidence-plan-id/);
   state.previewRuntime = { status: "PREVIEW_INELIGIBLE" };

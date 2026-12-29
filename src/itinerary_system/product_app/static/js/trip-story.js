@@ -32,7 +32,7 @@ function routeDays(plan) {
   });
 }
 
-function timeLabel(minutes) {
+export function timeLabel(minutes) {
   const total = Math.round(minutes);
   if (!total && minutes > 0) return "under a minute";
   const h = Math.floor(total / 60), m = total % 60;
@@ -42,7 +42,7 @@ function timeLabel(minutes) {
 function weatherNote(row) {
   if (row.conflict) return `Weather may affect ${row.conflict}`;
   if (row.missing) return "Weather missing for some visits";
-  return row.stops.length ? "No weather alerts in the saved check" : "";
+  return row.stops.length ? `No weather alerts for Day ${row.day} in the saved check` : "";
 }
 
 // Quantize to display pixels only. Each verified leg gets its own subpath
