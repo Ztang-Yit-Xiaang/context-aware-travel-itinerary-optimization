@@ -18,7 +18,7 @@ import { dayDriving, durationLabel, stayDays } from "./trip-summary.js";
 import { connectStory, savedTripChanges, tripChanges, tripStory } from "./trip-story.js";
 
 export function createTripChecks({
-  navigate, undoLastAcceptedChange, evidencePresentationContext, originalTripAssessment,
+  navigate, undoLastAcceptedChange, evidencePresentationContext, originalTripAssessment, registeredWeatherChoice,
 }) {
   async function downloadEvidenceBundle(runId, planId, button) {
     if (button.disabled) return;
@@ -350,22 +350,26 @@ export function createTripChecks({
   function renderRepairHistory() {
     const proposal = state.session.proposal;
     const hasDraft = state.session.draft.length > 0;
-    const canUndo = !proposal && !hasDraft && acceptedChangeCanBeUndone();
-    const action = proposal ? "Review on map" : hasDraft ? "See changes on trip"
-      : canUndo ? "Undo last accepted change" : "Open Copilot";
     const saved = state.workspace?.accepted_plan_pointer;
     const current = saved && !state.workspaceSyncPending && !state.workspaceConflict
       && saved.accepted_plan_id === state.session.accepted_plan_id
       ? state.workspace.geography?.plans?.find(p => p.plan_id === saved.accepted_plan_id
         && p.content_hash === saved.accepted_plan_content_hash) : null;
-    const preview = current && proposal?.parent_plan_id === current.plan_id
-      && proposal.parent_plan_content_hash === current.content_hash ? activeProposalPlan() : null;
+    const option = current && !proposal && !hasDraft && state.tripPreviewPlanId
+      && state.session.selected_alternative_id === state.tripPreviewPlanId
+      ? registeredWeatherChoice(current)?.alternative : null;
+    const preview = option || (current && proposal?.parent_plan_id === current.plan_id
+      && proposal.parent_plan_content_hash === current.content_hash ? activeProposalPlan() : null);
+    const canUndo = !option && !proposal && !hasDraft && acceptedChangeCanBeUndone();
+    const action = proposal || option ? "Review on map" : hasDraft ? "See changes on trip"
+      : canUndo ? "Undo last accepted change" : "Open Copilot";
     const comparison = preview ? tripChanges(current, preview, readableRouteAnchor)
       : !proposal && !hasDraft && current ? savedTripChanges(current, state.workspace, readableRouteAnchor) : "";
     const fixes = currentUnsafeStopFixes();
     const heading = preview ? "What would change" : proposal ? "Check your changes" : hasDraft ? "Changes to preview"
       : canUndo ? "Your saved changes" : "Make a change";
-    const nextStep = preview ? "Review the route on the map. Your current trip stays in place until you confirm."
+    const nextStep = option ? "Your trip is unchanged. Choose Preview replacement on the map to check this option before saving."
+      : preview ? "Review the route on the map. Your current trip stays in place until you confirm."
       : proposal ? "Open the map to review what needs attention."
       : hasDraft ? "Preview the changes together to check the roads, schedule and weather."
       : canUndo ? "Your changes are saved. We’ll ask before restoring the previous trip."
@@ -374,7 +378,7 @@ export function createTripChecks({
       <header class="route-heading"><div><span class="eyebrow">Your changes</span><h2>${heading}</h2></div>
       <button class="secondary" id="repairs-back">Back to trip</button></header>
       <div class="review-advice changes-advice">
-        <div><strong>${preview ? "Ready to review" : hasDraft ? "Not yet saved" : canUndo ? "Saved to your trip" : "No pending edits"}</strong>
+        <div><strong>${option ? "Viewing an option" : preview ? "Ready to review" : hasDraft ? "Not yet saved" : canUndo ? "Saved to your trip" : "No pending edits"}</strong>
           <p>${nextStep}</p></div>
         <div class="action-stack">
           ${fixes.length ? `<button type="button" class="primary" data-unsafe-stop-fix>${escapeHtml(unsafeStopFixLabel(fixes))}</button>` : ""}
@@ -384,7 +388,7 @@ export function createTripChecks({
       ${comparison}
       ${canUndo && current && !comparison ? "<p>We couldn’t verify the earlier route for a day-by-day comparison.</p>" : ""}
       ${hasDraft && !comparison ? `<article class="evidence-card"><h3>What you asked for</h3><ol class="draft-list">${state.session.draft.map(op => `<li>${op.type === "replan_trip" ? "Plan a new route" : `<strong>${escapeHtml(operationDisplayName(op.type))}</strong> · ${escapeHtml(draftTargetLabel(op))}`}</li>`).join("")}</ol></article>` : ""}
-      ${tripStory(preview || current, readableRouteAnchor, state.session.selected_day, preview ? "Preview" : canUndo ? "Saved trip" : "Current trip")}
+      ${tripStory(preview || current, readableRouteAnchor, state.session.selected_day, option ? "Option" : preview ? "Preview" : canUndo ? "Saved trip" : "Current trip")}
       <details class="check-details"><summary>Saved trip reference</summary>
         ${proposal?.message ? `<p>${escapeHtml(proposal.message)}</p>` : ""}
         <p>Revision ${state.session.revision} · <code>${escapeHtml(state.session.accepted_plan_id)}</code></p>
@@ -392,7 +396,7 @@ export function createTripChecks({
     </div>`;
     connectStory($("#workspace-content"));
     $("#repairs-action").addEventListener("click", () => {
-      if (proposal || state.session.draft.length) navigate("/app/itinerary");
+      if (option || proposal || state.session.draft.length) navigate("/app/itinerary");
       else if (canUndo) void undoLastAcceptedChange();
       else $("#open-copilot").click();
     });

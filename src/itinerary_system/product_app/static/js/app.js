@@ -192,7 +192,7 @@ const { renderMap, refreshPinEditor } = createMapPanel({
   ...pins, ...nearby, planMapVisit, editVisitTime, previewSkipVisit,
 });
 const { renderRepair } = createChangesPanel({
-  navigate, renderAll, selectContext, submitAcceptance, undoLastAcceptedChange,
+  navigate, selectContext, submitAcceptance, undoLastAcceptedChange,
   bindMapVisitEditor, mapVisitEditorHtml, bindDayActions, dayActionsHtml,
   previewWeatherChoice, registeredWeatherChoice, weatherChoiceHtml,
 });
@@ -200,13 +200,13 @@ const {
   originalTripAssessment, evaluatedProposalCompareContext, evidencePresentationContext, renderCompare,
 } = createComparePanel({ navigate, selectContext });
 const { ineligiblePreviewEvidence, renderEvidence, renderRepairHistory } = createTripChecks({
-  navigate, undoLastAcceptedChange, evidencePresentationContext, originalTripAssessment,
+  navigate, undoLastAcceptedChange, evidencePresentationContext, originalTripAssessment, registeredWeatherChoice,
 });
 const { renderContextPanel, renderMetrics } = createSidePanel({
   navigate, previewDraft, undoDraft, renderRepair, evidencePresentationContext, originalTripAssessment,
   ineligiblePreviewEvidence,
 });
-const { openTripBrief, bindEvents, updateActiveNav } = createControls({
+const { openTripBrief, bindEvents, updateActiveNav, focusWeatherChoice } = createControls({
   copilot, forecast, navigate, renderAll, bindWorkspaceSynchronization, selectContext,
   addDraft, previewDraft, undoDraft, refreshCandidateAdditionAvailability,
   cancelExploratoryPin, selectCustomWaypoint, setMapInteractionMode, fetchInterestRegions,
@@ -227,6 +227,8 @@ function navigate(route, showingPreview = false) {
   }
   const normalized = normalizeRoute(route);
   const enteringView = state.route !== normalized;
+  const returningToOption = normalized === "/app/itinerary" && state.tripPreviewPlanId
+    && ["/app/compare", "/app/repairs"].includes(state.route);
   if (currentAppPath() !== normalized) history.pushState({}, "", appRouteUrl(normalized));
   state.navigationRevision += 1;
   state.route = normalized;
@@ -244,7 +246,12 @@ function navigate(route, showingPreview = false) {
     }
   }
   renderAll();
-  $("#main-workspace").focus({ preventScroll: true });
+  // On phones the selected alternative sits below the entire day list.
+  if (returningToOption && $("#return-to-accepted") && window.matchMedia("(max-width: 820px)").matches) {
+    focusWeatherChoice();
+  } else {
+    $("#main-workspace").focus({ preventScroll: true });
+  }
 }
 
 function renderAll() {

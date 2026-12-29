@@ -19,6 +19,50 @@ const functions = mapOperations + "\n" + [
   return source.slice(start, end + 2);
 }).join("\n");
 
+test("Changes follows a verified option shown on the trip without granting save or undo", () => {
+  const current = {plan_id: "parent", content_hash: "parent-hash"};
+  const option = {plan_id: "coast"};
+  const state = {
+    session: {accepted_plan_id: "parent", draft: [], proposal: null, selected_alternative_id: "coast"},
+    workspace: {geography: {plans: [current, option]},
+      accepted_plan_pointer: {accepted_plan_id: "parent", accepted_plan_content_hash: "parent-hash"}},
+    tripPreviewPlanId: "coast",
+  };
+  const calls = [], content = {};
+  const button = {addEventListener(_event, callback) { this.click = callback; }};
+  const nodes = {"#workspace-content":content, "#repairs-action":button, "#repairs-back":{addEventListener(){}}};
+  let verified = true;
+  const deps = {
+    state, $: key => nodes[key], escapeHtml: String, readableRouteAnchor: String,
+    currentUnsafeStopFixes: () => [], navigate: route => calls.push(route),
+    acceptedChangeCanBeUndone: () => false, savedTripChanges: () => "", connectStory,
+    registeredWeatherChoice(parent) {
+      assert.equal(parent, current);
+      return verified ? {alternative:option} : null;
+    },
+    tripStory: (plan, read, day, scope) => scope+" "+plan?.plan_id,
+    tripChanges: (from, to) => from.plan_id+" to "+to.plan_id,
+  };
+  const render = new Function(...Object.keys(deps),
+    declarations("trip-checks", "renderRepairHistory")+";return renderRepairHistory;")(...Object.values(deps));
+  render();
+  assert.match(content.innerHTML, /Viewing an option/);
+  assert.match(content.innerHTML, /parent to coast/);
+  assert.match(content.innerHTML, /Option coast/);
+  assert.doesNotMatch(content.innerHTML, /Undo last accepted change|Saved to your trip/);
+  button.click();
+  assert.deepEqual(calls, ["/app/itinerary"]);
+  assert.deepEqual(state.session.draft, []);
+  verified = false;
+  render();
+  assert.doesNotMatch(content.innerHTML, /coast/);
+  verified = true;
+  state.session.selected_alternative_id = null;
+  render();
+  assert.doesNotMatch(content.innerHTML, /coast/);
+  assert.match(content.innerHTML, /Current trip parent/);
+});
+
 test("Changes offers the existing confirmation flow for a saved edit only when no preview is pending", () => {
   const selection = declarations("trip-checks", "renderRepairHistory");
   const calls = [];

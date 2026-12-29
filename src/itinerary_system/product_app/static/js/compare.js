@@ -310,7 +310,7 @@ export function disposeCompareWorkspace() {
   activeCompare = null;
 }
 
-function driveChange(minutes) {
+export function driveChange(minutes) {
   if (minutes === null) return "Drive time unavailable";
   if (minutes === 0) return "Same drive time";
   return `${timeLabel(Math.abs(minutes))} ${minutes > 0 ? "more" : "less"} driving`;

@@ -10,7 +10,7 @@ import { localEditMatchesTrip } from "./preview-validation.js";
 import { datedRepairDetailsHtml, evaluatedEditEvidenceHtml } from "./trip-evidence.js";
 
 export function createChangesPanel({
-  navigate, renderAll, selectContext, submitAcceptance, undoLastAcceptedChange, bindMapVisitEditor,
+  navigate, selectContext, submitAcceptance, undoLastAcceptedChange, bindMapVisitEditor,
   mapVisitEditorHtml, bindDayActions, dayActionsHtml, previewWeatherChoice, registeredWeatherChoice,
   weatherChoiceHtml,
 }) {
@@ -50,7 +50,15 @@ export function createChangesPanel({
         if (navigation === state.navigationRevision && state.session.selected_alternative_id === id) navigate("/app/evidence");
       });
       $("#keep-original").addEventListener("click", () => submitAcceptance("keep_original"));
-      $("#return-to-accepted")?.addEventListener("click", () => { state.tripPreviewPlanId = null; renderAll(); });
+      $("#return-to-accepted")?.addEventListener("click", async event => {
+        const button = event.currentTarget;
+        button.disabled = true;
+        try {
+          await selectContext({ selected_alternative_id: null });
+        } finally {
+          if (button.isConnected) button.disabled = false;
+        }
+      });
       return;
     }
     const hasAcceptedRepair = state.workspace.accepted_plan_pointer?.decision_id

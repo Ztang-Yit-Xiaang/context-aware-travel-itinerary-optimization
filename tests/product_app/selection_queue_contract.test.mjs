@@ -93,6 +93,34 @@ function discoveryFixture({holdRead=false, failSelection=false, failRead=false}=
   return {runtime,writes,reads,messages,readGate,controls,select,server:()=>server,paints:()=>paints};
 }
 
+test("return to current trip hides the alternative only after the selection is committed", async () => {
+  for (const failSelection of [true, false]) {
+    const f = discoveryFixture({failSelection});
+    f.runtime.tripPreviewPlanId = f.runtime.session.selected_alternative_id = "option";
+    const saving = f.controls.selectContext({selected_alternative_id: null});
+    await flush();
+    assert.equal(f.runtime.tripPreviewPlanId, "option");
+    if (!failSelection) f.writes[0].gate.resolve();
+    assert.equal(await saving, !failSelection);
+    assert.equal(f.runtime.tripPreviewPlanId, failSelection ? "option" : null);
+    assert.equal(f.runtime.session.selected_alternative_id, f.runtime.tripPreviewPlanId);
+    assert.equal(f.runtime.session.accepted_plan_id, "parent");
+  }
+});
+
+test("switching comparisons clears the previous map highlight without applying the new route", async () => {
+  const f = discoveryFixture();
+  f.runtime.tripPreviewPlanId = f.runtime.session.selected_alternative_id = "one";
+  const saving = f.controls.selectContext({selected_alternative_id: "two"});
+  await flush();
+  f.writes[0].gate.resolve();
+  assert.ok(await saving);
+  assert.equal(f.runtime.tripPreviewPlanId, null);
+  assert.equal(f.runtime.session.selected_alternative_id, "two");
+  assert.deepEqual(f.runtime.session.draft, []);
+  assert.equal(f.runtime.session.accepted_plan_id, "parent");
+});
+
 test("candidate GET waits for actual queued selection and journal response before reading revision",async()=>{
   const f=discoveryFixture(),selection=f.select();await flush();
   assert.equal(f.server().revision,2);assert.equal(f.runtime.session.revision,1);

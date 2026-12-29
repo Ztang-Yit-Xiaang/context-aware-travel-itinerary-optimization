@@ -20,6 +20,16 @@ export function createControls({
     $("#trip-brief").showModal();
   }
 
+  function focusWeatherChoice() {
+    const alert = $("#day-weather");
+    if (alert) alert.open = true;
+    const button = $("#preview-weather");
+    button?.focus({ preventScroll: true });
+    button?.closest(".weather-choice")?.scrollIntoView({ block: "start" });
+    // Keep the action reachable even if the whole card won't fit in landscape.
+    button?.scrollIntoView({ block: "nearest" });
+  }
+
   function bindEvents() {
     const signOut = $("#hosted-sign-out");
     const deployment = window.PRODUCT_DEPLOYMENT;
@@ -55,12 +65,7 @@ export function createControls({
       const button = event.currentTarget;
       button.setAttribute("aria-expanded", String(button.getAttribute("aria-expanded") !== "true"));
     });
-    $("#jump-weather").addEventListener("click", () => {
-      const alert = $("#day-weather");
-      if (alert) alert.open = true;
-      $("#preview-weather")?.focus({preventScroll: true});
-      $("#repair-panel").scrollIntoView({block: "center"});
-    });
+    $("#jump-weather").addEventListener("click", focusWeatherChoice);
     copilot.bind();
     $("#plan-own-trip").addEventListener("click", openTripBrief);
     $("#brief-cancel").addEventListener("click", () => $("#trip-brief").close());
@@ -224,5 +229,5 @@ export function createControls({
     });
   }
 
-  return { openTripBrief, bindEvents, updateActiveNav };
+  return { openTripBrief, bindEvents, updateActiveNav, focusWeatherChoice };
 }

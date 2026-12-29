@@ -1376,6 +1376,7 @@ body { background: var(--wash); }
   #app-shell[data-view="itinerary"]:not(.has-draft) .day-list { order: -1; }
   .day-list { padding: 8px 12px 14px; background: white; }
   #app-shell[data-view="itinerary"] .repair-panel:has(.weather-choice) { display: block; padding: 0 14px 8px; border: none; }
+  .weather-choice, #preview-weather { scroll-margin-block: 76px; }
   .weather-choice { border-radius: 14px; overflow: hidden; border: 1px solid #ead8c8; background: white; }
   .weather-heading { border-radius: 0; padding: 12px; }
   .weather-heading #repair-heading { font-size: 17px; margin: 5px 0; }
@@ -1794,8 +1795,8 @@ body { background: var(--wash); }
   .app-shell:not(.has-draft) .trip-heading { border-radius: 0; padding: 20px; }
   .day-guide { order: -1; padding: 14px 20px 0; background: white; }
   .app-shell.has-draft .day-guide { order: 1; }
-  #app-shell[data-view="itinerary"]:not(.has-draft) .repair-panel:has(.weather-choice) { order: 0; padding: 0 14px 16px; }
-  #app-shell[data-view="itinerary"]:has(.weather-choice) .main-workspace { order: 1; }
+  /* Keep the option after the day list, ahead of the map even during a view change. */
+  #app-shell[data-view="itinerary"]:not(.has-draft) .repair-panel:has(.weather-choice) { order: -1; padding: 0 14px 16px; }
   #app-shell[data-view="itinerary"]:has(.weather-choice) #jump-weather {
     order: -2; display: flex; align-items: center; justify-content: space-between; gap: 12px;
     text-align: left; cursor: pointer; border: none; border-bottom: 1px solid #f4ddc6;

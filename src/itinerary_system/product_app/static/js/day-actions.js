@@ -1,5 +1,5 @@
 import { state } from "./client-state.js";
-import { resolveCompareSelection } from "./compare.js?v=20260813-w5-accept1";
+import { driveChange, resolveCompareSelection } from "./compare.js?v=20260813-w5-accept1";
 import { savedDriveLink, skipVisitButton } from "./directions.js";
 import { $, $$, escapeHtml } from "./dom.js";
 import {
@@ -96,8 +96,7 @@ export function createDayActions({
 
   function weatherChoiceHtml({ difference }, inspecting) {
     const { added: [next], removed: [stop], minutes, weather, kept } = difference;
-    const time = minutes == null ? "Unknown" : minutes === 0 ? "Same drive time"
-      : `${minutes > 0 ? "+" : "−"}${durationLabel(Math.abs(minutes))} driving`;
+    const time = driveChange(minutes);
     return `<section class="weather-choice">
     <div class="weather-heading"><span class="eyebrow">Day ${stop.day} · Weather alert</span>
       <h2 id="repair-heading">${escapeHtml(stop.name)}</h2>
@@ -109,7 +108,7 @@ export function createDayActions({
       <div class="swap-values"><strong>${escapeHtml(time)}</strong>
         <span>${kept.preserved_stop_count} of ${kept.reference_stop_count} stops kept</span></div>
       <details class="weather-index">
-        <summary>${weather ? weather.mean < weather.reference_mean ? "Lower weather exposure" : weather.mean > weather.reference_mean ? "Higher weather exposure" : "Same weather exposure" : "Weather comparison unavailable"}</summary>
+        <summary>${weather ? "Compare weather checks" : "Weather comparison unavailable"}</summary>
         <p>${weather ? `Trip average ${weather.reference_mean.toFixed(4)} → ${weather.mean.toFixed(4)}. Lower is better. These are simulated scores, not a forecast.` : "The saved scores could not be compared."}</p>
       </details>
     </div>
