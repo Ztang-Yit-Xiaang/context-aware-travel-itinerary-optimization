@@ -1,4 +1,4 @@
-import { PENDING_INPUT_KEY, state, workspaceStorage } from "./client-state.js?v=6f2ce7c253ff8ce2";
+import { PENDING_INPUT_KEY, state, workspaceStorage } from "./client-state.js?v=716081887ea49012";
 
 const $ = (selector, root = document) => root.querySelector(selector);
 const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
