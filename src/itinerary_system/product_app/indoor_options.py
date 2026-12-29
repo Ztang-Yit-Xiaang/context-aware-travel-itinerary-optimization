@@ -1266,8 +1266,14 @@ def indoor_choices(
         )
     readings = {v["id"]: v["weather"] for v in (forecast or {}).get("visits", ())}
     assumed = request.weather
+    setting = profile.setting
+    if request.more_quote and profile.comparison and setting and setting.ordinary:
+        setting = profile.comparison[1].setting or setting
+        profile.setting = setting
+    if setting is None:
+        request = request.model_copy(update={"temporary": True})
     if not assumed and not request.temporary:
-        request = request.model_copy(update={"weather": weather.weather_context(readings.get(old))})
+        request = request.model_copy(update={"weather": weather.weather_context(readings.get(old)) or setting.weather})
     preserve = request.keep_visits_quote and not request.add_quote
     if preserve:
         pool, checked = [], (forecast or {}).get("checked_at")
@@ -1314,7 +1320,7 @@ def indoor_choices(
     peer = None
     if explore:
         pool, elsewhere = _probes(pool, old)
-        covariance = topic_uncertainty(profile.choices, request.weather)
+        covariance = topic_uncertainty(profile.relevant_choices, request.weather)
         # An optional fourth road check often misses the shared deadline or
         # provider window. Prioritize one reusable contrast on an open request.
         # Keep the lead, shelter and coast slots. Only consider local peers.
@@ -1416,6 +1422,7 @@ def indoor_choices(
         ),
         flexible=request.mode == "flexible" and not request.add_quote,
         weather=request.weather,
+        setting=None if request.temporary else setting,
         temporary=request.temporary,
         alternatives=[option for _, option in choices],
     )

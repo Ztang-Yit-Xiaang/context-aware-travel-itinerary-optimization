@@ -417,9 +417,11 @@ class CopilotServiceMixin:
                 refined = self._refine_visit_time(context, history, message)
                 direct = explicit_visit_change(context, message) or replacement_question(context, message)
                 brief = personal_brief(message)
+                from .choice_learning import trip_setting
                 from .route_options import route_pick, route_request, suggest_routes
                 from .worship import asks_about_worship, worship_reply
 
+                profile.setting = trip_setting(message, () if brief is not None else history)
                 if refused := forged_request(message):
                     interpretation, preference_event = refused, None
                 elif brief is not None and asks_about_worship(brief) and self.copilot.provider_name == "openai":

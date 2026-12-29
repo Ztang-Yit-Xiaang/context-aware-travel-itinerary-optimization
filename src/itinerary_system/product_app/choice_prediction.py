@@ -216,7 +216,7 @@ def predict_offer(profile, offer):
     if not arms or len({a.key for a in arms}) != len(arms):
         return None
     try:
-        return predict_next(profile.choices, arms, offer.flexible, offer.weather, gaps=drive_gaps(offer))
+        return predict_next(profile.relevant_choices, arms, offer.flexible, offer.weather, gaps=drive_gaps(offer))
     except (ArithmeticError, np.linalg.LinAlgError, ValueError) as exc:
         logging.getLogger(__name__).warning("Skipped next-pick prediction (%s)", type(exc).__name__)
         return None

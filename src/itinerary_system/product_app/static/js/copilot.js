@@ -1002,6 +1002,23 @@ export function createCopilotController({
         + " in preview" + (routes.picked ? ", " + routes.picked + " picked in chat" : "")
         + ". I use these to balance driving, overnight changes and extra stops. Undo removes the choice.");
     }
+    for (const hint of profile?.route_evidence || []) {
+      const setting = hint.setting;
+      const where = [
+        setting.weather === "rain" && "rainy days", setting.weather === "sun" && "sunny days",
+        setting.family && "family trips", setting.rushed && "a tight schedule",
+      ].filter(Boolean).join(" + ") || "trips without a special constraint";
+      const gain = { drive: "less driving", stays: "fewer hotel changes", visits: "more stops",
+        matches: "more stops tied to your interests" }[hint.tradeoff];
+      if (hint.confidence === "mixed" || !gain) {
+        parts.push(`For ${where}, I’m still unsure which tradeoff matters most.`);
+      } else if (hint.confidence === "early") {
+        parts.push(`For ${where}, ${gain} is an early signal.`);
+      } else {
+        const wording = hint.confidence === "consistent" ? "across different routes" : "in similar comparisons";
+        parts.push(`For ${where}, your last ${hint.count} saves favored ${gain} ${wording}.`);
+      }
+    }
     const choices = profile?.trip_choices;
     if (choices?.counts) {
       const labels = { preview: "previewed", map: "picked on the map", chat: "picked in chat", save: "saved" };
@@ -1070,7 +1087,7 @@ export function createCopilotController({
     lastInterpretation = null;
     const turns = conversation?.turns || [];
     const version = conversation?.preferences
-      ? JSON.stringify([conversation.preferences.version, conversation.preferences.trip_choices, conversation.preferences.route_choices])
+      ? JSON.stringify([conversation.preferences.version, conversation.preferences.trip_choices, conversation.preferences.route_choices, conversation.preferences.route_evidence])
       : turns.findLast(turn => turn.preference_event)?.turn_id ?? null;
     renderPreferences(conversation?.preferences);
     if (version !== preferenceVersion) {

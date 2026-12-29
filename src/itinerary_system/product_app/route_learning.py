@@ -10,7 +10,7 @@ from __future__ import annotations
 import numpy as np
 from pydantic import BaseModel, ConfigDict, Field, model_serializer, model_validator
 
-from .choice_learning import HALF_LIFE
+from .choice_learning import HALF_LIFE, ScopedChoice
 from .choice_prediction import fit_choice
 
 _DRIVE_UNIT = 45
@@ -50,8 +50,7 @@ class RouteContrast(BaseModel):
         return min(values) < 0 < max(values)
 
 
-class RouteChoice(BaseModel):
-    model_config = ConfigDict(extra="forbid", strict=True)
+class RouteChoice(ScopedChoice):
     source: str = Field(pattern=r"^copilot_turn_[a-f0-9]{32}$")
     pairs: list[RouteContrast] = Field(min_length=1, max_length=2)
     operation: str | None = Field(default=None, pattern=r"^operation_[a-f0-9]{32}$")
@@ -127,6 +126,64 @@ def route_weights(history):
     )
     weights[0] = _overnight_price(weights, live)
     return weights
+
+
+def comparable_routes(history, setting):
+    """A special occasion can borrow a repeated, ordinary pattern, never the reverse."""
+    if setting is None:
+        return []
+    live = [row for row in history if row.active]
+    match = [row for row in live if row.setting == setting]
+    if match:
+        return match
+    if setting.ordinary:
+        # Older saves had no situation tag. Preserve their original ranking
+        # until scoped evidence exists, but never label them as a habit.
+        return [row for row in live if row.setting is None]
+    ordinary = [row for row in live if row.setting and row.setting.ordinary]
+    info = route_evidence(ordinary)
+    return ordinary if info and info[0]["confidence"] in {"repeated", "consistent"} else []
+
+
+def supported_tradeoff(pairs):
+    """Describe only a gain common to all informative contrasts, never a motive."""
+    gains = {0, 1, 2, 3}
+    for pair in pairs:
+        gains.intersection_update(i for i, value in enumerate(pair.features()) if value > 0)
+    if len(gains) == 1:
+        return ("stays", "drive", "visits", "matches")[gains.pop()]
+    return None
+
+
+def route_evidence(history):
+    """Count distinct recent saves once per menu. Previews can rank, not establish a pattern.
+
+    This is evidence strength, not a calibrated probability. Repeated saves of
+    the identical tradeoff alone cannot establish transfer to a different one.
+    """
+    groups = {}
+    for row in reversed(history):
+        if not row.active or not row.decision or row.setting is None:
+            continue
+        group = groups.setdefault(row.setting, {})
+        if len(group) < HALF_LIFE:
+            group.setdefault(row.source, row)
+    evidence = []
+    for setting, group in groups.items():
+        choices = list(group.values())
+        votes = [supported_tradeoff(c.pairs) for c in choices]
+        count = len(votes)
+        lead = votes[0]
+        if not lead or any(v != lead for v in votes):
+            confidence = "mixed"
+            lead = None
+        elif count == 1:
+            confidence = "early"
+        else:
+            menus = {tuple(sorted(p.features() for p in c.pairs)) for c in choices}
+            confidence = "consistent" if count >= 4 and len(menus) >= 2 else "repeated"
+        evidence.append({"setting": setting.model_dump(), "count": count, "confidence": confidence, "tradeoff": lead})
+    return evidence
 
 
 def route_score(card, weights):

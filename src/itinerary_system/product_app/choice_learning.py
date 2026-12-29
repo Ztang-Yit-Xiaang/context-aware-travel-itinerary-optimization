@@ -14,7 +14,7 @@ from itertools import combinations
 from typing import Literal
 
 import numpy as np
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_serializer, model_validator
 
 from .california_places import INDOOR_VISITS, OUTDOOR_VISITS
 
@@ -53,6 +53,115 @@ def weather_scenario(text):
                 return "ambiguous"
             found.add(label)
     return "ambiguous" if len(found) > 1 else next(iter(found), None)
+
+
+class TripSetting(BaseModel):
+    """The circumstances of one decision. No names, dates or free-form text."""
+
+    model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
+    weather: Weather | None = None
+    family: bool = False
+    rushed: bool = False
+
+    @property
+    def ordinary(self):
+        return not (self.weather or self.family or self.rushed)
+
+    def same_party_and_time(self, other):
+        other = other or TripSetting()
+        return self.family == other.family and self.rushed == other.rushed
+
+    def label(self, zh=False):
+        contexts = []
+        if self.weather == "rain":
+            contexts.append("下雨时" if zh else "in rain")
+        elif self.weather == "sun":
+            contexts.append("晴天" if zh else "in sunshine")
+        if self.family:
+            contexts.append("和家人出行时" if zh else "with family")
+        if self.rushed:
+            contexts.append("时间紧时" if zh else "when time is tight")
+        return ("、" if zh else " · ").join(contexts) or ("平时" if zh else "on everyday trips")
+
+
+# A definite travel situation is different from a place name (Family Museum),
+# a wish (family-friendly), a hard deadline, or a restriction on remembering.
+_FAMILY = (
+    r"\b(?:(?:we(?:['’]re| are)|i(?:['’]m| am)) (?:(?:travell?ing|going|here) )?"
+    r"(?:as a family|with (?:my |our |the )?(?:family|kids|children|parents))|"
+    r"(?:my|our) (?:kids|parents|family|children) (?:are|is) (?:coming|with (?:us|me)))\b"
+    r"|(?:我[们們]?|[这這]次)?(?:带着?|帶著?|和|跟)(?:家人|孩子|小孩|父母|爸[妈媽])(?:一起)?(?:出行|旅行|同行|去)?"
+)
+_RUSH = (
+    r"\b(?:(?:we(?:['’]re| are)|i(?:['’]m| am)) (?:short on time|in a (?:rush|hurry)|"
+    r"on a tight schedule|pressed for time)|time is (?:short|tight)|we (?:only )?have limited time)\b"
+    r"|(?:我[们們]?)?(?:[时時][间間](?:有[点點]|很|比[较較])?(?:[紧緊]|有限|不多|不[够夠])|赶时间|趕時間)"
+)
+# Capture the constraint for learning without stripping it from the request
+# that must still enforce the actual time budget.
+_SHORT_WINDOW = re.compile(
+    r"\b(?:we|i) (?:only have|have (?:only|just)) (?:\d+|one|two|three|four|five|six) (?:hours?|hrs?|minutes?)\b"
+    r"|(?:只有|只[剩有]下?|就剩)\s*[一二三四五六七八九十兩两\d]+\s*(?:小[时時]|分[钟鐘])",
+    re.I,
+)
+_SETTING = re.compile(rf"(?P<family>{_FAMILY})|(?P<rushed>{_RUSH})", re.I)
+# Remove only a complete, standalone introduction for the deterministic
+# comparison shortcut. Other clauses (especially numeric limits) stay intact.
+_INTRO = re.compile(
+    rf"^(?:(?:{_FAMILY}|{_RUSH}|(?:it(?:['’]s| is) (?:raining|rainy|sunny)(?: here)?|(?:[这這][里裡]|今天)?(?:在)?下雨了?|今天是?晴天))"
+    r"\s*[,，。.!！]\s*){1,3}",
+    re.I,
+)
+_AMBIGUOUS_SETTING = re.compile(
+    r"\b(?:yesterday|last (?:time|week|trip|year)|without (?:my |the |our )?(?:family|kids|parents)|"
+    r"not (?:with|travell?ing)|no rush|not in a (?:rush|hurry)|family[- ]friendly|"
+    r"(?:will|does|might|could|did) it rain|is it (?:rainy|raining|sunny)|"
+    r"don['’]t (?:learn|remember)|do not (?:learn|remember)|just this once|for someone else)\b|"
+    r"上次|昨天|去年|(?:不|沒|没)(?:跟|带|帶|和|赶|趕)|[时時][间間]不[紧緊]|"
+    r"(?:会|會|是不是|是否)下雨|[别別][记記]住|不要[记記]住|[仅僅只就][这這]一[次趟]",
+    re.I,
+)
+
+
+def comparison_text(message):
+    return _INTRO.sub("", message, count=1)
+
+
+def trip_setting(message, history=()):
+    """An explicit situation on this turn or one immediate follow-up only."""
+
+    def read(text):
+        weather = weather_scenario(text)
+        if weather == "ambiguous" or _AMBIGUOUS_SETTING.search(text):
+            return None
+        cues = {match.lastgroup for match in _SETTING.finditer(text)}
+        return TripSetting(
+            weather=weather, family="family" in cues, rushed="rushed" in cues or bool(_SHORT_WINDOW.search(text))
+        )
+
+    now = read(message)
+    if now is not None and now.ordinary and history:
+        turn = history[-1]
+        event = turn.preference_event or {}
+        if turn.state == "completed" and not (
+            event.get("routes") or event.get("indoor") or event.get("comparison_ref")
+        ):
+            return read(turn.user_message)
+    return now
+
+
+class ScopedChoice(BaseModel):
+    """Only persist the coarse setting alongside a verified comparison."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+    setting: TripSetting | None = None
+
+    @model_serializer(mode="wrap")
+    def serialize_choice(self, handler):
+        data = handler(self)
+        if self.setting is None:
+            data.pop("setting", None)
+        return data
 
 
 # Inverse noise weights for one observed comparison. These are conservative
@@ -254,8 +363,7 @@ class Conditions(BaseModel):
         )
 
 
-class TripChoice(BaseModel):
-    model_config = ConfigDict(extra="forbid", strict=True)
+class TripChoice(ScopedChoice):
     source: str = Field(pattern=r"^copilot_turn_[a-f0-9]{32}$")
     flexible: bool
     weather: Weather | None = None
@@ -307,6 +415,7 @@ class TripChoice(BaseModel):
             flexible=offer.flexible,
             arms=arms,
             weather=offer.weather,
+            setting=offer.setting,
             prediction=offer.prediction,
             drive_gaps=drive_gaps(offer),
             conditions=[Conditions.from_card(card, fastest) for card in offer.alternatives],
