@@ -1006,16 +1006,17 @@ export function createCopilotController({
     }
     for (const hint of profile?.route_evidence || []) {
       const setting = hint.setting;
-      const where = [
-        setting.weather === "rain" && "rainy days", setting.weather === "sun" && "sunny days",
-        setting.family && "family trips", setting.rushed && "a tight schedule",
-      ].filter(Boolean).join(" + ") || "trips without a special constraint";
+      const weather = setting.weather === "rain" ? "rainy" : setting.weather === "sun" ? "sunny" : "";
+      const where = weather || setting.family || setting.rushed
+        ? [weather, setting.family ? "family trips" : "trips", setting.rushed && "on a tight schedule"]
+          .filter(Boolean).join(" ")
+        : "everyday trips";
       const gain = { drive: "less driving", stays: "fewer hotel changes", visits: "more stops",
         matches: "more stops tied to your interests" }[hint.tradeoff];
       if (hint.confidence === "mixed" || !gain) {
         parts.push(`For ${where}, I’m still unsure which tradeoff matters most.`);
       } else if (hint.confidence === "early") {
-        parts.push(`For ${where}, ${gain} is an early signal.`);
+        parts.push(`For ${where}, you saved one route with ${gain}. It’s too soon to call that a pattern.`);
       } else {
         const wording = hint.confidence === "consistent" ? "across different routes" : "in similar comparisons";
         parts.push(`For ${where}, your last ${hint.count} saves favored ${gain} ${wording}.`);
