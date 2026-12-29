@@ -14,7 +14,7 @@ from ..research_artifacts import stable_content_hash
 from . import indoor_options as checked
 from . import trip_forecast as weather
 from .california_places import BRIEF_ALIASES, OPEN_DAY_STOPS
-from .choice_learning import comparison_text
+from .choice_learning import without_setting_intro
 from .copilot_answers import _DURATION, RouteInquiry
 from .copilot_place_translation import continues_place_name, registered_aliases
 from .route_learning import comparable_routes, route_evidence, route_score, route_weights, supported_tradeoff
@@ -65,7 +65,7 @@ def _comparison_visit(text):
 
 def route_request(message):
     """A shortcut or a complete request only. Leave extra constraints to dialogue."""
-    text = comparison_text(message.strip()).rstrip("。.!！?？").casefold()
+    text = without_setting_intro(message).rstrip("。.!！?？").casefold()
     temporary = text.startswith(("just this once, ", "仅这一次，", "僅這一次，"))
     if temporary:
         text = re.split(r"[,，]", text, maxsplit=1)[1].strip()

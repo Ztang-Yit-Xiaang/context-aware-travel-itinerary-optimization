@@ -106,7 +106,7 @@ _SHORT_WINDOW = re.compile(
 )
 _SETTING = re.compile(rf"(?P<family>{_FAMILY})|(?P<rushed>{_RUSH})", re.I)
 # Remove only a complete, standalone introduction for the deterministic
-# comparison shortcut. Other clauses (especially numeric limits) stay intact.
+# comparison and fact shortcuts. Keep other clauses, especially numeric limits.
 _INTRO = re.compile(
     rf"^(?:(?:{_FAMILY}|{_RUSH}|(?:it(?:['’]s| is) (?:raining|rainy|sunny)(?: here)?|(?:[这這][里裡]|今天)?(?:在)?下雨了?|今天是?晴天))"
     r"\s*[,，。.!！]\s*){1,3}",
@@ -123,8 +123,8 @@ _AMBIGUOUS_SETTING = re.compile(
 )
 
 
-def comparison_text(message):
-    return _INTRO.sub("", message, count=1)
+def without_setting_intro(message):
+    return _INTRO.sub("", message.strip(), count=1)
 
 
 def trip_setting(message, history=()):
@@ -143,8 +143,13 @@ def trip_setting(message, history=()):
     if now is not None and now.ordinary and history:
         turn = history[-1]
         event = turn.preference_event or {}
+        # A read-only reply may keep an earlier menu visible via comparison_ref.
+        # Only new offers, picks and one-off choices close the preceding context.
         if turn.state == "completed" and not (
-            event.get("routes") or event.get("indoor") or event.get("comparison_ref")
+            event.get("routes")
+            or event.get("indoor")
+            or event.get("choice_index") is not None
+            or event.get("temporary_choice")
         ):
             return read(turn.user_message)
     return now

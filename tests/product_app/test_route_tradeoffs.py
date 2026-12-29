@@ -332,6 +332,11 @@ def test_setting_uses_user_words_only_for_the_current_comparison(cue, fields):
     assert trip_setting(message, [earlier(cue), earlier("Which day has the most driving?")]).ordinary
     assert trip_setting(message, [earlier(cue, routes={"plan_id": "old"})]).ordinary
     assert trip_setting(message, [earlier(cue, indoor={"plan_id": "old"})]).ordinary
+    # Answering a fact can keep an earlier menu visible without picking from it.
+    fact = cue + " Which day has the most driving?"
+    assert trip_setting(message, [earlier(fact, comparison_ref="visible")]) == TripSetting(**fields)
+    assert trip_setting(message, [earlier(cue, comparison_ref="old", choice_index=0)]).ordinary
+    assert trip_setting(message, [earlier(cue, comparison_ref="old", temporary_choice=True)]).ordinary
     assert trip_setting(message).ordinary
     if "hours" in cue or "小时" in cue:
         assert route_options.route_request(cue + " " + message) is None
