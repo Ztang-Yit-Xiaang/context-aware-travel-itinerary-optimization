@@ -28,6 +28,7 @@ from test_e2e1_live_copilot_chat import (
     _map_ack,
     _open_visit_details,
     _preserve_browser_evidence,
+    _withhold_next_inline_impact,
     _write_json,
     expect,
     sync_playwright,
@@ -35,6 +36,7 @@ from test_e2e1_live_copilot_chat import (
 from waypoint_ui_fixture import (
     CURRENT_MAP,
     OBSERVE_REAL_MAPS,
+    active_map_assets,
     browser_network_record,
     classify_browser_network,
     map_cancellation_policy,
@@ -318,11 +320,16 @@ def test_real_control_variants_preserve_draft_only_and_disabled_semantics(tmp_pa
                             observed[key] = payload[key]
                             if key == "workspace":
                                 observed["workspace_file"] = name
+                                observed["map_lines"] = payload.get("map_lines_v1")
                     if path.endswith("/workspace") and row["method"] == "GET" and page_role == "primary":
                         observed["workspace"] = payload
                         observed["workspace_file"] = name
+                        observed["map_lines"] = payload.get("map_lines_v1")
                     if row["url"].endswith("/draft/impact-preview") and page_role == "primary":
                         observed["impact"] = payload
+                    elif "draft_impact" in payload and page_role == "primary":
+                        assert payload["draft_impact"]["session_revision"] == payload["session"]["revision"]
+                        observed["impact"] = payload["draft_impact"]
                     if path.endswith("/map/interest-regions"):
                         observed["interest"] = payload
                         observed["interest_file"] = name
@@ -346,6 +353,11 @@ def test_real_control_variants_preserve_draft_only_and_disabled_semantics(tmp_pa
         def expand(details):
             if details.get_attribute("open") is None:
                 details.locator(":scope > summary").click()
+
+        def expand_route():
+            expand(page.locator(".textual-map-alternative"))
+            if page.locator(".full-route").count():
+                expand(page.locator(".full-route"))
 
         def wait_selected(response):
             assert response.status == 200, response.text()
@@ -506,10 +518,10 @@ def test_real_control_variants_preserve_draft_only_and_disabled_semantics(tmp_pa
                 )
 
         def client_session():
-            chips = page.locator("#context-chips span").all_text_contents()
-            matches = [match for text in chips if (match := re.fullmatch(r"Revision (\d+)", text))]
-            assert len(matches) == 1, f"Primary application must render one actual revision: {chips!r}"
-            revision = int(matches[0][1])
+            title = page.locator("#context-chips").get_attribute("title")
+            matches = re.findall(r"(?:^| · )Revision (\d+)(?= · |$)", title or "")
+            assert len(matches) == 1, f"Expected one rendered session revision, got {title!r}"
+            revision = int(matches[0])
             candidates = [row for row in wire_sessions["primary"] if row["session"]["revision"] == revision]
             assert candidates, "Primary DOM revision must match a primary-page HTTP session"
             return json.loads(json.dumps(candidates[-1]["session"]))
@@ -586,7 +598,7 @@ def test_real_control_variants_preserve_draft_only_and_disabled_semantics(tmp_pa
 
         def compact_workspace_receipt(binding_id, workspace):
             if binding_id.startswith("evidence_back_"):
-                return {"alternative_evidence": workspace["alternative_evidence"]}
+                return {key: workspace[key] for key in ("alternative_evidence", "plan_assessments")}
             if binding_id not in {
                 "select_day",
                 "text_select_stop",
@@ -623,7 +635,12 @@ def test_real_control_variants_preserve_draft_only_and_disabled_semantics(tmp_pa
                 workspace_before = json.loads(json.dumps(observed["workspace"]))
                 workspace_before_http_file = observed["workspace_file"]
             phase = "general_" + binding_id + "_" + str(len(general_journeys))
+            if binding_id in {"context_edit", "context_select"}:
+                expand(page.locator(".textual-map-alternative"))
             control = page.locator(target_selector or selector)
+            if "open" not in outcome:
+                for disclosure in control.locator("xpath=ancestor::details").all():
+                    expand(disclosure)
             expect(control).to_be_visible()
             expect(control).to_be_enabled()
             take_general_inventory(phase + "_before")
@@ -643,6 +660,13 @@ def test_real_control_variants_preserve_draft_only_and_disabled_semantics(tmp_pa
                 else None
             )
             selection = None
+            # Only the three Compare actions need the compact line table to verify
+            # their rendered maps. Never expand coordinates into each journey.
+            lines = (
+                observed.get("map_lines")
+                if binding_id in {"compare_select", "compare_choose", "context_choose"}
+                else None
+            )
             selected_plan = None
             if binding_id in {"compare_choose", "context_choose"}:
                 selected_id = page.locator('[data-compare-option][aria-pressed="true"]').get_attribute(
@@ -753,7 +777,12 @@ def test_real_control_variants_preserve_draft_only_and_disabled_semantics(tmp_pa
                 if "value_text" in outcome:
                     expect(result).to_have_value(outcome["value_text"])
                 if "open" in outcome:
-                    assert result.evaluate("e=>(e.closest('details')||e).open") is outcome["open"]
+                    assert page.locator(".textual-map-alternative").evaluate("e=>e.open") is outcome["open"]
+                    if outcome["open"]:
+                        expand_route()
+                        expect(result).to_be_visible()
+                    else:
+                        expect(result).to_be_hidden()
                 if "focused" in outcome:
                     assert result.evaluate("e=>document.activeElement===e") is outcome["focused"]
             settled_surface()
@@ -769,8 +798,8 @@ def test_real_control_variants_preserve_draft_only_and_disabled_semantics(tmp_pa
             dom_matches = (
                 page.locator(outcome["selector"]).evaluate_all("""elements=>elements.map(e=>({
               attributes:Object.fromEntries([...e.attributes].map(a=>[a.name,a.value])),
-              text:e.textContent,value:e.value??null,visible:!!e.getClientRects().length && getComputedStyle(e).visibility!=='hidden',
-              open:(e.closest('details')||e).open??null, focused:document.activeElement===e,
+              text:e.textContent,value:e.value??null,visible:e.checkVisibility({visibilityProperty:true,contentVisibilityAuto:true}),
+              open:(e.closest('.textual-map-alternative')||e.closest('details')||e).open??null, focused:document.activeElement===e,
               selected_tab:document.querySelector('[data-destination-tab][aria-selected=true]')?.dataset.destinationTab??null,
               selected_tab_aria_selected:document.querySelector('[data-destination-tab][aria-selected=true]')?.getAttribute('aria-selected')??null,
               details_expanded:document.querySelector('.destination-details')?.classList.contains('is-expanded')??null
@@ -814,6 +843,7 @@ def test_real_control_variants_preserve_draft_only_and_disabled_semantics(tmp_pa
                     "accepted_plan_id": parent["active_plan_id"],
                     "accepted_plan_content_hash": parent["active_plan_content_hash"],
                     "selected_plan": selected_plan,
+                    **({"map_lines_v1": lines} if lines is not None else {}),
                     "selected_map": selected_map,
                     "compare_visible_panes": page.locator("[data-compare-map-pane]").evaluate_all(
                         "elements=>elements.filter(e=>e.getClientRects().length).map(e=>e.dataset.compareMapPane)"
@@ -916,8 +946,25 @@ def test_real_control_variants_preserve_draft_only_and_disabled_semantics(tmp_pa
             nonlocal phase
             general_action("navigate_global", '.nav-item[data-route="/app/map"]', {"path": "/app/map"})
             _hide_interest_layer(page)
-            open_stop(7)
-            page.locator("#close-map-edit").click()
+
+            def inspect_on_map(day):
+                # Full-screen Map has no visible itinerary sidebar. Select the actual
+                # visit through the accessible stop list, leaving the inspector open.
+                expand_route()
+                with page.expect_response(
+                    lambda response: (
+                        response.url.endswith("/selection")
+                        and response.request.post_data_json.get("selected_day") == day
+                        and response.request.post_data_json.get("selected_stop_id")
+                    )
+                ) as selected:
+                    page.locator(f'[data-geo-stop][data-geo-day="{day}"]').click()
+                wait_selected(selected.value)
+                if page.locator('#collapse-destination-details[aria-expanded="false"]').is_visible():
+                    page.locator("#collapse-destination-details").click()
+                expect(page.locator("#destination-tab-overview")).to_be_visible()
+
+            inspect_on_map(7)
             for key in ("overview", "visit", "photos", "reviews", "sources"):
                 before = read_only_surface()
                 row = general_action(
@@ -961,9 +1008,8 @@ def test_real_control_variants_preserve_draft_only_and_disabled_semantics(tmp_pa
 
             # The offline tabs cover the genuine no-sourced-photo branch. NPS
             # image delivery is a separately recorded official-live obligation.
-            open_stop(3)
-            page.locator("#close-map-edit").click()
-            expand(page.locator(".textual-map-alternative"))
+            inspect_on_map(3)
+            expand_route()
             accepted_plan = next(
                 plan
                 for plan in observed["workspace"]["geography"]["plans"]
@@ -1124,10 +1170,11 @@ def test_real_control_variants_preserve_draft_only_and_disabled_semantics(tmp_pa
                 "interest_place_explore",
                 "#explore-interest-place",
                 {
-                    "selector": "#check-road-access",
+                    "selector": "[data-confirm-pin][form='confirm-map-waypoint-form']",
                     "visible": True,
                 },
             )
+            expect(page.locator(".exploratory .road-check.verified")).to_be_visible()
             page.locator("#cancel-exploratory").click()
             expect(page.locator("#cancel-exploratory")).not_to_be_visible()
             expect(page.locator("#show-whole-interest-region")).to_be_visible()
@@ -1145,12 +1192,13 @@ def test_real_control_variants_preserve_draft_only_and_disabled_semantics(tmp_pa
                 "#refresh-interest-place-data",
                 {
                     "selector": ".interest-region-panel .interest-place-source",
-                    "text": "saved places remain available",
+                    "text": "Online refresh is unavailable; showing saved places",
                 },
                 fetch=True,
             )
             assert observed["interest"]["place_data"]["status"] == "bundled_fallback"
-            assert observed["interest"]["place_data"]["error_code"] == "nearby_refresh_cooldown"
+            # The deterministic server uses hosted isolation, even with a local cooldown fixture.
+            assert observed["interest"]["place_data"]["error_code"] == "nearby_online_disabled_for_hosting"
             phase = "fault_interest_retry"
             fault_start = len(http)
             arm_fault("GET", "/map/interest-regions", "before_body")
@@ -1181,7 +1229,8 @@ def test_real_control_variants_preserve_draft_only_and_disabled_semantics(tmp_pa
             alternatives = page.locator("[data-compare-option]").evaluate_all(
                 "elements=>elements.map(e=>e.dataset.compareOption)"
             )
-            selected_id = next(value for value in alternatives if value != parent["active_plan_id"])
+            pending = client_session()["selected_alternative_id"]
+            selected_id = next(value for value in alternatives if value not in {parent["active_plan_id"], pending})
             selector = f'[data-compare-option="{selected_id}"]'
             general_action(
                 "compare_select",
@@ -1225,7 +1274,8 @@ def test_real_control_variants_preserve_draft_only_and_disabled_semantics(tmp_pa
                 "workspace_after": observed["workspace"],
             }
             flush_general_journeys()
-            general_action("navigate_global", '.nav-item[data-route="/app/map"]', {"path": "/app/map"})
+            # Day changes in the recovery journeys need the visible itinerary rail.
+            general_action("navigate_global", '.nav-item[data-route="/app/itinerary"]', {"path": "/app/itinerary"})
 
         def availability_receipt():
             actual = page.evaluate("""() => ({
@@ -1486,6 +1536,7 @@ def test_real_control_variants_preserve_draft_only_and_disabled_semantics(tmp_pa
             select_native_option(selected_form.locator('[name="role"]'), "scenic_stop")
             phase = "fault_draft_impact"
             start = len(http)
+            _withhold_next_inline_impact(page)
             arm_fault("POST", "/draft/impact-preview", "before_body")
             expected, recovery_stage = stage(
                 "set_stop_role", TARGET, {"role": "scenic_stop"}, selected_form.locator('button[type="submit"]')
@@ -1556,7 +1607,7 @@ def test_real_control_variants_preserve_draft_only_and_disabled_semantics(tmp_pa
                 {"selector": '.day-card[data-day="6"]', "attribute": "aria-pressed", "value": "true"},
                 target_selector='.day-card[data-day="6"]',
             )
-            expand(page.locator(".textual-map-alternative"))
+            expand_route()
             general_action(
                 "text_select_stop",
                 "[data-geo-stop]",
@@ -1579,18 +1630,15 @@ def test_real_control_variants_preserve_draft_only_and_disabled_semantics(tmp_pa
                 {"selector": "#registered-candidate", "value_text": "point_lobos_state_natural_reserve"},
                 select_value="point_lobos_state_natural_reserve",
             )
-            if plan_context == "accepted_child":
-                general_action(
-                    "destination_day_select",
-                    "#destination-day",
-                    {"selector": "#destination-day", "value_text": "7"},
-                    select_value="7",
-                )
-            else:
-                expect(page.locator("#destination-day")).to_be_disabled()
+            general_action(
+                "destination_day_select",
+                "#destination-day",
+                {"selector": "#destination-day", "value_text": "7"},
+                select_value="7",
+            )
             general_action("close_map_editor", "#close-map-edit", {"selector": "#map-edit-dialog", "visible": False})
             _hide_interest_layer(page)
-            expand(page.locator(".textual-map-alternative"))
+            expand_route()
             general_action(
                 "text_select_leg",
                 "[data-geo-route-leg]",
@@ -1611,9 +1659,10 @@ def test_real_control_variants_preserve_draft_only_and_disabled_semantics(tmp_pa
             general_action(
                 "layers",
                 "#layers-button",
-                {"selector": "#toast-region", "text": "original route"},
+                {"selector": "#layers-button", "attribute": "aria-pressed", "value": "false"},
                 variant="empty_candidates",
             )
+            expect(page.locator(".geographic-map-stage .map-legend")).to_be_hidden()
             general_action(
                 "map_edit",
                 "#map-edit-button",
@@ -1783,20 +1832,22 @@ def test_real_control_variants_preserve_draft_only_and_disabled_semantics(tmp_pa
             take_general_inventory(label)
             return ack
 
-        def undo(expected):
+        def undo(expected, remaining=()):
             if page.locator("#map-edit-dialog").is_visible():
                 page.locator("#close-map-edit").click()
             with page.expect_response(lambda response: response.url.endswith("/draft/undo")) as undone:
                 page.locator("#inline-undo").click()
             assert undone.value.status == 200
             payload = undone.value.json()
-            assert payload["session"]["draft"] == []
+            assert payload["session"]["draft"] == list(remaining)
             assert {key: payload["undone"][key] for key in ("type", "target", "parameters")} == expected
-            expect(page.locator(".draft-bar strong")).to_have_text("0 draft changes")
+            expect(page.locator(".draft-bar strong")).to_have_text(
+                "1 unsaved change" if remaining else "0 unsaved changes"
+            )
             assert map_identity(_map_ack(page)) == map_identity(parent)
             return payload
 
-        def stage(kind, target, parameters, control):
+        def stage(kind, target, parameters, control, existing=()):
             expect(control).to_be_enabled(timeout=30_000)
             input_receipt = before_action(page, control)
             with page.expect_response(lambda response: response.url.endswith("/draft/operations")) as staged:
@@ -1808,9 +1859,11 @@ def test_real_control_variants_preserve_draft_only_and_disabled_semantics(tmp_pa
             assert {key: request[key] for key in expected} == expected
             assert request["source"] == "map"
             assert {key: payload["operation"][key] for key in expected} == expected
-            assert payload["session"]["draft"] == [payload["operation"]]
+            assert payload["session"]["draft"] == [*existing, payload["operation"]]
             assert payload["session"]["accepted_plan_id"] == parent["active_plan_id"]
-            expect(page.locator(".draft-bar strong")).to_have_text("1 draft change", timeout=15_000)
+            expect(page.locator(".draft-bar strong")).to_have_text(
+                "2 unsaved changes" if existing else "1 unsaved change", timeout=15_000
+            )
             control_actions.append(
                 after_action(
                     page,
@@ -1854,7 +1907,7 @@ def test_real_control_variants_preserve_draft_only_and_disabled_semantics(tmp_pa
             expect(page.locator("#draft-preview")).to_be_disabled()
             page.locator("#close-map-edit").click()
             expect(page.locator("#inline-preview")).to_be_disabled()
-            expect(page.locator("#accept-repair")).to_be_disabled()
+            expect(page.locator("#inline-accept:enabled, #accept-repair:enabled")).to_have_count(0)
             rendered = capture(phase + "_staged")
             restored = undo(expected)
             assert count_mutations("/preview") == before_preview
@@ -1928,7 +1981,7 @@ def test_real_control_variants_preserve_draft_only_and_disabled_semantics(tmp_pa
                         page.locator("#accept-repair").click()
                         expect(page.get_by_role("dialog", name="Confirm trip decision", exact=True)).to_be_visible()
                         expect(page.locator("#acceptance-message")).to_have_text(
-                            "Accept this independently evaluated repair as the durable trip plan?"
+                            "Save this route as your current itinerary?"
                         )
                         page.get_by_role("dialog", name="Confirm trip decision", exact=True).get_by_role(
                             "button", name="Save changes", exact=True
@@ -1945,18 +1998,7 @@ def test_real_control_variants_preserve_draft_only_and_disabled_semantics(tmp_pa
                     assert "bixby_creek_bridge_viewpoint" not in parent["rendered_marker_ids"]
                 phase = "capability_inventory"
                 capture("baseline")
-                asset_sources = page.evaluate(
-                    """() => {
-                  const map = """
-                    + CURRENT_MAP
-                    + """;
-                  const style=map.getStyle();
-                  return {container_id:map.getContainer().id,map_dataset:{...map.getContainer().dataset},
-                    sprite:style.sprite??null,
-                    vector_sources:Object.fromEntries(Object.entries(style.sources)
-                      .filter(([,source])=>source.type==='vector'))};
-                }"""
-                )
+                asset_sources = active_map_assets(page)
                 assert asset_sources["container_id"] == "geographic-map"
                 assert asset_sources["map_dataset"]["mapReady"] == "true"
                 assert float(asset_sources["map_dataset"]["mapTileCoverage"]) >= 0.95
@@ -2005,8 +2047,8 @@ def test_real_control_variants_preserve_draft_only_and_disabled_semantics(tmp_pa
                 conditional_read_only()
                 evidence_download()
                 recovery_journeys()
-                general_action("navigate_global", '.nav-item[data-route="/app/itinerary"]', {"path": "/app/itinerary"})
-                expect(page.locator("#accept-repair")).to_be_disabled()
+                expect(page.locator("#app-shell")).to_have_attribute("data-view", "itinerary")
+                expect(page.locator("#inline-accept:enabled, #accept-repair:enabled")).to_have_count(0)
                 open_stop()
                 for details in page.locator("#typed-edit-surface details").all():
                     expand(details)
@@ -2202,7 +2244,7 @@ def test_real_control_variants_preserve_draft_only_and_disabled_semantics(tmp_pa
                     ) as day_selection:
                         page.locator('.day-card[data-day="6"]').click()
                     wait_selected(day_selection.value)
-                    expand(page.locator(".textual-map-alternative"))
+                    expand_route()
                     with page.expect_response(
                         lambda response: (
                             response.url.endswith("/selection")
@@ -2257,61 +2299,67 @@ def test_real_control_variants_preserve_draft_only_and_disabled_semantics(tmp_pa
                             "maximum_minutes": 90,
                         }
                     }
+                    commitment_parameters = {"strength": "prefer_keep", "scope_lifetime": "current_repair_session"}
                     replacement_parameters = {"candidate_id": "pfeiffer_big_sur_state_park"}
-                    for first in ("duration", "replacement"):
-                        phase = "cross_family_" + first + "_first"
-                        # First prove replacement is individually selectable with an empty draft.
-                        open_stop(5)
-                        legacy()
-                        page.locator("#registered-candidate").select_option("pfeiffer_big_sur_state_park")
-                        expect(page.locator("#draft-replace")).to_be_enabled()
-                        if first == "duration":
-                            open_stop()
-                            selected = form("set_stop_duration")
-                            select_native_option(selected.locator('[name="duration_mode"]'), "range")
-                            selected.locator('[name="duration-minimum"]').fill("45")
-                            selected.locator('[name="duration-maximum"]').fill("90")
-                            initial_op, payload = stage(
-                                "set_stop_duration",
-                                TARGET,
-                                duration_parameters,
+                    bixby = "bixby_creek_bridge_viewpoint"
+
+                    def prepare(kind):
+                        open_stop(7 if kind == "duration" else 5)
+                        if kind == "replacement":
+                            legacy()
+                            candidate = page.locator("#registered-candidate")
+                            if candidate.input_value() != replacement_parameters["candidate_id"]:
+                                with page.expect_response(
+                                    lambda response: response.url.endswith("/selection")
+                                ) as chosen:
+                                    candidate.select_option(replacement_parameters["candidate_id"])
+                                wait_selected(chosen.value)
+                            expect(candidate).to_have_value(replacement_parameters["candidate_id"])
+                            return "replace_nearby", bixby, replacement_parameters, page.locator("#draft-replace")
+                        if kind == "commitment":
+                            selected = form("set_stop_commitment")
+                            for name, value in commitment_parameters.items():
+                                select_native_option(selected.locator(f'[name="{name}"]'), value)
+                            return (
+                                "set_stop_commitment",
+                                bixby,
+                                commitment_parameters,
                                 selected.locator('button[type="submit"]'),
                             )
-                            open_stop(5)
-                            legacy()
-                            page.locator("#registered-candidate").select_option("pfeiffer_big_sur_state_park")
-                            blocked_control = page.locator("#draft-replace")
-                            second_op = {
-                                "type": "replace_nearby",
-                                "target": "bixby_creek_bridge_viewpoint",
-                                "parameters": replacement_parameters,
-                            }
-                        else:
-                            initial_op, payload = stage(
-                                "replace_nearby",
-                                "bixby_creek_bridge_viewpoint",
-                                replacement_parameters,
-                                page.locator("#draft-replace"),
-                            )
-                            open_stop()
-                            selected = form("set_stop_duration")
-                            select_native_option(selected.locator('[name="duration_mode"]'), "range")
-                            selected.locator('[name="duration-minimum"]').fill("45")
-                            selected.locator('[name="duration-maximum"]').fill("90")
-                            blocked_control = selected.locator('button[type="submit"]')
-                            second_op = {
-                                "type": "set_stop_duration",
-                                "target": TARGET,
-                                "parameters": duration_parameters,
-                            }
+                        selected = form("set_stop_duration")
+                        select_native_option(selected.locator('[name="duration_mode"]'), "range")
+                        selected.locator('[name="duration-minimum"]').fill("45")
+                        selected.locator('[name="duration-maximum"]').fill("90")
+                        return (
+                            "set_stop_duration",
+                            TARGET,
+                            duration_parameters,
+                            selected.locator('button[type="submit"]'),
+                        )
+
+                    # Ranges graduated to evaluated edits. Prove both orders and undo each stage.
+                    for first, second in (("duration", "replacement"), ("replacement", "duration")):
+                        phase = "compatible_" + first + "_first"
+                        initial_op, payload = stage(*prepare(first))
+                        pending = [payload["operation"]]
+                        next_op, combined = stage(*prepare(second), existing=pending)
+                        expect(page.locator("#draft-preview")).to_be_enabled(timeout=15_000)
+                        assert observed["impact"]["session_revision"] == combined["session"]["revision"]
+                        assert observed["impact"]["summary"]["can_run_evaluated_preview"] is True
+                        undo(next_op, pending)
+                        undo(initial_op)
+                        capture(phase)
+
+                    # A commitment remains draft-only. Neither ordering may stage the second edit.
+                    for first, second in (("duration", "commitment"), ("commitment", "duration")):
+                        phase = "cross_family_" + first + "_first"
+                        initial_op, payload = stage(*prepare(first))
                         before = count_mutations("/draft/operations")
+                        kind, target, params, blocked_control = prepare(second)
                         expect(blocked_control).to_be_visible()
                         expect(blocked_control).to_be_disabled()
                         assert "combin" in (blocked_control.get_attribute("title") or "").lower()
                         second_control = before_action(page, blocked_control)
-                        selected_candidate = (
-                            page.locator("#registered-candidate").input_value() if first == "duration" else None
-                        )
                         take_inventory(phase)
                         page.locator("#close-map-edit").click()
                         capture(phase)
@@ -2323,9 +2371,8 @@ def test_real_control_variants_preserve_draft_only_and_disabled_semantics(tmp_pa
                                 "first": first,
                                 "context": plan_context,
                                 "first_operation": initial_op,
-                                "second_operation": second_op,
+                                "second_operation": {"type": kind, "target": target, "parameters": params},
                                 "second_control": second_control,
-                                "selected_candidate_id": selected_candidate,
                                 "second_operation_disabled": True,
                                 "second_stage_request_delta": 0,
                                 "assertions_passed": True,

@@ -36,13 +36,22 @@ def required_variants(operation, capability, group):
     if operation in {"set_stop_duration", "set_stop_role"}:
         axis = "modes" if operation == "set_stop_duration" else "roles"
         evaluated, draft = capability.get("supported_evaluated_" + axis), capability.get("draft_only_" + axis)
+        vocabulary = group.get("vocabularies", {}).get("duration_modes" if axis == "modes" else "stop_roles")
         if (
             not isinstance(evaluated, list)
             or not isinstance(draft, list)
             or not evaluated
-            or not draft
+            or (not draft and not vocabulary)
             or not all(isinstance(value, str) for value in evaluated + draft)
             or len(set(evaluated + draft)) != len(evaluated + draft)
+            or (
+                vocabulary is not None
+                and (
+                    not isinstance(vocabulary, list)
+                    or not all(isinstance(value, str) for value in vocabulary)
+                    or sorted(evaluated + draft) != sorted(vocabulary)
+                )
+            )
         ):
             return [{"id": "invalid_conditional_contract", "feedback_tier": "invalid"}]
         return [{"id": value, "feedback_tier": "evaluated"} for value in evaluated] + [

@@ -178,7 +178,8 @@ function interestLayerVisible() {
 function interestMapSummaryHtml(response) {
   const view = state.interestRegions;
   if (!interestLayerVisible() || ["exploratory", "custom_waypoint", "moving_waypoint"].includes(state.mapInteraction.selectionKind)) return "";
-  if (state.mapInteraction.mode === "edit" && !view.selectedId) return "";
+  // Keep retry available if the layer fails while editing a stop.
+  if (state.mapInteraction.mode === "edit" && !view.selectedId && view.status !== "failed") return "";
   if (!response) {
     if (view.status === "empty_day") {
       return `<aside class="interest-map-summary" aria-label="Interest places">

@@ -4,39 +4,23 @@ import { resolveCompareSelection } from "./compare.js?v=20260813-w5-accept1";
 import { $, escapeHtml, formatMetric } from "./dom.js";
 import { operationDisplayName } from "./edit-labels.js";
 import {
-  activeProposalPlan, activeRenderPlan, canRunEvaluatedPreview, findSelectedStop, humanLabel, planPresentationEvidence,
+  activeProposalPlan, activeRenderPlan, canRunEvaluatedPreview, humanLabel, planPresentationEvidence,
   planRouteMinutes, stopNameForId,
 } from "./plan-view.js";
 
 export function createSidePanel({
-  navigate, previewDraft, undoDraft, setMapInteractionMode, renderRepair, evaluatedProposalCompareContext,
+  navigate, previewDraft, undoDraft, renderRepair,
   evidencePresentationContext, originalTripAssessment, ineligiblePreviewEvidence,
 }) {
   function renderContextPanel() {
     syncInlineAccept();
     if (["/app/map", "/app/itinerary"].includes(state.route) && state.mapInteraction.mode === "edit" && $("#finish-map-edit")) return;
-    if (state.route === "/app/map") return renderMapContextPanel();
+    if (["/app/map", "/app/compare"].includes(state.route)) return $("#repair-panel").replaceChildren();
     if (state.route === "/app/repairs") return renderDraftContextPanel();
-    if (state.route === "/app/compare") return renderCompareContextPanel();
     if (state.route === "/app/evidence") return renderEvidenceContextPanel();
     return renderRepair();
   }
 
-  function renderMapContextPanel() {
-    if (state.session.draft[0]?.parameters?.map_visits) return renderRepair();
-    const stop = findSelectedStop();
-    const leg = state.mapInteraction.selectedRouteLeg;
-    const selected = stop
-      ? `<span class="status-pill success">Selected stop</span><h3>${escapeHtml(stop.name)}</h3><dl><dt>Day</dt><dd>${escapeHtml(stop.day ?? "Unavailable")}</dd><dt>Map mode</dt><dd>${escapeHtml(humanLabel(state.mapInteraction.mode))}</dd></dl>`
-      : leg
-        ? `<span class="status-pill success">Selected route</span><h3>${escapeHtml(stopNameForId(leg.origin_id))} → ${escapeHtml(stopNameForId(leg.destination_id))}</h3><dl><dt>Day</dt><dd>${escapeHtml(leg.day ?? "Unavailable")}</dd><dt>Evidence</dt><dd>Road validated</dd></dl>`
-        : '<span class="status-pill">No map selection</span><p>Select a stop or road segment. The timeline and this panel will follow the same session selection.</p>';
-    $("#repair-panel").innerHTML = `<span class="eyebrow">Map context</span><h2 id="repair-heading">Selection</h2>
-    <article class="repair-card">${selected}</article>
-    <div class="action-stack"><button id="context-select-mode" type="button">Select mode</button><button id="context-edit-mode" type="button">Edit selected item</button></div>`;
-    $("#context-select-mode").addEventListener("click", () => setMapInteractionMode("select"));
-    $("#context-edit-mode").addEventListener("click", () => setMapInteractionMode("edit"));
-  }
 
   function renderDraftContextPanel() {
     const impact = state.typedImpact.response?.summary;
@@ -56,28 +40,6 @@ export function createSidePanel({
     $("#context-preview").addEventListener("click", previewDraft);
   }
 
-  function renderCompareContextPanel() {
-    const proposal = state.workspaceSyncPending ? null : state.session.proposal;
-    if (proposal?.state === "ineligible" && proposal.runtime_execution?.official_visit_schedule) {
-      $("#repair-panel").innerHTML = `<h2 id="repair-heading">Comparison blocked</h2><p>Review the access checks for this draft in Evidence.</p>`;
-      return;
-    }
-    const context = evaluatedProposalCompareContext();
-    const resolution = resolveCompareSelection(
-      context?.workspace || state.workspace,
-      context?.session || state.session,
-    );
-    const option = resolution.state === "selected" ? resolution.option : null;
-    $("#repair-panel").innerHTML = `<span class="eyebrow">Selected alternative</span><h2 id="repair-heading">Tradeoff</h2>
-    ${option ? `<span class="status-pill success">${escapeHtml(option.display_status || option.status || "Selected")}</span><article class="repair-card"><h3>${escapeHtml(option.method_label || "Selected repair")}</h3><dl><dt>Route time</dt><dd>${escapeHtml(option.route_total_minutes == null ? "Unavailable" : `${formatMetric(option.route_total_minutes)} minutes`)}</dd><dt>Edit cost</dt><dd>${escapeHtml(formatMetric(option.weighted_edit_cost))}</dd><dt>Road route</dt><dd>${option.route_validated ? "Validated" : "Unavailable"}</dd></dl><p>The maps, metrics, changes, and Evidence button refer to this same selected repair.</p></article>` : '<article class="repair-card"><h3>Choose a repair</h3><p>Select one available option in Compare.</p></article>'}
-    <div class="action-stack"><button id="context-choose" class="primary" type="button" ${option ? "" : "disabled"} title="Selects this option for Trip preview; acceptance requires an eligible evaluated preview and confirmation">Choose option for Trip preview</button><button id="context-evidence" type="button" ${resolution.evidenceExact ? "" : "disabled"}>View advanced Evidence</button></div>`;
-    $("#context-choose").addEventListener("click", () => {
-      if (!option) return;
-      state.tripPreviewPlanId = option.plan_id;
-      navigate("/app/itinerary");
-    });
-    $("#context-evidence").addEventListener("click", () => navigate("/app/evidence"));
-  }
 
   function renderEvidenceContextPanel() {
     if (["PREVIEW_RUNNING", "PREVIEW_FAILED"].includes(state.previewRuntime?.status)) {

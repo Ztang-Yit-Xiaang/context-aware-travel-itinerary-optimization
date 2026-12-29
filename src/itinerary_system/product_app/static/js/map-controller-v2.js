@@ -1293,6 +1293,12 @@ export function createGeographicMapController({
     if (surface) surface.inert = false;
   }
 
+  // The other mobile comparison pane is intentionally hidden. Its zero-size
+  // frame is neither a tile failure nor proof that the map is ready.
+  function suspendedPane() {
+    return paneId.startsWith("compare-") && container.closest("[data-compare-map-pane]")?.hidden;
+  }
+
   function waitForVisibleContainer(renderGeneration) {
     const visible = () => {
       const rect = container.getBoundingClientRect();
@@ -1417,10 +1423,12 @@ export function createGeographicMapController({
       resizeSequence += 1;
       const scheduledSequence = resizeSequence;
       if (resizeFrame !== null) cancelAnimationFrame(resizeFrame);
+      resizeFrame = null;
+      if (suspendedPane()) return;
       resizeFrame = requestAnimationFrame(() => {
         resizeFrame = null;
         if (renderGeneration !== generation || map !== nextMap || !container.isConnected
-            || scheduledSequence !== resizeSequence) return;
+            || scheduledSequence !== resizeSequence || suspendedPane()) return;
         if (revalidationPending) {
           nextMap.once("idle", () => {
             if (renderGeneration !== generation || map !== nextMap
@@ -1438,6 +1446,7 @@ export function createGeographicMapController({
           && !nextMap.isMoving() && container.clientWidth >= 32 && container.clientHeight >= 32;
         nextMap.resize();
         if (refit) fitView();
+        if (revalidationPending && paneId.startsWith("compare-")) nextMap.triggerRepaint?.();
         if (recover && exposure === selectedExposure && renderGeneration === generation && map === nextMap && container.isConnected
             && exposure.scrollKey === scrollKey() && !nextMap.isMoving()
             && (refit ? fittedCamera === JSON.stringify(camera())
@@ -1664,6 +1673,7 @@ export function createGeographicMapController({
       // acceptance at once, but only open the text route if the gap persists.
       const awaitTiles = failure => {
         invalidateMapReadiness(container);
+        if (suspendedPane()) return;
         if (paneId !== "workspace-map") return emitStatus(failure);
         if (errorTimeout !== null) return;
         emitStatus({ state: "loading", code: "map_render_revalidation_pending" });
@@ -1675,6 +1685,10 @@ export function createGeographicMapController({
       };
       const validateReady = () => {
         if (renderGeneration !== generation || map !== nextMap || webglContextLost) return false;
+        if (suspendedPane()) {
+          invalidateMapReadiness(container);
+          return false;
+        }
         const canvasViewportRatio = canvasViewportCoverage(container, nextMap);
         const readiness = mapTileReadiness(nextMap);
         if (!readiness.tilesLoaded || readiness.tileCoverageRatio < 0.95

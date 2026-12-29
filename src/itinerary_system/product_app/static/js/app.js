@@ -203,8 +203,7 @@ const { ineligiblePreviewEvidence, renderEvidence, renderRepairHistory } = creat
   navigate, undoLastAcceptedChange, evidencePresentationContext, originalTripAssessment,
 });
 const { renderContextPanel, renderMetrics } = createSidePanel({
-  navigate, previewDraft, undoDraft, setMapInteractionMode, renderRepair,
-  evaluatedProposalCompareContext, evidencePresentationContext, originalTripAssessment,
+  navigate, previewDraft, undoDraft, renderRepair, evidencePresentationContext, originalTripAssessment,
   ineligiblePreviewEvidence,
 });
 const { openTripBrief, bindEvents, updateActiveNav } = createControls({

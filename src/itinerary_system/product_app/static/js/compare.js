@@ -398,14 +398,17 @@ export function renderCompareWorkspace({
       ${diffSummary(resolution)}
       ${selectedMetricsTable(baseline, resolution, assessments)}
     </details>
+    <div class="action-stack compare-actions">
+      <button type="button" id="context-choose" class="primary" ${resolution.state === "selected" ? "" : "disabled"}>View this route on my trip</button>
+      <button type="button" id="context-evidence" ${resolution.evidenceExact ? "" : "disabled"}>Review trip checks</button>
+    </div>
   </div>`;
   container.querySelector("#compare-back").addEventListener("click", onBack);
   container.querySelectorAll("[data-compare-option]").forEach((button) => {
     button.addEventListener("click", () => onSelectAlternative(button.dataset.compareOption));
     if (focusedOption && button.dataset.compareOption === focusedOption) button.focus({ preventScroll: true });
   });
-  const chooseButton = container.querySelector("#compare-choose");
-  chooseButton.addEventListener("click", async () => {
+  async function choose() {
     if (resolution.state !== "selected") return;
     if (session?.selected_alternative_id !== resolution.option.plan_id) {
       const selected = await onSelectAlternative(resolution.option.plan_id);
@@ -413,11 +416,14 @@ export function renderCompareWorkspace({
     }
     onChooseAlternative(resolution.option.plan_id);
     onBack();
-  });
-  const evidenceButton = container.querySelector("#compare-evidence");
-  evidenceButton.addEventListener("click", () => {
+  }
+  container.querySelector("#compare-choose").addEventListener("click", choose);
+  container.querySelector("#context-choose")?.addEventListener("click", choose);
+  function evidence() {
     if (resolution.evidenceExact) onOpenEvidence(resolution.option.plan_id);
-  });
+  }
+  container.querySelector("#compare-evidence").addEventListener("click", evidence);
+  container.querySelector("#context-evidence")?.addEventListener("click", evidence);
   const root = rootOrContainer(container);
   const generation = compareGeneration;
   requestAnimationFrame(() => {

@@ -175,6 +175,9 @@ export function createMapPanel({
     </div>` : ""}
     <details class="textual-map-alternative" ${textRouteOpen ? "open" : ""}>
       ${journey ? "<summary>Stops &amp; driving times</summary>" : "<summary>Text route description</summary>"}
+      ${state.route === "/app/map" ? (state.mapInteraction.mode === "edit"
+        ? '<button type="button" id="context-select-mode">Finish editing</button>'
+        : '<button type="button" id="context-edit-mode">Edit on map</button>') : ""}
       ${journey}
       ${journey ? '<details class="full-route"><summary>All stops and route checks</summary>' : ""}
       ${textRoutePanelHtml(displayed, original)}
@@ -418,6 +421,8 @@ export function createMapPanel({
         runtimeRetry.click();
       } else renderMap();
     });
+    $("#context-select-mode")?.addEventListener("click", () => setMapInteractionMode("select"));
+    $("#context-edit-mode")?.addEventListener("click", () => setMapInteractionMode("edit"));
     $("#explore-preview-interest")?.addEventListener("click", () => {
       state.interestRegions.enabled = true;
       navigate("/app/map");

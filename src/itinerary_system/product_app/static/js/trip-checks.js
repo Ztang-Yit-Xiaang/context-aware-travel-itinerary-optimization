@@ -223,7 +223,7 @@ export function createTripChecks({
           return `<tr><th scope="row">Day ${p.day} · ${escapeHtml(p.name)}</th><td>${score}</td><td>${check}</td></tr>`;
         }).join("");
         const conflicts = (plan.stops?.features || []).map(f => f.properties).filter(p => p.inspector_metadata?.weather_feasible === false);
-        $("#workspace-content").innerHTML = `<div class="route-view" data-evidence-scope="original" data-evidence-plan-id="${escapeHtml(plan.plan_id)}">
+        $("#workspace-content").innerHTML = `<div class="route-view" data-evidence-scope="original" data-evidence-plan-id="${escapeHtml(plan.plan_id)}" data-plan-content-hash="${escapeHtml(plan.content_hash)}" data-evaluation-id="${escapeHtml(assessment.certificate.certificate_id)}">
           <header class="route-heading"><div><span class="eyebrow">Current trip</span><h2>Weather and route checks</h2>
           <p>Simulated weather · Check the forecast before you leave.</p></div>
           <button type="button" class="secondary" id="evidence-back">Back to trip</button></header>
