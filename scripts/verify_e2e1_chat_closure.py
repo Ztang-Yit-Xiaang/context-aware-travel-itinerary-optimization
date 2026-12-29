@@ -35,11 +35,40 @@ FAMILIES = {
     ),
 }
 NEGATIVE_MESSAGES = {
-    "unsupported_lock": "Lock Stearns Wharf.",
     "unsupported_flexible": "Mark Stearns Wharf flexible.",
-    "unsupported_move": "Move Stearns Wharf to day 7.",
-    "unsupported_duration_mode": "Spend at least 60 minutes at Griffith Observatory.",
     "unsupported_structural_role": "Set Stearns Wharf role to lodging.",
+}
+# These used to be unsupported. Keep each prompt and verify the newly available
+# action against the observed turn, still without staging anything on send.
+UNSTAGED_PROPOSALS = {
+    "offered_lock": ("Lock Stearns Wharf.", {"type": "lock_stop", "target_stop_id": "stearns_wharf"}),
+    "offered_move": (
+        "Move Stearns Wharf to day 7.",
+        {"type": "move_day", "target_stop_id": "stearns_wharf", "destination_day": 7},
+    ),
+    "offered_duration_mode": (
+        "Spend at least 60 minutes at Griffith Observatory.",
+        {
+            "type": "set_stop_duration",
+            "target_stop_id": "griffith_observatory",
+            "parameters": {
+                "duration": {
+                    "mode": "minimum",
+                    "minimum_minutes": 60,
+                    "maximum_minutes": None,
+                    "preferred_minutes": None,
+                }
+            },
+        },
+    ),
+    "original_addition": (
+        "Add Pfeiffer Big Sur State Park to day 5.",
+        {
+            "type": "add_candidate",
+            "candidate_id": "pfeiffer_big_sur_state_park",
+            "destination_day": 5,
+        },
+    ),
 }
 NUMERIC_CLARIFICATIONS = {
     "driving_limit": "Reduce driving.",
@@ -269,8 +298,24 @@ def generated_controls(rows, observer, turns, records, journeys, context, parent
                     "generated_show_map_disconnected",
                 )
                 if "selected_day" in request:
+                    # A named stop alone can drive the map jump. Bind its day to the
+                    # accepted map returned by the server, even without a day quote.
+                    days = {
+                        feature["properties"]["day"]
+                        for record in records
+                        if record["url"].endswith(
+                            ("/api/sessions", "/api/sessions/" + payload["session"]["session_id"])
+                        )
+                        for plan in json.loads(record["response_body_utf8"])["workspace"]["geography"]["plans"]
+                        if plan["plan_id"] == output["map"]["active_plan_id"]
+                        and plan["content_hash"] == output["map"]["active_plan_content_hash"]
+                        for feature in plan["stops"]["features"]
+                        if feature["properties"]["stop_id"] == request["selected_stop_id"]
+                    }
+                    highlights = turn["interpretation"]["highlights"]["day_ids"]
                     require(
-                        request["selected_day"] in turn["interpretation"]["highlights"]["day_ids"]
+                        days == {request["selected_day"]}
+                        and (not highlights or request["selected_day"] in highlights)
                         and request["selected_day"]
                         == payload["session"]["selected_day"]
                         == output["session"]["selected_day"],
@@ -445,6 +490,21 @@ def undo_mutation_envelope(record, expected_revision, reason):
     request, result = json.loads(record["request_body_utf8"]), json.loads(record["response_body_utf8"])
     mutation_receipt = result.get("mutation_receipt") if isinstance(result, dict) else None
     session = result.get("session") if isinstance(result, dict) else None
+    fields = {"undone", "session", "mutation_receipt"}
+    if isinstance(session, dict) and session.get("draft"):
+        fields.add("draft_impact")
+        impact = result.get("draft_impact") or {}
+        require(
+            impact.get("schema_version") == "product-draft-impact-preview-v1"
+            and impact.get("session_id") == session["session_id"]
+            and impact.get("session_revision") == session["revision"]
+            and impact.get("parent_plan_id") == session["accepted_plan_id"]
+            and impact.get("is_certified") is False
+            and impact.get("certification_status") == "not_certified"
+            and [(op["operation_id"], op["type"], op["target"]) for op in impact.get("operations", [])]
+            == [(op["operation_id"], op["type"], op["target"]) for op in session["draft"]],
+            "undo_remaining_impact_mismatch",
+        )
     require(
         record["response_status_code"] == 200
         and record["request_body_sha256"] == hashlib.sha256(record["request_body_utf8"].encode()).hexdigest()
@@ -458,7 +518,7 @@ def undo_mutation_envelope(record, expected_revision, reason):
         and isinstance(request["mutation_id"], str)
         and re.fullmatch(r"mutation_[0-9a-f]{32}", request["mutation_id"]) is not None
         and isinstance(result, dict)
-        and set(result) == {"undone", "session", "mutation_receipt"}
+        and set(result) == fields
         and isinstance(mutation_receipt, dict)
         and isinstance(session, dict)
         and all(
@@ -496,11 +556,16 @@ def undo_selection_receipt(row, receipt, records, geography):
     phase = [record for record in records if record["phase"] == row["case"]]
     undos = [record for record in phase if record["method"] == "POST" and record["url"].endswith("/draft/undo")]
     before = receipt["before_session"]
-    reads = [
-        json.loads(record["response_body_utf8"])["session"]
-        for record in phase
-        if record["method"] == "GET" and record["url"].endswith("/api/sessions/" + before["session_id"])
-    ]
+    reads = []
+    for record in phase:
+        if record["method"] != "GET" or not record["url"].endswith("/api/sessions/" + before["session_id"]):
+            continue
+        envelope = json.loads(record["response_body_utf8"])
+        view = envelope["session"]
+        proposal = view.get("proposal")
+        if proposal and proposal.get("geography_plan"):
+            proposal["geography_plan"] = core.expanded_geography(proposal["geography_plan"], envelope)
+        reads.append(view)
     require(
         receipt["schema_version"] == "chat-undo-selection-v1"
         and receipt["case"] == row["case"]
@@ -623,7 +688,16 @@ def late_conversation_undo_race(row, payload, race, records, geography, ready):
         and held["release_count"] == 1,
         "late_read_exact_http_unbound",
     )
-    old = json.loads(held["body_utf8"])["session"]
+    held_payload = json.loads(held["body_utf8"])
+    old = held_payload["session"]
+    old_proposal = old["proposal"]
+    expanded = {
+        **old,
+        "proposal": {
+            **old_proposal,
+            "geography_plan": core.expanded_geography(old_proposal["geography_plan"], held_payload),
+        },
+    }
     undo = race["undo_http"]
     undos = [
         http
@@ -641,7 +715,7 @@ def late_conversation_undo_race(row, payload, race, records, geography, ready):
     _, undone = undo_mutation_envelope(undo, old["revision"], "late_read_revision_or_persistence_mismatch")
     current = undone["session"]
     require(
-        old == race["before_undo"]["persisted_session"]
+        expanded == race["before_undo"]["persisted_session"]
         and old["session_id"] == current["session_id"] == session_id
         and old["accepted_plan_id"] == current["accepted_plan_id"] == parent["active_plan_id"]
         and old["draft"] == row["operations"]
@@ -674,7 +748,15 @@ def late_conversation_undo_race(row, payload, race, records, geography, ready):
             {
                 "day": day,
                 "stop_id": ordered[0]["stop_id"] if ordered else "",
-                "name": " · ".join(stop["name"] for stop in ordered) or "No recorded stop",
+                "name": " · ".join(
+                    (
+                        stop["name"]
+                        if stop["visit_duration_minutes"] is None
+                        else f"{stop['name']} ({stop['visit_duration_minutes']:g} min)"
+                    )
+                    for stop in ordered
+                )
+                or "Transfer day",
             }
         )
     for label in ("after_undo_before_release", "after_release_before_rerender", "after_rerender"):
@@ -682,7 +764,7 @@ def late_conversation_undo_race(row, payload, race, records, geography, ready):
         require(
             identity(surface["map_ack"], parent)
             and surface["map_ack"]["preview_state"] == "PARENT_RENDERED"
-            and surface["draft_label"] == "0 draft changes"
+            and surface["draft_label"] == "0 unsaved changes"
             and surface["preview_disabled"] is True
             and surface["accept_disabled"] is True
             and type(surface["evaluated_draft_evidence_count"]) is int
@@ -707,7 +789,7 @@ def late_conversation_undo_race(row, payload, race, records, geography, ready):
     )
     raw = race["raw_after_rerender"]
     require(
-        raw["draft_label"] == "0 draft changes"
+        raw["draft_label"] == "0 unsaved changes"
         and raw["map"]["activePlanId"] == parent["active_plan_id"]
         and raw["map"]["activePlanContentHash"] == parent["active_plan_content_hash"]
         and raw["metrics"]["planId"] == parent["active_plan_id"]
@@ -780,7 +862,7 @@ def canonical_journey(row, payload, certificate, diff):
         "unrelated_failure_hidden_as_ineligible",
     )
     route = certificate["route_validation"]
-    geo = proposal["geography_plan"]
+    geo = core.expanded_geography(proposal["geography_plan"], payload)
     require(
         route["required_leg_count"] > 0
         and route["road_validated_leg_count"] == route["required_leg_count"]
@@ -836,12 +918,24 @@ def canonical_journey(row, payload, certificate, diff):
         else:
             require(kind == "keep_stop" and target in expected_markers, "unsupported_operation_masquerading_as_keep")
     require(set(stops) == expected_markers, "marker_semantics_mismatch")
-    if outcome == "eligible":
-        core._verify_plan_ack(row["rendered"], proposal)
+    review = proposal.get("edit_review")
+    if review:
+        require(
+            outcome == "ineligible"
+            and not proposal["acceptance_eligible"]
+            and not proposal["decision_eligible"]
+            and review["alerts"] == [{"day": 5, "stop_id": "bixby_creek_bridge_viewpoint"}]
+            and review["certificate_content_hash"] == certificate["content_hash"]
+            and 5 not in review["edited_days"],
+            "local_alert_detached",
+        )
+    if outcome == "eligible" or review:
+        core._verify_plan_ack(row["rendered"], proposal, payload)
     else:
         require(identity(row["rendered"], parent), "ineligible_child_rendered")
     require(
-        row["rendered"]["preview_state"] == ("PREVIEW_RENDERED" if outcome == "eligible" else "PREVIEW_INELIGIBLE"),
+        row["rendered"]["preview_state"]
+        == ("PREVIEW_RENDERED" if outcome == "eligible" or review else "PREVIEW_INELIGIBLE"),
         "preview_state_mismatch",
     )
 
@@ -958,7 +1052,7 @@ def _verify(root, base_url):
                     if http["url"].endswith(("/api/sessions", "/api/sessions/" + payload["session"]["session_id"]))
                 ]
                 parent_geography = next(
-                    plan
+                    core.expanded_geography(plan, view)
                     for view in parent_views
                     if view["session"]["accepted_plan_id"] == row["parent"]["active_plan_id"]
                     and view["session"]["proposal"] is None
@@ -987,7 +1081,7 @@ def _verify(root, base_url):
                     if http["url"].endswith(("/api/sessions", "/api/sessions/" + payload["session"]["session_id"]))
                 ]
                 parent_geography = next(
-                    plan
+                    core.expanded_geography(plan, view)
                     for view in parent_views
                     if view["session"]["accepted_plan_id"] == row["parent"]["active_plan_id"]
                     and view["session"]["proposal"] is None
@@ -1042,14 +1136,15 @@ def _verify(root, base_url):
         expected_negative = (
             set(NEGATIVE_MESSAGES)
             | set(NUMERIC_CLARIFICATIONS)
+            | (set(UNSTAGED_PROPOSALS) - {"original_addition"})
             | (
-                {"keep_and_invalid_target", "original_addition_missing_routes"}
+                {"keep_and_invalid_target", "original_addition"}
                 if context == "original"
                 else {
                     "removed_bixby_after_acceptance",
                     "pronoun_missing_target",
                     "accepted_review_truthful_unsupported",
-                    "accepted_replacement_not_registered",
+                    "accepted_map_replacement",
                 }
             )
         )
@@ -1080,13 +1175,50 @@ def _verify(root, base_url):
             require(
                 row["output"] == turn["output"]
                 and row["input"] == turn["output"]["turn"]["user_message"]
-                and not any(
+                and not row["output"]["session"]["draft"]
+                and identity(row["map_before"], assertions["parent"])
+                and identity(row["map"], assertions["parent"]),
+                "unstaged_turn_changed_parent",
+            )
+            interpretation = row["output"]["turn"]["interpretation"]
+            if row["case"] in UNSTAGED_PROPOSALS:
+                prompt, expected_intent = UNSTAGED_PROPOSALS[row["case"]]
+                require(
+                    row["input"] == prompt
+                    and interpretation["state"] == "proposal_ready"
+                    and [{k: v for k, v in intent.items() if v is not None} for intent in interpretation["intents"]]
+                    == [expected_intent]
+                    and all(
+                        any(action in button["label"] and not button["disabled"] for button in row["controls"])
+                        for action in ("Add to draft", "Preview this repair")
+                    ),
+                    "unstaged_proposal_mismatch",
+                )
+                continue
+            require(
+                not any(
                     "Add to draft" in button["label"] or "Preview this repair" in button["label"]
                     for button in row["controls"]
                 ),
                 "negative_has_executable_action",
             )
-            interpretation = row["output"]["turn"]["interpretation"]
+            if row["case"] == "accepted_map_replacement":
+                visit = row["output"]["turn"]["preference_event"]["visit"]
+                require(
+                    row["input"] == "Replace Pfeiffer Big Sur State Park with Point Lobos State Natural Reserve."
+                    and interpretation["state"] == "answered"
+                    and [intent["type"] for intent in interpretation["intents"]] == ["answer_question"]
+                    and visit["plan_id"] == assertions["parent"]["active_plan_id"]
+                    and visit["day"] == 5
+                    and visit["replace_id"] == "pfeiffer_big_sur_state_park"
+                    and visit["pin"]["name"] == "Point Lobos State Natural Reserve"
+                    and any(
+                        "Review route on map" in button["label"] and not button["disabled"]
+                        for button in row["controls"]
+                    ),
+                    "accepted_map_offer_mismatch",
+                )
+                continue
             state = (
                 "clarification_required"
                 if row["case"] in {"removed_bixby_after_acceptance", "pronoun_missing_target", *NUMERIC_CLARIFICATIONS}
