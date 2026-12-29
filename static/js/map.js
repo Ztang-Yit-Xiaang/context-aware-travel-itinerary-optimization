@@ -1,4 +1,4 @@
-import { createGeographicMapController } from "./map-controller-v2.js?v=a2936f0fb14132d1";
+import { createGeographicMapController } from "./map-controller-v2.js?v=5b28386c783a0ab3";
 
 // Expand this response's road table before selection, comparison or export.
 // Never share mutable GeoJSON between the original, accepted and preview plans.

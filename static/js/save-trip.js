@@ -1,15 +1,15 @@
 import {
   acceptedChangeCanBeUndone, mapVisitComparison, normalizeAcceptanceAction, previewCanBeAccepted,
   previewCaution, previewRouteSummary, undoAcceptanceTarget, updateAcceptanceControl,
-} from "./acceptance.js?v=a2936f0fb14132d1";
-import { api, quietWorkspaceCheck } from "./client-api.js?v=a2936f0fb14132d1";
-import { state } from "./client-state.js?v=a2936f0fb14132d1";
-import { installDraftMutationSession } from "./discovery-state.js?v=a2936f0fb14132d1";
-import { $, toast } from "./dom.js?v=a2936f0fb14132d1";
-import { mapVisitImpact, personalDays, plannedVisits } from "./map-summary.js?v=a2936f0fb14132d1";
-import { acceptedPlan } from "./plan-view.js?v=a2936f0fb14132d1";
-import { syncPreviewRuntimeFromSession } from "./preview-validation.js?v=a2936f0fb14132d1";
-import { durationLabel } from "./trip-summary.js?v=a2936f0fb14132d1";
+} from "./acceptance.js?v=5b28386c783a0ab3";
+import { api, quietWorkspaceCheck } from "./client-api.js?v=5b28386c783a0ab3";
+import { state } from "./client-state.js?v=5b28386c783a0ab3";
+import { installDraftMutationSession } from "./discovery-state.js?v=5b28386c783a0ab3";
+import { $, toast } from "./dom.js?v=5b28386c783a0ab3";
+import { mapVisitImpact, personalDays, plannedVisits } from "./map-summary.js?v=5b28386c783a0ab3";
+import { acceptedPlan } from "./plan-view.js?v=5b28386c783a0ab3";
+import { syncPreviewRuntimeFromSession } from "./preview-validation.js?v=5b28386c783a0ab3";
+import { durationLabel } from "./trip-summary.js?v=5b28386c783a0ab3";
 
 export function createSaveTrip({
   copilot, forecast, renderAll, refreshStaleWorkspace, undoDraft, undoDraftOperations,

@@ -1,8 +1,8 @@
-import { state } from "./client-state.js?v=a2936f0fb14132d1";
-import { MAP_DRAFT_OPERATION_TYPES } from "./draft-rules.js?v=a2936f0fb14132d1";
-import { reduceConfirmedMapDraftOperations } from "./map.js?v=a2936f0fb14132d1";
-import { localEditMatchesTrip } from "./preview-validation.js?v=a2936f0fb14132d1";
-import { normalizeRouteValidation, validUnsafeStopFixes } from "./route-validation.js?v=a2936f0fb14132d1";
+import { state } from "./client-state.js?v=5b28386c783a0ab3";
+import { MAP_DRAFT_OPERATION_TYPES } from "./draft-rules.js?v=5b28386c783a0ab3";
+import { reduceConfirmedMapDraftOperations } from "./map.js?v=5b28386c783a0ab3";
+import { localEditMatchesTrip } from "./preview-validation.js?v=5b28386c783a0ab3";
+import { normalizeRouteValidation, validUnsafeStopFixes } from "./route-validation.js?v=5b28386c783a0ab3";
 
 function currentUnsafeStopFixes() {
   const proposal = state.session?.proposal;
