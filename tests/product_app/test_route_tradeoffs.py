@@ -381,6 +381,52 @@ def test_shortcuts_match_only_complete_requests(text, expected):
     ) == expected
 
 
+def test_model_expansion_keeps_the_current_place_quote_without_guessing():
+    from itinerary_system.product_app.copilot_answers import TravelTurn
+
+    # A real turn came back with the registered name even though the traveler
+    # used the short form. Use the same entity on the current trip only.
+    text = "We’re wondering where we could fit Point Lobos into that drive. Can you lay out a couple of different full itineraries for us to compare?"
+    assert route_options.route_request(text) is None
+    place = {"place_id": "point_lobos_state_natural_reserve", "name": "Point Lobos State Natural Reserve"}
+    context = SimpleNamespace(known_places=(place,))
+    request = route_options.route_request("Compare routes with Point Lobos").model_copy(
+        update={"place_quote": place["name"], "stay_quote": "same hotel"}
+    )
+    reading = TravelTurn.model_construct(
+        routes=request, action="discuss", minutes=None, place_name=None, destination_day=None
+    )
+
+    grounded = route_options.grounded_request(reading, text, context)
+    assert grounded.place_quote == "Point Lobos" and not grounded.stay_quote and not grounded.temporary
+    zh = route_options.grounded_request(reading, "這趟也想去羅伯斯角，有哪些走法？", context)
+    assert route_options.grounded_request(reading, "想看看经过罗伯斯角的路线", context).place_quote == "罗伯斯角"
+    assert zh.place_quote == "羅伯斯角" and not zh.temporary
+    once = route_options.grounded_request(reading, "只限本次，给我几条去罗伯斯角的路线，别记住", context)
+    assert once.place_quote == "罗伯斯角" and once.temporary
+
+    for other in (
+        "Compare routes",
+        "Add Yosemite",
+        "Point Lobosville",
+        "Yosemite or Point Lobos?",
+        "Day 3 at Point Lobos",
+    ):
+        assert route_options.grounded_request(reading, other, context) is None
+    for places in ((), (place, {"name": place["name"], "place_id": "different"})):
+        assert route_options.grounded_request(reading, text, SimpleNamespace(known_places=places)) is None
+
+    campus = {"place_id": "stanford_university_main_quad", "name": "Stanford University Main Quad"}
+    reading = reading.model_copy(update={"routes": request.model_copy(update={"place_quote": campus["name"]})})
+    context = SimpleNamespace(known_places=(campus,))
+    assert route_options.grounded_request(reading, "想去斯坦福大学，给几条路线", context).place_quote == "斯坦福大学"
+    for quote in (campus["name"], "斯坦福大学", "史丹佛大學"):
+        request = request.model_copy(update={"place_quote": quote})
+        reading = reading.model_copy(update={"routes": request})
+        for text in ("想去斯坦福大学医院，给几条路线", "想去史丹佛大學醫院，給幾條路線"):
+            assert route_options.grounded_request(reading, text, context) is None
+
+
 def test_quoted_destination_cannot_come_from_another_trip_or_drop_the_current_request():
     from itinerary_system.product_app.copilot_answers import TravelTurn
 

@@ -649,7 +649,7 @@ class CopilotServiceMixin:
         if reading and getattr(reading, "routes", None) and not clarification and not question:
             from .route_options import grounded_request, suggest_routes
 
-            if route_query := grounded_request(reading, message):
+            if route_query := grounded_request(reading, message, context):
                 compiler = await run_blocking_to_completion(self.compiler_for_session, session)
                 note, event = await run_blocking_to_completion(
                     suggest_routes, compiler, session, profile, route_query, bool(re.search(r"[一-鿿]", message))
