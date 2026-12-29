@@ -5,7 +5,6 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
-from copy import deepcopy
 from typing import Any
 
 from ..research_artifacts import stable_content_hash
@@ -91,16 +90,23 @@ def _draft_content_hash(operations: list[Any]) -> str:
     return hashlib.sha256(raw_json.encode("utf-8")).hexdigest()[:16]
 
 
+def _role_integrity_payload(proposal):
+    payload = {key: value for key, value in proposal.items() if key != "role_proposal_integrity"}
+    # Endpoint changes contain the full route receipt. Its numeric fields
+    # include integers and floats with the same name in different records.
+    if payload.get("execution_mode") == "atomic_combined_independent_evaluation":
+        return _browser_json_value(payload)
+    return payload
+
+
 def _attach_role_proposal_integrity(
     proposal: dict[str, Any],
     mutation_token: str | None,
 ) -> None:
     if not isinstance(mutation_token, str) or not mutation_token:
         raise WorkspaceError("invalid_session_token", 403)
-    payload = deepcopy(proposal)
-    payload.pop("role_proposal_integrity", None)
     encoded = json.dumps(
-        payload,
+        _role_integrity_payload(proposal),
         allow_nan=False,
         ensure_ascii=False,
         separators=(",", ":"),
@@ -132,10 +138,8 @@ def _verify_role_proposal_integrity(
         or not isinstance(integrity.get("digest"), str)
     ):
         raise WorkspaceError("draft_role_proposal_invalid", 409)
-    payload = deepcopy(proposal)
-    payload.pop("role_proposal_integrity", None)
     encoded = json.dumps(
-        payload,
+        _role_integrity_payload(proposal),
         allow_nan=False,
         ensure_ascii=False,
         separators=(",", ":"),

@@ -33,8 +33,8 @@ from test_e2e1_live_copilot_chat import (
     sync_playwright,
 )
 from waypoint_ui_fixture import (
-    CURRENT_MAP,
     OBSERVE_REAL_MAPS,
+    active_map_assets,
     browser_network_record,
     classify_browser_network,
     map_cancellation_policy,
@@ -45,7 +45,12 @@ BASE_URL = os.environ.get("PRODUCT_E2E_BASE_URL")
 VARIANTS = [
     *(("role", value, "stearns_wharf", 6) for value in ("attraction", "activity", "meal", "rest_stop", "scenic_stop")),
     *(("time_window", value, "stearns_wharf", 6) for value in ("earliest_only", "latest_only", "both")),
-    ("duration", "exact", "griffith_observatory", 7),
+    ("role", "origin", "golden_gate_bridge", 1),
+    ("role", "destination", "griffith_observatory", 7),
+    *(
+        ("duration", value, "griffith_observatory", 7)
+        for value in ("exact", "preferred", "minimum", "maximum", "range")
+    ),
     ("order", "default", "sequoia_national_park", 4),
 ]
 
@@ -136,6 +141,9 @@ def test_real_evaluated_variants_preview_reload_and_undo(tmp_path, plan_context)
                             observed[key] = payload[key]
                     if row["url"].endswith("/draft/impact-preview"):
                         observed["impact"] = payload
+                    elif "draft_impact" in payload:
+                        assert payload["draft_impact"]["session_revision"] == payload["session"]["revision"]
+                        observed["impact"] = payload["draft_impact"]
 
         page.on("response", record)
 
@@ -196,7 +204,7 @@ def test_real_evaluated_variants_preview_reload_and_undo(tmp_path, plan_context)
             assert {key: payload["operation"][key] for key in expected} == expected
             assert payload["session"]["draft"] == [payload["operation"]]
             assert payload["session"]["accepted_plan_id"] == parent["active_plan_id"]
-            expect(page.locator(".draft-bar strong")).to_have_text("1 draft change", timeout=15_000)
+            expect(page.locator(".draft-bar strong")).to_have_text("1 unsaved change", timeout=15_000)
             control_actions.append(
                 after_action(
                     page,
@@ -261,6 +269,8 @@ def test_real_evaluated_variants_preview_reload_and_undo(tmp_path, plan_context)
             )
             details = page.locator(".textual-map-alternative")
             expand(details)
+            if page.locator(".full-route").count():
+                expand(page.locator(".full-route"))
             text = page.locator(".text-route-summary")
             expect(text).to_be_visible()
             expect(text).to_have_attribute("data-plan-id", ack["active_plan_id"])
@@ -273,7 +283,17 @@ def test_real_evaluated_variants_preview_reload_and_undo(tmp_path, plan_context)
             for day in range(1, 8):
                 stops = sorted(by_day.get(day, []), key=lambda stop: stop["stop_order"])
                 card = page.locator(f'.day-card[data-day="{day}"]')
-                names = " · ".join(stop["name"] for stop in stops) or "No recorded stop"
+                names = (
+                    " · ".join(
+                        (
+                            stop["name"]
+                            if stop["visit_duration_minutes"] is None
+                            else f"{stop['name']} ({stop['visit_duration_minutes']:g} min)"
+                        )
+                        for stop in stops
+                    )
+                    or "Transfer day"
+                )
                 expect(card.locator(".day-copy strong")).to_have_text(names)
                 expect(card).to_have_attribute("data-stop", stops[0]["stop_id"] if stops else "")
                 timeline.append({"day": day, "stop_ids": [stop["stop_id"] for stop in stops], "visible_names": names})
@@ -316,19 +336,19 @@ def test_real_evaluated_variants_preview_reload_and_undo(tmp_path, plan_context)
                     assert rendered["active_plan_id"] == rendered["rendered_map_plan_id"] == proposal["child_plan_id"]
                     assert rendered["active_plan_content_hash"] == proposal["child_plan_content_hash"]
                     assert rendered["rendered_geometry_hash"] == _independent_geometry_hash(
-                        page, proposal["geography_plan"]
+                        page, proposal["geography_plan"], baseline
                     )
                     assert "pfeiffer_big_sur_state_park" in rendered["rendered_marker_ids"]
                     assert "bixby_creek_bridge_viewpoint" not in rendered["rendered_marker_ids"]
                     _capture_ready(page, evidence / "baseline_preview.png")
-                    expect(page.locator("#accept-repair")).to_be_enabled()
+                    expect(page.locator("#inline-accept")).to_be_enabled(timeout=30_000)
                     with page.expect_response(
                         lambda response: response.url.endswith("/accept"), timeout=60_000
                     ) as accepted:
-                        page.locator("#accept-repair").click()
+                        page.locator("#inline-accept").click()
                         expect(page.get_by_role("dialog", name="Confirm trip decision", exact=True)).to_be_visible()
                         expect(page.locator("#acceptance-message")).to_have_text(
-                            "Accept this independently evaluated repair as the durable trip plan?"
+                            "Save this route as your current itinerary?"
                         )
                         page.get_by_role("dialog", name="Confirm trip decision", exact=True).get_by_role(
                             "button", name="Save changes", exact=True
@@ -405,16 +425,26 @@ def test_real_evaluated_variants_preview_reload_and_undo(tmp_path, plan_context)
                         select_native_option(form.locator('[name="role"]'), variant)
                         parameters = {"role": variant}
                     elif kind == "duration":
-                        select_native_option(form.locator('[name="duration_mode"]'), "exact")
-                        form.locator('[name="duration-preferred"]').fill("60")
-                        parameters = {
-                            "duration": {
-                                "mode": "exact",
-                                "preferred_minutes": 60,
-                                "minimum_minutes": 60,
-                                "maximum_minutes": 60,
-                            }
+                        select_native_option(form.locator('[name="duration_mode"]'), variant)
+                        values = {
+                            "mode": variant,
+                            "preferred_minutes": None,
+                            "minimum_minutes": None,
+                            "maximum_minutes": None,
                         }
+                        fields = {
+                            "exact": {"preferred": 60},
+                            "preferred": {"preferred": 60},
+                            "minimum": {"minimum": 60},
+                            "maximum": {"maximum": 30},
+                            "range": {"minimum": 60, "maximum": 90},
+                        }[variant]
+                        for key, minutes in fields.items():
+                            form.locator(f'[name="duration-{key}"]').fill(str(minutes))
+                            values[key + "_minutes"] = minutes
+                        if variant == "exact":
+                            values.update(minimum_minutes=60, maximum_minutes=60)
+                        parameters = {"duration": values}
                     elif kind == "time_window":
                         earliest = "10:00" if variant != "latest_only" else None
                         if variant != "earliest_only":
@@ -498,6 +528,7 @@ def test_real_evaluated_variants_preview_reload_and_undo(tmp_path, plan_context)
                     ]
                     certificate = (
                         proposal.get("evaluation_certificate")
+                        or (proposal.get("runtime_execution") or {}).get("evaluation_certificate")
                         or proposal.get("certificate_schedule_evidence", {}).get("certificate_record")
                         or proposal.get("certificate_role_evidence", {}).get("certificate_record")
                     )
@@ -511,7 +542,11 @@ def test_real_evaluated_variants_preview_reload_and_undo(tmp_path, plan_context)
                         == certificate["content_hash"]
                         == proposal["certificate_content_hash"]
                     )
-                    diff = proposal["plan_diff"]
+                    diff = (
+                        proposal["runtime_execution"]
+                        if proposal.get("execution_mode") == "atomic_combined_independent_evaluation"
+                        else proposal
+                    )["plan_diff"]
                     assert _artifact_hash(diff) == proposal["diff_content_hash"]
                     assert diff["diff_id"] == proposal["diff_id"]
                     assert diff["parent_plan_id"] == parent["active_plan_id"]
@@ -536,13 +571,22 @@ def test_real_evaluated_variants_preview_reload_and_undo(tmp_path, plan_context)
                         assert changes[0]["from_role"] == parent_stop.get("itinerary_role")
                         assert changes[0]["from_role"] != changes[0]["to_role"]
                         assert changes[0]["to_role"] == variant
-                        assert proposal["role_impact"]["semantic_scope"]["place_identity_unchanged"] is True
-                        assert proposal["role_impact"]["semantic_scope"]["semantic_fit_claim"] == "unavailable"
+                        if variant in {"origin", "destination"}:
+                            edge = 0 if variant == "origin" else -1
+                            assert (
+                                proposal["runtime_execution"]["child_plan"]["ordered_days"][edge]["stop_ids"][edge]
+                                == target
+                            )
+                            assert diff["road_changes"] and not diff["lodging_changes"]
+                        else:
+                            assert proposal["role_impact"]["semantic_scope"]["place_identity_unchanged"] is True
+                            assert proposal["role_impact"]["semantic_scope"]["semantic_fit_claim"] == "unavailable"
                     elif kind == "duration":
-                        assert changed["visit_duration_minutes"] == 60
+                        expected_minutes = 30 if variant == "maximum" else 60
+                        assert changed["visit_duration_minutes"] == expected_minutes
                         assert len(diff["duration_changes"]) == 1
                         assert diff["duration_changes"][0]["stop_id"] == target
-                        assert diff["duration_changes"][0]["to_minutes"] == 60
+                        assert diff["duration_changes"][0]["to_minutes"] == expected_minutes
                     elif kind == "time_window":
                         changes = diff["time_window_changes"]
                         assert len(changes) == 1 and changes[0]["stop_id"] == target
@@ -581,25 +625,35 @@ def test_real_evaluated_variants_preview_reload_and_undo(tmp_path, plan_context)
                         assert changed["stop_order"] == 2
                     _write_json(case / "evaluation_summary.json", certificate)
                     _write_json(case / "plan_diff.json", diff)
-                    state = "PREVIEW_INELIGIBLE" if plan_context == "original" else "PREVIEW_RENDERED"
+                    review = proposal.get("edit_review")
+                    can_review = expected_outcome == "eligible" or bool(review)
+                    state = "PREVIEW_RENDERED" if can_review else "PREVIEW_INELIGIBLE"
                     expect(page.locator(".map-stage")).to_have_attribute("data-preview-state", state, timeout=40_000)
                     rendered = _map_ack(page)
-                    expected_geometry_hash = _independent_geometry_hash(page, geography)
+                    expected_geometry_hash = _independent_geometry_hash(page, geography, payload)
                     if plan_context == "original":
                         assert [finding["code"] for finding in certificate["failures"]] == ["weather_infeasible"], (
                             "The registered weather issue must be the blocker, not an unrelated failure hidden as expected ineligibility"
                         )
                         assert proposal["acceptance_eligible"] is False
+                        assert not proposal["decision_eligible"]
+                        if review:
+                            assert review["alerts"] == [{"day": 5, "stop_id": "bixby_creek_bridge_viewpoint"}]
+                            expect(page.locator(".edit-alert")).to_contain_text("Day 5")
+                    else:
+                        assert not certificate["failures"]
+                    if page.locator("#finish-map-edit").is_visible():
+                        page.locator("#finish-map-edit").click()
+                    if not can_review:
                         assert _identity(rendered) == _identity(parent)
-                        expect(page.locator("#accept-repair")).to_be_disabled()
-                        expect(page.locator("#repair-panel")).to_contain_text("No eligible draft repair")
-                        expect(page.locator("#repair-panel")).to_contain_text("The accepted itinerary remains active")
+                        expect(page.locator("#inline-accept, #accept-repair:enabled")).to_have_count(0)
+                        expect(page.locator("#repair-panel")).to_contain_text("What needs to change")
+                        assert observed["session"]["accepted_plan_id"] == parent["active_plan_id"]
                         assert (
                             page.locator("#metric-strip").get_attribute("data-evaluation-id")
                             == baseline_surface["metrics"]["evaluationId"]
                         )
                     else:
-                        assert certificate["failures"] == []
                         assert (
                             rendered["active_plan_id"] == rendered["rendered_map_plan_id"] == proposal["child_plan_id"]
                         )
@@ -609,8 +663,8 @@ def test_real_evaluated_variants_preview_reload_and_undo(tmp_path, plan_context)
                         expect(page.locator("#metric-strip")).to_have_attribute(
                             "data-evaluation-id", proposal["certificate_id"]
                         )
-                        expect(page.locator("#accept-repair")).to_be_enabled()
-                    displayed_geography = parent_geography if plan_context == "original" else geography
+                        expect(page.locator("#inline-accept")).to_be_enabled(timeout=30_000)
+                    displayed_geography = geography if can_review else parent_geography
                     surfaces = assert_surface_identity(rendered, displayed_geography)
                     advanced = page.locator("#repair-panel .evaluated-edit-evidence")
                     expand(advanced)
@@ -664,7 +718,7 @@ def test_real_evaluated_variants_preview_reload_and_undo(tmp_path, plan_context)
                     assert restored["undone"] == staged["operation"]
                     assert restored["session"]["draft"] == [] and restored["session"]["proposal"] is None
                     assert restored["session"]["accepted_plan_id"] == parent["active_plan_id"]
-                    expect(page.locator(".draft-bar strong")).to_have_text("0 draft changes")
+                    expect(page.locator(".draft-bar strong")).to_have_text("0 unsaved changes")
                     assert _identity(_map_ack(page)) == _identity(parent)
                     _capture_ready(page, case / "undo_restored_parent.png")
                     assert (
@@ -717,18 +771,7 @@ def test_real_evaluated_variants_preview_reload_and_undo(tmp_path, plan_context)
                     _write_json(evidence / "variant_assertions.json", assertions)
                 assert len(assertions) == len(VARIANTS)
                 phase = "final_network_observation"
-                asset_sources = page.evaluate(
-                    """() => {
-                  const map = """
-                    + CURRENT_MAP
-                    + """;
-                  const style = map.getStyle();
-                  return {container_id:map.getContainer().id,map_dataset:{...map.getContainer().dataset},
-                    sprite:style.sprite??null,
-                    vector_sources:Object.fromEntries(Object.entries(style.sources)
-                      .filter(([,source])=>source.type==='vector'))};
-                }"""
-                )
+                asset_sources = active_map_assets(page)
                 assert asset_sources["container_id"] == "geographic-map"
                 assert asset_sources["map_dataset"]["mapReady"] == "true"
                 assert float(asset_sources["map_dataset"]["mapTileCoverage"]) >= 0.95

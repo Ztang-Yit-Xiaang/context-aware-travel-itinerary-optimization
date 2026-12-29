@@ -1057,7 +1057,10 @@ class ProductService(PlacesServiceMixin, CopilotServiceMixin):
         proposal = deepcopy(session.proposal or {})
         if proposal.get("schema_version") != "draft-preview-v1":
             raise WorkspaceError("acceptance_proposal_required", 409)
-        if (proposal.get("role_impact") or {}).get("schema_version") == "evaluated-role-impact-v1":
+        if (
+            self._roles_only(session)
+            or (proposal.get("role_impact") or {}).get("schema_version") == "evaluated-role-impact-v1"
+        ):
             _verify_role_proposal_integrity(proposal, mutation_token)
         compiler = self.compiler_for_session(session)
         if compiler is None:
@@ -1661,13 +1664,17 @@ class ProductService(PlacesServiceMixin, CopilotServiceMixin):
             role_proposal = self._role_proposal_after_revision(session, mutation_token)
             self.workspace.select(session, payload, role_proposal=role_proposal)
 
+    @staticmethod
+    def _roles_only(session: ProductSession) -> bool:
+        return bool(session.draft) and all(op.type == DraftOperationTypeV2.SET_STOP_ROLE.value for op in session.draft)
+
     def _role_proposal_after_revision(
         self,
         session: ProductSession,
         mutation_token: str | None,
     ) -> dict[str, Any] | None:
         proposal = session.proposal or {}
-        if (proposal.get("role_impact") or {}).get("schema_version") != "evaluated-role-impact-v1":
+        if not (proposal and self._roles_only(session)):
             if (
                 preview_is_selectable(proposal)
                 and proposal.get("parent_plan_id") == session.accepted_plan_id
@@ -1712,19 +1719,34 @@ class ProductService(PlacesServiceMixin, CopilotServiceMixin):
         """Recompile and compare a persisted role proposal without mutating it."""
 
         proposal = session.proposal or {}
-        role_draft = bool(session.draft) and all(
-            operation.type == DraftOperationTypeV2.SET_STOP_ROLE.value for operation in session.draft
-        )
-        if not proposal or not role_draft:
-            return
-        if (proposal.get("role_impact") or {}).get("schema_version") != "evaluated-role-impact-v1":
+        if proposal and self._roles_only(session):
+            self.preview(session.session_id, session.revision, mutation_token=mutation_token)
+
+    def _validate_endpoint_preview(self, session: ProductSession, proposal: dict[str, Any]) -> None:
+        """An endpoint changes the road route and has an atomic receipt, not a category impact."""
+        compiler = self.compiler_for_session(session)
+        if not compiler or not compiler.changes_day_routes(op.as_dict() for op in session.draft):
             raise WorkspaceError("draft_role_proposal_invalid", 409)
-        if role_draft:
-            self.preview(
-                session.session_id,
-                session.revision,
-                mutation_token=mutation_token,
-            )
+        compiled = compiler.compile(session.draft, accepted_plan_id=session.accepted_plan_id, read_only=True)
+        receipt = proposal.get("runtime_execution") or {}
+        certificate, _ = self._replay_preview_certificate(compiled, proposal)
+        if (
+            compiled.execution_mode != "atomic_combined_independent_evaluation"
+            or proposal.get("execution_mode") != compiled.execution_mode
+            or proposal.get("session_revision") != session.revision
+            or proposal.get("parent_plan_id") != compiler.parent_plan_id
+            or proposal.get("parent_plan_content_hash") != compiler.parent_plan.get("content_hash")
+            or proposal.get("state") != compiled.state
+            or not compiled.child_plan
+            or receipt.get("child_plan") != json.loads(json.dumps(compiled.child_plan, allow_nan=False))
+            or proposal.get("child_plan_id") != compiled.child_plan["plan_id"]
+            or proposal.get("child_plan_content_hash") != compiled.child_plan["content_hash"]
+            or not compiled.diff
+            or stable_content_hash(receipt.get("plan_diff") or {}) != stable_content_hash(compiled.diff)
+            or proposal.get("diff_content_hash") != stable_content_hash(compiled.diff)
+            or proposal.get("certificate_content_hash") != certificate.get("content_hash")
+        ):
+            raise WorkspaceError("draft_role_proposal_invalid", 409)
 
     def draft_impact_preview(self, session: ProductSession, expected_revision: Any) -> dict[str, Any]:
         """Describe persisted draft effects without evaluating or certifying them."""
@@ -1895,17 +1917,13 @@ class ProductService(PlacesServiceMixin, CopilotServiceMixin):
             and expected_revision in {existing_revision, session.revision}
         )
         existing_is_role = (existing.get("role_impact") or {}).get("schema_version") == "evaluated-role-impact-v1"
-        if existing_is_role:
+        if existing_is_role or (existing and self._roles_only(session)):
             _verify_role_proposal_integrity(existing, mutation_token)
-        existing_should_be_role = (
-            bool(existing)
-            and bool(session.draft)
-            and all(operation.type == DraftOperationTypeV2.SET_STOP_ROLE.value for operation in session.draft)
-        )
-        if existing_should_be_role and not existing_is_role:
-            raise WorkspaceError("draft_role_proposal_invalid", 409)
-        if existing_is_role and not cache_matches:
-            raise WorkspaceError("draft_role_proposal_invalid", 409)
+            if not cache_matches:
+                raise WorkspaceError("draft_role_proposal_invalid", 409)
+            if not existing_is_role:
+                self._validate_endpoint_preview(session, existing)
+                return deepcopy(existing)
         revalidate_cached_role = existing_is_role and cache_matches
         trip_replan = any(row.type == "replan_trip" for row in session.draft)
         if cache_matches and not revalidate_cached_role:
@@ -2292,6 +2310,8 @@ class ProductService(PlacesServiceMixin, CopilotServiceMixin):
                     f"Your changes can be saved separately. The existing weather alert remains on {remaining}. "
                     "The full trip still needs attention."
                 )
+        if self._roles_only(session):
+            _attach_role_proposal_integrity(proposal, mutation_token)
         if publish:
             self.workspace.set_proposal(session, proposal, expected_revision)
         return proposal
