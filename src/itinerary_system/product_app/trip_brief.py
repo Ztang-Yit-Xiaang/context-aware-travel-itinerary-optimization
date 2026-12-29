@@ -15,7 +15,7 @@ from .california_places import BRIEF_ALIASES as PLACES
 from .california_places import INDOOR_VISITS, OPEN_DAY_STOPS
 from .california_places import PLACES as CATALOG
 from .choice_learning import THEMES, TOPIC_LABELS, weather_scenario
-from .copilot_answers import TasteEvidence
+from .copilot_answers import TasteEvidence, looks_like_plan_question
 from .models import CopilotIntentV1, CopilotIntentV2, CopilotInterpretationV1, CopilotInterpretationV2
 from .persistence import run_blocking_to_completion
 from .travel_preferences import _SITUATIONAL, PreferenceEvent, TravelProfile, _local_signals, dialogue_evidence
@@ -37,9 +37,26 @@ def personal_brief(message):
         re.I,
     ):
         return message
-    if len(DAY.findall(message)) >= 2 and "\n" in message and DAY.match(message):
-        return message
-    return None
+    # The chat box also accepts schedules copied with a title, endpoints,
+    # departure or pace above the day list. Count actual rows, not references
+    # like "move Yosemite from Day 3 to Day 2". Keep the header for validation.
+    if "\n" not in message:
+        return None
+    lines = [line.strip() for line in message.splitlines() if line.strip()]
+    days = {m[1] or m[2] for line in lines if (m := DAY.match(line))}
+    if len(days) < 2:
+        return None
+    for line in lines:
+        if DAY.match(line):
+            continue
+        if looks_like_plan_question(line) or re.match(
+            r"^(?:please\s+)?(?:review|compare|evaluate|edit|modify|change|move|remove|replace|swap|delete)\b"
+            r"|^(?:请|請|帮我|幫我)?(?:检查|檢查|比较|比較|评价|評價|修改|更改|移除|删除|刪除|替换|替換)",
+            line,
+            re.I,
+        ):
+            return None
+    return message
 
 
 class _Input(BaseModel):
