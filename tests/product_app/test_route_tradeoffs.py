@@ -546,7 +546,10 @@ def test_fixed_visit_scope_requires_every_day_and_no_unchecked_site():
     assert _unvisited_sites(comparison) == {park, castle}
 
 
-def test_fixed_catalog_venue_can_start_a_comparison_without_unrelated_park_news():
+def test_fixed_catalog_venue_can_start_a_comparison_without_unrelated_park_news(monkeypatch):
+    from test_plan_rules_after_edits import Trip, _open_official_sources
+
+    from itinerary_system.product_app import trip_replanner
     from itinerary_system.product_app.trip_planning import IndoorTripParameters
     from itinerary_system.product_app.trip_replanner import _unvisited_sites
 
@@ -571,6 +574,23 @@ def test_fixed_catalog_venue_can_start_a_comparison_without_unrelated_park_news(
     }
     # Day two still needs suggestions. Its candidates can require either page.
     assert not _unvisited_sites(IndoorTripParameters(total_days=2, **visit))
+
+    def read(**scope):
+        assert scope["highway"] and not scope["big_sur"] and not scope["hearst"]
+        return _open_official_sources(**scope)
+
+    monkeypatch.setattr(trip_replanner, "read_official_sources", read)
+    trip = Trip()
+    params = IndoorTripParameters(total_days=1, **visit)
+    proposal = trip.preview({"type": "replan_trip", "target": "trip", "parameters": params.model_dump()})
+    assert proposal["state"] == "eligible"
+    bundle = proposal["runtime_execution"]["planning_bundle"]
+    assert [row["source_id"] for row in bundle["official_sources"]] == ["highway_1"]
+    trip_replanner.validate_planning_bundle(trip.plan, bundle)
+    _check_scope_in_client(proposal, [{**bundle, "official_sources": []}])
+    trip.accept()
+    assert trip.plan["sequence"] == [stop]
+    assert trip.compiler._planning_baseline_bundle["parameters"]["day_time_limit"] == 240
 
 
 def _check_scope_in_client(proposal, invalid):
@@ -641,6 +661,80 @@ def test_whole_trip_evidence_rejects_unbound_scope_and_missing_bulletins(monkeyp
         with pytest.raises(WorkspaceError, match="trip_planning_official_evidence_mismatch"):
             trip_replanner.validate_planning_bundle(trip.plan, bundle, restoring_accepted=True)
     _check_scope_in_client(proposal, invalid)
+
+
+def test_fixed_visits_check_the_road_and_refuse_missing_destination_evidence(monkeypatch):
+    import io
+    import urllib.response
+
+    from test_plan_rules_after_edits import Trip
+
+    from itinerary_system.product_app import trip_replanner
+    from itinerary_system.product_app.official_travel import OFFICIAL_URLS
+    from itinerary_system.product_app.trip_planning import PersonalTripParameters
+
+    calls = []
+    unavailable = {"big_sur_park", "hearst_castle"}
+
+    def read(request, timeout):
+        key = next(k for k, url in OFFICIAL_URLS.items() if url == request.full_url)
+        calls.append(key)
+        if key in unavailable:
+            raise TimeoutError()
+        assert key == "highway_1"
+        page = b"<p>Latest reported: SR 1</p><p>[IN THE CENTRAL CALIFORNIA AREA]</p><p>SR 1 is closed in Monterey.</p>"
+        return urllib.response.addinfourl(io.BytesIO(page), {}, request.full_url, 200)
+
+    monkeypatch.setattr("urllib.request.build_opener", lambda *_: SimpleNamespace(open=read))
+    trip = Trip()
+
+    def visit(stop):
+        request = PersonalTripParameters(
+            start_city="San Francisco",
+            end_city="San Francisco",
+            total_days=1,
+            required_place_ids=[stop],
+            visit_days={stop: 1},
+            visit_minutes={},
+            pace="active",
+            verify_official=True,
+        )
+        return {"type": "replan_trip", "target": "trip", "parameters": request.model_dump()}
+
+    parent = trip.plan
+    proposal = trip.preview(visit("golden_gate_bridge"))
+    assert calls == ["highway_1"] and proposal["state"] == "eligible"
+    record = proposal["runtime_execution"]["planning_bundle"]
+    assert record["official_scope"] == "fixed-visits-v1"
+    assert record["enforced_avoid_big_sur"] and record["official_sources"][0]["big_sur_highway_closure"]
+    assert {"pfeiffer_big_sur_state_park", "hearst_castle"} <= set(record["excluded_stop_ids"])
+    invalid = []
+    changed = [{**record["official_sources"][0], "excerpt": "different bulletin"}]
+    for changes in ({"official_sources": []}, {"official_sources": changed}, {"excluded_stop_ids": []}):
+        crossed = {**record, **changes}
+        del crossed["content_hash"]
+        crossed["content_hash"] = trip_replanner._hash(crossed)
+        with pytest.raises(WorkspaceError, match="trip_planning_official_evidence_mismatch"):
+            trip_replanner.validate_planning_bundle(parent, crossed)
+        invalid.append(crossed)
+    _check_scope_in_client(proposal, invalid)
+    trip.accept()
+    compiler = trip.compiler
+    assert compiler._planning_baseline_bundle["content_hash"] == record["content_hash"]
+    assert not {"pfeiffer_big_sur_state_park", "hearst_castle"} & compiler._candidates.keys()
+
+    for place, source in (
+        ("pfeiffer_big_sur_state_park", "big_sur_park"),
+        ("hearst_castle", "hearst_castle"),
+        ("uc_berkeley", "highway_1"),
+    ):
+        if source == "highway_1":
+            unavailable.add(source)
+        calls.clear()
+        with pytest.raises(WorkspaceError, match="official_source_unavailable"):
+            compiler.compile([visit(place)], accepted_plan_id=compiler.parent_plan_id)
+        assert calls[-1] == source
+    assert trip.plan["sequence"] == ["golden_gate_bridge"]
 
 
 def _personal_trip(tmp_path, monkeypatch, length):

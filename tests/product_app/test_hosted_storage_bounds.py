@@ -81,9 +81,9 @@ class _StraightRoads:
 
 
 def _open_official_sources(
-    *, big_sur, hearst, channel_islands=False, redwood=False, yosemite=False, visitor_access=False
+    *, big_sur, hearst, channel_islands=False, redwood=False, yosemite=False, visitor_access=False, highway=False
 ):
-    names = (["big_sur_park"] if big_sur else []) + (["highway_1"] if big_sur or visitor_access else [])
+    names = (["big_sur_park"] if big_sur else []) + (["highway_1"] if big_sur or visitor_access or highway else [])
     names += ["hearst_castle"] if hearst else []
     assert not (channel_islands or redwood or yosemite or visitor_access)
     return [

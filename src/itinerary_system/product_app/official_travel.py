@@ -97,8 +97,9 @@ def read_official_sources(
     redwood: bool = False,
     yosemite: bool = False,
     visitor_access: bool = False,
+    highway: bool = False,
 ) -> list[dict]:
-    names = (["big_sur_park"] if big_sur else []) + (["highway_1"] if big_sur or visitor_access else [])
+    names = (["big_sur_park"] if big_sur else []) + (["highway_1"] if big_sur or visitor_access or highway else [])
     if hearst:
         names.append("hearst_castle")
     if channel_islands:
