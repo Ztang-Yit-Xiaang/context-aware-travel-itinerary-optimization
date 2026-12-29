@@ -2113,6 +2113,29 @@ def demo_visit_turn(context, history, message):
     )
 
 
+def registered_day_swap(context, message: str) -> bool:
+    """Recognize a registered pair and a matching day without authorizing an edit."""
+    from .copilot import request_edit_text
+    from .copilot_fidelity import named_places
+
+    day = _question_day(context, message)
+    if day is None or day not in context.allowed_days:
+        return False
+    # Only the local matcher sees the text without its day and preservation note.
+    # The typed reader still receives every clause.
+    edit = re.sub(rf"\b(?:on\s+)?{_DAY}\b|{_ZH_DAY}的?", " ", request_edit_text(message), count=1, flags=re.I)
+    swap = demo_visit_turn(context, (), edit.strip(" \n,，.。:："))
+    return bool(
+        swap
+        and swap.action == "replace_registered"
+        and named_places(context, message) == {swap.target_stop_id, swap.place_name}
+        and any(
+            row["stop_id"] == swap.target_stop_id and row["day"] == day
+            for row in context.capabilities["stop_positions"]
+        )
+    )
+
+
 def dialogue_edit(context, reading, facts, message):
     """Resolve a single reference against the accepted plan before offering a typed preview."""
     from .copilot_relative_duration import MAX_MINUTES, MIN_MINUTES, current_visit_minutes

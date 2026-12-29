@@ -49,7 +49,7 @@ def _sha256_text(value: str) -> str:
 
 
 @cache
-def _current_service_context() -> dict[str, object]:
+def _live_workspace():
     registry = ProductRunRegistry(ROOT, ROOT / "configs/product_app_registry.json")
     with TemporaryDirectory(prefix="copilot-context-unit-") as directory:
         service = ProductService(registry, Path(directory), copilot=DeterministicCopilotAdapter())
@@ -57,8 +57,13 @@ def _current_service_context() -> dict[str, object]:
         service.workspace.select(
             session, {"expected_revision": 0, "selected_day": 5, "selected_stop_id": verifier.TARGET}
         )
-        # The provider receives the compact record, not the full local context.
-        context = json.loads(json.dumps(_provider_context_record(service.copilot_context(session))))
+        return service.copilot_context(session)
+
+
+@cache
+def _current_service_context() -> dict[str, object]:
+    # The provider receives the compact record, not the full local context.
+    context = json.loads(json.dumps(_provider_context_record(_live_workspace())))
     context["session_id"] = SESSION_ID
     return context
 
@@ -331,6 +336,42 @@ def test_combined_live_profile_is_exact_and_one_attempt_only() -> None:
         live._provider_request_authorization(json.dumps(request).encode())
 
 
+def test_combined_live_profile_binds_current_resolved_edits_and_compact_capabilities():
+    from itinerary_system.product_app.copilot import request_semantic_guard
+    from itinerary_system.product_app.copilot_prompt import build
+
+    context = _live_workspace()
+    parsed = request_semantic_guard(context, live.COMBINED_PROMPT)
+    assert parsed is not None and [intent.type for intent in parsed.intents] == ["replace_nearby", "set_stop_duration"]
+    prompt = build(context, [], live.COMBINED_PROMPT, resolved_stop_edits=parsed.intents)
+    request = {**_request(), "input": prompt.input}
+    actual = live._provider_request_authorization(json.dumps(request))
+    _, checked, _ = verifier._verify_provider_records(_provider_document([_record(request)]))
+    assert actual["workspace_context"] == checked
+    assert len(checked["capabilities"]["executable_combinations"]) == 2
+    assert checked["resolved_stop_edit_intents"][1]["parameters"]["duration"]["preferred_minutes"] == 90
+
+    # The shorter list is specific to this prompt. It isn't permission to change
+    # a bound value, carry over a different action, or reintroduce a redundant row.
+    for change in ("minutes", "missing", "capabilities", "profile"):
+        mutated = copy.deepcopy(checked)
+        prompt_text = live.COMBINED_PROMPT
+        if change == "minutes":
+            mutated["resolved_stop_edit_intents"][1]["parameters"]["duration"]["preferred_minutes"] = 91
+        elif change == "missing":
+            mutated["resolved_stop_edit_intents"].pop(0)
+        elif change == "capabilities":
+            mutated["capabilities"]["executable_combinations"] = _context()["capabilities"]["executable_combinations"]
+        else:
+            prompt_text = live.APPROVED_PROMPT
+        edited = _request(mutated)
+        edited["input"] = edited["input"].replace(live.APPROVED_PROMPT, prompt_text)
+        with pytest.raises(live.LiveE2E1Error, match="e2e1_live_provider_context"):
+            live._provider_request_authorization(json.dumps(edited))
+        with pytest.raises(verifier.LiveE2E1VerificationError, match="e2e1_live_provider_context"):
+            verifier._verify_provider_records(_provider_document([_record(edited)]))
+
+
 def test_combined_verifier_binds_every_clause_and_local_highlights(recorded_runtime_inputs) -> None:
     interpretation = json.loads(
         (
@@ -426,7 +467,30 @@ def current_combined_mutation():
     ]
     response = {
         "operations": operations,
-        "session": {"revision": 2, "draft": copy.deepcopy(operations)},
+        "session": {
+            "revision": 2,
+            "draft": copy.deepcopy(operations),
+            "session_id": "current",
+            "accepted_plan_id": "parent",
+        },
+        "draft_impact": {
+            "schema_version": "product-draft-impact-preview-v1",
+            "session_id": "current",
+            "session_revision": 2,
+            "parent_plan_id": "parent",
+            "parent_plan_content_hash": "parent_hash",
+            "certification_status": "not_certified",
+            "is_certified": False,
+            "operations": [
+                {
+                    **{k: op[k] for k in ("operation_id", "type", "target")},
+                    "preview_executable": True,
+                    "blocking_codes": [],
+                }
+                for op in operations
+            ],
+            "summary": {"can_run_evaluated_preview": True, "operation_count": 2, "blocking_codes": []},
+        },
         "mutation_receipt": {
             "action": "operations",
             "committed_revision": 2,
@@ -438,8 +502,26 @@ def current_combined_mutation():
     return {"request": request, "response": response}
 
 
+def test_single_swap_must_bind_the_returned_draft_and_receipt(current_combined_mutation) -> None:
+    request = current_combined_mutation["request"]
+    request.update(request.pop("operations")[0])
+    response = current_combined_mutation["response"]
+    response["operation"] = response.pop("operations")[0]
+    response["session"]["draft"].pop()
+    response["draft_impact"]["operations"].pop()
+    response["draft_impact"]["summary"]["operation_count"] = 1
+    receipt = response["mutation_receipt"]
+    receipt["request_sha256"] = verifier._canonical_sha256({"action": "operations", "payload": request})
+    assert verifier._verify_draft_mutation(request, response, expected_revision=1, combined=False) == [
+        response["operation"]
+    ]
+    response["session"]["draft"] = []
+    with pytest.raises(verifier.LiveE2E1VerificationError, match="e2e1_live_staging_invalid"):
+        verifier._verify_draft_mutation(request, response, expected_revision=1, combined=False)
+
+
 def test_combined_current_mutation_envelope_matches_server_receipt(current_combined_mutation) -> None:
-    verifier._verify_combined_mutation(**current_combined_mutation, expected_revision=1)
+    verifier._verify_draft_mutation(**current_combined_mutation, expected_revision=1, combined=True)
 
 
 @pytest.mark.parametrize(
@@ -447,6 +529,10 @@ def test_combined_current_mutation_envelope_matches_server_receipt(current_combi
     [
         pytest.param(("request", "unexpected"), True, id="request_extra"),
         pytest.param(("response", "unexpected"), True, id="response_extra"),
+        pytest.param(("response", "draft_impact", "is_certified"), True, id="premature_certificate"),
+        pytest.param(("response", "draft_impact", "session_id"), "unrelated", id="foreign_impact"),
+        pytest.param(("response", "draft_impact", "operations", 0, "target"), "unrelated", id="wrong_target"),
+        pytest.param(("response", "draft_impact", "summary", "operation_count"), 1, id="wrong_impact_count"),
         pytest.param(("request", "mutation_id"), "mutation_bad", id="nonce_short"),
         pytest.param(("request", "mutation_id"), "mutation_" + "A" * 32, id="nonce_uppercase"),
         pytest.param(("request", "mutation_id"), 123, id="nonce_type"),
@@ -470,7 +556,7 @@ def test_combined_current_mutation_rejects_tampering(current_combined_mutation, 
         target = target[key]
     target[path[-1]] = value
     with pytest.raises(verifier.LiveE2E1VerificationError, match="e2e1_live_combined_staging_invalid"):
-        verifier._verify_combined_mutation(**current_combined_mutation, expected_revision=1)
+        verifier._verify_draft_mutation(**current_combined_mutation, expected_revision=1, combined=True)
 
 
 @pytest.mark.parametrize(
@@ -480,6 +566,7 @@ def test_combined_current_mutation_rejects_tampering(current_combined_mutation, 
         pytest.param(("response", "mutation_receipt"), id="legacy_response"),
         pytest.param(("response", "mutation_receipt", "mutation_id"), id="receipt_nonce"),
         pytest.param(("response", "mutation_receipt", "action"), id="receipt_action"),
+        pytest.param(("response", "draft_impact"), id="draft_impact"),
         pytest.param(("response", "mutation_receipt", "request_sha256"), id="receipt_digest"),
         pytest.param(("response", "mutation_receipt", "expected_revision"), id="receipt_expected"),
         pytest.param(("response", "mutation_receipt", "committed_revision"), id="receipt_committed"),
@@ -491,7 +578,7 @@ def test_combined_current_mutation_requires_complete_envelope(current_combined_m
         target = target[key]
     del target[path[-1]]
     with pytest.raises(verifier.LiveE2E1VerificationError, match="e2e1_live_combined_staging_invalid"):
-        verifier._verify_combined_mutation(**current_combined_mutation, expected_revision=1)
+        verifier._verify_draft_mutation(**current_combined_mutation, expected_revision=1, combined=True)
 
 
 @pytest.mark.parametrize("revision", [True, 1.0, -1, 2], ids=["bool", "float", "negative", "other_context"])
@@ -505,7 +592,7 @@ def test_combined_current_mutation_rejects_self_consistent_wrong_revision(curren
     )
     response["session"]["revision"] = revision + 1
     with pytest.raises(verifier.LiveE2E1VerificationError, match="e2e1_live_combined_staging_invalid"):
-        verifier._verify_combined_mutation(request, response, expected_revision=1)
+        verifier._verify_draft_mutation(request, response, expected_revision=1, combined=True)
 
 
 @pytest.mark.parametrize("mutation", ["payload_only", "nonce_omitted", "wrong_action", "changed_operation"])
@@ -525,7 +612,7 @@ def test_combined_current_mutation_hash_binds_action_and_entire_payload(current_
     else:
         request["operations"][1]["parameters"]["duration"]["preferred_minutes"] = 91
     with pytest.raises(verifier.LiveE2E1VerificationError, match="e2e1_live_combined_staging_invalid"):
-        verifier._verify_combined_mutation(request, response, expected_revision=1)
+        verifier._verify_draft_mutation(request, response, expected_revision=1, combined=True)
 
 
 def test_historical_combined_paid_bundle_rejects_legacy_mutation_envelope(
@@ -552,18 +639,25 @@ def test_historical_combined_paid_bundle_rejects_legacy_mutation_envelope(
         "interpretation": interpretation,
     }
     events = verifier._sse_events(_sse_raw())
+    conversation_id = "conversation_" + "1" * 32
     events[-1]["payload"]["turn"] = turn
+    events[-1]["payload"]["session"] = {"conversation_id": conversation_id}
     sse = "\n\n".join(f"data: {json.dumps(event)}" for event in events) + "\n\n"
     mutation = copy.deepcopy(current_combined_mutation)
     # The current complete envelope is valid before removing only its legacy-missing fields.
-    verifier._verify_combined_mutation(**mutation, expected_revision=1)
+    verifier._verify_draft_mutation(**mutation, expected_revision=1, combined=True)
     del mutation["request"]["mutation_id"]
     del mutation["response"]["mutation_receipt"]
     for name, endpoint, payload, response_text in (
         (
             "copilot",
             "copilot/messages",
-            {"expected_revision": 1, "client_message_id": CLIENT_MESSAGE_ID, "message": live.COMBINED_PROMPT},
+            {
+                "expected_revision": 1,
+                "client_message_id": CLIENT_MESSAGE_ID,
+                "conversation_id": conversation_id,
+                "message": live.COMBINED_PROMPT,
+            },
             sse,
         ),
         ("draft", "draft/operations", mutation["request"], json.dumps(mutation["response"])),
@@ -1048,7 +1142,7 @@ def test_live_assessed_metrics_bind_the_saved_plan_assessment_and_its_arithmetic
     }
     identity = {"planId": "child", "planContentHash": "child_hash"}
     snapshot = {
-        "scope": {**identity, "evaluationId": "certificate", "assessmentHash": "assessment_hash"},
+        "scope": {**identity, "evaluationId": "certificate", "assessmentHash": "assessment_hash", "checks": "checked"},
         "metrics": [
             {"scope": dict(identity), "label": label, "value": value}
             for label, value in (
@@ -1061,7 +1155,11 @@ def test_live_assessed_metrics_bind_the_saved_plan_assessment_and_its_arithmetic
         ],
     }
     verifier._verify_visible_metrics(snapshot, proposal)
-    for field, value in (("assessmentHash", "foreign_assessment"), ("evaluationId", "foreign_certificate")):
+    for field, value in (
+        ("checks", "notes"),
+        ("assessmentHash", "foreign_assessment"),
+        ("evaluationId", "foreign_certificate"),
+    ):
         forged = copy.deepcopy(snapshot)
         forged["scope"][field] = value
         with pytest.raises(verifier.LiveE2E1VerificationError, match="metrics_identity_mismatch"):
@@ -1071,6 +1169,13 @@ def test_live_assessed_metrics_bind_the_saved_plan_assessment_and_its_arithmetic
         forged["metrics"][index]["value"] = "Wrong value"
         with pytest.raises(verifier.LiveE2E1VerificationError, match="metrics_values_mismatch"):
             verifier._verify_visible_metrics(forged, proposal)
+    incomplete = copy.deepcopy(proposal)
+    incomplete["geography_plan"]["stops"] = {"features": [{"properties": {}}]}
+    with pytest.raises(verifier.LiveE2E1VerificationError, match="metrics_identity_mismatch"):
+        verifier._verify_visible_metrics(snapshot, incomplete)
+    with_notes = copy.deepcopy(snapshot)
+    with_notes["scope"]["checks"] = "notes"
+    verifier._verify_visible_metrics(with_notes, incomplete)
     for path, value in (
         (("weather", "mean"), 0.2),
         (("preservation", "rate"), 0.75),

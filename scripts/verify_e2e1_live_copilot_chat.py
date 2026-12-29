@@ -23,6 +23,7 @@ if str(SCRIPT_ROOT) not in sys.path:
     sys.path.insert(0, str(SCRIPT_ROOT))
 
 from e2e1_source_universe import live_source_inputs  # noqa: E402 - standalone script path bootstrap
+from verify_e2e1_vertical_slice import expanded_geography  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE_ROOT = ROOT / "src"
@@ -120,6 +121,7 @@ HISTORICAL_CONTEXT_KEYS = {
 }
 CONTEXT_KEYS = HISTORICAL_CONTEXT_KEYS | {"accepted_plan_content_hash", "capabilities", "conversation_memory"}
 EXPECTED_NORMALIZED_CONTEXT_SHA256 = "6fbe0fc0ff87c9073e75d645f6927de55fdb9763ce3f84acc95cb913cad08164"
+EXPECTED_BOUND_CONTEXT_SHA256 = "4b5d4b4e9af607850c80683ae170daab92b6a2747cabbbc85812f8d4152269d5"
 AUTHORIZED_HISTORICAL_NORMALIZED_CONTEXT_SHA256 = {
     "9e11b56b6d6e61481f9f4cc55ef6210d7303fa25dd6ea124ae2579ad79f3eb62",
 }
@@ -340,12 +342,14 @@ def _provider_request_context(
         user_request = json.loads(match.group(3))
     except json.JSONDecodeError as error:
         raise LiveE2E1VerificationError("e2e1_live_provider_input_invalid") from error
+    bound = user_request == COMBINED_PROMPT and isinstance(context, dict) and "resolved_stop_edit_intents" in context
+    expected_keys = CONTEXT_KEYS | {"resolved_stop_edit_intents"} if bound else CONTEXT_KEYS
     _require(
         isinstance(context, dict)
         and (
             (
                 context.get("schema_version") == "copilot-context-v2"
-                and set(context) == CONTEXT_KEYS
+                and set(context) == expected_keys
                 and request.get("instructions") == DEVELOPER_INSTRUCTIONS
                 and request.get("text") == {"verbosity": "low", "format": expected_format}
             )
@@ -394,7 +398,8 @@ def _provider_request_context(
     _require(
         (
             context["schema_version"] == "copilot-context-v2"
-            and normalized_context_sha256 == EXPECTED_NORMALIZED_CONTEXT_SHA256
+            and normalized_context_sha256
+            == (EXPECTED_BOUND_CONTEXT_SHA256 if bound else EXPECTED_NORMALIZED_CONTEXT_SHA256)
         )
         or (
             allow_historical_schema
@@ -491,42 +496,42 @@ def _verify_current_context_extensions(context: dict[str, Any]) -> None:
     # attributes before the repair, same-day order after it, one evaluation.
     # The 2026-12-03 merge of the deployed snapshot adds cross-day moves to the
     # atomic row and publishes a separate single-stop removal row.
-    _require(
-        caps["executable_combinations"]
-        == [
-            {
-                "operations": [
-                    "add_candidate",
-                    "keep_stop",
-                    "move_day",
-                    "replace_nearby",
-                    "set_stop_duration",
-                    "set_stop_order",
-                    "set_stop_role",
-                    "set_stop_time_window",
-                ],
-                "cardinality": 32,
-            },
-            {"operations": ["remove_stop"], "cardinality": 1},
-            {
-                "operations": [
-                    "add_candidate",
-                    "keep_stop",
-                    "lock_stop",
-                    "move_day",
-                    "remove_stop",
-                    "replace_nearby",
-                    "set_stop_duration",
-                    "set_stop_order",
-                    "set_stop_role",
-                    "set_stop_time_window",
-                ],
-                "cardinality": 32,
-            },
-            {"operations": ["replan_trip"], "cardinality": 1},
-        ],
-        code,
-    )
+    combinations = [
+        {
+            "operations": [
+                "add_candidate",
+                "keep_stop",
+                "move_day",
+                "replace_nearby",
+                "set_stop_duration",
+                "set_stop_order",
+                "set_stop_role",
+                "set_stop_time_window",
+            ],
+            "cardinality": 32,
+        },
+        {"operations": ["remove_stop"], "cardinality": 1},
+        {
+            "operations": [
+                "add_candidate",
+                "keep_stop",
+                "lock_stop",
+                "move_day",
+                "remove_stop",
+                "replace_nearby",
+                "set_stop_duration",
+                "set_stop_order",
+                "set_stop_role",
+                "set_stop_time_window",
+            ],
+            "cardinality": 32,
+        },
+        {"operations": ["replan_trip"], "cardinality": 1},
+    ]
+    if "resolved_stop_edit_intents" in context:
+        # The combined prompt omits only rows contained in the atomic row.
+        combinations = combinations[2:]
+    _require(caps["executable_combinations"] == combinations, code)
     _require(
         type(caps["executable_combinations"][-1]["cardinality"]) is int
         and caps["operations"]["replan_trip"] == {"enabled": True, "preview_executable": True, "blocking_code": None},
@@ -1000,6 +1005,16 @@ def _verify_assessed_visible_metrics(
     """Bind the assessed metric strip to the child plan, its certificate and its saved-plan assessment."""
     assessment = proposal["repair"].get("plan_assessment")
     certificate = (proposal.get("runtime_execution") or {}).get("evaluation_certificate") or {}
+    # The traveler-facing badge is part of the same identity-bound UI snapshot.
+    status = certificate.get("evaluation_status")
+    checks = {"PASSED": "checked", "FAILED": "review", "PASSED_WITH_WARNINGS": "notes"}.get(status, "unknown")
+    if checks == "checked" and isinstance(assessment, dict):
+        visits = proposal["geography_plan"].get("stops", {}).get("features", [])
+        weather = assessment.get("weather", {})
+        if weather.get("state") != "complete" or any(
+            type(s["properties"].get("inspector_metadata", {}).get("weather_feasible")) is not bool for s in visits
+        ):
+            checks = "notes"
     _require(
         isinstance(assessment, dict)
         and assessment.get("schema_version") == "plan-assessment-v1"
@@ -1012,7 +1027,12 @@ def _verify_assessed_visible_metrics(
         and certificate.get("plan_id") == proposal["child_plan_id"]
         and certificate.get("plan_content_hash") == proposal["child_plan_content_hash"]
         and snapshot.get("scope")
-        == {**identity, "evaluationId": proposal["certificate_id"], "assessmentHash": assessment.get("content_hash")},
+        == {
+            **identity,
+            "evaluationId": proposal["certificate_id"],
+            "assessmentHash": assessment.get("content_hash"),
+            "checks": checks,
+        },
         "e2e1_live_visible_metrics_identity_mismatch",
     )
     rows = snapshot.get("metrics", [])
@@ -1201,13 +1221,16 @@ def _verify_runtime_execution(proposal: dict[str, Any]) -> dict[str, Any]:
     return receipt
 
 
-def _verify_combined_mutation(request: dict[str, Any], response: dict[str, Any], *, expected_revision: int) -> None:
-    code = "e2e1_live_combined_staging_invalid"
+def _verify_draft_mutation(
+    request: dict[str, Any], response: dict[str, Any], *, expected_revision: int, combined: bool
+) -> list[dict[str, Any]]:
+    code = "e2e1_live_combined_staging_invalid" if combined else "e2e1_live_staging_invalid"
+    payload_fields = {"operations"} if combined else {"type", "target", "parameters", "source"}
+    operation_field = "operations" if combined else "operation"
     _require(
-        set(request) == {"expected_revision", "operations", "mutation_id"}
-        and set(response) == {"operations", "session", "mutation_receipt"}
-        and isinstance(request["operations"], list)
-        and isinstance(response["operations"], list)
+        set(request) == {"expected_revision", "mutation_id", *payload_fields}
+        and set(response) == {operation_field, "session", "mutation_receipt", "draft_impact"}
+        and (not combined or isinstance(request["operations"], list) and isinstance(response["operations"], list))
         and isinstance(request["mutation_id"], str)
         and re.fullmatch(r"mutation_[0-9a-f]{32}", request["mutation_id"]) is not None
         and type(expected_revision) is int
@@ -1233,6 +1256,42 @@ def _verify_combined_mutation(request: dict[str, Any], response: dict[str, Any],
         and session["revision"] == receipt["committed_revision"],
         code,
     )
+    operations = response["operations"] if combined else [response["operation"]]
+    impact = response["draft_impact"]
+    # Staging can promise a preview, never a certificate. Bind its ordered rows
+    # to the committed draft before checking the independently evaluated child.
+    _require(
+        len(operations) == (2 if combined else 1)
+        and (not combined or len(request["operations"]) == len(operations))
+        and session.get("draft") == operations
+        and isinstance(impact, dict)
+        and impact.get("schema_version") == "product-draft-impact-preview-v1"
+        and bool(session.get("session_id"))
+        and impact.get("session_id") == session["session_id"]
+        and bool(session.get("accepted_plan_id"))
+        and impact.get("parent_plan_id") == session["accepted_plan_id"]
+        and type(impact.get("session_revision")) is int
+        and impact["session_revision"] == session["revision"]
+        and impact.get("certification_status") == "not_certified"
+        and impact.get("is_certified") is False
+        and isinstance(impact.get("operations"), list)
+        and len(impact["operations"]) == len(operations)
+        and all(
+            isinstance(row, dict)
+            and isinstance(op, dict)
+            and all(row.get(k) and row[k] == op.get(k) for k in ("operation_id", "type", "target"))
+            and row.get("preview_executable") is True
+            and row.get("blocking_codes") == []
+            for row, op in zip(impact["operations"], operations, strict=True)
+        )
+        and isinstance(impact.get("summary"), dict)
+        and impact["summary"].get("can_run_evaluated_preview") is True
+        and type(impact["summary"].get("operation_count")) is int
+        and impact["summary"]["operation_count"] == len(operations)
+        and impact["summary"].get("blocking_codes") == [],
+        code,
+    )
+    return operations
 
 
 def _verify_bundle(root: Path, manifest: dict[str, Any]) -> None:
@@ -1310,7 +1369,11 @@ def _verify_bundle(root: Path, manifest: dict[str, Any]) -> None:
         "e2e1_live_product_prompt_mismatch",
     )
     _require(
-        set(copilot_request) == {"expected_revision", "client_message_id", "message"}
+        set(copilot_request) == {"expected_revision", "client_message_id", "conversation_id", "message"}
+        and isinstance(copilot_request["conversation_id"], str)
+        and re.fullmatch(r"conversation_[0-9a-f]{32}", copilot_request["conversation_id"])
+        and copilot_request["conversation_id"] == copilot_response["session"].get("conversation_id")
+        and type(copilot_request["expected_revision"]) is int
         and copilot_request["expected_revision"] == provider_context["session_revision"]
         and copilot_request["client_message_id"] == turn["client_message_id"]
         and turn == stored_turn,
@@ -1320,9 +1383,9 @@ def _verify_bundle(root: Path, manifest: dict[str, Any]) -> None:
     _require(turn["interpretation"] == interpretation, "e2e1_live_turn_projection_mismatch")
     _verify_approved_interpretation(provider_projection, interpretation, prompt=prompt)
 
-    if combined:
-        _verify_combined_mutation(draft_request, draft_response, expected_revision=provider_context["session_revision"])
-    operations = draft_response["operations"] if combined else [draft_response["operation"]]
+    operations = _verify_draft_mutation(
+        draft_request, draft_response, expected_revision=provider_context["session_revision"], combined=combined
+    )
     operation = operations[0]
     draft_operations = draft_request["operations"] if combined else [draft_request]
     first_request = draft_operations[0]
@@ -1334,12 +1397,6 @@ def _verify_bundle(root: Path, manifest: dict[str, Any]) -> None:
         "e2e1_live_draft_binding_invalid",
     )
     if combined:
-        _require(
-            len(draft_operations) == len(operations) == 2
-            and draft_response["session"]["draft"] == operations
-            and draft_response["session"]["revision"] == draft_request["expected_revision"] + 1,
-            "e2e1_live_combined_staging_invalid",
-        )
         for requested, staged in zip(draft_operations, operations, strict=True):
             _require(
                 all(staged.get(key) == value for key, value in requested.items()) and requested["source"] == "copilot",
@@ -1363,10 +1420,17 @@ def _verify_bundle(root: Path, manifest: dict[str, Any]) -> None:
             "e2e1_live_combined_controls_invalid",
         )
     _require(
-        preview_request == {"expected_revision": draft_response["session"]["revision"]},
+        set(preview_request) == {"expected_revision", "include_edit_review"}
+        and preview_request["include_edit_review"] is True
+        and type(preview_request["expected_revision"]) is int
+        and preview_request["expected_revision"] == draft_response["session"]["revision"],
         "e2e1_live_preview_request_invalid",
     )
     proposal = preview_response["session"]["proposal"]
+    _require(
+        draft_response["draft_impact"].get("parent_plan_content_hash") == proposal["parent_plan_content_hash"],
+        "e2e1_live_draft_parent_mismatch",
+    )
     _require(
         proposal["compiled_request"]["operations"]
         == [{key: value for key, value in row.items() if key != "created_at"} for row in operations],
@@ -1430,7 +1494,7 @@ def _verify_bundle(root: Path, manifest: dict[str, Any]) -> None:
         <= received,
         "e2e1_live_runtime_not_current_request",
     )
-    geography = proposal["geography_plan"]
+    geography = expanded_geography(proposal["geography_plan"], preview_response)
     digest = _independent_geometry_hash(geography)
     _require(
         geography["plan_id"] == receipt["child_plan_id"]
@@ -1456,12 +1520,14 @@ def _verify_bundle(root: Path, manifest: dict[str, Any]) -> None:
         and reload_http["response_body_sha256"] == _hash_text(reload_http["response_body_utf8"]),
         "e2e1_live_reload_http_binding_invalid",
     )
-    restored = json.loads(reload_http["response_body_utf8"])["session"]
+    reload_payload = json.loads(reload_http["response_body_utf8"])
+    restored = reload_payload["session"]
     _require(
         restored["session_id"] == copilot_session_id
         and restored["selected_stop_id"] == preview_response["session"]["selected_stop_id"] == CANDIDATE
         and restored["proposal"]["runtime_execution"] == receipt
-        and _independent_geometry_hash(restored["proposal"]["geography_plan"]) == digest,
+        and _independent_geometry_hash(expanded_geography(restored["proposal"]["geography_plan"], reload_payload))
+        == digest,
         "e2e1_live_restore_binding_invalid",
     )
     _verify_acceptance_observation(
@@ -1967,6 +2033,10 @@ def _verify_acceptance_observation(
         }
         and observation["schema_version"] == "e2e1-live-acceptance-observation-v1"
         and observation["session_id"] == initial_session_id == session_id
+        and all(
+            state.get("conversation_id") == initial_payload["session"].get("conversation_id")
+            for state in sessions.values()
+        )
         and observation["accepted_plan_checkpoints"] == expected
         and set(expected.values()) == {proposal["parent_plan_id"]}
         and observation["initial_plan_id"] == observation["preview_parent_id"] == proposal["parent_plan_id"]

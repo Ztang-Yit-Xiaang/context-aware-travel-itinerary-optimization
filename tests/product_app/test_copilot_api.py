@@ -128,6 +128,82 @@ def test_named_swap_prefers_the_matching_registered_route_over_a_model_web_searc
         )
 
 
+def test_registered_day_swap_uses_one_typed_request_with_the_whole_message(api):
+    from types import SimpleNamespace
+
+    from copilot_fixture import travel_turn
+
+    from itinerary_system.product_app.copilot_prompt import _read_section
+    from itinerary_system.product_app.openai_copilot import OpenAICopilotAdapter, OpenAIInterpretationSchemaV2
+
+    client, service = api
+    calls = []
+    target = "bixby_creek_bridge_viewpoint"
+
+    async def parse(**kwargs):
+        schema = kwargs["text_format"]
+        calls.append(schema.__name__)
+        if schema is OpenAIInterpretationSchemaV2:
+            prompt = _read_section(kwargs["input"], "user_request")
+            if message.startswith("第"):
+                assert (
+                    " ".join(prompt.split())
+                    == "第5天把 Bixby Creek Bridge Viewpoint 換成 Point Lobos State Natural Reserve 。"
+                )
+            else:
+                assert prompt == message
+            parsed = schema(
+                schema_version="copilot-interpretation-v2",
+                state="proposal_ready",
+                intents=[dict(type="replace_nearby", target_stop_id=target, candidate_id=candidate)],
+                assistant_message="Preview the replacement.",
+            )
+        else:
+            parsed = travel_turn("edit_request")
+        return SimpleNamespace(output_parsed=parsed, output=[], status="completed")
+
+    service.copilot = OpenAICopilotAdapter(
+        model="test", api_key="unused", client=SimpleNamespace(responses=SimpleNamespace(parse=parse))
+    )
+    session, headers = _session(client)
+    for message, candidate in (
+        (
+            "Replace Bixby Creek Bridge with Pfeiffer Big Sur State Park on Day 5, preserving the rest of the seven-day trip.",
+            "pfeiffer_big_sur_state_park",
+        ),
+        ("On Day 5, swap Bixby for Point Lobos.", "point_lobos_state_natural_reserve"),
+        ("第5天把比克斯比大橋換成羅伯斯角。", "point_lobos_state_natural_reserve"),
+    ):
+        calls.clear()
+        response = _message(client, session, headers, text=message).json()
+        assert calls == ["OpenAIInterpretationSchemaV2"]
+        assert response["session"] == session
+        assert response["turn"]["user_message"] == message
+        result = response["turn"]["interpretation"]
+        assert result["state"] == "proposal_ready"
+        assert result["highlights"] == {
+            "day_ids": [5],
+            "stop_ids": [target],
+            "candidate_ids": [candidate],
+            "segment_ids": [],
+        }
+        [operation] = result["intents"]
+        assert (operation["type"], operation["target_stop_id"], operation["candidate_id"]) == (
+            "replace_nearby",
+            target,
+            candidate,
+        )
+
+    # A real but different registered candidate does not satisfy the request.
+    message = "Replace Bixby with Point Lobos on Day 5."
+    candidate = "pfeiffer_big_sur_state_park"
+    calls.clear()
+    result = _message(client, session, headers, text=message).json()
+    assert calls == ["OpenAIInterpretationSchemaV2"]
+    assert result["session"] == session
+    assert result["turn"]["interpretation"]["state"] == "clarification_required"
+
+
 def test_openai_compound_edits_are_grounded_in_one_typed_turn(api) -> None:
     from types import SimpleNamespace
 

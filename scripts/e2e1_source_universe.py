@@ -283,6 +283,7 @@ def live_source_inputs(browser_test: str) -> tuple[str, ...]:
         "scripts/run_e2e1_vertical_slice.py",
         "scripts/run_e2e1_live_copilot_chat.py",
         "scripts/verify_e2e1_live_copilot_chat.py",
+        "scripts/verify_e2e1_vertical_slice.py",
         "scripts/run_live_copilot_prompt_evaluation_v2.py",
         "scripts/e2e1_runtime_environment.py",
         "scripts/build_product_route_delta.py",

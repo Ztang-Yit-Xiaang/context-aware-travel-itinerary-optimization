@@ -1281,8 +1281,14 @@ def test_live_website_copilot_stages_and_renders_exact_evaluated_child() -> None
                 assert operations[1]["type"] == "set_stop_duration"
                 assert operations[1]["target"] == "griffith_observatory"
                 assert operations[1]["parameters"] == interpretation["intents"][1]["parameters"]
-            expect(page.locator("#toast-region")).to_contain_text("Copilot suggestion staged", timeout=15_000)
-            expect(page.locator("#copilot-lifecycle")).to_contain_text("Draft staged", timeout=15_000)
+            # Manual staging is reported in the dock, without a second transient toast.
+            status = page.locator("#copilot-lifecycle")
+            expect(status).to_be_visible()
+            expect(status).to_contain_text("Draft staged", timeout=15_000)
+            added_label = "All changes added to draft" if combined else "Added to draft"
+            added = actions.get_by_role("button", name=_action_name(added_label))
+            expect(added).to_be_visible()
+            expect(added).to_be_disabled()
             staged = _map_ack(page)
             assert staged == initial
             _write_json(evidence_dir / "product_draft_http_io.json", draft_http)
@@ -1374,6 +1380,10 @@ def test_live_website_copilot_stages_and_renders_exact_evaluated_child() -> None
             expect(day_five).to_contain_text("Pfeiffer Big Sur State Park")
             assert "Bixby Creek Bridge" not in day_five.inner_text()
             metric_strip = page.locator("#metric-strip")
+            checks_toggle = page.locator("#toggle-checks")
+            expect(checks_toggle).to_have_attribute("aria-expanded", "false")
+            checks_toggle.click()
+            expect(metric_strip).to_be_visible()
             expect(metric_strip).to_have_attribute("data-plan-id", proposal["child_plan_id"])
             expect(metric_strip).to_have_attribute("data-plan-content-hash", proposal["child_plan_content_hash"])
             expect(metric_strip).to_have_attribute("data-evaluation-id", proposal["certificate_id"])
@@ -1388,6 +1398,12 @@ def test_live_website_copilot_stages_and_renders_exact_evaluated_child() -> None
             from verify_e2e1_live_copilot_chat import _verify_visible_metrics
 
             _verify_visible_metrics(visible_metrics, proposal)
+            checks = visible_metrics["scope"]["checks"]
+            expect(page.locator("[data-trip-status]")).to_have_text(
+                {"checked": "Trip checked", "notes": "Trip notes"}[checks]
+            )
+            checks_toggle.click()
+            expect(metric_strip).to_be_hidden()
             _write_json(evidence_dir / "product_preview_http_io.json", preview_http)
             _write_json(evidence_dir / "preview_response.json", preview_payload)
             plan_diff = runtime_execution["plan_diff"]
@@ -1424,7 +1440,10 @@ def test_live_website_copilot_stages_and_renders_exact_evaluated_child() -> None
             page.locator('.nav-item[data-route="/app/compare"]').click()
             compare_card = page.locator(f'[data-option-card="{proposal["child_plan_id"]}"]')
             expect(compare_card).to_be_visible(timeout=30_000)
-            expect(compare_card).to_contain_text("Evaluated draft repair")
+            expect(compare_card.locator("[data-compare-option]")).to_have_attribute("aria-pressed", "true")
+            compare_card.locator("details > summary").click()
+            method = compare_card.locator("details").get_by_text("Evaluated draft repair")
+            expect(method).to_be_visible()
             option_canvas = page.locator('[data-compare-map-pane="option"] [data-compare-map-canvas]')
             expect(option_canvas).to_have_attribute("data-map-ready", "true", timeout=30_000)
             expect(option_canvas).to_have_attribute("data-rendered-map-plan-id", proposal["child_plan_id"])
@@ -1448,7 +1467,11 @@ def test_live_website_copilot_stages_and_renders_exact_evaluated_child() -> None
             expect(map_status).to_have_text("Map ready · Roads checked")
             page.locator('.nav-item[data-route="/app/evidence"]').click()
             assert _wait_evidence_route(page) == "Your route, day by day"
-            expect(page.locator("#workspace-content")).to_contain_text("Evaluated draft repair", timeout=15_000)
+            view = page.locator('[data-evidence-scope="preview"]')
+            expect(view).to_have_attribute("data-evidence-plan-id", proposal["child_plan_id"])
+            expect(view).to_have_attribute("data-plan-content-hash", proposal["child_plan_content_hash"])
+            expect(view).to_have_attribute("data-evaluation-id", proposal["certificate_id"])
+            expect(view.get_by_text("Evaluated draft repair", exact=True)).to_be_visible()
             expect(page.locator("#workspace-content")).to_contain_text(proposal["child_plan_id"])
             expect(page.locator("#workspace-content")).to_contain_text(proposal["certificate_id"])
             page.locator('.nav-item[data-route="/app/itinerary"]').click()
