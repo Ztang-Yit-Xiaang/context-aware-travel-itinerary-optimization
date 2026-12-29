@@ -41,6 +41,10 @@ export function createSidePanel({
   }
 
 
+  function hasUncheckedVisits(plan) {
+    return plan?.stops?.features?.some(stop => typeof stop.properties?.inspector_metadata?.weather_feasible !== "boolean");
+  }
+
   function renderEvidenceContextPanel() {
     if (["PREVIEW_RUNNING", "PREVIEW_FAILED"].includes(state.previewRuntime?.status)) {
       const running = state.previewRuntime.status === "PREVIEW_RUNNING";
@@ -80,9 +84,11 @@ export function createSidePanel({
       const reminders = (check.failures || []).filter(f => f.code === "weather_infeasible")
         .map(f => resolution.plan.stops.features.find(stop => stop.properties.stop_id === f.evidence_refs?.[0])?.properties)
         .filter(Boolean);
-      const passed = check.evaluation_status === "PASSED";
+      const unchecked = hasUncheckedVisits(resolution.plan);
+      const passed = check.evaluation_status === "PASSED" && !unchecked;
       const notes = check.evaluation_status === "PASSED_WITH_WARNINGS";
       const status = passed ? "Trip checked" : reminders.length ? "Weather alert remains"
+        : unchecked && check.evaluation_status === "PASSED" ? "Check the weather for some stops"
         : notes ? "Checked with notes" : "Trip needs review";
       tripSummary = `<span class="eyebrow">Saved trip</span><h2 id="repair-heading">Trip checks</h2>
       <span class="status-pill ${passed ? "success" : "warning"}">${status}</span>
@@ -180,7 +186,8 @@ export function createSidePanel({
     strip.hidden = state.route === "/app/compare" || state.route === "/app/evidence";
     strip.dataset.planId = plan?.plan_id || "";
     strip.dataset.checks = facts.assessmentUnavailable ? "unknown" : evaluationStatus === "FAILED" ? "review"
-      : evaluationStatus === "PASSED_WITH_WARNINGS" || (assessment && assessment.weather.known_stop_count < assessment.weather.stop_count)
+      : evaluationStatus === "PASSED_WITH_WARNINGS" || (evaluationStatus === "PASSED" && hasUncheckedVisits(plan))
+        || (assessment && assessment.weather.known_stop_count < assessment.weather.stop_count)
         ? "notes" : evaluationStatus === "PASSED" ? "checked" : "unknown";
     strip.dataset.planContentHash = plan?.content_hash || "";
     strip.dataset.evaluationId = facts.certificateId || "";

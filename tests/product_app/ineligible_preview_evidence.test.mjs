@@ -10,7 +10,7 @@ const functions = mapOperations + "\n" + [
   "draftHashRecords", "proposalCertificate", "acceptedPlan", "stopNameForId",
   "operationDisplayName", "humanLabel", "formatMetric", "timeWindowLabel", "scheduleClockLabel",
   "ineligiblePreviewEvidence", "ineligiblePreviewResultHtml", "evaluatedEditEvidenceHtml", "previewCaution",
-  "visitChecksHtml", "readableRouteAnchor", "renderEvidence", "renderEvidenceContextPanel",
+  "visitChecksHtml", "readableRouteAnchor", "renderEvidence", "hasUncheckedVisits", "renderEvidenceContextPanel",
 ].map(name => {
   const start = source.indexOf(`function ${name}(`);
   assert.ok(start >= 0, name);
@@ -170,6 +170,16 @@ test("Trip checks offers the same compare action before and after saving an edit
   assert.doesNotMatch(panel.innerHTML, /Trip checked/);
   back.click();
   assert.deepEqual(routes, ["/app/compare", "/app/compare"]);
+
+  // Passing a route check does not establish weather coverage for a new visit.
+  certificate.evaluation_status = "PASSED";
+  certificate.failures = [];
+  render();
+  assert.match(panel.innerHTML, /Check the weather for some stops/);
+  assert.doesNotMatch(panel.innerHTML, /Trip checked/);
+  plan.stops.features[0].properties.inspector_metadata = {weather_feasible: true};
+  render();
+  assert.match(panel.innerHTML, /Trip checked/);
 });
 
 test("an inherited alert names the affected visit and keeps the full evaluation available on request", () => {

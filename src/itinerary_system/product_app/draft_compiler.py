@@ -1343,6 +1343,43 @@ class FrozenDraftCompiler(DraftVerificationMixin, OperationCompilersMixin):
         ):
             raise WorkspaceError("draft_conflicting_preferences", 409)
 
+    def _carry_candidate_weather(self, row: dict[str, Any]) -> None:
+        """Keep a saved demo check on the same visit. A score alone is not a verdict."""
+        if self._planning_baseline_bundle is not None or not row.get("day"):
+            return
+        candidate_id = _stop_id(row)
+        visits = [
+            stop
+            for bundle in self._bundles_by_plan.values()
+            if (plan := bundle.child_plan)
+            and plan.get("context_snapshot_id") == self._parent_artifact.context_snapshot_id
+            and plan.get("catalog_snapshot_id") == self._parent_artifact.catalog_snapshot_id
+            for stop in plan.get("selected_stops") or ()
+            if _stop_id(stop) == candidate_id
+            and all(row.get(k) is not None and stop.get(k) == row[k] for k in ("day", "latitude", "longitude"))
+        ]
+        if not visits:
+            return
+        score = visits[0].get("weather_risk")
+        if (
+            type(score) not in (int, float)
+            or not math.isfinite(score)
+            or score < 0
+            or any(type(s.get("weather_risk")) not in (int, float) or s["weather_risk"] != score for s in visits)
+        ):
+            return
+        if row.get("weather_risk") is None:
+            row["weather_risk"] = score
+        verdict = visits[0].get("weather_feasible")
+        if (
+            row.get("weather_feasible") is None
+            and not isinstance(row["weather_risk"], bool)
+            and row["weather_risk"] == score
+            and isinstance(verdict, bool)
+            and all(s.get("weather_feasible") is verdict for s in visits)
+        ):
+            row["weather_feasible"] = verdict
+
     def _compile_request(
         self,
         operations: tuple[dict[str, Any], ...],
@@ -1434,25 +1471,6 @@ class FrozenDraftCompiler(DraftVerificationMixin, OperationCompilersMixin):
         if self._coherent_product:
             for candidate_row in candidate_rows:
                 candidate_id = _stop_id(candidate_row)
-                if candidate_row.get("weather_risk") is None:
-                    # Carry known snapshot evidence through candidate generation;
-                    # never borrow a forecast from another context or resolve a conflict.
-                    scores = {
-                        stop["weather_risk"]
-                        for bundle in self._bundles_by_plan.values()
-                        if (bundle.child_plan or {}).get("context_snapshot_id")
-                        == self._parent_artifact.context_snapshot_id
-                        and (bundle.child_plan or {}).get("catalog_snapshot_id")
-                        == self._parent_artifact.catalog_snapshot_id
-                        for stop in (bundle.child_plan or {}).get("selected_stops") or ()
-                        if _stop_id(stop) == candidate_id
-                        and isinstance(stop.get("weather_risk"), (int, float))
-                        and not isinstance(stop["weather_risk"], bool)
-                        and math.isfinite(stop["weather_risk"])
-                        and stop["weather_risk"] >= 0
-                    }
-                    if len(scores) == 1:
-                        candidate_row["weather_risk"] = scores.pop()
                 matching = next(
                     (
                         row
@@ -1468,6 +1486,9 @@ class FrozenDraftCompiler(DraftVerificationMixin, OperationCompilersMixin):
                         if matching["type"] == "add_candidate"
                         else self._parent_day_by_stop[matching["target"]]
                     )
+                elif feedback_role and exact_candidate and candidate_id == exact_candidate.candidate_id:
+                    candidate_row["day"] = self._parent_day_by_stop[exact_candidate.replaced_stop_id]
+                self._carry_candidate_weather(candidate_row)
             if affected_days:
                 # Keeping a stop outside the edit scope is a frozen-boundary
                 # condition, not permission to enumerate candidates on its day.

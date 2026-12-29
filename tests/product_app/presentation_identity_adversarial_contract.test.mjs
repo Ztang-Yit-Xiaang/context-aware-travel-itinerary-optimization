@@ -186,9 +186,10 @@ test("saved child assessment retains parent comparison, signed exposure change, 
   assert.equal(facts.assessment.preservation.rate, 7 / 8);
   assert.equal(facts.assessment.edit_cost.weighted, 6);
   const strip = {dataset: {}};
+  const plan = structuredClone(accepted);
   const render = new Function("state", "$", "activeRenderPlan", "planPresentationEvidence", "planRouteMinutes", "formatMetric", "escapeHtml",
-    `${declarations("side-panel", "renderMetrics")}; return renderMetrics;`)(
-    h.state, () => strip, () => accepted, h.planPresentationEvidence, h.planRouteMinutes, String, String);
+    `${declarations("side-panel", "hasUncheckedVisits", "renderMetrics")}; return renderMetrics;`)(
+    h.state, () => strip, () => plan, h.planPresentationEvidence, h.planRouteMinutes, String, String);
   render();
   assert.match(strip.innerHTML, /Mean change: -0\.085/);
   assert.match(strip.innerHTML, /7\/8 parent stops retained/);
@@ -198,6 +199,14 @@ test("saved child assessment retains parent comparison, signed exposure change, 
   assert.match(strip.innerHTML, /road: 1 changes · 3 points/);
   assert.match(strip.innerHTML, /saved parent at evaluation, including after acceptance/);
   assert.doesNotMatch(strip.innerHTML, /own comparison baseline/);
+  for (const {properties} of plan.stops.features) {
+    properties.inspector_metadata = {...properties.inspector_metadata, weather_feasible: true};
+  }
+  render();
+  assert.equal(strip.dataset.checks, "checked");
+  delete plan.stops.features[0].properties.inspector_metadata.weather_feasible;
+  render();
+  assert.equal(strip.dataset.checks, "notes", "numeric risk alone does not confirm the visit");
 });
 
 test("crossed plan, certificate, diff, context, and accounting cannot lend assessment values", () => {
