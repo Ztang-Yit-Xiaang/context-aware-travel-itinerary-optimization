@@ -94,9 +94,12 @@ def _wait_evidence_route(page) -> str:
         expect(
             page.locator("#workspace-content .route-view[data-evidence-plan-id][data-plan-content-hash]")
         ).to_be_visible()
+        page.get_by_text("Visit times, source data and technical checks", exact=True).click()
         expect(page.get_by_role("heading", name="5 · Technical lineage", exact=True)).to_be_visible()
     elif title == "Evidence unavailable":
         expect(page.get_by_role("heading", name="Choose a route to review", exact=True)).to_be_visible()
+        page.locator("#workspace-content .evidence-card summary").click()
+        expect(page.locator("#workspace-content .evidence-card code")).to_be_visible()
         expect(page.locator("#workspace-content .evidence-card code")).to_have_text(re.compile(r"\S"))
     else:
         raise AssertionError("Unrecognized Evidence route view")
@@ -1442,6 +1445,7 @@ def test_live_website_copilot_stages_and_renders_exact_evaluated_child() -> None
                 "Map ready with road-validated route evidence."
             )
             page.locator('.nav-item[data-route="/app/evidence"]').click()
+            assert _wait_evidence_route(page) == "Your route, day by day"
             expect(page.locator("#workspace-content")).to_contain_text("Evaluated draft repair", timeout=15_000)
             expect(page.locator("#workspace-content")).to_contain_text(proposal["child_plan_id"])
             expect(page.locator("#workspace-content")).to_contain_text(proposal["certificate_id"])
