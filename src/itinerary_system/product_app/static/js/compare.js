@@ -356,6 +356,9 @@ export function renderCompareWorkspace({
   onChooseAlternative,
   onOpenEvidence,
 }) {
+  // Selection replaces the cards. Keep focus on the same route only when
+  // the traveler is still on its button when the response arrives.
+  const focusedOption = container.querySelector("[data-compare-option]:focus")?.dataset.compareOption;
   disposeCompareWorkspace();
   const baseline = exactBaseline(workspace, session);
   const resolution = resolveCompareSelection(workspace, session);
@@ -399,6 +402,7 @@ export function renderCompareWorkspace({
   container.querySelector("#compare-back").addEventListener("click", onBack);
   container.querySelectorAll("[data-compare-option]").forEach((button) => {
     button.addEventListener("click", () => onSelectAlternative(button.dataset.compareOption));
+    if (focusedOption && button.dataset.compareOption === focusedOption) button.focus({ preventScroll: true });
   });
   const chooseButton = container.querySelector("#compare-choose");
   chooseButton.addEventListener("click", async () => {
