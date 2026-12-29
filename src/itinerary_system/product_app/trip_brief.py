@@ -282,7 +282,7 @@ def _assumptions(brief, text):
 
 async def _personalize_trip(profile, params, scenarios, root):
     base = _open_day_weights(profile, params)
-    learned = {row.weather for row in profile.choices if row.weather and row.contributes()}
+    learned = {row.weather for row in profile.relevant_choices if row.weather and row.contributes()}
     scoped = {w: _open_day_weights(profile, params, w) for w in sorted(learned)}
     keys = set(base).union(*scoped.values())
     days = set(range(1, params.total_days + 1)) - set(params.visit_days.values()) - set(params.stay_days)

@@ -14,8 +14,16 @@ from test_trip_choices import MOXI, SBMA, action, message
 from test_trip_choices import offer as day_offer
 
 from itinerary_system.product_app import indoor_options, route_options
+from itinerary_system.product_app.choice_learning import TripSetting, trip_setting
 from itinerary_system.product_app.conversations import ConversationRepository
-from itinerary_system.product_app.route_learning import RouteChoice, RouteContrast, route_score, route_weights
+from itinerary_system.product_app.route_learning import (
+    RouteChoice,
+    RouteContrast,
+    comparable_routes,
+    route_evidence,
+    route_score,
+    route_weights,
+)
 from itinerary_system.product_app.travel_preferences import PreferenceEvent, RouteOption, RouteOptions, TravelProfile
 from itinerary_system.product_app.trip_planning import DayFitParameters
 from itinerary_system.product_app.workspace import WorkspaceError
@@ -297,6 +305,177 @@ def test_only_a_comparable_save_can_bound_the_overnight_price(monkeypatch):
     assert np.array_equal(route_weights([keep, _overnight_pick(63, False)]), estimate)
     assert np.array_equal(route_weights([keep] + [move] * route_learning.HALF_LIFE), estimate)
     assert np.array_equal(route_weights([_overnight_pick(200, True), _overnight_pick(300, False)]), estimate)
+
+
+@pytest.mark.parametrize(
+    ("cue", "fields"),
+    [
+        ("It's raining here.", dict(weather="rain")),
+        ("晴天，我們趕時間。", dict(weather="sun", rushed=True)),
+        ("We’re traveling as a family.", dict(family=True)),
+        ("我带着孩子，时间紧。", dict(family=True, rushed=True)),
+        ("I only have four hours.", dict(rushed=True)),
+        ("我们只有4小时。", dict(rushed=True)),
+        ("It's sunny and I'm here with my parents.", dict(weather="sun", family=True)),
+    ],
+)
+def test_setting_uses_user_words_only_for_the_current_comparison(cue, fields):
+    message = "Compare routes with Point Lobos."
+
+    def earlier(text, **event):
+        return SimpleNamespace(
+            user_message=text, assistant_message="It's sunny.", state="completed", preference_event=event
+        )
+
+    assert trip_setting(cue + " " + message) == TripSetting(**fields)
+    assert trip_setting(message, [earlier(cue)]) == TripSetting(**fields)
+    assert trip_setting(message, [earlier(cue), earlier("Which day has the most driving?")]).ordinary
+    assert trip_setting(message, [earlier(cue, routes={"plan_id": "old"})]).ordinary
+    assert trip_setting(message, [earlier(cue, indoor={"plan_id": "old"})]).ordinary
+    assert trip_setting(message).ordinary
+    if "hours" in cue or "小时" in cue:
+        assert route_options.route_request(cue + " " + message) is None
+
+
+def test_context_shortcuts_keep_time_limits_and_privacy_clauses_intact():
+    query = "Compare routes with Point Lobos."
+    alias = route_options.route_request(query)
+    assert route_options.route_request("We're traveling as a family. It's raining here. " + query) == alias
+    assert route_options.route_request("时间紧，比较加上Point Lobos的路线") == alias
+    assert route_options.route_request("下雨了，幫我比較加上Point Lobos的路線") == alias
+    assert route_options.route_request("We're short on time. Just this once, " + query).temporary
+    assert not route_options.route_request("We're short on time. " + query + " Only four hours total.")
+    assert not route_options.route_request("We're traveling as a family. Don't remember this. " + query)
+    assert trip_setting("Go to the Family Museum.").ordinary
+    for text in (
+        "We're not traveling with my kids.",
+        "It's not raining.",
+        "Will it rain?",
+        "Sunny or rainy?",
+        "昨天带孩子",
+        "不帶家人",
+        "时间不紧",
+        "Don't remember this. It's raining here.",
+    ):
+        assert trip_setting(text) is None
+
+
+def test_ordinary_and_contextual_choices_predict_different_routes_without_ratings():
+    everyday, rain, family, rush = (
+        TripSetting(),
+        TripSetting(weather="rain"),
+        TripSetting(family=True),
+        TripSetting(rushed=True),
+    )
+    cards = menu()[0].alternatives
+    unseen = [card.model_copy(update={"drive": drive}) for card, drive in zip(cards, [231, 298, 241], strict=True)]
+
+    def choice(index, setting):
+        return RouteChoice(
+            source="copilot_turn_" + uuid4().hex,
+            decision="decision_" + uuid4().hex,
+            setting=setting,
+            pairs=[pair for alt in cards if (pair := cards[index].against(alt)).informative()],
+        )
+
+    def top(history):
+        weights = route_weights(history)
+        return max(range(3), key=lambda i: route_score(unseen[i], weights))
+
+    legacy = [choice(2, None) for _ in range(5)]
+    assert not route_evidence(legacy) and not comparable_routes(legacy, rain)
+    assert top(comparable_routes(legacy, everyday)) == 2
+    usual = [choice(1, everyday) for _ in range(5)]
+    wet = [choice(0, rain) for _ in range(5)]
+    kids = [choice(2, family) for _ in range(5)]
+    history = legacy + usual + wet + kids
+    assert not comparable_routes(wet + kids, everyday)
+    assert comparable_routes(usual[:1], rush) == []
+    assert not comparable_routes(history, None)
+    assert top(comparable_routes(history, rain)) == 0
+    assert top(comparable_routes(history, family)) == 2
+    assert top(comparable_routes(history, everyday)) == 1
+    assert top(comparable_routes(history, rush)) == 1
+    assert top(comparable_routes(history, TripSetting(weather="rain", family=True))) == 1
+    # A change of mind on the same tradeoff withdraws the confident claim.
+    mixed = [*usual, choice(0, everyday)]
+    assert route_evidence(mixed)[0]["tradeoff"] is None
+    assert not comparable_routes(mixed, rush)
+
+
+def test_confidence_requires_distinct_saves_varied_tradeoffs_and_one_common_gain():
+    def save(gap, keep=True):
+        return _overnight_pick(gap, keep).model_copy(update={"setting": TripSetting(rushed=True)})
+
+    first = save(25)
+    rows = [first, first, first.model_copy(update={"decision": None, "pick": 0})]
+    assert route_evidence(rows)[0] == dict(
+        setting=first.setting.model_dump(), count=1, confidence="early", tradeoff="stays"
+    )
+    rows.extend(save(25) for _ in range(3))
+    assert route_evidence(rows)[0]["confidence"] == "repeated"
+    rows.append(save(30))
+    assert route_evidence(rows)[0]["confidence"] == "consistent"
+    rows.append(save(30, False))
+    assert route_evidence(rows)[0]["confidence"] == "mixed"
+    rows[-1].undone = True
+    assert route_evidence(rows)[0]["confidence"] == "consistent"
+    pair = RouteContrast(nights_kept=1, minutes_saved=3, extra_visits=-1, extra_matches=0)
+    assert route_evidence([first.model_copy(update={"pairs": [pair]})])[0]["tradeoff"] is None
+
+
+def test_only_coarse_context_survives_save_restart_and_undo(tmp_path):
+    repo = ConversationRepository(tmp_path, account_preferences=True)
+    owner = session()
+    chat = repo.get_or_create(owner)
+    offer, bundles = menu()
+    offer.setting = trip_setting("I'm with my kids. It's raining here.")
+    repo.append_turn(chat.conversation_id, owner.session_id, message(PreferenceEvent(routes=offer)))
+    owner = replace(owner, conversation_id=chat.conversation_id)
+    op = preview(repo, owner, offer, bundles, 1)
+
+    def restored():
+        return ConversationRepository(tmp_path, account_preferences=True).travel_profile(session().session_id)
+
+    assert not restored().summary()["route_evidence"]
+    decision = "decision_" + uuid4().hex
+    repo.record_choice(owner, "save", op, decision=decision)
+    after = restored()
+    assert after.setting.ordinary and not comparable_routes(after.route_choices, after.setting)
+    assert after.summary()["route_evidence"] == [
+        dict(
+            setting={"family": True, "rushed": False, "weather": "rain"}, count=1, confidence="early", tradeoff="stays"
+        )
+    ]
+    assert "my kids" not in (tmp_path / "preferences/account.json").read_text()
+    previous = "decision_" + uuid4().hex
+    repo.record_choice(
+        owner,
+        "rollback",
+        history=[
+            dict(decision_id=previous, decision_type="accept_repair"),
+            dict(decision_id=decision, decision_type="accept_repair"),
+            dict(
+                decision_id="decision_" + uuid4().hex, decision_type="rollback_to_eligible_plan", proposal_id=previous
+            ),
+        ],
+    )
+    assert not restored().summary()["route_evidence"]
+
+
+def test_timed_family_visit_cannot_create_an_ordinary_theme():
+    profile = TravelProfile()
+    offer = day_offer()
+    offer.setting = TripSetting(family=True, rushed=True)
+    profile.observe(message(PreferenceEvent(indoor=offer)))
+    assert profile.record_pick(2)
+    assert profile.choices and not profile.relevant_choices
+    profile.setting = TripSetting(family=True)
+    assert not profile.relevant_choices
+    profile.setting = offer.setting
+    assert profile.relevant_choices == profile.choices
+    profile.setting = None
+    assert not profile.relevant_choices
 
 
 def test_exact_authorization_for_menu_siblings_only():

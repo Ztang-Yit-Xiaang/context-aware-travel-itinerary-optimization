@@ -393,7 +393,7 @@ def discover_interest_regions(
             or profile.interests
             # The map has no assumed weather. Don't reorder the prior or show
             # a personalization badge for a held or rainy-only comparison.
-            or any(r.weather is None and r.contributes() for r in profile.choices)
+            or any(r.weather is None and r.contributes() for r in profile.relevant_choices)
         )
     )
     if personalized:

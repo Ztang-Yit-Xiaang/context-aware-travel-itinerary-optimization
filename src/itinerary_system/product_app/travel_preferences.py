@@ -15,9 +15,18 @@ import numpy as np
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from ..interest_model import CULTURE_CATEGORIES, NATURE_CATEGORIES
-from .choice_learning import HISTORY_LIMIT, THEMES, ChoiceModel, PickPrediction, TripChoice, Weather, weather_scenario
+from .choice_learning import (
+    HISTORY_LIMIT,
+    THEMES,
+    ChoiceModel,
+    PickPrediction,
+    TripChoice,
+    TripSetting,
+    Weather,
+    weather_scenario,
+)
 from .provider_spend import parse_within
-from .route_learning import RouteChoice, RouteContrast
+from .route_learning import RouteChoice, RouteContrast, route_evidence
 from .trip_planning import DayFitParameters, IndoorTripParameters, RouteComparisonParameters
 
 Topic = Literal["nature", "culture", "coast", "hiking", "short_drives"]
@@ -162,6 +171,7 @@ class IndoorOptions(_Strict):
     original: str
     checked_at: str | None
     flexible: bool = False
+    setting: TripSetting | None = None
     weather: Weather | None = None
     temporary: bool = False
     alternatives: list[IndoorOption] = Field(min_length=1, max_length=3)
@@ -213,6 +223,7 @@ class RouteOptions(_Strict):
     alternatives: list[RouteOption] = Field(min_length=1, max_length=3)
     temporary: bool
     personalized: bool
+    setting: TripSetting | None = None
 
 
 class PreferenceEvent(_Strict):
@@ -315,6 +326,16 @@ class TravelProfile:
     # without becoming training data in the account snapshot.
     temporary_pick: int | None = None
 
+    # Conversation-local. Reads select a view of the history, never truncate the
+    # stored list: a later save or undo still has to find its exact operation.
+    setting: TripSetting | None = field(default_factory=TripSetting)
+
+    @property
+    def relevant_choices(self):
+        if self.setting is None:
+            return []
+        return [c for c in self.choices if self.setting.same_party_and_time(c.setting)]
+
     def record_pick(self, index, operation=None, *, by_drive=False):
         if not self.comparison:
             return False
@@ -385,6 +406,7 @@ class TravelProfile:
         explicit = not operation or (prior and prior.pick == index)
         row = RouteChoice(
             source=source,
+            setting=offer.setting,
             operation=operation,
             pairs=pairs,
             pick=index if explicit else None,
@@ -562,9 +584,9 @@ class TravelProfile:
         stated = self.signals.get("short_drives")
         if stated is not None:
             return 1 / 90 if stated == 1 else 1 / 540
-        if not any(c.by_drive and not c.undone for c in self.choices):
+        if not any(c.by_drive and not c.undone for c in self.relevant_choices):
             return 1 / 540
-        weight = max((m.drive_weight for m in ChoiceModel.for_trip(self.choices, weather)), default=0.0)
+        weight = max((m.drive_weight for m in ChoiceModel.for_trip(self.relevant_choices, weather)), default=0.0)
         return (1 + 5 * weight) / 540
 
     def choice_summary(self):
@@ -582,7 +604,7 @@ class TravelProfile:
         return result
 
     def _choice_summary(self, weather):
-        model = ChoiceModel(self.choices, weather, controlled=True)
+        model = ChoiceModel(self.relevant_choices, weather, controlled=True)
         result = model.summary()
         if result:
             if model.drive_weight > 0.16 and "short_drives" not in self.signals:
@@ -614,11 +636,12 @@ class TravelProfile:
             "trip_choices": self.choice_summary(),
             **(
                 {
+                    "route_evidence": route_evidence(self.route_choices),
                     "route_choices": {
                         "saved": sum(bool(c.decision) and not c.undone for c in self.route_choices),
                         "previewed": sum(bool(c.operation) and c.active for c in self.route_choices),
                         "picked": sum(c.pick is not None and not c.operation for c in self.route_choices),
-                    }
+                    },
                 }
                 if self.route_choices
                 else {}
@@ -689,7 +712,7 @@ class TravelProfile:
         for point in points:
             point.pop("choice_fit", None)
             point.pop("choice_basis", None)
-        models = ChoiceModel.for_trip(self.choices, weather)
+        models = ChoiceModel.for_trip(self.relevant_choices, weather)
         for model in models:
             evidence, exploration = model.predict(points)
             for i, point in enumerate(points):

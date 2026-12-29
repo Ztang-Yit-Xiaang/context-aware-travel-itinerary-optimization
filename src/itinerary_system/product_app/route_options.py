@@ -14,9 +14,10 @@ from ..research_artifacts import stable_content_hash
 from . import indoor_options as checked
 from . import trip_forecast as weather
 from .california_places import BRIEF_ALIASES, OPEN_DAY_STOPS
+from .choice_learning import comparison_text
 from .copilot_answers import _DURATION, RouteInquiry
 from .copilot_place_translation import continues_place_name, registered_aliases
-from .route_learning import route_score, route_weights
+from .route_learning import comparable_routes, route_evidence, route_score, route_weights, supported_tradeoff
 from .travel_preferences import _SITUATIONAL, PreferenceEvent, RouteOption, RouteOptions, TravelProfile
 from .trip_planning import (
     STOPS_PER_DAY,
@@ -64,7 +65,7 @@ def _comparison_visit(text):
 
 def route_request(message):
     """A shortcut or a complete request only. Leave extra constraints to dialogue."""
-    text = message.strip().rstrip("。.!！?？").casefold()
+    text = comparison_text(message.strip()).rstrip("。.!！?？").casefold()
     temporary = text.startswith(("just this once, ", "仅这一次，", "僅這一次，"))
     if temporary:
         text = re.split(r"[,，]", text, maxsplit=1)[1].strip()
@@ -372,6 +373,54 @@ def _compare(compiler, bundle, pool, target, keep, one_only):
     return cards, reason
 
 
+def evidence_note(rows, cards, setting, zh):
+    """Bound the claim to what actually differentiates this menu's first card."""
+    if len(cards) < 2:
+        return ""
+    where = setting.label(zh)
+    recent = route_evidence(rows)
+    if not recent:
+        if not setting.ordinary:
+            return (
+                f" 这次会按{where}的情境单独看待你的选择。"
+                if zh
+                else f" I’ll keep choices {where} separate from everyday trips."
+            )
+        return ""
+    info = recent[0]
+    if info["setting"] != setting.model_dump():
+        return (
+            " 这种情况下还没有保存记录，先参考你平时反复做过的选择。"
+            if zh
+            else " I used a recurring pattern from your everyday trips until I learn what works here."
+        )
+    pairs = [pair for card in cards[1:] if (pair := cards[0].against(card)).informative()]
+    if not info["tradeoff"] or not pairs or supported_tradeoff(pairs) != info["tradeoff"]:
+        return (
+            " 之前的选择还不足以确定这次该优先考虑什么。"
+            if zh
+            else " Your past choices don’t point to a clear priority for this comparison."
+        )
+    label = {
+        "drive": ("less driving", "少开车"),
+        "stays": ("fewer hotel changes", "少换酒店"),
+        "visits": ("more visits", "多去几站"),
+        "matches": ("more stops matching your interests", "多去符合兴趣的地方"),
+    }[info["tradeoff"]][int(zh)]
+    count = info["count"]
+    if info["confidence"] == "early":
+        return (
+            f" {where}选过{label}的路线，目前只是初步印象。"
+            if zh
+            else f" A past choice {where} suggests {label}. That’s an early signal."
+        )
+    return (
+        f" {where}，最近保存的 {count} 条路线都体现了{label}的取舍。"
+        if zh
+        else f" Your last {count} saves {where} all favored {label}."
+    )
+
+
 def suggest_routes(compiler, session, profile, request, zh):
     def say(en, cn):
         return cn if zh else en
@@ -394,7 +443,9 @@ def suggest_routes(compiler, session, profile, request, zh):
             "This trip already has eight stops. Try replacing one instead.",
             "当前行程已有八个景点，可以改成替换其中一站。",
         ), None
-    if request.temporary:
+    setting = profile.setting
+    temporary = request.temporary or setting is None
+    if temporary:
         profile = TravelProfile()
     keep = bool(request.stay_quote or bundle["parameters"].get("overnight_ids"))
     try:
@@ -415,10 +466,11 @@ def suggest_routes(compiler, session, profile, request, zh):
     # A learned stop present in every option cannot distinguish their order.
     learned = {p["place_id"] for p in pool if p.get("choice_fit")}
     varies = len({len(learned.intersection(card.added_ids)) for card in cards}) > 1
-    personalized = len(cards) > 1 and (varies or any(row.active for row in profile.route_choices))
+    history = comparable_routes(profile.route_choices, setting)
+    personalized = len(cards) > 1 and (varies or bool(history))
     warning = ""
     try:
-        weights = route_weights(profile.route_choices if personalized else [])
+        weights = route_weights(history if personalized else [])
     except ArithmeticError:
         # Ranking can fail independently of the road and schedule checks.
         weights = route_weights([])
@@ -433,7 +485,8 @@ def suggest_routes(compiler, session, profile, request, zh):
         plan_id=bundle["plan"]["plan_id"],
         drive=_drive(bundle),
         alternatives=cards,
-        temporary=request.temporary,
+        temporary=temporary,
+        setting=None if temporary else setting,
         personalized=personalized,
     )
     basis = say("your current preview", "当前预览") if session.draft else say("your saved trip", "已保存的行程")
@@ -441,6 +494,8 @@ def suggest_routes(compiler, session, profile, request, zh):
         f"I compared these routes with {basis}. Your stops stay on their original days. Each new visit gets an hour.",
         f"以下方案和{basis}相比，保留原有的景点和日期，每个新景点安排一小时。",
     )
-    if request.temporary:
+    if not temporary and not warning:
+        note += evidence_note(history, cards, setting, zh)
+    if temporary:
         note += say(" This comparison won’t affect future suggestions.", " 这次选择不会影响日后的建议。")
     return note + warning, PreferenceEvent(routes=routes)
