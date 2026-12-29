@@ -249,7 +249,8 @@ def test_map_visit_checks_keep_weather_and_overnight_readable(layout_browser):
         page.close()
 
 
-def test_offline_phone_review_keeps_text_route_and_draft_actions_reachable(layout_browser, tmp_path, monkeypatch):
+@pytest.fixture
+def offline_trip(layout_browser, tmp_path, monkeypatch):
     """Exercise the real local app and a failed map without a server or external requests."""
     from fastapi.testclient import TestClient
 
@@ -297,88 +298,149 @@ def test_offline_phone_review_keeps_text_route_and_draft_actions_reachable(layou
             page.set_default_timeout(60000)
             page.goto(origin + "/app", wait_until="domcontentloaded")
             page.locator("#jump-weather").wait_for()
-            day_four = page.locator('.day-card[data-day="4"]')
-            assert day_four.bounding_box()["y"] < page.locator(".mobile-nav").bounding_box()["y"]
-            day_four.tap()
-            page.wait_for_url("**/app/map")
-            day = page.locator(".day-journey")
-            day.wait_for()
-            assert "Sequoia National Park" in day.inner_text()
-            day.get_by_role("button", name="Edit visit to Kings Canyon National Park").tap()
-            editor = page.locator("#map-edit-dialog[open]")
-            editor.wait_for()
-            assert "Kings Canyon" in editor.inner_text()
-            rule = editor.locator('select[name="duration_mode"]')
-            for mode in ("exact", "preferred", "minimum", "maximum", "range"):
-                rule.select_option(mode)
-                assert "evaluated preview" in rule.locator("option:checked").inner_text()
-                note = editor.locator("[data-duration-capability-note].is-evaluated")
-                assert note.is_visible() and "15–480 minutes" in note.inner_text()
-            page.locator("#close-map-edit").tap()
-            page.locator('.mobile-nav [data-route="/app/itinerary"]').tap()
-            page.locator("#jump-weather").tap()
-            assert page.locator("#preview-weather").evaluate("el => document.activeElement === el")
-            page.locator("#preview-weather").tap()
-            page.locator("#inline-accept:disabled").wait_for()
-            page.locator(".textual-map-alternative[open] .text-route-summary").wait_for()
-            assert "Pfeiffer Big Sur" in page.locator(".text-route-summary").inner_text()
-            assert not page.locator("#geographic-map").is_visible()
-            assert "verified map" in page.locator("#map-render-status").inner_text()
-            for width, height in [(320, 568), (390, 844), (768, 990)]:
-                page.set_viewport_size({"width": width, "height": height})
-                assert page.evaluate("document.documentElement.scrollWidth === innerWidth")
-                nav = page.locator(".mobile-nav").bounding_box()
-                for selector in ("#inline-accept", "#inline-undo"):
-                    button = page.locator(selector)
-                    rect = button.bounding_box()
-                    assert rect["height"] >= 44 and rect["y"] + rect["height"] <= nav["y"]
-                    assert button.evaluate("""el => {
-                        const r = el.getBoundingClientRect();
-                        return el.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
-                    }""")
-            page.locator("#inline-undo").tap()
-            page.locator("#preview-weather").wait_for()
-            assert "Bixby" in page.locator('.day-card[data-day="5"]').inner_text()
-
-            page.locator('.mobile-nav [data-route="/app/evidence"]').tap()
-            tour = page.locator(".road-story")
-            tour.wait_for()
-            assert tour.locator('[data-show-day="5"]').get_attribute("aria-pressed") == "true"
-            tour.locator('[data-show-day="3"]').tap()
-            assert "Yosemite" in tour.locator(".road-frame:visible").inner_text()
-            assert tour.evaluate("""el => [...el.querySelectorAll(".road-frame, button")].every(node => {
-                const style = getComputedStyle(node);
-                return style.animationName === "none" &&
-                    (style.transitionProperty === "none" || style.transitionDuration === "0s");
-            })""")
-
-            page.locator('.mobile-nav [data-route="/app/compare"]').tap()
-            page.locator('[data-compare-option][aria-pressed="true"]').wait_for()
-            alternative = page.locator('[data-compare-option][aria-pressed="false"]').first
-            route_id = alternative.get_attribute("data-compare-option")
-            alternative.press("Enter")
-            chosen = page.locator(f'[data-compare-option="{route_id}"][aria-pressed="true"]')
-            chosen.wait_for()
-            assert chosen.evaluate("el => el === document.activeElement")
-            assert "Same overnight stays" in page.locator(".trip-changes").inner_text()
-            for opener, width, height in (
-                ("#context-choose", 390, 844),
-                ("#repairs-action", 320, 568),
-                ("#repairs-action", 660, 320),
-            ):
-                page.set_viewport_size({"width": width, "height": height})
-                page.locator(opener).tap()
-                preview = page.locator("#preview-weather")
-                preview.wait_for()
-                if height >= 568:
-                    assert 64 <= page.locator(".weather-choice").bounding_box()["y"] <= 100
-                assert preview.evaluate("""el => {
-                    const r = el.getBoundingClientRect();
-                    return el === document.activeElement &&
-                        el.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
-                }""")
-                page.locator('.mobile-nav [data-route="/app/repairs"]').tap()
-                assert "Viewing an option" in page.locator(".changes-advice").inner_text()
-                assert "Point Lobos" in page.locator(".trip-changes").inner_text()
+            yield page
         finally:
             page.close()
+
+
+def test_copilot_notices_keep_the_message_and_reply_visible(offline_trip):
+    page = offline_trip
+    page.set_viewport_size({"width": 1440, "height": 920})
+    notice = page.locator("#toast-region")
+    message = "Trip saved. You can review or undo this change in your itinerary."
+    show = """async text => (await import('/static/js/dom.js')).toast(text)"""
+    page.evaluate(show, message)
+    page.locator("#open-copilot").click()
+    assert notice.inner_text() == message
+    assert notice.get_attribute("aria-live") == "assertive"
+    for width, height, bottom in ((1440, 920, 0), (821, 680, 0), (390, 844, 0), (390, 844, 500), (660, 320, 0)):
+        page.set_viewport_size({"width": width, "height": height})
+        if width == 821:
+            for _ in range(6):
+                page.locator("#dock-resizer").press("ArrowLeft")
+            assert page.locator("#copilot-dock").bounding_box()["width"] == 560
+        if bottom:
+            page.locator("#copilot-dock").evaluate(
+                """(dock, bottom) => {
+                dock.classList.add('has-keyboard');
+                dock.style.setProperty('--copilot-viewport-bottom', bottom + 'px');
+            }""",
+                bottom,
+            )
+        page.locator("#copilot-input").fill("What changes on Day 3?")
+        box = page.locator("#copilot-form").bounding_box()
+        if width != 1440:
+            page.evaluate(show, message)
+        toast = notice.locator(".toast")
+        assert toast.is_visible() and toast.inner_text() == message
+        status = toast.bounding_box()
+        assert status["y"] + status["height"] <= page.locator("#conversation").bounding_box()["y"]
+        assert page.locator("#conversation").bounding_box()["height"] >= 44
+        assert page.locator("#copilot-form").bounding_box() == box
+        assert box["y"] + box["height"] <= height - bottom + 1
+        assert page.locator("#copilot-input").input_value() == "What changes on Day 3?"
+        assert toast.evaluate("""el => {
+            const box = el.getBoundingClientRect();
+            return box.left >= 0 && box.right <= innerWidth && el.scrollWidth <= el.clientWidth;
+        }""")
+        for control in ("#copilot-input", "#copilot-submit"):
+            assert page.locator(control).evaluate("""el => {
+                const r = el.getBoundingClientRect();
+                return el.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
+            }""")
+        if bottom:
+            page.locator("#copilot-dock").evaluate("""dock => {
+                dock.classList.remove('has-keyboard');
+                dock.style.removeProperty('--copilot-viewport-bottom');
+            }""")
+    page.locator("#close-copilot").click()
+    assert notice.is_visible() and notice.inner_text() == message
+    assert page.locator("#toast-region").count() == 1
+    assert notice.evaluate("el => !el.closest('#copilot-dock')")
+
+
+def test_offline_phone_review_keeps_text_route_and_draft_actions_reachable(offline_trip):
+    page = offline_trip
+    day_four = page.locator('.day-card[data-day="4"]')
+    assert day_four.bounding_box()["y"] < page.locator(".mobile-nav").bounding_box()["y"]
+    day_four.tap()
+    page.wait_for_url("**/app/map")
+    day = page.locator(".day-journey")
+    day.wait_for()
+    assert "Sequoia National Park" in day.inner_text()
+    day.get_by_role("button", name="Edit visit to Kings Canyon National Park").tap()
+    editor = page.locator("#map-edit-dialog[open]")
+    editor.wait_for()
+    assert "Kings Canyon" in editor.inner_text()
+    rule = editor.locator('select[name="duration_mode"]')
+    for mode in ("exact", "preferred", "minimum", "maximum", "range"):
+        rule.select_option(mode)
+        assert "evaluated preview" in rule.locator("option:checked").inner_text()
+        note = editor.locator("[data-duration-capability-note].is-evaluated")
+        assert note.is_visible() and "15–480 minutes" in note.inner_text()
+    page.locator("#close-map-edit").tap()
+    page.locator('.mobile-nav [data-route="/app/itinerary"]').tap()
+    page.locator("#jump-weather").tap()
+    assert page.locator("#preview-weather").evaluate("el => document.activeElement === el")
+    page.locator("#preview-weather").tap()
+    page.locator("#inline-accept:disabled").wait_for()
+    page.locator(".textual-map-alternative[open] .text-route-summary").wait_for()
+    assert "Pfeiffer Big Sur" in page.locator(".text-route-summary").inner_text()
+    assert not page.locator("#geographic-map").is_visible()
+    assert "verified map" in page.locator("#map-render-status").inner_text()
+    for width, height in [(320, 568), (390, 844), (768, 990)]:
+        page.set_viewport_size({"width": width, "height": height})
+        assert page.evaluate("document.documentElement.scrollWidth === innerWidth")
+        nav = page.locator(".mobile-nav").bounding_box()
+        for selector in ("#inline-accept", "#inline-undo"):
+            button = page.locator(selector)
+            rect = button.bounding_box()
+            assert rect["height"] >= 44 and rect["y"] + rect["height"] <= nav["y"]
+            assert button.evaluate("""el => {
+                const r = el.getBoundingClientRect();
+                return el.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
+            }""")
+    page.locator("#inline-undo").tap()
+    page.locator("#preview-weather").wait_for()
+    assert "Bixby" in page.locator('.day-card[data-day="5"]').inner_text()
+
+    page.locator('.mobile-nav [data-route="/app/evidence"]').tap()
+    tour = page.locator(".road-story")
+    tour.wait_for()
+    assert tour.locator('[data-show-day="5"]').get_attribute("aria-pressed") == "true"
+    tour.locator('[data-show-day="3"]').tap()
+    assert "Yosemite" in tour.locator(".road-frame:visible").inner_text()
+    assert tour.evaluate("""el => [...el.querySelectorAll(".road-frame, button")].every(node => {
+        const style = getComputedStyle(node);
+        return style.animationName === "none" &&
+            (style.transitionProperty === "none" || style.transitionDuration === "0s");
+    })""")
+
+    page.locator('.mobile-nav [data-route="/app/compare"]').tap()
+    page.locator('[data-compare-option][aria-pressed="true"]').wait_for()
+    alternative = page.locator('[data-compare-option][aria-pressed="false"]').first
+    route_id = alternative.get_attribute("data-compare-option")
+    alternative.press("Enter")
+    chosen = page.locator(f'[data-compare-option="{route_id}"][aria-pressed="true"]')
+    chosen.wait_for()
+    assert chosen.evaluate("el => el === document.activeElement")
+    assert "Same overnight stays" in page.locator(".trip-changes").inner_text()
+    for opener, width, height in (
+        ("#context-choose", 390, 844),
+        ("#repairs-action", 320, 568),
+        ("#repairs-action", 660, 320),
+    ):
+        page.set_viewport_size({"width": width, "height": height})
+        page.locator(opener).tap()
+        preview = page.locator("#preview-weather")
+        preview.wait_for()
+        if height >= 568:
+            assert 64 <= page.locator(".weather-choice").bounding_box()["y"] <= 100
+        assert preview.evaluate("""el => {
+            const r = el.getBoundingClientRect();
+            return el === document.activeElement &&
+                el.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
+        }""")
+        page.locator('.mobile-nav [data-route="/app/repairs"]').tap()
+        assert "Viewing an option" in page.locator(".changes-advice").inner_text()
+        assert "Point Lobos" in page.locator(".trip-changes").inner_text()

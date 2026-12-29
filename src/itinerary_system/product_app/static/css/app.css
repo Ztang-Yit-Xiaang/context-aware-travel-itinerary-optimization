@@ -711,6 +711,26 @@ dialog::backdrop { background: rgba(12, 28, 38, .48); backdrop-filter: blur(3px)
 .toast-region { position: fixed; z-index: 80; right: 18px; bottom: 18px; display: grid; gap: 8px; pointer-events: none; }
 .toast { max-width: 380px; padding: 11px 14px; background: var(--ink); color: white; border-radius: 10px; box-shadow: var(--shadow); font-size: 13px; }
 .toast.error { background: var(--danger); }
+.copilot-dock .toast-region {
+  position: static;
+  display: flex;
+  flex-direction: column-reverse;
+  max-height: min(96px, 18dvh);
+  gap: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  pointer-events: auto;
+}
+.copilot-dock .toast:not(.sr-only) {
+  flex: none;
+  max-width: none;
+  padding: 6px 14px;
+  overflow-wrap: anywhere;
+  border-radius: 0;
+  box-shadow: none;
+  font-size: 12px;
+}
+.copilot-dock .toast:not(.error) { color: var(--teal-dark); background: var(--teal-soft); }
 .preview-reference { -webkit-user-select: all; user-select: all; overflow-wrap: anywhere; }
 .mobile-nav { display: none; }
 
@@ -805,7 +825,6 @@ dialog::backdrop { background: rgba(12, 28, 38, .48); backdrop-filter: blur(3px)
   /* The phone dialog makes the header inert. Cover it until the conversation is closed. */
   .copilot-dock { inset: var(--copilot-viewport-top, 0px) 0 var(--copilot-viewport-bottom, 0px); width: 100%; min-width: 0; max-width: 100%; overflow: hidden; grid-template-columns: minmax(0, 1fr); }
   .app-shell:has(#copilot-dock:not([hidden])) .mobile-nav { visibility: hidden; }
-  body:has(#copilot-dock:not([hidden])) .toast-region { z-index: 40; }
   .dock-header { gap: 6px; padding: 4px 10px; }
   .dock-header > div:first-child { min-width: 0; overflow-wrap: anywhere; }
   .dock-header h2 { margin: 0; font-size: 15px; }

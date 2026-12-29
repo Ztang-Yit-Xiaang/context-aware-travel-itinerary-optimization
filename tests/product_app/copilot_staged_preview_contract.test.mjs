@@ -570,7 +570,11 @@ async function previewHandoff({ status = "PREVIEW_DATA_READY", mobile = true, ch
   const background = new Element(), opener = new Element();
   background.inert = false;
   dock.hidden = true;
-  dock.parentElement = { children: [background, dock] };
+  const shell = element("#app-shell");
+  shell.append(background, dock);
+  shell.parentElement = new Element();
+  dock.parentElement = shell;
+  element("#copilot-lifecycle").parentElement = new Element();
   dock.append(composer);
   dock.contains = node => descendants(dock).includes(node);
   dock.removeAttribute = name => { delete dock.attributes[name]; };
