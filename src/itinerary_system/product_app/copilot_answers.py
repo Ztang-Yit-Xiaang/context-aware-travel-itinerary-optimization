@@ -21,7 +21,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from ..daily_limits import pace_limits_summary, rest_days
-from .choice_learning import Weather, weather_scenario
+from .choice_learning import Weather, weather_scenario, without_setting_intro
 from .models import CopilotContextV1, CopilotHighlightsV1, CopilotIntentV1, CopilotInterpretationV1, CopilotTurnV1
 from .provider_spend import parse_within
 from .travel_preferences import _SITUATIONAL, Signal, Topic, TravelProfile, is_trip_pick
@@ -1605,7 +1605,7 @@ def following_visit_request(context, question, request):
         # Leave unresolved references in the full dialogue, including the
         # preceding question, rather than making the remaining names the focus.
         return None if _PRONOUN.search(request) else request
-    target = _visit_question_target(context, _question_text(question))
+    target = _visit_question_target(context, _question_text(without_setting_intro(question)))
     if target is None:
         return None  # A day total or a hotel does not identify one visit.
     start, end = reference.span("en" if reference["en"] else "zh")
@@ -1613,9 +1613,8 @@ def following_visit_request(context, question, request):
     return request[:start] + name + request[end:] if name else None
 
 
-def recorded_question(context, message: str) -> bool:
-    """Route only entire questions answered by saved records. Any extra clause needs dialogue."""
-    text = _question_text(message)
+def _schedule_question(context, text: str) -> bool:
+    """Only complete questions about the saved driving, visits or overnight stays."""
     return bool(
         re.fullmatch(
             r"(?:which|what) day (?:has|is) (?:the )?(?:(?:most|least) driving|(?:longest|shortest) driv(?:e|ing)(?: time)?)"
@@ -1626,24 +1625,38 @@ def recorded_question(context, message: str) -> bool:
         or re.fullmatch(
             rf"{_DRIVE_TIME}(?: in total| on this trip)?"
             r"|what(?: is|'s) (?:the |our )?total driving(?: time)?"
-            r"|(?:roughly )?how much (?:will|does) (?:this|the|our|my) trip cost(?: roughly)?"
-            r"|what(?: is|'s) (?:the |our |my )?(?:trip )?budget(?: estimate)?"
             r"|(?:which days are|do we have any) rest days"
-            r"|what should i know about the stops on the selected day"
-            rf"|(?:tell me about|summari[sz]e|what(?: is|'s) on) {_DAY}"
             rf"|{_OVERNIGHT}|{_ZH_VISIT_TOTAL}"
-            rf"|how long do the (?:stops|visits) on {_DAY} take(?: in total)?"
-            r"|which stop has the highest (?:recorded |saved )?weather risk"
-            rf"|{_ZH_COST}",
+            rf"|how long do the (?:stops|visits) on {_DAY} take(?: in total)?",
             text,
         )
         or _visit_question_target(context, text)
     )
 
 
+def recorded_question(context, message: str) -> bool:
+    """Family, weather and time pressure may change advice or estimates. Keep them in those requests."""
+    return _schedule_question(context, _question_text(without_setting_intro(message))) or bool(
+        re.fullmatch(
+            r"(?:roughly )?how much (?:will|does) (?:this|the|our|my) trip cost(?: roughly)?"
+            r"|what(?: is|'s) (?:the |our |my )?(?:trip )?budget(?: estimate)?"
+            r"|what should i know about the stops on the selected day"
+            rf"|(?:tell me about|summari[sz]e|what(?: is|'s) on) {_DAY}"
+            r"|which stop has the highest (?:recorded |saved )?weather risk"
+            rf"|{_ZH_COST}",
+            _question_text(message),
+        )
+    )
+
+
 def local_answer(context: CopilotContextV1, facts: dict[str, Any], message: str) -> CopilotInterpretationV1 | None:
     """Recorded answers for complete factual questions and broader offline fallback."""
 
+    # Keep the setting on the original chat turn for the next comparison.
+    # Only the local schedule answer can safely disregard it.
+    question = without_setting_intro(message)
+    if question != message and _schedule_question(context, _question_text(question)):
+        message = question
     text = _question_text(message)
     days = facts["days"]
     budget = facts["budget_estimate_usd"]

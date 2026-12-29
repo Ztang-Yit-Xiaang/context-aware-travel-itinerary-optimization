@@ -601,6 +601,49 @@ def test_visit_split_is_advice_with_the_current_schedule_and_one_quoted_budget(a
     assert "draft" in answer and answer.count("45 min") == 2 and "Total 90 min" in answer
 
 
+@pytest.mark.parametrize("provider", ["openai", "deterministic"])
+def test_a_fact_with_a_situation_answers_only_the_question_and_keeps_the_next_choice_scoped(api, monkeypatch, provider):
+    from types import SimpleNamespace
+
+    from itinerary_system.product_app import route_options
+    from itinerary_system.product_app.choice_learning import TripSetting
+    from itinerary_system.product_app.openai_copilot import OpenAICopilotAdapter
+
+    client, service = api
+
+    async def unexpected(**kwargs):
+        raise AssertionError("a saved trip fact should not start a provider request")
+
+    if provider == "openai":
+        service.copilot = OpenAICopilotAdapter(
+            model="test", api_key="unused", client=SimpleNamespace(responses=SimpleNamespace(parse=unexpected))
+        )
+    settings = []
+
+    def observe(compiler, session, profile, query, zh):
+        settings.append(profile.setting)
+        return "No change made.", None
+
+    monkeypatch.setattr(route_options, "suggest_routes", observe)
+    session, headers = _session(client)
+    for question, situation in (
+        ("It's raining here. Which day has the most driving?", TripSetting(weather="rain")),
+        ("We're traveling as a family. Which day has the most driving?", TripSetting(family=True)),
+        ("我們趕時間，今天下雨了。哪天開車最久？", TripSetting(weather="rain", rushed=True)),
+        ("Which day has the most driving?", TripSetting()),
+    ):
+        result = _message(client, session, headers, text=question).json()
+        turn = result["turn"]
+        assert result["session"] == session and turn["user_message"] == question
+        assert turn["interpretation"]["state"] == "answered" and not turn.get("preference_event")
+        assert turn["interpretation"]["highlights"]["day_ids"] == [4]
+        assert ("10 h 04 min" if question.isascii() else "10 小時 4 分鐘") in turn["assistant_message"]
+        assert not settings
+        response = _message(client, session, headers, text="Compare routes with Point Lobos.").json()
+        assert response["session"] == session
+        assert settings.pop() == situation
+
+
 def test_openai_answers_complete_trip_facts_without_sending_or_learning(api) -> None:
     from types import SimpleNamespace
 
@@ -625,6 +668,10 @@ def test_openai_answers_complete_trip_facts_without_sending_or_learning(api) -> 
     session, headers = _session(client)
     for text, expected, days in (
         ("Which day has the most driving?", "10 h 04 min", [4]),
+        ("It's sunny here. Which day has the most driving?", "10 h 04 min", [4]),
+        ("We're short on time. Where do we sleep on Day 3?", "Yosemite Southgate Hotel & Suites", [3]),
+        ("我们带着孩子，时间紧。优胜美地计划停留多长时间？", "45 分鐘", [3]),
+        ("下雨了，哪天开车最久？", "10 小時 4 分鐘", [4]),
         ("Which day has the most driving now?", "Next: Day 5 5 h 26 min", [4]),
         ("Now, which day do we drive the least?", "48 min", [1]),
         ("How long is the drive on Day 4 now?", "10 h 04 min", [4]),
@@ -709,6 +756,12 @@ def test_openai_answers_complete_trip_facts_without_sending_or_learning(api) -> 
         "現在草稿裡車程最短的是哪天？",
         "How much will this trip cost if we stay another night?",
         "I avoid long drives. Which day has the most driving?",
+        "It's raining here. Which day has the most driving if we take a detour?",
+        "We're traveling as a family. How long is the drive on Day 4 with traffic?",
+        "We're traveling as a family. Roughly how much will this trip cost?",
+        "It's raining here. What should I know about the stops on the selected day?",
+        "I only have four hours. Which day has the most driving?",
+        "下雨了，哪天开车最久？能少开车吗？",
     ):
         sent.clear()
         result = _message(client, session, headers, text=text).json()
@@ -717,14 +770,16 @@ def test_openai_answers_complete_trip_facts_without_sending_or_learning(api) -> 
 
     # A conditional removal needs a new road check. Never quote the current
     # driving time as an answer about a hypothetical route.
-    sent.clear()
-    hypothetical = _message(
-        client, session, headers, text="How long are we driving on Day 4 if we skip Sequoia?"
-    ).json()
-    assert hypothetical["turn"]["interpretation"]["state"] == "clarification_required"
-    assert "preview skipping" in hypothetical["turn"]["assistant_message"]
-    assert "10 h 04 min" not in hypothetical["turn"]["assistant_message"]
-    assert hypothetical["session"] == session and not sent
+    for text in (
+        "How long are we driving on Day 4 if we skip Sequoia?",
+        "It's raining here. Which day has the most driving if we skip Sequoia?",
+    ):
+        sent.clear()
+        hypothetical = _message(client, session, headers, text=text).json()
+        assert hypothetical["turn"]["interpretation"]["state"] == "clarification_required"
+        assert "preview skipping" in hypothetical["turn"]["assistant_message"]
+        assert "10 h 04 min" not in hypothetical["turn"]["assistant_message"]
+        assert hypothetical["session"] == session and not sent
 
 
 def test_openai_review_state_follows_the_trip_even_when_undo_restores_old_chat(api):
