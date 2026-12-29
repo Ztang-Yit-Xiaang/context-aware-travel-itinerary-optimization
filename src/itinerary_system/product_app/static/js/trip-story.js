@@ -219,6 +219,22 @@ function dayChange(day, from, to, readName) {
   return `<div class="day-difference"><h4>Day ${day}${!a ? " added" : !b ? " removed" : ""}</h4><ul>${items.join("")}</ul></div>`;
 }
 
+export function savedTripChanges(current, workspace, readName) {
+  const saved = workspace?.accepted_plan_pointer;
+  const facts = workspace?.plan_assessments?.[current?.plan_id];
+  if (!current?.plan_id || !current.content_hash || current.plan_id !== saved?.accepted_plan_id
+    || current.content_hash !== saved.accepted_plan_content_hash || facts?.plan_id !== current.plan_id
+    || facts.plan_content_hash !== current.content_hash || !facts.parent_plan_id
+    || !facts.parent_plan_content_hash || facts.parent_plan_id === current.plan_id) return "";
+  const matches = p => p?.plan_id === facts.parent_plan_id && p.content_hash === facts.parent_plan_content_hash;
+  const prior = matches(workspace.comparison_parent) ? workspace.comparison_parent : null;
+  const previous = workspace.geography?.plans?.find(matches) || prior;
+  return tripChanges(previous, current, (id, plan) => {
+    const name = plan === previous ? prior?.stay_names?.[id] : null;
+    return typeof name === "string" && name ? name : readName(id, plan);
+  }, true);
+}
+
 // Callers first resolve the active parent and the exact requested child.
 // Show the observable differences, never infer a passing verdict from a map.
 export function tripChanges(parent, child, readName, saved = false) {

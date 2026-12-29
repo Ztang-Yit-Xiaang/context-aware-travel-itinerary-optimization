@@ -15,7 +15,7 @@ import {
   datedRepairDetailsHtml, evaluatedEditEvidenceHtml, officialVisitScheduleHtml, scheduleClockLabel,
 } from "./trip-evidence.js";
 import { dayDriving, durationLabel, stayDays } from "./trip-summary.js";
-import { connectStory, tripChanges, tripStory } from "./trip-story.js";
+import { connectStory, savedTripChanges, tripChanges, tripStory } from "./trip-story.js";
 
 export function createTripChecks({
   navigate, undoLastAcceptedChange, evidencePresentationContext, originalTripAssessment,
@@ -357,12 +357,8 @@ export function createTripChecks({
         && p.content_hash === saved.accepted_plan_content_hash) : null;
     const preview = current && proposal?.parent_plan_id === current.plan_id
       && proposal.parent_plan_content_hash === current.content_hash ? activeProposalPlan() : null;
-    const assessment = !proposal && !hasDraft && current && state.workspace.plan_assessments?.[current.plan_id];
-    const previous = current && assessment?.plan_id === current.plan_id && assessment?.plan_content_hash === current.content_hash
-      && state.workspace?.geography?.plans?.find(p => p.plan_id === assessment?.parent_plan_id
-        && p.content_hash === assessment?.parent_plan_content_hash && p.plan_id !== current?.plan_id);
     const comparison = preview ? tripChanges(current, preview, readableRouteAnchor)
-      : previous ? tripChanges(previous, current, readableRouteAnchor, true) : "";
+      : !proposal && !hasDraft && current ? savedTripChanges(current, state.workspace, readableRouteAnchor) : "";
     const fixes = currentUnsafeStopFixes();
     const heading = preview ? "What would change" : proposal ? "Check your changes" : hasDraft ? "Changes to preview"
       : canUndo ? "Your saved changes" : "Make a change";
@@ -383,6 +379,7 @@ export function createTripChecks({
         </div>
       </div>
       ${comparison}
+      ${canUndo && current && !comparison ? "<p>We couldn’t verify the earlier route for a day-by-day comparison.</p>" : ""}
       ${hasDraft && !comparison ? `<article class="evidence-card"><h3>What you asked for</h3><ol class="draft-list">${state.session.draft.map(op => `<li>${op.type === "replan_trip" ? "Plan a new route" : `<strong>${escapeHtml(operationDisplayName(op.type))}</strong> · ${escapeHtml(draftTargetLabel(op))}`}</li>`).join("")}</ol></article>` : ""}
       ${tripStory(preview || current, readableRouteAnchor, state.session.selected_day, preview ? "Preview" : canUndo ? "Saved trip" : "Current trip")}
       <details class="check-details"><summary>Saved trip reference</summary>

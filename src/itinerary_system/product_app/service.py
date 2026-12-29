@@ -447,7 +447,7 @@ class ProductService(PlacesServiceMixin, CopilotServiceMixin):
         return view
 
     def workspace_view_for_session(
-        self, session: ProductSession, *, read_only_geography: bool = False
+        self, session: ProductSession, *, read_only_geography: bool = False, include_comparison: bool = False
     ) -> dict[str, Any]:
         view = self.workspace_view(session.run_id, session.trip_id, read_only_geography=read_only_geography)
         pointer = self.acceptance.load_pointer(session.trip_id)
@@ -517,6 +517,10 @@ class ProductService(PlacesServiceMixin, CopilotServiceMixin):
                 certificate,
                 day_budget=checked_day_budget(snapshot.get("planning_bundle"), snapshot["plan"], certificate),
             )
+            if include_comparison:
+                comparison = self._comparison_parent(pointer, reference, plans)
+                if comparison:
+                    view["comparison_parent"] = comparison
         view["accepted_plan_pointer"] = {
             "schema_version": pointer["schema_version"],
             "accepted_plan_id": pointer["accepted_plan_id"],
@@ -546,6 +550,84 @@ class ProductService(PlacesServiceMixin, CopilotServiceMixin):
         if view["trip"]["selected_day"] > view["trip"]["day_count"]:
             view["trip"]["selected_day"] = 1
         return view
+
+    def _comparison_parent(self, pointer, reference, plans):
+        """Read just the prior trip's display facts. Never extend the editable map or export its geometry."""
+        identity = {key: reference[key] for key in ("plan_id", "content_hash")}
+        scenario = self._bundles[pointer["run_id"]].run_manifest.get("scenario") or {}
+        result = dict(identity)
+        if not any(all(plan.get(k) == v for k, v in identity.items()) for plan in plans):
+            # A personal route drops out of geography when a new one is saved.
+            # On undo the restored assessment still names its own original parent.
+            try:
+                history = self.acceptance.history(pointer["trip_id"])
+                decision = next(
+                    (
+                        row
+                        for row in reversed(history)
+                        if row["trip_id"] == pointer["trip_id"]
+                        and row["run_id"] == pointer["run_id"]
+                        and row["pointer_revision_after"] < pointer["revision"]
+                        and row["selected_plan_id"] == reference["plan_id"]
+                        and row["selected_plan_content_hash"] == reference["content_hash"]
+                        and row["snapshot_content_hash"]
+                    ),
+                    None,
+                )
+                if not decision:
+                    return None
+                prior = self.acceptance.load_snapshot(decision["decision_id"])
+            except (AcceptanceError, OSError, ValueError):
+                # Unavailable history must not prevent opening the independently checked current trip.
+                return None
+            route = prior.get("geography_plan") or {}
+            if (
+                any(prior[k] != decision[k] for k in ("trip_id", "run_id", "decision_id"))
+                or prior["content_hash"] != decision["snapshot_content_hash"]
+                or prior["plan"] != reference
+                or any(route.get(k) != v for k, v in identity.items())
+                or (route.get("gaps") or {}).get("features")
+            ):
+                return None
+            scenario = prior.get("planning_bundle") or scenario
+            result["coverage"] = route.get("coverage")
+            # Keep the same day, stay and duration checks as the preview. No
+            # coordinates, router provenance or unrelated inspector fields.
+            for name, keys in (
+                ("stops", ("day", "stop_id", "stop_order", "name", "visit_duration_minutes")),
+                (
+                    "validated_legs",
+                    (
+                        "day",
+                        "leg_index",
+                        "origin_id",
+                        "destination_id",
+                        "road_validated",
+                        "fallback_used",
+                        "duration_s",
+                    ),
+                ),
+                ("route_path", ("route_anchor", "node_id", "arrival_day", "departure_day", "occurrence_index")),
+                ("marine_routes", ("day",)),
+                ("offshore_stops", ("day",)),
+            ):
+                if route.get(name) is None:
+                    continue
+                features = []
+                for feature in route[name]["features"]:
+                    props = feature["properties"]
+                    fields = {k: props.get(k) for k in (*identity, *keys)}
+                    if name == "stops":
+                        fields["inspector_metadata"] = {
+                            "weather_feasible": (props.get("inspector_metadata") or {}).get("weather_feasible")
+                        }
+                    features.append({"properties": fields})
+                result[name] = {"features": features}
+        nights = set((reference.get("lodging_assignments") or {}).values())
+        result["stay_names"] = {
+            p["entity_id"]: p["name"] for p in scenario.get("place_sources", ()) if p["entity_id"] in nights
+        }
+        return result
 
     def accepted_day_count(self, session: ProductSession) -> int:
         """Number of days of the session's accepted plan (``len(ordered_days)``).
@@ -941,7 +1023,7 @@ class ProductService(PlacesServiceMixin, CopilotServiceMixin):
         return (
             session,
             mutation_token,
-            self.workspace_view_for_session(session, read_only_geography=read_only_geography),
+            self.workspace_view_for_session(session, read_only_geography=read_only_geography, include_comparison=True),
         )
 
     def accept_evaluated(
@@ -1230,7 +1312,7 @@ class ProductService(PlacesServiceMixin, CopilotServiceMixin):
             "schema_version": "acceptance-action-v1",
             "result": result.as_dict(),
             "session": session.public_dict(),
-            "workspace": self.workspace_view_for_session(session),
+            "workspace": self.workspace_view_for_session(session, include_comparison=True),
         }
 
     def _accepted_geography_plan(

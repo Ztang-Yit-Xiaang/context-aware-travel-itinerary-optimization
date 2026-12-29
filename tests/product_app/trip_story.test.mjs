@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import {test} from "node:test";
-import {tripStory, tripChanges} from "../../src/itinerary_system/product_app/static/js/trip-story.js";
+import {tripStory, tripChanges, savedTripChanges} from "../../src/itinerary_system/product_app/static/js/trip-story.js";
 
 function route(id, hotel = "inn") {
   const identity = {plan_id: id, content_hash: id + "-hash"};
@@ -51,6 +51,35 @@ test("never invent a drive or show someone else's itinerary when evidence is inc
   const partial = tripStory(plan, String, 1, "Preview");
   assert.doesNotMatch(partial, /<svg/);
   assert.match(partial, /Cliff/);
+});
+
+test("only the exact parent supplies the earlier nights, including after a second save", () => {
+  const before = route("B", "old_inn");
+  before.stay_names = {old_inn: "Bay & Pine Inn", new_inn: "Never use on the saved route"};
+  const current = route("C", "new_inn");
+  const workspace = {
+    accepted_plan_pointer: {accepted_plan_id: "C", accepted_plan_content_hash: "C-hash"},
+    geography: {plans: [route("original"), current]},
+    plan_assessments: {C: {
+      plan_id: "C", plan_content_hash: "C-hash", parent_plan_id: "B", parent_plan_content_hash: "B-hash",
+    }},
+    comparison_parent: before,
+  };
+  const comparison = () => savedTripChanges(current, workspace, id => id === "new_inn" ? "Forest House" : "Old Inn");
+  assert.match(comparison(), /Bay &amp; Pine Inn[\s\S]*Forest House/);
+  for (const entry of [before, current]) {
+    const hash = entry.content_hash;
+    entry.content_hash = "other";
+    assert.equal(comparison(), "");
+    entry.content_hash = hash;
+  }
+  workspace.geography.plans.push(route("B","old_inn"));
+  workspace.comparison_parent = {plan_id:"B", content_hash:"B-hash", stay_names:before.stay_names};
+  assert.match(comparison(), /Bay &amp; Pine Inn/);
+  workspace.comparison_parent.content_hash = "stale";
+  assert.doesNotMatch(comparison(), /Bay &amp; Pine/);
+  workspace.accepted_plan_pointer.accepted_plan_content_hash = "old";
+  assert.equal(comparison(), "");
 });
 
 test("hotel aliases, weather coverage, length of a visit and saved changes stay distinct", () => {
