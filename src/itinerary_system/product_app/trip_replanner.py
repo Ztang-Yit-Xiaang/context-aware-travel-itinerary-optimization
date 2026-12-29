@@ -65,6 +65,30 @@ from .yosemite_extension import NOTICE as YOSEMITE_NOTICE
 from .yosemite_extension import YOSEMITE_POIS, YOSEMITE_URLS, extend_yosemite_solution, validate_yosemite_extension
 
 MAX_EVIDENCE_AGE_SECONDS = 1800
+_SITE_BULLETINS = {"pfeiffer_big_sur_state_park": "big_sur_park", "hearst_castle": "hearst_castle"}
+_FIXED_VISITS = "fixed-visits-v1"
+
+
+def _unvisited_sites(parameters):
+    """Scope site checks only on fully specified briefs and whole-route comparisons."""
+    if type(parameters) not in (PersonalTripParameters, RouteComparisonParameters):
+        return set()
+    required = set(parameters.required_place_ids)
+    if (
+        not required
+        or parameters.web_visits
+        or parameters.needs_suggestions()
+        or required != parameters.visit_days.keys()
+        or BIXBY in required  # Keep its registered Pfeiffer replacement available.
+    ):
+        return set()
+    return _SITE_BULLETINS.keys() - required
+
+
+def _trip_context(parent, parameters, official):
+    return "context_trip_" + stable_content_hash(
+        {"parent": parent["content_hash"], "parameters": parameters.model_dump(), "official": official}
+    )
 
 
 def _fixed_replacement(parameters, parent):
@@ -951,6 +975,18 @@ def validate_planning_bundle(parent, bundle, *, check_age=True, restoring_accept
     sources = bundle["official_sources"]
     dated = isinstance(parameters, DatedBigSurParameters)
     expected_sources = {"highway_1", *VISITOR_ACCESS_URLS} if dated else {"big_sur_park", "highway_1", "hearst_castle"}
+    if "official_scope" in bundle:
+        absent = _unvisited_sites(parameters)
+        if (
+            bundle["official_scope"] != _FIXED_VISITS
+            or not absent
+            or set(bundle["plan"]["sequence"]) != set(parameters.required_place_ids)
+            or not absent.issubset(bundle["excluded_stop_ids"])
+            or bundle["plan"]["context_snapshot_id"] != _trip_context(parent, parameters, sources)
+            or bundle["route_matrix"]["context_snapshot_id"] != bundle["plan"]["context_snapshot_id"]
+        ):
+            raise WorkspaceError("trip_planning_official_evidence_mismatch", 409)
+        expected_sources.difference_update(_SITE_BULLETINS[site] for site in absent)
     if CHANNEL_ISLANDS in bundle["plan"]["sequence"]:
         expected_sources |= set(CHANNEL_URLS)
     if "redwood_national_park" in bundle["plan"]["sequence"]:
@@ -1267,13 +1303,7 @@ def compile_trip_replan(compiler, operations, *, read_only=False, refresh_expire
                 stops.pop("pfeiffer_big_sur_state_park", None)
                 required.discard("pfeiffer_big_sur_state_park")
                 excluded.add("pfeiffer_big_sur_state_park")
-            context = "context_trip_" + stable_content_hash(
-                {
-                    "parent": compiler.parent_plan["content_hash"],
-                    "parameters": parameters.model_dump(),
-                    "official": official,
-                }
-            )
+            context = _trip_context(compiler.parent_plan, parameters, official)
             routing = getattr(compiler, "planning_router", None) or RuntimeRoutingService(
                 base_url=compiler.planning_routing_url
                 or os.environ.get("PRODUCT_ROUTING_BASE_URL", "http://127.0.0.1:5000")

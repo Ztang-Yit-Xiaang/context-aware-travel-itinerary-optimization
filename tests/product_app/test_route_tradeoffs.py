@@ -516,6 +516,106 @@ def test_whole_route_counts_a_learned_theme_without_a_rating(tmp_path, monkeypat
     assert compare(profile) == after
 
 
+def test_fixed_visit_scope_requires_every_day_and_no_unchecked_site():
+    from itinerary_system.product_app.trip_planning import PersonalTripParameters, RouteComparisonParameters
+    from itinerary_system.product_app.trip_replanner import _unvisited_sites
+
+    def request(stop="golden_gate_bridge", days=1, *, pin=True):
+        return PersonalTripParameters(
+            start_city="San Francisco",
+            end_city="San Francisco",
+            total_days=days,
+            required_place_ids=[stop],
+            visit_days={stop: 1} if pin else {},
+            visit_minutes={},
+            pace="active",
+            verify_official=True,
+        )
+
+    park, castle = "pfeiffer_big_sur_state_park", "hearst_castle"
+    assert _unvisited_sites(request()) == {park, castle}
+    assert _unvisited_sites(request(park)) == {castle}
+    assert _unvisited_sites(request(castle)) == {park}
+    assert not _unvisited_sites(request("bixby_creek_bridge_viewpoint"))
+    assert not _unvisited_sites(request(days=2))
+    assert not _unvisited_sites(request(pin=False))
+    routes, _ = menu()
+    focused = routes.alternatives[2].parameters
+    assert not _unvisited_sites(focused)
+    comparison = RouteComparisonParameters(**focused.model_dump(), route_objective="drive")
+    assert _unvisited_sites(comparison) == {park, castle}
+
+
+def _check_scope_in_client(proposal, invalid):
+    import subprocess
+    from pathlib import Path
+
+    # Check the same service preview with the real browser module, including
+    # recomputed top-level digests on the mismatched source records.
+    script = """
+    import assert from "node:assert/strict";
+    import { readFileSync } from "node:fs";
+    import { normalizeTripPlanningExecution } from "./src/itinerary_system/product_app/static/js/planning-validation.js";
+    const [proposal, invalid] = JSON.parse(readFileSync(0, "utf8"));
+    const receipt = proposal.runtime_execution;
+    const draft = [{type:"replan_trip", parameters:receipt.planning_bundle.parameters}];
+    assert.equal(await normalizeTripPlanningExecution(receipt, proposal, draft), receipt);
+    for (const bundle of invalid) {
+      const changed = {...receipt, planning_bundle:bundle, official_sources:bundle.official_sources};
+      assert.equal(await normalizeTripPlanningExecution(changed, proposal, draft), null);
+    }
+    """
+    subprocess.run(
+        ["node", "--input-type=module", "--eval", script],
+        cwd=Path(__file__).resolve().parents[2],
+        input=json.dumps([proposal, invalid]).encode(),
+        timeout=30,
+        check=True,
+    )
+
+
+def test_whole_trip_evidence_rejects_unbound_scope_and_missing_bulletins(monkeypatch):
+    import test_accepted_plan_rules as accepted
+    from test_plan_rules_after_edits import Trip
+
+    from itinerary_system.product_app import trip_replanner
+    from itinerary_system.product_app.trip_planning import PersonalTripParameters
+
+    # A legacy request may even exclude both venues. Its full set of sources
+    # must stay bound to this specific plan when restored.
+    monkeypatch.setattr(trip_replanner, "read_official_sources", accepted._official)
+    trip = Trip()
+    request = PersonalTripParameters(
+        start_city="San Francisco",
+        end_city="San Francisco",
+        total_days=1,
+        required_place_ids=["golden_gate_bridge"],
+        excluded_place_ids=["pfeiffer_big_sur_state_park", "hearst_castle"],
+        visit_days={},
+        visit_minutes={},
+        pace="active",
+        verify_official=True,
+    )
+    proposal = trip.preview({"type": "replan_trip", "target": "trip", "parameters": request.model_dump()})
+    original = proposal["runtime_execution"]["planning_bundle"]
+    trip_replanner.validate_planning_bundle(trip.plan, original)
+    assert len(original["official_sources"]) == 3
+    invalid = []
+    for change in (
+        {"official_scope": "unknown"},
+        {"official_scope": None},
+        {"official_sources": []},
+        {"official_scope": "fixed-visits-v1", "official_sources": [original["official_sources"][1]]},
+    ):
+        bundle = {**original, **change}
+        del bundle["content_hash"]
+        bundle["content_hash"] = trip_replanner._hash(bundle)
+        invalid.append(bundle)
+        with pytest.raises(WorkspaceError, match="trip_planning_official_evidence_mismatch"):
+            trip_replanner.validate_planning_bundle(trip.plan, bundle, restoring_accepted=True)
+    _check_scope_in_client(proposal, invalid)
+
+
 def _personal_trip(tmp_path, monkeypatch, length):
     import test_accepted_plan_rules as accepted
 
