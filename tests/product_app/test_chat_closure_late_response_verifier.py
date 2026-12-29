@@ -50,7 +50,17 @@ def _case(context="original"):
         "content_hash": "parent-hash",
         "validated_legs": {"features": []},
         "stops": {
-            "features": [{"properties": {"stop_id": "wharf", "day": 6, "stop_order": 1, "name": "Stearns Wharf"}}]
+            "features": [
+                {
+                    "properties": {
+                        "stop_id": "wharf",
+                        "day": 6,
+                        "stop_order": 1,
+                        "name": "Stearns Wharf",
+                        "visit_duration_minutes": 45,
+                    }
+                }
+            ]
         },
     }
     parent = {
@@ -73,6 +83,7 @@ def _case(context="original"):
     proposal = {
         "child_plan_id": "window-child",
         "diff_id": "window-diff",
+        "geography_plan": {"plan_id": "window-child", "validated_legs": {"features": []}},
         "state": "eligible" if context == "accepted_child" else "ineligible",
     }
     old = {
@@ -144,13 +155,13 @@ def _case(context="original"):
         {
             "day": day,
             "stop_id": "wharf" if day == 6 else "",
-            "name": "Stearns Wharf" if day == 6 else "No recorded stop",
+            "name": "Stearns Wharf (45 min)" if day == 6 else "Transfer day",
         }
         for day in range(1, 8)
     ]
     ui = {
         "map_ack": parent,
-        "draft_label": "0 draft changes",
+        "draft_label": "0 unsaved changes",
         "preview_disabled": True,
         "accept_disabled": True,
         "evaluated_draft_evidence_count": 0,
@@ -174,7 +185,7 @@ def _case(context="original"):
         "parent": deepcopy(parent),
         "operation": operation,
         "held_response": held,
-        "before_undo": {"map_ack": rendered, "persisted_session": old},
+        "before_undo": {"map_ack": rendered, "persisted_session": deepcopy(old)},
         "undo_http": records[4],
         "undo_clicked_at": _stamp(4),
         "undo_response_received_at": _stamp(5),
@@ -182,7 +193,7 @@ def _case(context="original"):
         "persisted_after_rerender": deepcopy(current),
         "rerender_control": {"selector": "#map-select-button", "trusted": True, "clicked_at": _stamp(11)},
         "raw_after_rerender": {
-            "draft_label": "0 draft changes",
+            "draft_label": "0 unsaved changes",
             "map": {"activePlanId": "parent", "activePlanContentHash": "parent-hash"},
             "metrics": {"planId": "parent", "planContentHash": "parent-hash"},
         },
@@ -230,6 +241,7 @@ def test_late_real_response_cannot_restore_an_undone_draft_in_either_context(tmp
         ("missing_reload", "late_read_reload_count_invalid"),
         ("duplicate_held", "late_read_exact_http_unbound"),
         ("changed_bytes", "late_read_exact_http_unbound"),
+        ("swapped_preview", "late_read_revision_or_persistence_mismatch"),
         ("changed_hash", "late_read_exact_http_unbound"),
         ("response_never_released", "late_read_exact_http_unbound"),
         ("read_before_undo", "late_read_delivery_or_capture_order_invalid"),
@@ -274,6 +286,8 @@ def test_race_counterexamples_cannot_pass_with_only_an_assertions_boolean(tmp_pa
         records.insert(4, deepcopy(records[3]))
     elif fault == "changed_bytes":
         held["body_utf8"] += " "
+    elif fault == "swapped_preview":
+        race["before_undo"]["persisted_session"]["proposal"]["geography_plan"]["plan_id"] = "other"
     elif fault == "changed_hash":
         held["body_sha256"] = "unbound"
     elif fault == "response_never_released":
@@ -314,7 +328,7 @@ def test_race_counterexamples_cannot_pass_with_only_an_assertions_boolean(tmp_pa
     elif fault == "persisted_rollback":
         race["persisted_after_rerender"]["draft"] = [race["operation"]]
     elif fault == "draft_resurrected":
-        race["after_rerender"]["draft_label"] = "1 draft change"
+        race["after_rerender"]["draft_label"] = "1 unsaved change"
     elif fault == "preview_resurrected":
         race["after_rerender"]["preview_disabled"] = False
     elif fault == "map_resurrected":
@@ -330,7 +344,7 @@ def test_race_counterexamples_cannot_pass_with_only_an_assertions_boolean(tmp_pa
     elif fault == "evidence_old_id":
         race["after_rerender"]["repair_panel"] = "Evaluated window-child"
     elif fault == "raw_state_disagrees":
-        race["raw_after_rerender"]["draft_label"] = "1 draft change"
+        race["raw_after_rerender"]["draft_label"] = "1 unsaved change"
     elif fault == "new_api_call":
         race["api_requests_after_rerender"].append({"method": "POST", "url": BASE + "/preview"})
     elif fault == "missing_request_inventory":
