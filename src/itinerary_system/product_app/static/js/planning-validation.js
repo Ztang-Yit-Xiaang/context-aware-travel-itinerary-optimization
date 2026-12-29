@@ -79,7 +79,7 @@ async function normalizeTripPlanningExecution(value, proposal, draft) {
     if (bundle.official_sources.find(row => row.source_id === "grant_grove_roads")?.park_access !== "open") return null;
   }
   if (Object.hasOwn(bundle, "official_scope")) {
-    // Only an exhaustive personal itinerary or a whole-route comparison can use this source set.
+    // Only fully pinned briefs, catalog indoor options and whole-route comparisons can use this source set.
     const p = bundle.parameters;
     const days = new Set([...Object.values(p.visit_days || {}), ...(p.stay_days || [])]);
     const absent = [["pfeiffer_big_sur_state_park", "big_sur_park"], ["hearst_castle", "hearst_castle"]]
@@ -89,7 +89,8 @@ async function normalizeTripPlanningExecution(value, proposal, draft) {
     });
     if (bundle.official_scope !== "fixed-visits-v1" || !p.end_city || p.start_date !== undefined
         || !sameJson(value.official_sources, bundle.official_sources) || p.web_visits?.length
-        || p.indoor_id || (p.timed_id && p.route_objective !== "drive")
+        || (p.timed_id && p.route_objective !== "drive")
+        || (Object.hasOwn(p, "indoor_id") && (p.timed_id || !p.required_place_ids.includes(p.indoor_id)))
         || days.size !== p.total_days || !p.required_place_ids.length
         || p.required_place_ids.some(key => !Object.hasOwn(p.visit_days, key))
         || !exactStringArray([...bundle.plan.sequence].sort(), [...p.required_place_ids].sort())

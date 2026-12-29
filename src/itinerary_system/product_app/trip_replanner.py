@@ -50,6 +50,7 @@ from .trip_planning import (
     CheckedTripParameters,
     DatedBigSurParameters,
     IndividualizedTripParameters,
+    IndoorTripParameters,
     MapTripParameters,
     PersonalTripParameters,
     RouteComparisonParameters,
@@ -70,8 +71,8 @@ _FIXED_VISITS = "fixed-visits-v1"
 
 
 def _unvisited_sites(parameters):
-    """Scope site checks only on fully specified briefs and whole-route comparisons."""
-    if type(parameters) not in (PersonalTripParameters, RouteComparisonParameters):
+    """Scope site checks to fixed briefs, catalog indoor visits and whole-route comparisons."""
+    if type(parameters) not in (PersonalTripParameters, IndoorTripParameters, RouteComparisonParameters):
         return set()
     required = set(parameters.required_place_ids)
     if (

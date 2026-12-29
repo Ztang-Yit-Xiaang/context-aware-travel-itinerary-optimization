@@ -546,6 +546,33 @@ def test_fixed_visit_scope_requires_every_day_and_no_unchecked_site():
     assert _unvisited_sites(comparison) == {park, castle}
 
 
+def test_fixed_catalog_venue_can_start_a_comparison_without_unrelated_park_news():
+    from itinerary_system.product_app.trip_planning import IndoorTripParameters
+    from itinerary_system.product_app.trip_replanner import _unvisited_sites
+
+    stop = "ucb_lawrence_hall_of_science"
+    visit = dict(
+        start_city="San Francisco",
+        end_city="San Francisco",
+        required_place_ids=[stop],
+        visit_days={stop: 1},
+        visit_minutes={stop: 60},
+        indoor_id=stop,
+        day_drive_limit=None,
+        day_time_limit=240,
+        every_day=False,
+        overnight_ids=[],
+        pace="active",
+        verify_official=True,
+    )
+    assert _unvisited_sites(IndoorTripParameters(total_days=1, **visit)) == {
+        "pfeiffer_big_sur_state_park",
+        "hearst_castle",
+    }
+    # Day two still needs suggestions. Its candidates can require either page.
+    assert not _unvisited_sites(IndoorTripParameters(total_days=2, **visit))
+
+
 def _check_scope_in_client(proposal, invalid):
     import subprocess
     from pathlib import Path
