@@ -1,5 +1,5 @@
-import { state } from "./client-state.js?v=d1dcb2b293e9b64c";
-import { exactKeys } from "./draft-rules.js?v=d1dcb2b293e9b64c";
+import { state } from "./client-state.js?v=6f2ce7c253ff8ce2";
+import { exactKeys } from "./draft-rules.js?v=6f2ce7c253ff8ce2";
 
 function canonicalJson(value) {
   if (value === null || typeof value !== "object") return JSON.stringify(value);

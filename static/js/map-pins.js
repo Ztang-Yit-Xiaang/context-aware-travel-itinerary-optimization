@@ -1,14 +1,14 @@
-import { api, apiErrorMessage } from "./client-api.js?v=d1dcb2b293e9b64c";
-import { state } from "./client-state.js?v=d1dcb2b293e9b64c";
-import { installDraftMutationSession, resetPoiDiscovery } from "./discovery-state.js?v=d1dcb2b293e9b64c";
-import { $, syncMapModeButtons, toast } from "./dom.js?v=d1dcb2b293e9b64c";
-import { draftCombinationBlocker } from "./draft-rules.js?v=d1dcb2b293e9b64c";
-import { durationFromConfirmationForm, snapOperationIntent } from "./edit-labels.js?v=d1dcb2b293e9b64c";
-import { mapPlanBase } from "./map-summary.js?v=d1dcb2b293e9b64c";
+import { api, apiErrorMessage } from "./client-api.js?v=6f2ce7c253ff8ce2";
+import { state } from "./client-state.js?v=6f2ce7c253ff8ce2";
+import { installDraftMutationSession, resetPoiDiscovery } from "./discovery-state.js?v=6f2ce7c253ff8ce2";
+import { $, syncMapModeButtons, toast } from "./dom.js?v=6f2ce7c253ff8ce2";
+import { draftCombinationBlocker } from "./draft-rules.js?v=6f2ce7c253ff8ce2";
+import { durationFromConfirmationForm, snapOperationIntent } from "./edit-labels.js?v=6f2ce7c253ff8ce2";
+import { mapPlanBase } from "./map-summary.js?v=6f2ce7c253ff8ce2";
 import {
   canRunEvaluatedPreview, confirmedMapDraftState, mapEditCapability, roadCheckedPreviewCanConfirm,
-} from "./plan-view.js?v=d1dcb2b293e9b64c";
-import { syncPreviewRuntimeFromSession } from "./preview-validation.js?v=d1dcb2b293e9b64c";
+} from "./plan-view.js?v=6f2ce7c253ff8ce2";
+import { syncPreviewRuntimeFromSession } from "./preview-validation.js?v=6f2ce7c253ff8ce2";
 
 export function createMapPins({
   copilot, navigate, renderAll, draftImpactRequestIsCurrent, loadDraftImpactPreview, selectContext,
