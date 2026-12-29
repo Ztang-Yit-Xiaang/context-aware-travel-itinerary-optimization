@@ -327,7 +327,9 @@ def test_e2e1_active_plan_and_map_acknowledgement_contract() -> None:
     assert "|| acceptedPlan(geography)" in app
     assert "const timeline = timelineForPlan(renderedPlan);" in app
     assert "const displayed = selectedAlternative || accepted || original;" in app
-    assert "state.tripPreviewPlanId = option.plan_id;" in app
+    compare = client_source("compare", "compare-panel")
+    assert "onChooseAlternative(resolution.option.plan_id);" in compare
+    assert "onChooseAlternative: (planId) => { state.tripPreviewPlanId = planId; }" in compare
     assert "registered_independent_evaluation" in app
     assert 'state.previewRuntime.status = "PREVIEW_RENDERED"' in app
     assert '"PREVIEW_RUNNING", "PREVIEW_FAILED", "PREVIEW_INELIGIBLE"' in app

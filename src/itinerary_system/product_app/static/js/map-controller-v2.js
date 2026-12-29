@@ -1446,7 +1446,6 @@ export function createGeographicMapController({
           && !nextMap.isMoving() && container.clientWidth >= 32 && container.clientHeight >= 32;
         nextMap.resize();
         if (refit) fitView();
-        if (revalidationPending && paneId.startsWith("compare-")) nextMap.triggerRepaint?.();
         if (recover && exposure === selectedExposure && renderGeneration === generation && map === nextMap && container.isConnected
             && exposure.scrollKey === scrollKey() && !nextMap.isMoving()
             && (refit ? fittedCamera === JSON.stringify(camera())

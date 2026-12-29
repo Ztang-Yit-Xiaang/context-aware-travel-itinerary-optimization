@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { readFileSync } from "node:fs";
-import { mapTileReadiness } from "../../src/itinerary_system/product_app/static/js/map-controller-v2.js";
+import { invalidateMapReadiness, mapTileReadiness } from "../../src/itinerary_system/product_app/static/js/map-controller-v2.js";
 
 const quadrant = (x, y, state = "loaded", z = 1) => ({ canonical: { x, y, z }, wrap: 0, state });
 const full = [quadrant(0, 0), quadrant(0, 1), quadrant(1, 0), quadrant(1, 1)];
@@ -111,21 +111,50 @@ test("camera padding scales to the actual pane instead of consuming half a narro
   assert.equal(initial.container, surface, "Fit the same surface that the map displays");
   assert.equal(initial.fitBoundsOptions, fitOptions, "Initial fitting uses the same bounded options as refitting");
   assert.ok(source.includes("nextMap.fitBounds(fittedBounds, fitBoundsOptions)"));
+});
+
+test("switching comparison maps withdraws readiness until the new frame settles", () => {
+  const source = readFileSync(new URL("../../src/itinerary_system/product_app/static/js/map-controller-v2.js", import.meta.url), "utf8");
   const observe = source.slice(source.indexOf("  function observeMapSize("), source.indexOf("  async function render("));
   assert.ok(observe.startsWith("  function observeMapSize("));
-  const frames = [];
-  let resizes = 0, repaints = 0;
+  const suspended = source.slice(source.indexOf("  function suspendedPane("), source.indexOf("  function waitForVisibleContainer("));
+  const frames = [], pane = {hidden:false};
+  let resizes = 0, repaints = 0, resize, idle, validations = 0;
   const nextMap = {resize: () => resizes++, triggerRepaint: () => repaints++,
+    once(event, callback) { assert.equal(event, "idle"); idle = callback; },
     fitBounds() { assert.fail("Pane resizing must preserve the user's current camera"); }};
-  new Function("nextMap", "container", "ResizeObserver", "requestAnimationFrame", "window", `
-    let generation = 1, map = nextMap, resizeFrame = null, resizeObserver;
+  const surface = {
+    isConnected: true, dataset: {}, closest: () => pane,
+    getBoundingClientRect: () => pane.hidden ? {width:0, height:0} : {width:204, height:334},
+  };
+  new Function("nextMap", "container", "ResizeObserver", "requestAnimationFrame", "window",
+    "invalidateMapReadiness", "validate", `
+    let generation = 1, map = nextMap, resizeFrame = null, resizeObserver, fittedCamera = null;
+    const paneId = "compare-option";
+    const emitStatus = () => {};
+    ${suspended}
     ${observe}
-    observeMapSize(nextMap, 1, () => {});
-  `)(nextMap, {isConnected: true, dataset: {}, getBoundingClientRect: () => ({width:204, height:334})},
-    class {constructor(callback) { this.callback = callback; } observe() { this.callback(); }},
-    callback => { frames.push(callback); return 1; }, {addEventListener() {}, removeEventListener() {}});
+    observeMapSize(nextMap, 1, validate);
+  `)(nextMap, surface, class {constructor(callback) { resize = callback; } observe() { resize(); }},
+    callback => { frames.push(callback); return 1; }, {addEventListener() {}, removeEventListener() {}},
+    invalidateMapReadiness, () => validations++);
   assert.equal(frames.length, 1);
   frames[0]();
   assert.equal(resizes, 1);
   assert.equal(repaints, 1);
+  Object.assign(surface.dataset, {mapReady:"true", renderedMapPlanId:"old"});
+  pane.hidden = true;
+  resize();
+  assert.equal(surface.dataset.mapReady, "false");
+  assert.equal(surface.dataset.renderedMapPlanId, undefined);
+  assert.equal(frames.length, 1, "never resize a pane while hidden");
+  pane.hidden = false;
+  resize();
+  assert.equal(frames.length, 2);
+  frames[1]();
+  assert.equal(resizes, 2);
+  assert.equal(repaints, 2, "a single repaint when switching back");
+  assert.equal(validations, 0);
+  idle();
+  assert.equal(validations, 1);
 });

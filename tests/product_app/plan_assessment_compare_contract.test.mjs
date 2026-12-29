@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import test from "node:test";
-import {durationLabel, tripDifference} from "../../src/itinerary_system/product_app/static/js/trip-summary.js";
+import {tripDifference} from "../../src/itinerary_system/product_app/static/js/trip-summary.js";
+import {timeLabel} from "../../src/itinerary_system/product_app/static/js/trip-story.js";
 
 const source = fs.readFileSync(new URL("../../src/itinerary_system/product_app/static/js/compare.js", import.meta.url), "utf8");
 const section = (start, end) => source.slice(source.indexOf(start), source.indexOf(end));
@@ -64,13 +65,13 @@ test("no selection does not borrow the first repair's assessment", () => {
 });
 
 test("option cards only name and quantify a swap when the current parent and certificate match", () => {
-  const card = new Function("durationLabel", "tripDifference", `
+  const card = new Function("timeLabel", "tripDifference", `
     ${section("function escapeHtml", "function exactBaseline")}
     ${section("function routeMinutes", "/** Resolve")}
     ${section("function optionCard", "function selectedMetricsTable")}
     ${section("function driveChange", "function comparisonOverview")}
     return (base, item, assessments) => optionCard(item.option, null, item.plan, comparisonDifference(base, item, assessments));`
-  )(durationLabel, tripDifference);
+  )(timeLabel, tripDifference);
   const {baseline, resolution, assessments} = fixture();
   assessments.B.weather.reference_mean = 0.2825;
   for (const [p, name, minutes] of [[baseline,"Bridge",80],[resolution.plan,"Point <Lobos>",51]]) {
@@ -80,7 +81,8 @@ test("option cards only name and quantify a swap when the current parent and cer
   }
   const html = card(baseline, resolution, assessments);
   assert.match(html, /Point &lt;Lobos&gt;/);
-  assert.match(html, /29 min less driving/);
+  assert.match(html, /<p>29 minutes less driving<\/p>/);
+  assert.doesNotMatch(html.split("<details>")[0], /\bmin\b|0\.1975/);
   assert.match(html, /Exposure 0.1975/);
   assessments.B.certificate_id = "other";
   assert.doesNotMatch(card(baseline, resolution, assessments), /Lobos|0\.1975|less driving/);

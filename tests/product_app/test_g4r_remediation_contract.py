@@ -19,8 +19,12 @@ def test_g4r_product_content_remediation_is_fail_closed_and_user_facing() -> Non
     assert 'id="settings-button"' not in markup
     assert "$(`#settings-button`)" not in app
     assert "Choose option (not enabled)" not in app + compare
-    assert "Choose option for Trip preview" in app
-    assert "Choose option for Trip preview" in compare
+    # Both actions live with their route now. A duplicate in the hidden sidebar is unreachable.
+    assert 'id="context-choose"' not in app
+    assert compare.count('title="Choose option for Trip preview"') == 2
+    for control in ("compare-choose", "context-choose"):
+        assert compare.count(f'id="{control}"') == 1
+        assert f'querySelector("#{control}")' in compare
     assert "await onSelectAlternative(resolution.option.plan_id)" in compare
     assert "geographyFeature?.properties?.name || humanLabel(stopId)" in app
     assert "state.session.selected_alternative_id}`" not in copilot

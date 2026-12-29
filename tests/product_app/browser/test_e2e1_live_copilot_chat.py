@@ -1441,9 +1441,11 @@ def test_live_website_copilot_stages_and_renders_exact_evaluated_child() -> None
             })""")
             assert sorted(compare_ack["rendered_marker_ids"]) == sorted(rendered["rendered_marker_ids"])
             _write_json(evidence_dir / "compare_map_render_ack.json", compare_ack)
-            expect(page.locator('[data-compare-map-pane="option"] [data-compare-map-status]')).to_contain_text(
-                "Map ready with road-validated route evidence."
-            )
+            map_status = page.locator('[data-compare-map-pane="option"] [data-compare-map-status]')
+            expect(map_status).to_be_visible()
+            expect(map_status).to_have_attribute("data-map-state", "ready")
+            expect(map_status).to_have_attribute("data-map-status-code", "geographic_map_v2_ready")
+            expect(map_status).to_have_text("Map ready · Roads checked")
             page.locator('.nav-item[data-route="/app/evidence"]').click()
             assert _wait_evidence_route(page) == "Your route, day by day"
             expect(page.locator("#workspace-content")).to_contain_text("Evaluated draft repair", timeout=15_000)
