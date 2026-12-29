@@ -10,6 +10,11 @@ export function createSelection({
 }) {
   async function updateSelection(patch) {
     if (state.workspaceConflict || state.workspaceSyncPending) return false;
+    // Compare against the committed choice here, after earlier taps settle.
+    // Re-selecting the same route must not reset the maps or close details.
+    if (state.route === "/app/compare" && patch.selected_alternative_id
+        && patch.selected_alternative_id === state.session.selected_alternative_id
+        && Object.keys(patch).length === 1) return true;
     const origin = { ...state.session };
     const ownsSession = (session) => session
       && ["session_id", "trip_id", "run_id"].every((field) => session[field] === origin[field])

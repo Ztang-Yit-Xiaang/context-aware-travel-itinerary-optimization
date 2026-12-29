@@ -334,7 +334,20 @@ def test_compare_replaces_the_route_pair_only_for_the_committed_option(offline_t
             }).observe(root, {childList: true});
         }"""
     )
+    # A tap on the already selected route must not submit the same selection
+    # or replace the maps and close the traveler's expanded directions.
+    writes = []
+    page.on("request", lambda r: writes.append(r) if r.method == "POST" and r.url.endswith("/selection") else None)
+    active = page.locator(f'[data-option-card="{current}"]')
+    active.locator("details > summary").click()
+    active.locator("[data-compare-option]").click()
+    page.evaluate("async () => (await import('/static/js/client-state.js')).state.pendingSelection")
+    assert not writes
+    assert active.locator("details").get_attribute("open") is not None
+    assert page.evaluate("window.renderedOptions") == []
+
     chosen = select(page.locator('[data-compare-option][aria-pressed="false"]').first)
+    assert len(writes) == 1
     assert chosen and chosen != current
     assert page.evaluate("window.renderedOptions") == [chosen]
     assert page.locator("[data-compare-map-pane]").count() == 2
