@@ -321,10 +321,10 @@ test("Compare receives only bound assessments, including exact preview evidence 
   const h = appHarness(input.workspace);
   let context = null, options;
   const render = new Function("state", "evaluatedProposalCompareContext", "planPresentationEvidence", "boundPlanAssessment",
-    "renderCompareWorkspace", "$", "navigate", "selectContext",
+    "renderCompareWorkspace", "$", "navigate", "selectContext", "readableRouteAnchor",
     `${declarations("compare-panel", "renderCompare")}; return renderCompare;`)(
     h.state, () => context, h.planPresentationEvidence, h.boundPlanAssessment, value => {options = value;},
-    () => ({}), () => {}, () => {});
+    () => ({}), () => {}, () => {}, String);
   render();
   assert.equal(options.assessments[accepted.plan_id], input.assessment);
   assert.equal(options.assessments[original.plan_id], undefined);

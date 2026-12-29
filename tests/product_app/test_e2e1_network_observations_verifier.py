@@ -1406,6 +1406,8 @@ def test_cleanup_accepts_only_actual_known_evidence_route_views(mode):
     node = r"""
       import { pathToFileURL } from "node:url";
       const { declarations } = await import(pathToFileURL(process.argv[1]));
+      const {connectStory, tripStory} = await import(new URL(
+        "../../src/itinerary_system/product_app/static/js/trip-story.js", pathToFileURL(process.argv[1])));
       const code = declarations("trip-checks", "visitChecksHtml", "renderEvidence");
       const content={innerHTML:''};const back={addEventListener(){}};
       const normal=process.argv[2]==='eligible';
@@ -1414,9 +1416,9 @@ def test_cleanup_accepts_only_actual_known_evidence_route_views(mode):
           comparison_eligibility:'eligible'},source_hashes:{},methods:{}}}:{state:'missing',evidenceExact:false};
       const state={session:{selected_alternative_id:null,run_id:'fixture'},workspace:{}};
       new Function('state','evidencePresentationContext','resolveCompareSelection','$','escapeHtml','objectDl',
-        'routeSummaryForPlan','navigate','downloadEvidenceBundle',code+';renderEvidence();')(
+        'routeSummaryForPlan','navigate','downloadEvidenceBundle','connectStory','tripStory','readableRouteAnchor',code+';renderEvidence();')(
         state,()=>null,()=>resolution,key=>key==='#workspace-content'?content:key==='#evidence-back'?back:null,
-        value=>String(value??''),()=>'',()=>'',()=>{},()=>{});
+        value=>String(value??''),()=>'',()=>'',()=>{},()=>{},connectStory,tripStory,String);
       process.stdout.write(content.innerHTML);
     """
     branch = "eligible" if mode in {"eligible", "missing_lineage"} else "ineligible"
@@ -1523,7 +1525,7 @@ def test_cleanup_accepts_only_actual_known_evidence_route_views(mode):
     exec(compile(ast.Module(body=[function], type_ignores=[]), str(source), "exec"), namespace)
     if mode in {"eligible", "ineligible"}:
         title = namespace[function.name](Page())
-        assert title == ("Evidence and lineage" if mode == "eligible" else "Evidence unavailable")
+        assert title == ("Your route, day by day" if mode == "eligible" else "Evidence unavailable")
         if mode == "ineligible":
             assert not Page().locator("[data-evidence-plan-id]").items
     else:

@@ -1694,7 +1694,7 @@ def verify_general_journey(row, binding, observations, events, parent):
             )
         else:
             require(
-                evidence["heading"] == "Evidence and lineage" and len(evidence["evidence"]) == 1,
+                evidence["heading"] == "Your route, day by day" and len(evidence["evidence"]) == 1,
                 "evidence_exact_branch_not_observed",
             )
             shown = evidence["evidence"][0]

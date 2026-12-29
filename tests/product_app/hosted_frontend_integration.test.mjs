@@ -4,6 +4,7 @@ import {readFileSync} from "node:fs";
 import {test} from "node:test";
 import {createDeploymentClient} from "../../src/itinerary_system/product_app/static/js/deployment-client.js";
 import {createForecast} from "../../src/itinerary_system/product_app/static/js/trip-forecast.js";
+import {connectStory, tripStory} from "../../src/itinerary_system/product_app/static/js/trip-story.js";
 import {dayDriving, durationLabel, stayDays} from "../../src/itinerary_system/product_app/static/js/trip-summary.js";
 
 const source = browserCode("acceptance", "client-api", "controls", "day-actions", "edit-controls", "edit-labels", "itinerary", "plan-view", "session-startup", "trip-checks");
@@ -22,6 +23,7 @@ function extract(name) {
 }
 
 function load(name, context) {
+  if (name === "renderEvidence") context = {connectStory, tripStory, readableRouteAnchor: String, ...context};
   const checks = name === "renderEvidence" ? extract("visitChecksHtml") : "";
   return new Function(...Object.keys(context), `${extract("drivingAccessNote")}\n${checks}\n${extract(name)}\nreturn ${name};`)(...Object.values(context));
 }

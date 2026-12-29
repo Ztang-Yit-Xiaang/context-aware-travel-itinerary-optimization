@@ -87,10 +87,10 @@ def _wait_evidence_route(page) -> str:
     """Wait for a recognized read-only route, without certifying an artifact."""
     heading = page.locator("#workspace-content .route-heading h2")
     expect(heading).to_be_visible()
-    expect(heading).to_have_text(re.compile(r"^(Evidence and lineage|Evidence unavailable)$"))
+    expect(heading).to_have_text(re.compile(r"^(Your route, day by day|Evidence unavailable)$"))
     expect(page.locator("#workspace-content #evidence-back")).to_be_visible()
     title = heading.inner_text().strip()
-    if title == "Evidence and lineage":
+    if title == "Your route, day by day":
         expect(
             page.locator("#workspace-content .route-view[data-evidence-plan-id][data-plan-content-hash]")
         ).to_be_visible()

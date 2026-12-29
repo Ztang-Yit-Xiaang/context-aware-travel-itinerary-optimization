@@ -4,6 +4,7 @@ import {
 } from "./map-controller-v2.js?v=20260817-e2e3";
 
 import { durationLabel, tripDifference } from "./trip-summary.js";
+import { tripChanges } from "./trip-story.js";
 
 let activeCompare = null;
 let compareGeneration = 0;
@@ -92,19 +93,23 @@ function optionCard(option, selectedId, plan, difference) {
   const eligible = option.status === "eligible" || option.display_status === "Eligible";
   const rankingEligible = option.ranking_eligible === true;
   const status = option.display_status || option.status || "Unavailable";
-  const label = option.method_label || option.plan_id;
+  const label = option.method_label || "Route option";
   const swap = difference?.added.length === 1 && difference.removed.length === 1
     && difference.added[0].day === difference.removed[0].day && difference.added[0].name;
   const title = eligible && swap ? swap : label;
   const total = difference ? null : routeMinutes(plan);
-  const description = !eligible ? option.failure_reason || "This option is inspectable but is not decision eligible."
+  const description = !eligible ? "Review what prevents this route from working."
     : !difference ? (total !== null ? durationLabel(total) + " driving" : "Drive time unavailable")
     : driveChange(difference.minutes);
   const exposure = difference?.weather ? `Exposure ${difference.weather.mean.toFixed(4)}` : "Exposure unavailable";
   return `<article class="alternative-card ${option.role === "recommended" && rankingEligible ? "recommended" : ""} ${eligible ? "" : "ineligible"}" data-option-card="${escapeHtml(option.plan_id)}">
-    <span class="status-pill ${eligible ? "success" : "warning"}">${escapeHtml(status)}</span>
-    <h3>${title !== label ? `<small>${escapeHtml(label)}</small>` : ""}${escapeHtml(title)}</h3>
-    <p>${escapeHtml(description)}${eligible && difference ? `<span>${escapeHtml(exposure)}</span>` : ""}</p>
+    <span class="status-pill ${eligible ? "success" : "warning"}">${eligible ? "Can preview" : "Needs review"}</span>
+    <h3>${escapeHtml(title)}</h3>
+    <p>${escapeHtml(description)}</p>
+    <details><summary>Route details</summary>
+    <p>${escapeHtml(label)} · ${escapeHtml(status)}${eligible && difference ? ` · ${escapeHtml(exposure)}` : ""}</p>
+    ${!eligible && option.failure_reason ? `<p>${escapeHtml(option.failure_reason)}</p>` : ""}
+    </details>
     <button type="button" data-compare-option="${escapeHtml(option.plan_id)}" aria-pressed="${selected}" aria-label="${selected ? "Selected" : "Compare"} ${escapeHtml(title)}">${selected ? "Selected" : "Compare"}</button>
   </article>`;
 }
@@ -323,21 +328,17 @@ function comparisonDifference(baseline, resolution, assessments) {
 }
 
 function comparisonOverview(difference) {
-  if (!difference) return '<p class="compare-notice">A complete comparison with this trip is unavailable. Check each route and its evidence below.</p>';
-  const { added, removed, from, to, minutes, weather, kept } = difference;
+  if (!difference) return '<p class="compare-notice">Choose a route with matching checks to see what changes.</p>';
+  const { added, removed, weather, kept } = difference;
   const swap = added.length === 1 && removed.length === 1 && added[0].day === removed[0].day;
-  const title = swap ? `Day ${added[0].day} · ${removed[0].name} → ${added[0].name}`
-    : `${added.length} stops added · ${removed.length} removed`;
-  const exposure = weather ? weather.mean_change === 0 ? "Same exposure"
-    : `${weather.mean_change < 0 ? "Lower" : "Higher"} exposure` : "Not comparable";
+  const title = swap ? `Day ${added[0].day} · ${removed[0].name} → ${added[0].name}` : "What changes on this route";
+  const weatherText = !weather ? "There isn’t enough matching weather data to compare the two routes."
+    : weather.mean_change === 0 ? "The saved weather check is the same overall."
+    : `The saved weather suggests ${weather.mean_change < 0 ? "less" : "more"} weather risk across your visits.`;
   return `<section class="compare-overview" aria-live="polite">
     <h3>${escapeHtml(title)}</h3>
-    <dl>
-      <div><dt>Driving time</dt><dd>${escapeHtml(driveChange(minutes))}</dd><dd>${durationLabel(from)} → ${durationLabel(to)}</dd></div>
-      <div><dt>Saved weather index</dt><dd>${exposure}</dd><dd>${weather ? `${weather.reference_mean.toFixed(4)} → ${weather.mean.toFixed(4)}` : "Incomplete saved coverage"}</dd></div>
-      <div><dt>Visits</dt><dd>${kept.preserved_stop_count} of ${kept.reference_stop_count} stops kept</dd><dd>${kept.unchanged_day_count} of ${kept.reference_day_count} days unchanged</dd></div>
-    </dl>
-    <p>Lower exposure means less modeled weather risk. This saved index is neither a live forecast nor a probability.</p>
+    <p>${kept.preserved_stop_count} of ${kept.reference_stop_count} stops kept · ${kept.unchanged_day_count} of ${kept.reference_day_count} days unchanged</p>
+    <p>${weatherText}</p>
   </section>`;
 }
 
@@ -347,6 +348,7 @@ export function renderCompareWorkspace({
   workspace,
   session,
   assessments = {},
+  readName,
   repairDetails = "",
   mapConfig,
   onBack,
@@ -366,7 +368,7 @@ export function renderCompareWorkspace({
     return optionCard(option, selectedId, other.plan, comparisonDifference(baseline, other, assessments));
   });
   container.innerHTML = `<div class="route-view" data-compare-workspace>
-    <header class="route-heading"><div><span class="eyebrow">Trip choices</span><h2>Compare repairs</h2><p>Review one option against your current trip. Nothing changes until you confirm.</p></div><button class="secondary" id="compare-back" type="button">Back to trip</button></header>
+    <header class="route-heading"><div><span class="eyebrow">Trip choices</span><h2>Compare routes</h2><p>Review one option against your current trip. Nothing changes until you confirm.</p></div><button class="secondary" id="compare-back" type="button">Back to trip</button></header>
     <div class="alternative-grid" aria-label="Repair options">
       ${options.join("")}
     </div>
@@ -388,8 +390,11 @@ export function renderCompareWorkspace({
       <h3>Current accepted trip</h3>
       <p>The current trip map shows your accepted route. When no option is selected, an eligible recommended repair is selected automatically. Accepting a repair still requires an eligible evaluated preview and confirmation.</p>
     </details>
-    ${diffSummary(resolution)}
-    ${selectedMetricsTable(baseline, resolution, assessments)}
+    ${selectedDifference ? tripChanges(baseline, resolution.plan, readName) : ""}
+    <details class="check-details"><summary>Detailed comparison and scores</summary>
+      ${diffSummary(resolution)}
+      ${selectedMetricsTable(baseline, resolution, assessments)}
+    </details>
   </div>`;
   container.querySelector("#compare-back").addEventListener("click", onBack);
   container.querySelectorAll("[data-compare-option]").forEach((button) => {

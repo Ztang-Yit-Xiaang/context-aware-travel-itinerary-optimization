@@ -1,0 +1,73 @@
+import assert from "node:assert/strict";
+import {test} from "node:test";
+import {tripStory, tripChanges} from "../../src/itinerary_system/product_app/static/js/trip-story.js";
+
+function route(id, hotel = "inn") {
+  const identity = {plan_id: id, content_hash: id + "-hash"};
+  const stops = [1, 2].map(day => ({properties: {
+    ...identity, day, stop_id: "stop-" + day, name: day === 1 ? "Forest" : "Cliff & <Bay>",
+    visit_duration_minutes: 45, inspector_metadata: {weather_feasible: day !== 2},
+  }}));
+  const roads = [1, 2].map(day => ({
+    properties: {...identity, day, leg_index: day - 1, destination_id: day === 1 ? hotel : "end",
+      road_validated: true, fallback_used: false, duration_s: 5400},
+    geometry: {type: "LineString", coordinates: [[-123 + day, 39 - day], [-122 + day, 38 - day]]},
+  }));
+  return {...identity, stops: {features: stops}, validated_legs: {features: roads},
+    coverage: {complete: true, gap_count: 0, required_leg_count: 2, road_validated_leg_count: 2}};
+}
+
+test("the alert day is shown first with the journey, actual roads and labels safely escaped", () => {
+  const trip = route("A");
+  const input = structuredClone(trip);
+  const html = tripStory(trip, id => id === "inn" ? "<Inn>" : "Harbor", 1, "Saved trip");
+  assert.match(html, /data-story-day="2" >[\s\S]*Cliff &amp; &lt;Bay&gt;/);
+  assert.match(html, /data-story-day="1" hidden/);
+  assert.match(html, /Stay at &lt;Inn&gt;/);
+  assert.match(html, /Finish at Harbor/);
+  assert.match(html, /1 hour 30 minutes driving · 45 minutes visiting/);
+  assert.equal(html.match(/data-trace="/g).length, 2);
+  assert.doesNotMatch(html, /<Bay>|<Inn>|A-hash|NaN|Infinity/);
+  assert.deepEqual(trip, input);
+});
+
+test("never invent a drive or show someone else's itinerary when evidence is incomplete", () => {
+  for (const corrupt of [
+    p => {p.coverage.gap_count = 1;},
+    p => {p.stops.features[0].properties.content_hash = "foreign";},
+    p => {p.validated_legs.features[1].properties.content_hash = "foreign";},
+    p => {p.validated_legs.features[1].properties.plan_id = "A";},
+    p => {p.validated_legs.features[0].properties.duration_s = null;},
+    p => {p.validated_legs.features[0].properties.fallback_used = true;},
+    p => {p.validated_legs.features.pop();},
+  ]) {
+    const child = route("B");
+    corrupt(child);
+    assert.equal(tripStory(child, String, 1, "Preview"), "");
+    assert.equal(tripChanges(route("A"), child, String), "");
+  }
+  const plan = route("A");
+  plan.validated_legs.features[1].geometry.coordinates[0][0] = NaN;
+  const partial = tripStory(plan, String, 1, "Preview");
+  assert.doesNotMatch(partial, /<svg/);
+  assert.match(partial, /Cliff/);
+});
+
+test("hotel aliases, weather coverage, length of a visit and saved changes stay distinct", () => {
+  const before = route("A");
+  const after = route("B");
+  after.stops.features[1].properties.inspector_metadata = {};
+  after.stops.features[1].properties.visit_duration_minutes = 90;
+  after.validated_legs.features[1].properties.duration_s = 3000;
+  const html = tripChanges(before, after, (id, plan) => plan === before ? "Garden Inn" : "Garden", true);
+  assert.match(html, /Same overnight stays/);
+  assert.doesNotMatch(html, /Day 1|Garden|No visits flagged/);
+  assert.match(html, /Day 2/);
+  assert.match(html, /40 minutes less driving/);
+  assert.match(html, /45 minutes.*1 hour 30 minutes/s);
+  assert.match(html, /Weather missing/);
+  assert.match(html, /Before/);
+  assert.match(html, /Saved/);
+  assert.match(tripChanges(before, route("C", "newInn"), () => "Garden"), /Different location/);
+  assert.match(tripChanges(before, route("D", "B&B"), String), /B&amp;B/);
+});
