@@ -2126,6 +2126,11 @@ body { background: var(--wash); }
   .review-advice.route-alert button { max-width: 118px; white-space: normal; }
   .drive-bars > div { font-size: 12px; }
 }
+@media (prefers-reduced-motion: reduce) {
+  /* The global 0.01ms transition creates a visibility transition on every
+     descendant when changing days. Show the selected day immediately. */
+  .road-story, .road-story *, .trip-changes, .trip-changes * { transition: none !important; }
+}
 @media (prefers-reduced-motion: no-preference) {
   .road-ink path { stroke-dasharray: 1; animation: trace-road 1.4s ease-out; }
   .road-frame { animation: trip-appear .32s ease-out; }
