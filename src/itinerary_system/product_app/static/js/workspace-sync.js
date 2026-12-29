@@ -78,6 +78,7 @@ export function createWorkspaceSync({ copilot, renderAll }) {
     const controller = new AbortController();
     let deadline;
     let settleCheck;
+    let unchanged = false;
     const check = new Promise(resolve => { settleCheck = resolve; });
     state.workspaceCheck = check;
     try {
@@ -108,6 +109,7 @@ export function createWorkspaceSync({ copilot, renderAll }) {
           renderAll();
           copilot.previewStateChanged();
         }
+        unchanged = true;
         return true;
       }
       if (automatic) invalidatePreview();
@@ -138,7 +140,7 @@ export function createWorkspaceSync({ copilot, renderAll }) {
     } finally {
       clearTimeout(deadline);
       if (state.workspaceCheck === check) state.workspaceCheck = null;
-      settleCheck();
+      settleCheck(unchanged);
     }
     return true;
   }
