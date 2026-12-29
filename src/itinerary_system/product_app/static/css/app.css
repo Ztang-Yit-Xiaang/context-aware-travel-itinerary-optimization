@@ -2015,6 +2015,10 @@ body { background: var(--wash); }
 .review-advice p, .night-notes p { margin: 4px 0 0; font-size: 14px; line-height: 1.55; }
 .review-advice .action-stack { margin: 0; display: flex; flex-wrap: wrap; }
 .review-advice button { min-height: 44px; }
+@media (min-width: 821px) {
+  /* Preserve the in-page action when chat takes the place of the sidebar. */
+  #app-shell:has(#repair-panel #context-back-compare):not(:has(#copilot-dock:not([hidden]))) #evidence-options { display: none; }
+}
 .check-details { padding: 0 18px; overflow-wrap: anywhere; color: var(--ink); }
 .check-details > summary, .alternative-card summary {
   cursor: pointer; color: var(--teal-dark); padding: 15px 0; font-weight: 650; font-size: 14px;
@@ -2071,7 +2075,9 @@ body { background: var(--wash); }
 .trip-changes { overflow: hidden; container-type: inline-size; }
 .change-pair { display: grid; grid-template-columns: 1.35fr 1fr; gap: 20px; background: #eff8f4; padding: 22px; color: #124f48; }
 .trip-changes h4 { font-size: 17px; margin: 0 0 10px; }
-.drive-bars > div { display: grid; grid-template-columns: 60px 1fr auto; align-items: center; gap: 8px; margin-top: 8px; font-size: 13px; font-variant-numeric: tabular-nums; }
+.drive-bars { display: grid; grid-template-columns: max-content minmax(16px,1fr) max-content; column-gap: 8px; }
+.drive-bars h4 { grid-column: 1 / -1; }
+.drive-bars > div { grid-column: 1 / -1; display: grid; grid-template-columns: subgrid; align-items: center; margin-top: 8px; font-size: 13px; font-variant-numeric: tabular-nums; }
 .drive-bars svg { width: 100%; height: 10px; overflow: hidden; border-radius: 6px; }
 .drive-bars rect:first-child { fill: #dbe9e6; }
 .drive-bars rect + rect { fill: #6b8583; }

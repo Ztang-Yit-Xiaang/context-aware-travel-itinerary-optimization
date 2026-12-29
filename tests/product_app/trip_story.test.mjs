@@ -53,6 +53,20 @@ test("never invent a drive or show someone else's itinerary when evidence is inc
   assert.match(partial, /Cliff/);
 });
 
+test("a new stop appears once, without repeating unchanged visits around it", () => {
+  const before = route("A"), after = route("B");
+  const extra = structuredClone(after.stops.features[0]);
+  Object.assign(extra.properties, {stop_id: "garden", name: "Garden", visit_duration_minutes: 60});
+  after.stops.features.splice(1, 0, extra);
+  const change = tripChanges(before, after, String);
+  assert.match(change, /Added[\s\S]*Garden \(1 hour\)/);
+  assert.doesNotMatch(change, /Forest|<h4>Day 2/);
+  assert.match(change, /Day 2 · Weather may affect Cliff/);
+  assert.match(tripChanges(after, before, String), /Removed[\s\S]*Garden/);
+  after.stops.features[0].properties.visit_duration_minutes = 30;
+  assert.match(tripChanges(before, after, String), /Forest \(45 minutes\)[\s\S]*Forest \(30 minutes\), then Garden/);
+});
+
 test("only the exact parent supplies the earlier nights, including after a second save", () => {
   const before = route("B", "old_inn");
   before.stay_names = {old_inn: "Bay & Pine Inn", new_inn: "Never use on the saved route"};

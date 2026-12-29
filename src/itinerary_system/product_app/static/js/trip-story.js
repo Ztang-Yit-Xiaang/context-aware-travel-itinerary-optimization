@@ -178,8 +178,9 @@ export function connectStory(root) {
 function driveBars(before, after, saved) {
   const max = Math.max(before, after);
   const delta = Math.round(after - before);
+  const about = Math.round(after) - Math.round(before) === delta ? "" : "About ";
   const label = !delta ? "About the same driving time"
-    : `${timeLabel(Math.abs(delta))} ${delta > 0 ? "more" : "less"} driving`;
+    : `${about}${timeLabel(Math.abs(delta))} ${delta > 0 ? "more" : "less"} driving`;
   const bar = (minutes, title) => `<div><span>${title}</span>
     <svg aria-hidden="true" viewBox="0 0 100 8" preserveAspectRatio="none">
       <rect width="100" height="8" rx="3"/><rect width="${max ? 100 * minutes / max : 0}" height="8" rx="3"/>
@@ -194,7 +195,7 @@ function visitLabel(row, otherDays) {
     const visit = !Number.isFinite(duration) || duration < 0 ? stop.name : `${stop.name} (${timeLabel(duration)})`;
     const moved = otherDays.find(d => d.day !== row.day && d.stops.some(p => p.stop_id && p.stop_id === stop.stop_id));
     return moved ? `${visit} · moves to Day ${moved.day}` : visit;
-  }).join(" → ") || "Travel day";
+  }).join(", then ") || "Travel day";
 }
 
 function dayChange(day, from, to, readName) {
@@ -206,7 +207,18 @@ function dayChange(day, from, to, readName) {
       ${after ? `<strong>${escapeHtml(after)}</strong>` : ""}</div></li>`);
   };
   const a = from.rows[day - 1], b = to.rows[day - 1];
-  change("Visits", a && visitLabel(a, to.rows), b && visitLabel(b, []));
+  if (a?.stops.length && b?.stops.length) {
+    // A shared prefix or suffix isn't another visit. Keep the changed part in order.
+    const left = a.stops.slice(), right = b.stops.slice();
+    const same = (x, y) => x?.stop_id && x.stop_id === y?.stop_id
+      && x.name === y.name && x.visit_duration_minutes === y.visit_duration_minutes;
+    while (same(left[0], right[0])) { left.shift(); right.shift(); }
+    while (same(left.at(-1), right.at(-1))) { left.pop(); right.pop(); }
+    const label = !left.length ? "Added" : !right.length ? "Removed" : "Visits";
+    change(label, left.length ? visitLabel({stops: left}, to.rows) : "", right.length ? visitLabel({stops: right}, []) : "");
+  } else {
+    change("Visits", a && visitLabel(a, to.rows), b && visitLabel(b, []));
+  }
   const stay = (entry, row) => row?.end && day < entry.rows.length ? readName(row.end, entry.plan) : null;
   const oldStay = stay(from, a), newStay = stay(to, b);
   if (a?.end !== b?.end || Boolean(oldStay) !== Boolean(newStay)) {

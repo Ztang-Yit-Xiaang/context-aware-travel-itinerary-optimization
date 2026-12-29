@@ -89,9 +89,9 @@ export function createSidePanel({
     if (dated) {
       const eligible = state.session.proposal.state === "eligible";
       const coverage = state.session.proposal.route_validation;
-      $("#repair-panel").innerHTML = `<span class="eyebrow">Visit schedule</span><h2 id="repair-heading">Access verification</h2>
-      <span class="status-pill ${eligible ? "success" : "warning"}">${eligible ? "Eligible" : "Ineligible"}</span>
-      <article class="repair-card"><p>${escapeHtml(coverage.road_validated_leg_count)}/${escapeHtml(coverage.required_leg_count)} routed legs. ${eligible ? "Modeled visit access checked." : "See blocked visits in the schedule."}</p></article>`;
+      $("#repair-panel").innerHTML = `<span class="eyebrow">Visit schedule</span><h2 id="repair-heading">Can you visit on time?</h2>
+      <span class="status-pill ${eligible ? "success" : "warning"}">${eligible ? "Preview ready" : "Needs a change"}</span>
+      <article class="repair-card"><p>${coverage?.publication_ready === true ? "Driving routes checked." : "Road checks incomplete."} ${eligible ? "Check visit times before you leave." : "See which visits need a change below."}</p></article>`;
       return;
     }
     if (ineligible) {
@@ -132,12 +132,12 @@ export function createSidePanel({
     }
     if (tripSummary) {
       $("#repair-panel").innerHTML = `${tripSummary}
-      <div class="action-stack"><button id="context-back-compare" type="button">Compare alternatives</button></div>`;
+      <div class="action-stack"><button id="context-back-compare" class="primary" type="button">Compare alternatives</button></div>`;
       $("#context-back-compare").addEventListener("click", () => navigate("/app/compare"));
       return;
     }
     $("#repair-panel").innerHTML = `<span class="eyebrow">Trip review</span><h2 id="repair-heading">Can I use this route?</h2>
-    <span class="status-pill ${evaluated || exact ? "success" : "warning"}">${evaluated ? escapeHtml(humanLabel(proposal.state)) : exact ? "Reviewing this option" : "Selection required"}</span>
+    <span class="status-pill ${evaluated || exact ? "success" : "warning"}">${evaluated ? "Preview ready" : exact ? "Reviewing this option" : "Selection required"}</span>
     <article class="repair-card"><h3>What we checked</h3><ul class="change-list"><li>${exact ? "Details match this option" : "Choose a route to review"}</li><li>Roads · ${(evaluated ? proposal.route_validation : exact && resolution.evidence.certificate?.route_validation)?.publication_ready === true ? "checked" : "checks incomplete"}</li></ul><p>View the route on your map and confirm before saving. Open the details for the complete checks.</p></article>
     <div class="action-stack"><button id="context-back-compare" type="button">Back to Compare</button></div>`;
     $("#context-back-compare").addEventListener("click", () => navigate("/app/compare"));
