@@ -181,6 +181,12 @@ def test_registered_day_swap_uses_one_typed_request_with_the_whole_message(api):
         assert response["turn"]["user_message"] == message
         result = response["turn"]["interpretation"]
         assert result["state"] == "proposal_ready"
+        assert result["highlights"] == {
+            "day_ids": [5],
+            "stop_ids": [target],
+            "candidate_ids": [candidate],
+            "segment_ids": [],
+        }
         [operation] = result["intents"]
         assert (operation["type"], operation["target_stop_id"], operation["candidate_id"]) == (
             "replace_nearby",

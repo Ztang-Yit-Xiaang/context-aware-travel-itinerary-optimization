@@ -615,6 +615,12 @@ class CopilotServiceMixin:
                         result = await self.copilot.interpret(
                             context=context, history=history, message=named_request if day_swap else edit
                         )
+                        if result.state == "proposal_ready" and len(result.intents) == 1:
+                            (intent,) = result.intents
+                            if intent.type == "replace_nearby":
+                                # The typed pair determines both map layers, even if the model highlighted only one.
+                                highlights = DeterministicCopilotAdapter._operation_highlights(context, intent)
+                                result = replace(result, highlights=highlights)
                         if answer and result.state in {"proposal_ready", "clarification_required"}:
                             result = self._with_recorded_answer(question, answer, result)
                         return result, None
