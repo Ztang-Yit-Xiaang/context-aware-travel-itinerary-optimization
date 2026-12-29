@@ -68,6 +68,7 @@ CACHED_INPUT_USD_PER_MILLION = Decimal("0.075")
 OUTPUT_USD_PER_MILLION = Decimal("4.50")
 SOURCE_INPUTS = (*live_source_inputs(BROWSER_TEST), "scripts/e2e1_provider_isolation.py")
 AUTHORIZED_NORMALIZED_CONTEXT_SHA256 = "6fbe0fc0ff87c9073e75d645f6927de55fdb9763ce3f84acc95cb913cad08164"
+AUTHORIZED_BOUND_CONTEXT_SHA256 = "4b5d4b4e9af607850c80683ae170daab92b6a2747cabbbc85812f8d4152269d5"
 PROVIDER_ENDPOINT = "https://api.openai.com/v1/responses"
 PROVIDER_REQUEST_FIELDS = {
     "input",
@@ -273,6 +274,7 @@ def _validate_authorized_context(
     context: dict[str, Any],
     *,
     expected_session_id: str | None,
+    user_request: str,
     allow_historical_schema: bool = False,
 ) -> None:
     historical = allow_historical_schema and context.get("schema_version") == "copilot-context-v1"
@@ -281,6 +283,11 @@ def _validate_authorized_context(
         if historical
         else CONTEXT_FIELDS
     )
+    # Only the approved two-edit prompt carries the reader's typed bindings.
+    # Its full compact context (including both intents) has a separate fixed digest.
+    bound = not historical and user_request == COMBINED_PROMPT and "resolved_stop_edit_intents" in context
+    if bound:
+        expected_fields = expected_fields | {"resolved_stop_edit_intents"}
     if set(context) != expected_fields:
         raise LiveE2E1Error("e2e1_live_provider_context_fields_invalid")
     session_id = context.get("session_id")
@@ -337,6 +344,9 @@ def _validate_authorized_context(
         from itinerary_system.product_app.models import CopilotContextV2
 
         typed = deepcopy(context)
+        if bound:
+            # Prompt annotations are outside the workspace dataclass.
+            del typed["resolved_stop_edit_intents"]
         for key in (
             "allowed_days",
             "allowed_stop_ids",
@@ -420,7 +430,8 @@ def _validate_authorized_context(
         raise LiveE2E1Error("e2e1_live_provider_context_place_invalid")
     if not historical:
         normalized = {**context, "session_id": "<SESSION_ID>"}
-        if _text_sha256(_canonical_prompt_json(normalized)) != AUTHORIZED_NORMALIZED_CONTEXT_SHA256:
+        digest = AUTHORIZED_BOUND_CONTEXT_SHA256 if bound else AUTHORIZED_NORMALIZED_CONTEXT_SHA256
+        if _text_sha256(_canonical_prompt_json(normalized)) != digest:
             raise LiveE2E1Error("e2e1_live_provider_context_hash_invalid")
 
 
@@ -493,7 +504,10 @@ def _provider_request_authorization(
     if history != [] or message not in (APPROVED_PROMPT, COMBINED_PROMPT):
         raise LiveE2E1Error("e2e1_live_provider_request_invalid")
     _validate_authorized_context(
-        context, expected_session_id=expected_session_id, allow_historical_schema=allow_historical_schema
+        context,
+        user_request=message,
+        expected_session_id=expected_session_id,
+        allow_historical_schema=allow_historical_schema,
     )
     if context["schema_version"] == "copilot-context-v2" and (
         request["instructions"] != DEVELOPER_INSTRUCTIONS or request["text"] != expected_text

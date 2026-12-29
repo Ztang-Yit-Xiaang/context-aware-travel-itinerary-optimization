@@ -120,6 +120,7 @@ HISTORICAL_CONTEXT_KEYS = {
 }
 CONTEXT_KEYS = HISTORICAL_CONTEXT_KEYS | {"accepted_plan_content_hash", "capabilities", "conversation_memory"}
 EXPECTED_NORMALIZED_CONTEXT_SHA256 = "6fbe0fc0ff87c9073e75d645f6927de55fdb9763ce3f84acc95cb913cad08164"
+EXPECTED_BOUND_CONTEXT_SHA256 = "4b5d4b4e9af607850c80683ae170daab92b6a2747cabbbc85812f8d4152269d5"
 AUTHORIZED_HISTORICAL_NORMALIZED_CONTEXT_SHA256 = {
     "9e11b56b6d6e61481f9f4cc55ef6210d7303fa25dd6ea124ae2579ad79f3eb62",
 }
@@ -340,12 +341,14 @@ def _provider_request_context(
         user_request = json.loads(match.group(3))
     except json.JSONDecodeError as error:
         raise LiveE2E1VerificationError("e2e1_live_provider_input_invalid") from error
+    bound = user_request == COMBINED_PROMPT and isinstance(context, dict) and "resolved_stop_edit_intents" in context
+    expected_keys = CONTEXT_KEYS | {"resolved_stop_edit_intents"} if bound else CONTEXT_KEYS
     _require(
         isinstance(context, dict)
         and (
             (
                 context.get("schema_version") == "copilot-context-v2"
-                and set(context) == CONTEXT_KEYS
+                and set(context) == expected_keys
                 and request.get("instructions") == DEVELOPER_INSTRUCTIONS
                 and request.get("text") == {"verbosity": "low", "format": expected_format}
             )
@@ -394,7 +397,8 @@ def _provider_request_context(
     _require(
         (
             context["schema_version"] == "copilot-context-v2"
-            and normalized_context_sha256 == EXPECTED_NORMALIZED_CONTEXT_SHA256
+            and normalized_context_sha256
+            == (EXPECTED_BOUND_CONTEXT_SHA256 if bound else EXPECTED_NORMALIZED_CONTEXT_SHA256)
         )
         or (
             allow_historical_schema
@@ -491,42 +495,42 @@ def _verify_current_context_extensions(context: dict[str, Any]) -> None:
     # attributes before the repair, same-day order after it, one evaluation.
     # The 2026-12-03 merge of the deployed snapshot adds cross-day moves to the
     # atomic row and publishes a separate single-stop removal row.
-    _require(
-        caps["executable_combinations"]
-        == [
-            {
-                "operations": [
-                    "add_candidate",
-                    "keep_stop",
-                    "move_day",
-                    "replace_nearby",
-                    "set_stop_duration",
-                    "set_stop_order",
-                    "set_stop_role",
-                    "set_stop_time_window",
-                ],
-                "cardinality": 32,
-            },
-            {"operations": ["remove_stop"], "cardinality": 1},
-            {
-                "operations": [
-                    "add_candidate",
-                    "keep_stop",
-                    "lock_stop",
-                    "move_day",
-                    "remove_stop",
-                    "replace_nearby",
-                    "set_stop_duration",
-                    "set_stop_order",
-                    "set_stop_role",
-                    "set_stop_time_window",
-                ],
-                "cardinality": 32,
-            },
-            {"operations": ["replan_trip"], "cardinality": 1},
-        ],
-        code,
-    )
+    combinations = [
+        {
+            "operations": [
+                "add_candidate",
+                "keep_stop",
+                "move_day",
+                "replace_nearby",
+                "set_stop_duration",
+                "set_stop_order",
+                "set_stop_role",
+                "set_stop_time_window",
+            ],
+            "cardinality": 32,
+        },
+        {"operations": ["remove_stop"], "cardinality": 1},
+        {
+            "operations": [
+                "add_candidate",
+                "keep_stop",
+                "lock_stop",
+                "move_day",
+                "remove_stop",
+                "replace_nearby",
+                "set_stop_duration",
+                "set_stop_order",
+                "set_stop_role",
+                "set_stop_time_window",
+            ],
+            "cardinality": 32,
+        },
+        {"operations": ["replan_trip"], "cardinality": 1},
+    ]
+    if "resolved_stop_edit_intents" in context:
+        # The combined prompt omits only rows contained in the atomic row.
+        combinations = combinations[2:]
+    _require(caps["executable_combinations"] == combinations, code)
     _require(
         type(caps["executable_combinations"][-1]["cardinality"]) is int
         and caps["operations"]["replan_trip"] == {"enabled": True, "preview_executable": True, "blocking_code": None},

@@ -49,7 +49,7 @@ def _sha256_text(value: str) -> str:
 
 
 @cache
-def _current_service_context() -> dict[str, object]:
+def _live_workspace():
     registry = ProductRunRegistry(ROOT, ROOT / "configs/product_app_registry.json")
     with TemporaryDirectory(prefix="copilot-context-unit-") as directory:
         service = ProductService(registry, Path(directory), copilot=DeterministicCopilotAdapter())
@@ -57,8 +57,13 @@ def _current_service_context() -> dict[str, object]:
         service.workspace.select(
             session, {"expected_revision": 0, "selected_day": 5, "selected_stop_id": verifier.TARGET}
         )
-        # The provider receives the compact record, not the full local context.
-        context = json.loads(json.dumps(_provider_context_record(service.copilot_context(session))))
+        return service.copilot_context(session)
+
+
+@cache
+def _current_service_context() -> dict[str, object]:
+    # The provider receives the compact record, not the full local context.
+    context = json.loads(json.dumps(_provider_context_record(_live_workspace())))
     context["session_id"] = SESSION_ID
     return context
 
@@ -329,6 +334,42 @@ def test_combined_live_profile_is_exact_and_one_attempt_only() -> None:
     request["input"] = str(request["input"]).replace("90 minutes", "91 minutes")
     with pytest.raises(live.LiveE2E1Error, match="e2e1_live_provider_request_invalid"):
         live._provider_request_authorization(json.dumps(request).encode())
+
+
+def test_combined_live_profile_binds_current_resolved_edits_and_compact_capabilities():
+    from itinerary_system.product_app.copilot import request_semantic_guard
+    from itinerary_system.product_app.copilot_prompt import build
+
+    context = _live_workspace()
+    parsed = request_semantic_guard(context, live.COMBINED_PROMPT)
+    assert parsed is not None and [intent.type for intent in parsed.intents] == ["replace_nearby", "set_stop_duration"]
+    prompt = build(context, [], live.COMBINED_PROMPT, resolved_stop_edits=parsed.intents)
+    request = {**_request(), "input": prompt.input}
+    actual = live._provider_request_authorization(json.dumps(request))
+    _, checked, _ = verifier._verify_provider_records(_provider_document([_record(request)]))
+    assert actual["workspace_context"] == checked
+    assert len(checked["capabilities"]["executable_combinations"]) == 2
+    assert checked["resolved_stop_edit_intents"][1]["parameters"]["duration"]["preferred_minutes"] == 90
+
+    # The shorter list is specific to this prompt. It isn't permission to change
+    # a bound value, carry over a different action, or reintroduce a redundant row.
+    for change in ("minutes", "missing", "capabilities", "profile"):
+        mutated = copy.deepcopy(checked)
+        prompt_text = live.COMBINED_PROMPT
+        if change == "minutes":
+            mutated["resolved_stop_edit_intents"][1]["parameters"]["duration"]["preferred_minutes"] = 91
+        elif change == "missing":
+            mutated["resolved_stop_edit_intents"].pop(0)
+        elif change == "capabilities":
+            mutated["capabilities"]["executable_combinations"] = _context()["capabilities"]["executable_combinations"]
+        else:
+            prompt_text = live.APPROVED_PROMPT
+        edited = _request(mutated)
+        edited["input"] = edited["input"].replace(live.APPROVED_PROMPT, prompt_text)
+        with pytest.raises(live.LiveE2E1Error, match="e2e1_live_provider_context"):
+            live._provider_request_authorization(json.dumps(edited))
+        with pytest.raises(verifier.LiveE2E1VerificationError, match="e2e1_live_provider_context"):
+            verifier._verify_provider_records(_provider_document([_record(edited)]))
 
 
 def test_combined_verifier_binds_every_clause_and_local_highlights(recorded_runtime_inputs) -> None:
