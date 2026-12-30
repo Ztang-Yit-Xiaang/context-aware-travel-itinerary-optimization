@@ -392,7 +392,7 @@ export function renderCompareWorkspace({
       <h3>Current accepted trip</h3>
       <p>The current trip map shows your accepted route. When no option is selected, an eligible recommended repair is selected automatically. Accepting a repair still requires an eligible evaluated preview and confirmation.</p>
     </details>
-    ${selectedDifference ? tripChanges(baseline, resolution.plan, readName) : ""}
+    ${selectedDifference ? tripChanges(baseline, resolution.plan, readName, false, resolution.evidence?.certificate) : ""}
     <details class="check-details"><summary>Detailed comparison and scores</summary>
       ${diffSummary(resolution)}
       ${selectedMetricsTable(baseline, resolution, assessments)}
