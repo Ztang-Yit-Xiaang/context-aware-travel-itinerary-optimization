@@ -1,5 +1,5 @@
-import { appendRouteCards } from "./route-options.js?v=e1cbd0ede0ec9cad";
-import { showTripOptionComparison } from "./trip-option-comparison.js?v=e1cbd0ede0ec9cad";
+import { appendRouteCards } from "./route-options.js?v=b5d8b9a5f746183e";
+import { showTripOptionComparison } from "./trip-option-comparison.js?v=b5d8b9a5f746183e";
 
 const TYPED_EDIT_INTENT_TYPES = new Set(["set_stop_duration", "set_stop_order", "set_stop_time_window", "set_stop_role"]);
 
@@ -2048,7 +2048,7 @@ export function createCopilotController({
       };
       // A slow chat refresh must never leave the verified route waiting
       // indefinitely. This deadline covers only the read after preview.
-      const restored = await restore({ announce: false, signal: AbortSignal.timeout(15000) });
+      const restored = await restore({ announce: false, signal: AbortSignal.timeout(15000), preview: previewed });
       if (!originIsCurrent(origin)) return;
       syncPreviewLifecycle();
       if (restored && !$("#copilot-dock").hidden && getState().navigationRevision === navigationRevision && opensMap()) {
@@ -2134,14 +2134,28 @@ export function createCopilotController({
     }));
   }
 
-  async function restoreConversation({ announce = true, signal, startup = false } = {}) {
+  async function restoreConversation({ announce = true, signal, startup = false, preview = null } = {}) {
     const origin = conversationOrigin();
     const initialRevision = getState().session?.revision;
     const epoch = ++restoreEpoch;
     updateProviderPresentation();
     let received = false;
     try {
-      const payload = await api(`/api/sessions/${encodeURIComponent(origin.sessionId)}/conversation`, { signal });
+      // Only reuse the transcript already displayed for this exact chat. An
+      // intervening turn, a replay or a missing stamp needs a full restore.
+      const session = getState().session;
+      const unchanged = preview?.preferences && lastConversation
+        && preview.session_id === session.session_id && preview.revision === session.revision
+        && preview.plan_id === session.proposal?.child_plan_id
+        && preview.conversation_id === session.conversation_id
+        && Number.isSafeInteger(preview.conversation_revision)
+        && preview.conversation_revision === lastConversation.revision
+        && typeof preview.conversation_updated_at === "string"
+        && preview.conversation_updated_at === lastConversation.updated_at
+        && validConversation({ conversation: lastConversation, session });
+      const payload = unchanged
+        ? { conversation: lastConversation, session, preferences: preview.preferences }
+        : await api(`/api/sessions/${encodeURIComponent(origin.sessionId)}/conversation`, { signal });
       if (epoch !== restoreEpoch || !originIsCurrent(origin)) return { status: "superseded" };
       received = true;
       if (!validConversation(payload)) throw new Error("The conversation response did not match its session owner.");

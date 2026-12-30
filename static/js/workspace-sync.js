@@ -1,10 +1,10 @@
-import { api } from "./client-api.js?v=e1cbd0ede0ec9cad";
-import { state } from "./client-state.js?v=e1cbd0ede0ec9cad";
-import { installDraftMutationSession, resetPoiDiscovery } from "./discovery-state.js?v=e1cbd0ede0ec9cad";
-import { $, toast } from "./dom.js?v=e1cbd0ede0ec9cad";
-import { normalizeDraftImpactPreview } from "./draft-rules.js?v=e1cbd0ede0ec9cad";
-import { selectedDraftWaypoint } from "./plan-view.js?v=e1cbd0ede0ec9cad";
-import { syncPreviewRuntimeFromSession } from "./preview-validation.js?v=e1cbd0ede0ec9cad";
+import { api } from "./client-api.js?v=b5d8b9a5f746183e";
+import { state } from "./client-state.js?v=b5d8b9a5f746183e";
+import { installDraftMutationSession, resetPoiDiscovery } from "./discovery-state.js?v=b5d8b9a5f746183e";
+import { $, toast } from "./dom.js?v=b5d8b9a5f746183e";
+import { normalizeDraftImpactPreview } from "./draft-rules.js?v=b5d8b9a5f746183e";
+import { selectedDraftWaypoint } from "./plan-view.js?v=b5d8b9a5f746183e";
+import { syncPreviewRuntimeFromSession } from "./preview-validation.js?v=b5d8b9a5f746183e";
 
 export function createWorkspaceSync({ copilot, renderAll }) {
   let workspaceRefreshQueued = false;
@@ -163,7 +163,8 @@ export function createWorkspaceSync({ copilot, renderAll }) {
     if (checked) {
       state.typedImpact.status = "ready";
       state.typedImpact.response = checked;
-      if (render) renderAll();
+      // A synchronous receipt is painted by its caller. On a missing or
+      // invalid receipt the asynchronous read below still owns its repaint.
       return checked;
     }
     const controller = new AbortController();

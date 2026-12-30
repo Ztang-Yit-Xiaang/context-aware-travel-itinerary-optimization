@@ -1,11 +1,11 @@
-import { state } from "./client-state.js?v=e1cbd0ede0ec9cad";
-import { $ } from "./dom.js?v=e1cbd0ede0ec9cad";
-import { exactKeys } from "./draft-rules.js?v=e1cbd0ede0ec9cad";
-import { mapVisitImpact } from "./map-summary.js?v=e1cbd0ede0ec9cad";
-import { acceptedPlan, planPresentationEvidence, planRouteMinutes, proposalCertificate, stopNameForId } from "./plan-view.js?v=e1cbd0ede0ec9cad";
-import { localEditMatchesTrip } from "./preview-validation.js?v=e1cbd0ede0ec9cad";
-import { openingHoursNote } from "./trip-story.js?v=e1cbd0ede0ec9cad";
-import { dayDriving, durationLabel } from "./trip-summary.js?v=e1cbd0ede0ec9cad";
+import { state } from "./client-state.js?v=b5d8b9a5f746183e";
+import { $ } from "./dom.js?v=b5d8b9a5f746183e";
+import { exactKeys } from "./draft-rules.js?v=b5d8b9a5f746183e";
+import { mapVisitImpact } from "./map-summary.js?v=b5d8b9a5f746183e";
+import { acceptedPlan, planPresentationEvidence, planRouteMinutes, proposalCertificate, stopNameForId } from "./plan-view.js?v=b5d8b9a5f746183e";
+import { localEditMatchesTrip } from "./preview-validation.js?v=b5d8b9a5f746183e";
+import { openingHoursNote } from "./trip-story.js?v=b5d8b9a5f746183e";
+import { dayDriving, durationLabel } from "./trip-summary.js?v=b5d8b9a5f746183e";
 
 function normalizeAcceptanceAction(value, expectedDecisionType) {
   const pointerKeys = [

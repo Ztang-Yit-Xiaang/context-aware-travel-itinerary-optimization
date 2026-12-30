@@ -170,7 +170,7 @@ export function createForecast({ $, $$, api, escapeHtml: esc, state, getPlan, pr
     $("#forecast-refresh").disabled = !data;
   }
 
-  async function update(force = false) {
+  async function update(force = false, included = null) {
     const current = context();
     if (!force && current && current.key === entry?.key && Date.now() < entry.expires) return paint();
     clearTimeout(timer);
@@ -185,10 +185,12 @@ export function createForecast({ $, $$, api, escapeHtml: esc, state, getPlan, pr
     const request = new AbortController();
     const record = { key: current.key, request, expires: Date.now() + 900000 };
     entry = record;
-    paint();
+    const matching = !force && !current.saved && !current.date && included?.status === "undated"
+      && included.plan_id === current.id && included.departure_date === null;
+    if (!matching) paint();
     const timeout = setTimeout(() => request.abort(), 18000);
     try {
-      const data = await api("/api/sessions/" + encodeURIComponent(state.session.session_id)
+      const data = matching ? included : await api("/api/sessions/" + encodeURIComponent(state.session.session_id)
         + "/forecast?plan_id=" + encodeURIComponent(current.id), { signal: request.signal });
       if (data.plan_id !== current.id || data.departure_date !== current.date) throw new Error("different_plan");
       record.data = data;

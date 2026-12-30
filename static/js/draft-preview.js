@@ -1,16 +1,16 @@
-import { API_ERROR_COPY, api, apiErrorMessage, quietWorkspaceCheck } from "./client-api.js?v=e1cbd0ede0ec9cad";
-import { state } from "./client-state.js?v=e1cbd0ede0ec9cad";
+import { API_ERROR_COPY, api, apiErrorMessage, quietWorkspaceCheck } from "./client-api.js?v=b5d8b9a5f746183e";
+import { state } from "./client-state.js?v=b5d8b9a5f746183e";
 import {
   copilotOperationForIntent, sameCopilotDraftOperation,
-} from "./copilot.js?v=e1cbd0ede0ec9cad";
-import { installDraftMutationSession, resetInterestRegions, resetPoiDiscovery } from "./discovery-state.js?v=e1cbd0ede0ec9cad";
-import { $, toast } from "./dom.js?v=e1cbd0ede0ec9cad";
-import { draftCombinationBlocker } from "./draft-rules.js?v=e1cbd0ede0ec9cad";
-import { canRunEvaluatedPreview, hasRouteCheckedOnlyDraft, selectedDraftWaypoint } from "./plan-view.js?v=e1cbd0ede0ec9cad";
+} from "./copilot.js?v=b5d8b9a5f746183e";
+import { installDraftMutationSession, resetInterestRegions, resetPoiDiscovery } from "./discovery-state.js?v=b5d8b9a5f746183e";
+import { $, toast } from "./dom.js?v=b5d8b9a5f746183e";
+import { draftCombinationBlocker } from "./draft-rules.js?v=b5d8b9a5f746183e";
+import { canRunEvaluatedPreview, hasRouteCheckedOnlyDraft, selectedDraftWaypoint } from "./plan-view.js?v=b5d8b9a5f746183e";
 import {
   normalizeEvaluatedPreviewResponse, previewRequestIsCurrent, previewStateForSession,
   syncPreviewRuntimeFromSession,
-} from "./preview-validation.js?v=e1cbd0ede0ec9cad";
+} from "./preview-validation.js?v=b5d8b9a5f746183e";
 
 export function createDraftPreview({
   copilot, mutationRecovery, renderAll, draftImpactRequestIsCurrent, loadDraftImpactPreview,
@@ -265,9 +265,13 @@ export function createDraftPreview({
         });
       }
       expected = previewExpectedContext({ allowReplay: true });
-      const payload = await api(`/api/sessions/${state.session.session_id}/preview`, {
+      const includeContext = scopedToCopilot && !expected.replaySession && expected.conversation_id
+        && expected.draft.length === 1 && expected.draft[0].type === "replan_trip"
+        && expected.draft[0].parameters?.end_city;
+      const envelope = await api(`/api/sessions/${state.session.session_id}/preview`, {
         method: "POST", body: { expected_revision: state.session.revision,
-          ...(expected.replaySession ? {} : { include_edit_review: true }) },
+          ...(expected.replaySession ? {} : { include_edit_review: true }),
+          ...(includeContext ? { include_trip_context: true } : {}) },
         onResponse: response => {
           const id = response.headers.get("X-Preview-Id");
           const stage = response.headers.get("X-Preview-Stage");
@@ -284,6 +288,9 @@ export function createDraftPreview({
         toast("An older preview response was ignored because the workspace changed.");
         return false;
       }
+      // Only the requested sibling may accompany the strict preview envelope.
+      const { trip_context: reads, ...evaluation } = envelope || {};
+      const payload = includeContext ? evaluation : envelope;
       const normalized = await normalizeEvaluatedPreviewResponse(payload, expected);
       if (!normalized) {
         throw Object.assign(new Error(apiErrorMessage("invalid_evaluated_preview")), {
@@ -333,19 +340,23 @@ export function createDraftPreview({
       state.acknowledgedPreviewPlanId = null;
       // The current draft's controls can refresh independently of the evaluated
       // child. The impact read already guards its own result against replacement.
-      if (newPreview) void loadDraftImpactPreview();
+      const context = includeContext && newPreview && normalized.proposal.state === "eligible"
+        && reads?.session_id === expected.session_id && reads.revision === normalized.session.revision
+        && reads.plan_id === normalized.proposal.child_plan_id && reads.conversation_id === expected.conversation_id
+        ? reads : null;
+      if (newPreview) void loadDraftImpactPreview({ included: context?.draft_impact });
       const shownInChat = scopedToCopilot && $("#copilot-dock")?.hidden === false;
       if (!shownInChat && state.route !== "/app/map" && normalized.proposal.state !== "eligible" && !normalized.proposal.edit_review) {
         toast(normalized.proposal.message, true);
       }
-      renderAll();
+      renderAll({ undated: context?.undated });
       copilot.previewStateChanged();
       const params = normalized.session.draft[0]?.parameters;
       if (normalized.proposal.state === "eligible" && (params?.indoor_id || params?.timed_id)) void copilot.refreshChoices();
       if (state.route === "/app/map" && normalized.proposal.state === "ineligible" && !normalized.proposal.edit_review) {
         $(".draft-blocker")?.scrollIntoView({block: "nearest"});
       }
-      return true;
+      return context || true;
     } catch (error) {
       if (previewEpoch !== state.previewRuntime.epoch) return false;
       if (error.status === 409 && error.code === "stale_session_revision" && await refreshStaleWorkspace(error)) return false;

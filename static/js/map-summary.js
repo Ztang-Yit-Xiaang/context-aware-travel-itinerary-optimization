@@ -1,9 +1,9 @@
-import { state } from "./client-state.js?v=e1cbd0ede0ec9cad";
-import { sameJson } from "./data-integrity.js?v=e1cbd0ede0ec9cad";
-import { escapeHtml, safeExternalLink } from "./dom.js?v=e1cbd0ede0ec9cad";
-import { planRouteMinutes, readableRouteAnchor, stopNameForId } from "./plan-view.js?v=e1cbd0ede0ec9cad";
-import { validYosemiteGuide } from "./planning-validation.js?v=e1cbd0ede0ec9cad";
-import { dayDriving, durationLabel } from "./trip-summary.js?v=e1cbd0ede0ec9cad";
+import { state } from "./client-state.js?v=b5d8b9a5f746183e";
+import { sameJson } from "./data-integrity.js?v=b5d8b9a5f746183e";
+import { escapeHtml, safeExternalLink } from "./dom.js?v=b5d8b9a5f746183e";
+import { planRouteMinutes, readableRouteAnchor, stopNameForId } from "./plan-view.js?v=b5d8b9a5f746183e";
+import { validYosemiteGuide } from "./planning-validation.js?v=b5d8b9a5f746183e";
+import { dayDriving, durationLabel } from "./trip-summary.js?v=b5d8b9a5f746183e";
 
 function overnightOptions(locked, disabled = false) {
   const draft = state.session.draft[0]?.parameters;
