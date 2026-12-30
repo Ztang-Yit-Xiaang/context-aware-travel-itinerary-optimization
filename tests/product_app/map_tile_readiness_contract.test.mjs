@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { canonicalJson } from "../../src/itinerary_system/product_app/static/js/data-integrity.js";
 import {
   invalidateMapReadiness,
   mapTileReadiness,
@@ -96,5 +97,14 @@ assert.notEqual(
   previewGeometryHash,
   await routeGeometrySha256(routePlan("accepted", [[-122.4, 37.7], [-121.8, 36.6]])),
 );
+
+const road = Array.from({length: 1024}, (_, i) => [-122 + i / 1e6, 37 - i / 1e6]);
+road[1] = [-0, 1e-7];
+assert.equal(canonicalJson(road), JSON.stringify(road));
+assert.equal(canonicalJson([[1, 2], [{b: 1, a: 2}, 4]]), '[[1,2],[{"a":2,"b":1},4]]');
+const savedHash = await routeGeometrySha256(routePlan("accepted", road));
+road[512][0] += 1e-10;
+assert.notEqual(savedHash, await routeGeometrySha256(routePlan("accepted", road)),
+  "Even a sub-microdegree change to one interior vertex changes the map identity");
 
 console.log("map tile readiness contract passed");

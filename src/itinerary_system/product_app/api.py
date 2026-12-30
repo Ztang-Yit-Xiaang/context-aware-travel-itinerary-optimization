@@ -1213,6 +1213,7 @@ def create_product_app(
             expected_revision=payload["expected_revision"],
             confirmation=payload["confirmation"],
             idempotency_key=payload["idempotency_key"],
+            read_only_geography=True,
             mutation_token=x_session_token,
         )
         return map_response(request, response)
@@ -1232,6 +1233,7 @@ def create_product_app(
             expected_revision=payload["expected_revision"],
             confirmation=payload["confirmation"],
             idempotency_key=payload["idempotency_key"],
+            read_only_geography=True,
         )
         return map_response(request, response)
 
@@ -1264,6 +1266,7 @@ def create_product_app(
             expected_revision=payload["expected_revision"],
             confirmation=payload["confirmation"],
             idempotency_key=payload["idempotency_key"],
+            read_only_geography=True,
         )
         return map_response(request, response)
 

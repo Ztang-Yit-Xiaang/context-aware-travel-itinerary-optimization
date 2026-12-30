@@ -3,7 +3,22 @@ import { exactKeys } from "./draft-rules.js";
 
 function canonicalJson(value) {
   if (value === null || typeof value !== "object") return JSON.stringify(value);
-  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`;
+  if (Array.isArray(value)) {
+    // A dense line of number pairs has no object keys to sort. Serialize all
+    // vertices at once, keeping the same JSON number and array ordering rules.
+    if (Array.isArray(value[0])) {
+      let line = true;
+      for (const point of value) {
+        if (!Array.isArray(point) || point.length !== 2
+            || !Number.isFinite(point[0]) || !Number.isFinite(point[1])) {
+          line = false;
+          break;
+        }
+      }
+      if (line) return JSON.stringify(value);
+    }
+    return `[${value.map(canonicalJson).join(",")}]`;
+  }
   return `{${Object.keys(value).sort().map(
     (key) => `${JSON.stringify(key)}:${canonicalJson(value[key])}`,
   ).join(",")}}`;
