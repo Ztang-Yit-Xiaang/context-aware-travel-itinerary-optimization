@@ -7,10 +7,11 @@ import json
 import math
 import os
 import struct
+from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 from dataclasses import asdict, replace
 from datetime import UTC, datetime
-from itertools import pairwise
+from itertools import batched, pairwise
 from pathlib import Path
 
 from ..blueprint_core import SOCIAL_MUST_GO_PLACES
@@ -43,6 +44,7 @@ from .official_visit_hours import (
     VISIT_SOURCES,
     california_visit_access,
 )
+from .ors_runtime import ORSRuntimeRoutingService
 from .persistence import LocalStateLayout
 from .routing_runtime import RuntimeRoutingError, RuntimeRoutingService, route_endpoint_matches_snap
 from .trip_planning import (
@@ -718,6 +720,26 @@ def _road_leg(routing, origin, destination, points, avoid_big_sur):
     )
 
 
+def _selected_road_legs(routing, edges, points, avoid_big_sur):
+    # Only route selected, not-yet-verified pairs. Keep the solver and matrix
+    # single-threaded, including when routes complete out of order.
+    pairs = tuple(dict.fromkeys(edges))
+
+    def check(pair):
+        return pair, _road_leg(routing, *pair, points, avoid_big_sur)
+
+    if len(pairs) < 2 or not isinstance(routing, ORSRuntimeRoutingService):
+        yield from map(check, pairs)
+        return
+
+    # A failed batch must join before the store transaction can finish.
+    # Don't spend quota on later batches if a required leg failed.
+    width = 4
+    with ThreadPoolExecutor(max_workers=width) as pool:
+        for group in batched(pairs, width):
+            yield from pool.map(check, group)
+
+
 def _official_sources(compiler, **scope):
     """Read the official pages. Versions compared together share one read of each scope.
 
@@ -1390,16 +1412,13 @@ def compile_trip_replan(compiler, operations, *, read_only=False, refresh_expire
                 if getattr(parameters, "additional_yosemite_days", 0):
                     solution = extend_yosemite_solution(solution, matrix, parameters.max_daily_drive_minutes)
                 changed = False
-                for day in solution["days"]:
-                    for u, v in _day_edges(day):
-                        if (u, v) in validated:
-                            continue
-                        leg = _road_leg(routing, u, v, points, avoid_big_sur)
-                        old = cells[u, v].require_duration_s()
-                        values = {k: v for k, v in asdict(leg).items() if k in RouteMatrixCell.__dataclass_fields__}
-                        cells[u, v] = RouteMatrixCell(**values, context_snapshot_id=context)
-                        validated.add((u, v))
-                        changed |= abs(old - leg.duration_s) > 1e-5
+                missing = (pair for day in solution["days"] for pair in _day_edges(day) if pair not in validated)
+                for pair, leg in _selected_road_legs(routing, missing, points, avoid_big_sur):
+                    old = cells[pair].require_duration_s()
+                    values = {k: v for k, v in asdict(leg).items() if k in RouteMatrixCell.__dataclass_fields__}
+                    cells[pair] = RouteMatrixCell(**values, context_snapshot_id=context)
+                    validated.add(pair)
+                    changed |= abs(old - leg.duration_s) > 1e-5
                 if not changed:
                     break
             repriced = changed or getattr(parameters, "additional_yosemite_days", 0)
