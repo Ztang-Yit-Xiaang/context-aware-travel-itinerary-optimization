@@ -7,8 +7,11 @@ pairwise logistic model so Undo can remove exactly one decision.
 
 from __future__ import annotations
 
+from itertools import pairwise
+
 import numpy as np
 from pydantic import BaseModel, ConfigDict, Field, model_serializer, model_validator
+from scipy.special import softmax
 
 from .choice_learning import HALF_LIFE, ScopedChoice
 from .choice_prediction import fit_choice
@@ -81,8 +84,8 @@ class RouteChoice(ScopedChoice):
 _PRIOR = np.array([1.0, 1.0, -1 / 3, 1.0])
 
 
-def _overnight_price(weights, live):
-    """Reconcile the fit with recent saves on both sides of a one-night tradeoff."""
+def _overnight_range(live):
+    """Find comparable saves on both sides of a one-night tradeoff."""
     low, high = 0, None
     saves = [row for row in live if row.decision]
     for row in saves[-HALF_LIFE:]:
@@ -94,9 +97,15 @@ def _overnight_price(weights, live):
             elif pair.nights_kept == -1:
                 high = pair.minutes_saved if high is None else min(high, pair.minutes_saved)
 
+    return (low, high) if high is not None and 0 < low < high else None
+
+
+def _overnight_price(weights, live):
     # Keep the fit for one-sided, contradictory or already explained choices.
-    if high is None or not 0 < low < high:
+    bounds = _overnight_range(live)
+    if not bounds:
         return weights[0]
+    low, high = bounds
     minutes = _DRIVE_UNIT * weights[0] / weights[1]
     if low < minutes < high:
         return weights[0]
@@ -188,3 +197,95 @@ def route_evidence(history):
 
 def route_score(card, weights):
     return float(weights @ (-len(card.changed_nights), -card.drive / _DRIVE_UNIT, len(card.added), card.matches))
+
+
+def _nearby_pick(row, comparisons):
+    """Find one option with the same tradeoffs, independent of position and place names."""
+    if not supported_tradeoff(row.pairs):
+        return None
+
+    def key(p):
+        return (
+            p.nights_kept,
+            p.extra_visits,
+            p.extra_matches,
+            p.same_visits,
+            np.sign(p.minutes_saved),
+            p.minutes_saved,
+        )
+
+    saved = sorted(map(key, row.pairs))
+    # Older records and equal counts cannot establish an otherwise identical
+    # visit schedule for a pure hotel vs. driving choice.
+    if any(not p.same_visits and not p.extra_visits and not p.extra_matches for p in row.pairs):
+        return None
+    matches = []
+    for i, pairs in enumerate(comparisons):
+        current = sorted(map(key, pairs))
+        if [p[:-1] for p in current] == [p[:-1] for p in saved]:
+            gap = max(abs(a[-1] - b[-1]) for a, b in zip(current, saved, strict=True))
+            matches.append((i, gap))
+    return matches[0] if len(matches) == 1 else None
+
+
+def _relative_prices(row):
+    """Recover driving gaps in offer order independent of which card was saved."""
+    # The chosen card is the zero of every contrast. Changing that reference
+    # translates every row equally, preserving their sort order and gaps.
+    offsets = [(0, 0, 0, 0)]
+    offsets.extend((p.nights_kept, p.extra_visits, p.extra_matches, p.minutes_saved) for p in row.pairs)
+    return tuple(b[-1] - a[-1] for a, b in pairwise(sorted(offsets)))
+
+
+def _local_prediction(cards, history, setting):
+    """A small, reversible alternative to the general fit for similar offers."""
+    # A third comparable save distinguishes returning to an earlier choice
+    # from making a single exception to a repeated one.
+    recent = history[-3:]
+    if (
+        not recent
+        or setting is None
+        or len(cards) < 2
+        or len({row.source for row in recent}) != len(recent)
+        or any(not row.decision or row.setting != setting for row in recent)
+        or _overnight_range(history)
+    ):
+        return None
+
+    comparisons = [[card.against(other) for other in cards if other is not card] for card in cards]
+    votes = [_nearby_pick(row, comparisons) for row in reversed(recent)]
+    if not all(votes):
+        return None
+    gap = max(delta for _, delta in votes)
+    # A switch at different historical prices may be a real threshold.
+    # A small change only in the new estimate cannot explain that switch.
+    distinct = len({i for i, _ in votes})
+    if distinct > 2 or (distinct > 1 and len({_relative_prices(row) for row in recent}) > 1):
+        return None
+
+    # A quadratic taper makes small rounding differences cheap and stops the
+    # local update at the price of one optional visit (15 driving minutes).
+    similarity = 1 - (gap / abs(_PRIOR[2] * _DRIVE_UNIT)) ** 2
+    prior = np.array([route_score(card, _PRIOR) for card in cards])
+    if similarity <= 0 or any(prior.max() - prior[i] > _PRIOR[0] for i, _ in votes):
+        return None
+
+    # One prior observation, one vote per save. A half vote breaks a split
+    # in favor of the latest choice without outweighing two consistent saves.
+    mass = softmax(prior)
+    for index, _ in votes:
+        mass[index] += 1
+    if distinct > 1:
+        mass[votes[0][0]] += 0.5
+    return mass / mass.sum(), similarity * min(1, 2 / len(history))
+
+
+def rank_routes(cards, history, setting):
+    """Mix ranking predictions only. Never change options, driving times or evidence."""
+    history = [row for row in history if row.active]
+    weights = route_weights(history)
+    scores = np.array([route_score(card, weights) for card in cards])
+    if local := _local_prediction(cards, history, setting):
+        nearby, weight = local
+        scores = (1 - weight) * softmax(scores) + weight * nearby
+    return [cards[index] for index in np.argsort(-scores, kind="stable")]

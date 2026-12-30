@@ -20,6 +20,7 @@ from itinerary_system.product_app.route_learning import (
     RouteChoice,
     RouteContrast,
     comparable_routes,
+    rank_routes,
     route_evidence,
     route_score,
     route_weights,
@@ -251,6 +252,149 @@ def test_same_unseen_menu_can_learn_three_different_rankings():
             decision="decision_" + uuid4().hex,
             pairs=[RouteContrast(nights_kept=0, minutes_saved=1, extra_visits=0, extra_matches=0)],
         )
+
+
+def _early_cards(gap=25, detour=2):
+    drive, hotel, visits = menu()[0].alternatives
+    return [
+        drive,
+        hotel.model_copy(update={"drive": drive.drive + gap}),
+        visits.model_copy(update={"drive": drive.drive + detour}),
+    ]
+
+
+def _save_card(cards, index):
+    return RouteChoice(
+        source="copilot_turn_" + uuid4().hex,
+        decision="decision_" + uuid4().hex,
+        setting=TripSetting(),
+        pairs=[p for other in cards if (p := cards[index].against(other)).informative()],
+    )
+
+
+@pytest.mark.parametrize("first", range(3))
+@pytest.mark.parametrize("second", range(3))
+@pytest.mark.parametrize("gap", [25, 69])
+def test_nearby_tradeoffs_adapt_to_the_next_save_without_learning_a_habit(first, second, gap):
+    setting = TripSetting()
+    cards = _early_cards(gap)
+    original = deepcopy(cards)
+    a, b = (_save_card(cards, i) for i in (first, second))
+    # Real production and local menus have different detours and default winners.
+    assert rank_routes(cards, [], setting)[0] == cards[1 if gap == 25 else 0]
+    assert rank_routes(cards[::-1], [a], setting)[0] == cards[first]
+    assert route_evidence([a])[0]["confidence"] == "early"
+    assert comparable_routes([a], TripSetting(rushed=True)) == []
+    ranked = rank_routes(cards, [a, b], setting)
+    assert ranked[0] == cards[second]
+    assert cards[first] in ranked[:2]
+    assert route_evidence([a, b])[0]["confidence"] == ("mixed" if first != second else "repeated")
+    if first != second:
+        assert not comparable_routes([a, b], TripSetting(family=True))
+        # A return to the original choice and a single exception after two
+        # consistent saves both leave the repeated choice ahead.
+        for picks, preferred in (
+            ([a, b, _save_card(cards, first)], first),
+            ([a, _save_card(cards, first), b], first),
+        ):
+            assert rank_routes(cards, picks, setting)[0] == cards[preferred]
+            assert route_evidence(picks)[0]["confidence"] == "mixed"
+            retracted = [*picks[:2], picks[-1].model_copy(update={"undone": True})]
+            assert rank_routes(cards, retracted, setting) == rank_routes(cards, picks[:2], setting)
+    # The third decision cannot abruptly retire a just-learned pattern.
+    assert rank_routes(cards, [a, b, _save_card(cards, second)], setting)[0] == cards[second]
+    assert rank_routes(cards, [a, b.model_copy(update={"undone": True})], setting) == rank_routes(cards, [a], setting)
+    assert cards == original and {id(c) for c in ranked} == {id(c) for c in cards}
+
+
+@pytest.mark.parametrize("picks", [(0, 1, 1, 1), (1, 0, 0, 0)])
+def test_recent_saves_cannot_erase_an_earlier_driving_threshold(picks):
+    setting = TripSetting()
+    history = [_save_card(_early_cards(35 if i == 0 else 25), i) for i in picks]
+    # Two different prices explain the switch. Keep the established range
+    # even when the last three offers all sampled just one side of it.
+    for gap, winner in ((25, 1), (35, 0)):
+        cards = _early_cards(gap)
+        assert rank_routes(cards, history, setting)[0] == cards[winner]
+    history[0].undone = True
+    cards = _early_cards(35 if picks[0] == 0 else 25)
+    assert rank_routes(cards, history, setting) == rank_routes(cards, history[1:], setting)
+
+
+def test_repeated_offers_still_transfer_after_a_small_road_time_change():
+    setting = TripSetting()
+    cards = _early_cards()
+    first = _save_card(cards, 1)
+    switch = _save_card(cards, 2)
+    for gap in (24, 26):
+        near = _early_cards(gap)
+        assert rank_routes(near, [first, switch], setting)[0] == near[2]
+    # A different relative price at the time of the switch may explain it.
+    # Do not confuse that with noise in today's route estimate.
+    at_another_price = _save_card(_early_cards(26), 2)
+    original_fit = route_weights([first, at_another_price])
+    expected = sorted(cards, key=lambda c: -route_score(c, original_fit))
+    assert rank_routes(cards, [first, at_another_price], setting) == expected
+
+
+def test_sparse_update_needs_an_unambiguous_save_at_a_similar_price():
+    from itinerary_system.product_app.route_learning import _local_prediction
+
+    setting = TripSetting()
+    cards = _early_cards()
+    save = _save_card(cards, 0)
+    assert _local_prediction(_early_cards(26), [save], setting) is not None
+    unmarked = [p.model_copy(update={"same_visits": False}) for p in save.pairs]
+    for other, history in [
+        (cards, [save.model_copy(update={"setting": None})]),
+        (cards, [save.model_copy(update={"setting": TripSetting(weather="rain")})]),
+        (cards, [save.model_copy(update={"decision": None, "pick": 0})]),
+        (cards, [save.model_copy(update={"decision": None, "operation": "operation_" + uuid4().hex})]),
+        (cards, [save.model_copy(update={"pairs": unmarked})]),
+        (cards, [save, save]),
+        (cards, [save, _save_card(cards, 1), _save_card(cards, 2)]),
+        (cards, [save, _save_card(_early_cards(24), 1)]),
+        (cards[:2], [save]),
+        (_early_cards(41), [save]),
+        (_early_cards(25, -2), [save]),
+        (_early_cards(180), [_save_card(_early_cards(180), 1)]),
+    ]:
+        assert _local_prediction(other, history, setting) is None
+        chosen = sorted(other, key=lambda c: -route_score(c, route_weights(history)))
+        assert rank_routes(other, history, setting) == chosen
+    assert rank_routes(cards, [save.model_copy(update={"undone": True})], setting) == rank_routes(cards, [], setting)
+
+
+@pytest.mark.parametrize("zh", [False, True])
+def test_mixed_preferences_keep_both_options_without_claiming_a_favorite(monkeypatch, zh):
+    cards = _early_cards()
+    bundle = {"plan": {"sequence": [], "plan_id": "trip"}, "parameters": {}}
+    monkeypatch.setattr(route_options.checked, "displayed_trip", lambda *_: bundle)
+    monkeypatch.setattr(route_options, "_pool", lambda *_: [])
+    monkeypatch.setattr(route_options, "_compare", lambda *_: (list(cards), None))
+    monkeypatch.setattr(route_options, "_drive", lambda _: 90)
+    profile = TravelProfile()
+    request = SimpleNamespace(place_quote="", temporary=False, stay_quote="", only_quote=None)
+
+    def compare():
+        note, event = route_options.suggest_routes(None, session(), profile, request, zh)
+        return note, event.routes
+
+    profile.route_choices = [_save_card(cards, 1)]
+    note, early = compare()
+    assert early.personalized and early.alternatives[0] == cards[1]
+    assert ("初步印象" if zh else "early signal") in note
+    profile.route_choices.append(_save_card(cards, 2))
+    note, switched = compare()
+    assert not switched.personalized
+    assert switched.alternatives[:2] == [cards[2], cards[1]]
+    assert ("之前的选择还不足以" if zh else "don’t point to a clear priority") in note
+    profile.setting = TripSetting(weather="rain")
+    assert compare()[1].alternatives[0] == cards[1]
+    profile.setting = TripSetting()
+    request.temporary = True
+    once = compare()[1]
+    assert once.temporary and not once.personalized and once.alternatives[0] == cards[1]
 
 
 def _overnight_pick(gap, keep, **alternative):
