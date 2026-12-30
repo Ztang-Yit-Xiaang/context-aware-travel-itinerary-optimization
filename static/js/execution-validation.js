@@ -1,13 +1,13 @@
-import { state } from "./client-state.js?v=c91c912af36d6e83";
-import { computedStableContentHash, draftHashRecords, sameJson } from "./data-integrity.js?v=c91c912af36d6e83";
-import { draftEndpointRoles, draftStopOrderByDay, normalizeDayMoves } from "./day-order.js?v=c91c912af36d6e83";
-import { ENDPOINT_STOP_ROLES, exactKeys, exactStringArray } from "./draft-rules.js?v=c91c912af36d6e83";
-import { sameCoordinate } from "./geography-validation.js?v=c91c912af36d6e83";
-import { diffChangedDays } from "./route-validation.js?v=c91c912af36d6e83";
+import { state } from "./client-state.js?v=0f0482c4adab87ea";
+import { computedStableContentHash, draftHashRecords, sameJson } from "./data-integrity.js?v=0f0482c4adab87ea";
+import { draftEndpointRoles, draftStopOrderByDay, normalizeDayMoves } from "./day-order.js?v=0f0482c4adab87ea";
+import { ENDPOINT_STOP_ROLES, exactKeys, exactStringArray } from "./draft-rules.js?v=0f0482c4adab87ea";
+import { sameCoordinate } from "./geography-validation.js?v=0f0482c4adab87ea";
+import { diffChangedDays } from "./route-validation.js?v=0f0482c4adab87ea";
 import {
   acceptedScheduleGeography, canonicalDurationConstraint, durationContainsMinutes, durationRuleSatisfaction,
   normalizeDirectCertificateRecord, timeWindowConstraintFromParameters,
-} from "./schedule-validation.js?v=c91c912af36d6e83";
+} from "./schedule-validation.js?v=0f0482c4adab87ea";
 
 function previewProposalBinding(value) {
   return {

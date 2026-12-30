@@ -1,5 +1,6 @@
-import { addInterestAreaLayers, addInterestPointLayers } from "./interest-regions.js?v=c91c912af36d6e83";
-import { stayDays } from "./trip-summary.js?v=c91c912af36d6e83";
+import { addInterestAreaLayers, addInterestPointLayers } from "./interest-regions.js?v=0f0482c4adab87ea";
+import { stayDays } from "./trip-summary.js?v=0f0482c4adab87ea";
+import { canonicalJson } from "./data-integrity.js?v=0f0482c4adab87ea";
 
 const EXPECTED_GEOGRAPHY_SCHEMA = "product-geography-v2";
 const EXPECTED_MAP_SCHEMA = "product-map-configuration-v2";
@@ -1066,14 +1067,6 @@ function textFallbackFor(plans, gaps) {
   });
 }
 
-function canonicalGeometryJson(value) {
-  if (value === null || typeof value !== "object") return JSON.stringify(value);
-  if (Array.isArray(value)) return `[${value.map(canonicalGeometryJson).join(",")}]`;
-  return `{${Object.keys(value).sort().map(
-    (key) => `${JSON.stringify(key)}:${canonicalGeometryJson(value[key])}`,
-  ).join(",")}}`;
-}
-
 export async function routeGeometrySha256(plan) {
   if (!plan) return null;
   const semanticLegs = {
@@ -1087,7 +1080,7 @@ export async function routeGeometrySha256(plan) {
   };
   const geometryPayload = plan.marine_routes?.features.length
     ? {road: semanticLegs, marine: plan.marine_routes, offshore: plan.offshore_stops} : semanticLegs;
-  const bytes = new TextEncoder().encode(canonicalGeometryJson(geometryPayload));
+  const bytes = new TextEncoder().encode(canonicalJson(geometryPayload));
   const digest = await crypto.subtle.digest("SHA-256", bytes);
   return [...new Uint8Array(digest)]
     .map((value) => value.toString(16).padStart(2, "0"))
