@@ -1,10 +1,10 @@
-import { state } from "./client-state.js?v=5b28386c783a0ab3";
-import { $ } from "./dom.js?v=5b28386c783a0ab3";
-import { exactKeys } from "./draft-rules.js?v=5b28386c783a0ab3";
-import { mapVisitImpact } from "./map-summary.js?v=5b28386c783a0ab3";
-import { acceptedPlan, planPresentationEvidence, planRouteMinutes, stopNameForId } from "./plan-view.js?v=5b28386c783a0ab3";
-import { localEditMatchesTrip } from "./preview-validation.js?v=5b28386c783a0ab3";
-import { dayDriving, durationLabel } from "./trip-summary.js?v=5b28386c783a0ab3";
+import { state } from "./client-state.js?v=21e3482319634a9b";
+import { $ } from "./dom.js?v=21e3482319634a9b";
+import { exactKeys } from "./draft-rules.js?v=21e3482319634a9b";
+import { mapVisitImpact } from "./map-summary.js?v=21e3482319634a9b";
+import { acceptedPlan, planPresentationEvidence, planRouteMinutes, stopNameForId } from "./plan-view.js?v=21e3482319634a9b";
+import { localEditMatchesTrip } from "./preview-validation.js?v=21e3482319634a9b";
+import { dayDriving, durationLabel } from "./trip-summary.js?v=21e3482319634a9b";
 
 function normalizeAcceptanceAction(value, expectedDecisionType) {
   const pointerKeys = [

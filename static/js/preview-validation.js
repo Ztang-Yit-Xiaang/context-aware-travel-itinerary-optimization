@@ -1,31 +1,31 @@
-import { state } from "./client-state.js?v=5b28386c783a0ab3";
+import { state } from "./client-state.js?v=21e3482319634a9b";
 import {
   canonicalJson, computedDraftContentHash, computedStableContentHash, draftHashRecords,
   normalizeRoleProposalIntegrity, sameJson,
-} from "./data-integrity.js?v=5b28386c783a0ab3";
+} from "./data-integrity.js?v=21e3482319634a9b";
 import {
   acceptedStopOrderByDay, draftStopOrderByDay, endpointRoleEdit, normalizeDayMoves,
-} from "./day-order.js?v=5b28386c783a0ab3";
-import { MAP_DRAFT_OPERATION_TYPES, exactKeys, exactStringArray, isMapDraft } from "./draft-rules.js?v=5b28386c783a0ab3";
+} from "./day-order.js?v=21e3482319634a9b";
+import { MAP_DRAFT_OPERATION_TYPES, exactKeys, exactStringArray, isMapDraft } from "./draft-rules.js?v=21e3482319634a9b";
 import {
   normalizeCombinedAttributeOwnership, normalizeCombinedRuntimeExecution, normalizeRuntimeExecution,
   previewProposalBinding,
-} from "./execution-validation.js?v=5b28386c783a0ab3";
-import { durationRouteEvidenceUnchanged, normalizePreviewGeography } from "./geography-validation.js?v=5b28386c783a0ab3";
-import { normalizeTripPlanningExecution } from "./planning-validation.js?v=5b28386c783a0ab3";
+} from "./execution-validation.js?v=21e3482319634a9b";
+import { durationRouteEvidenceUnchanged, normalizePreviewGeography } from "./geography-validation.js?v=21e3482319634a9b";
+import { normalizeTripPlanningExecution } from "./planning-validation.js?v=21e3482319634a9b";
 import {
   normalizeRoleCertificateEvidence, normalizeRoleGeography, normalizeRoleImpact, normalizeRolePlanDiff,
-} from "./role-validation.js?v=5b28386c783a0ab3";
+} from "./role-validation.js?v=21e3482319634a9b";
 import {
   diffChangedDays, normalizePreviewRepair, normalizeRouteValidation, validUnsafeStopFixes,
-} from "./route-validation.js?v=5b28386c783a0ab3";
+} from "./route-validation.js?v=21e3482319634a9b";
 import {
   acceptedScheduleGeography, normalizeCertificateScheduleEvidence, normalizeDirectCertificateRecord,
   normalizeDurationPlanDiff, normalizeDurationScheduleImpact, normalizeTimeWindowPlanDiff,
-} from "./schedule-validation.js?v=5b28386c783a0ab3";
+} from "./schedule-validation.js?v=21e3482319634a9b";
 import {
   normalizeTimeWindowCertificateScheduleEvidence, normalizeTimeWindowScheduleImpact,
-} from "./window-validation.js?v=5b28386c783a0ab3";
+} from "./window-validation.js?v=21e3482319634a9b";
 
 function previewStateForSession(session = state.session) {
   const proposal = session?.proposal;
@@ -163,8 +163,9 @@ async function normalizeEvaluatedPreviewResponse(value, expected) {
         && expected.draft.some(operation => operation.target === rule.target_stop_id));
   const durationOnly = durationDraftOnly && !ownedScheduleEdit;
   const timeWindowOnly = timeWindowDraftOnly && !ownedScheduleEdit;
-  const roleOnly = expected.draft.length > 0
-    && expected.draft.every((operation) => operation.type === "set_stop_role") && !endpointRoleEdit(expected.draft);
+  const allRoles = expected.draft.length > 0
+    && expected.draft.every((operation) => operation.type === "set_stop_role");
+  const roleOnly = allRoles && !endpointRoleEdit(expected.draft);
   const mapStopOnly = isMapDraft(expected.draft);
   const directEditOnly = dayOnly || orderOnly || durationOnly || timeWindowOnly || roleOnly || mapStopOnly;
   const combined = ownedScheduleEdit || (!directEditOnly && expected.draft.some(operation => [
@@ -200,9 +201,9 @@ async function normalizeEvaluatedPreviewResponse(value, expected) {
     ...((durationOnly || timeWindowOnly) ? [
       "plan_diff", "schedule_impact", "schedule_impact_identity", "certificate_schedule_evidence",
     ] : []),
+    ...(allRoles ? ["role_proposal_integrity"] : []),
     ...(roleOnly ? [
       "plan_diff", "role_impact", "role_impact_identity", "certificate_role_evidence",
-      "role_proposal_integrity",
     ] : []),
   ];
   const draftHash = await computedDraftContentHash(expected.draft);
@@ -245,10 +246,10 @@ async function normalizeEvaluatedPreviewResponse(value, expected) {
       && !await normalizeCombinedRuntimeExecution(proposal.runtime_execution, proposal, expected.draft)) return null;
   if (proposal.execution_mode === "trip_replan_independent_evaluation"
       && !await normalizeTripPlanningExecution(proposal.runtime_execution, proposal, expected.draft)) return null;
-  const roleProposalIntegrity = roleOnly
+  const roleProposalIntegrity = allRoles
     ? await normalizeRoleProposalIntegrity(proposal.role_proposal_integrity, proposal)
     : null;
-  if (roleOnly && !roleProposalIntegrity) return null;
+  if (allRoles && !roleProposalIntegrity) return null;
   const deterministicPipeline = proposal.provenance === "deterministic_repair_pipeline"
     && proposal.execution_mode === "deterministic_repair_pipeline";
   if ((directEditOnly && (

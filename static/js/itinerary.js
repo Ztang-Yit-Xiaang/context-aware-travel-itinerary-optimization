@@ -1,10 +1,10 @@
-import { state } from "./client-state.js?v=5b28386c783a0ab3";
-import { $, $$, escapeHtml } from "./dom.js?v=5b28386c783a0ab3";
+import { state } from "./client-state.js?v=21e3482319634a9b";
+import { $, $$, escapeHtml } from "./dom.js?v=21e3482319634a9b";
 import {
   acceptedPlan, activeRenderPlan, planRouteMinutes, readableRouteAnchor, tripProfileForPlan,
-} from "./plan-view.js?v=5b28386c783a0ab3";
-import { diffChangedDays } from "./route-validation.js?v=5b28386c783a0ab3";
-import { dayDriving, durationLabel, stayDays } from "./trip-summary.js?v=5b28386c783a0ab3";
+} from "./plan-view.js?v=21e3482319634a9b";
+import { diffChangedDays } from "./route-validation.js?v=21e3482319634a9b";
+import { dayDriving, durationLabel, stayDays } from "./trip-summary.js?v=21e3482319634a9b";
 
 export function createItinerary({ navigate, selectMapStop }) {
   function timelineForPlan(plan) {

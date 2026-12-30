@@ -1,38 +1,38 @@
-import { holdPreviewLayout } from "./acceptance.js?v=5b28386c783a0ab3";
-import { createChangesPanel } from "./changes-panel.js?v=5b28386c783a0ab3";
-import { api, streamCopilotMessage } from "./client-api.js?v=5b28386c783a0ab3";
+import { holdPreviewLayout } from "./acceptance.js?v=21e3482319634a9b";
+import { createChangesPanel } from "./changes-panel.js?v=21e3482319634a9b";
+import { api, streamCopilotMessage } from "./client-api.js?v=21e3482319634a9b";
 import {
   PENDING_MESSAGE_KEY, PENDING_MUTATION_KEY, SKIP_HISTORY, normalizeRoute, state, workspaceStorage,
-} from "./client-state.js?v=5b28386c783a0ab3";
-import { createComparePanel } from "./compare-panel.js?v=5b28386c783a0ab3";
-import { disposeCompareWorkspace } from "./compare.js?v=5b28386c783a0ab3";
-import { createControls } from "./controls.js?v=5b28386c783a0ab3";
-import { createCopilotController } from "./copilot.js?v=5b28386c783a0ab3";
-import { createDayActions } from "./day-actions.js?v=5b28386c783a0ab3";
-import { appRouteUrl, currentAppPath, ensureHostedLogin } from "./deployment-client.js?v=5b28386c783a0ab3";
-import { resetInterestRegions } from "./discovery-state.js?v=5b28386c783a0ab3";
-import { $, $$, escapeHtml, savePendingMutationInput, syncMapModeButtons, toast } from "./dom.js?v=5b28386c783a0ab3";
-import { createDraftPreview } from "./draft-preview.js?v=5b28386c783a0ab3";
-import { createEditControls } from "./edit-controls.js?v=5b28386c783a0ab3";
-import { createItinerary } from "./itinerary.js?v=5b28386c783a0ab3";
-import { createMapPanel } from "./map-panel.js?v=5b28386c783a0ab3";
-import { createMapPins } from "./map-pins.js?v=5b28386c783a0ab3";
-import { createMapVisits } from "./map-visits.js?v=5b28386c783a0ab3";
-import { disposeGeographicMap } from "./map.js?v=5b28386c783a0ab3";
-import { createMutationRecovery } from "./mutation-recovery.js?v=5b28386c783a0ab3";
-import { createNearbySearch } from "./nearby-search.js?v=5b28386c783a0ab3";
+} from "./client-state.js?v=21e3482319634a9b";
+import { createComparePanel } from "./compare-panel.js?v=21e3482319634a9b";
+import { disposeCompareWorkspace } from "./compare.js?v=21e3482319634a9b";
+import { createControls } from "./controls.js?v=21e3482319634a9b";
+import { createCopilotController } from "./copilot.js?v=21e3482319634a9b";
+import { createDayActions } from "./day-actions.js?v=21e3482319634a9b";
+import { appRouteUrl, currentAppPath, ensureHostedLogin } from "./deployment-client.js?v=21e3482319634a9b";
+import { resetInterestRegions } from "./discovery-state.js?v=21e3482319634a9b";
+import { $, $$, escapeHtml, savePendingMutationInput, syncMapModeButtons, toast } from "./dom.js?v=21e3482319634a9b";
+import { createDraftPreview } from "./draft-preview.js?v=21e3482319634a9b";
+import { createEditControls } from "./edit-controls.js?v=21e3482319634a9b";
+import { createItinerary } from "./itinerary.js?v=21e3482319634a9b";
+import { createMapPanel } from "./map-panel.js?v=21e3482319634a9b";
+import { createMapPins } from "./map-pins.js?v=21e3482319634a9b";
+import { createMapVisits } from "./map-visits.js?v=21e3482319634a9b";
+import { disposeGeographicMap } from "./map.js?v=21e3482319634a9b";
+import { createMutationRecovery } from "./mutation-recovery.js?v=21e3482319634a9b";
+import { createNearbySearch } from "./nearby-search.js?v=21e3482319634a9b";
 import {
   activeProposalPlan, activeRenderPlan, copilotPreviewState, findSelectedStop, recommendedAlternativeId,
-} from "./plan-view.js?v=5b28386c783a0ab3";
-import { syncPreviewRuntimeFromSession } from "./preview-validation.js?v=5b28386c783a0ab3";
-import { createRecoveryPanel } from "./recovery-panel.js?v=5b28386c783a0ab3";
-import { createSaveTrip } from "./save-trip.js?v=5b28386c783a0ab3";
-import { createSelection } from "./selection.js?v=5b28386c783a0ab3";
-import { createSessionStartup } from "./session-startup.js?v=5b28386c783a0ab3";
-import { createSidePanel } from "./side-panel.js?v=5b28386c783a0ab3";
-import { createTripChecks } from "./trip-checks.js?v=5b28386c783a0ab3";
-import { createForecast } from "./trip-forecast.js?v=5b28386c783a0ab3";
-import { createWorkspaceSync } from "./workspace-sync.js?v=5b28386c783a0ab3";
+} from "./plan-view.js?v=21e3482319634a9b";
+import { syncPreviewRuntimeFromSession } from "./preview-validation.js?v=21e3482319634a9b";
+import { createRecoveryPanel } from "./recovery-panel.js?v=21e3482319634a9b";
+import { createSaveTrip } from "./save-trip.js?v=21e3482319634a9b";
+import { createSelection } from "./selection.js?v=21e3482319634a9b";
+import { createSessionStartup } from "./session-startup.js?v=21e3482319634a9b";
+import { createSidePanel } from "./side-panel.js?v=21e3482319634a9b";
+import { createTripChecks } from "./trip-checks.js?v=21e3482319634a9b";
+import { createForecast } from "./trip-forecast.js?v=21e3482319634a9b";
+import { createWorkspaceSync } from "./workspace-sync.js?v=21e3482319634a9b";
 
 // Compose controllers once. Callbacks to later controllers are only invoked
 // after boot, so ES module imports stay acyclic and preserve one state instance.
@@ -137,7 +137,7 @@ const mutationRecovery = createMutationRecovery({
   onChange: value => {
     state.mutationRecovery = value;
     if (value.blocked) savePendingMutationInput();
-    if (state.session && !$("#app-shell").hidden) renderAll();
+    if (state.session && !$("#app-shell").hidden) renderAll({ statusOnly: true });
   },
 });
 
@@ -192,7 +192,7 @@ const { renderMap, refreshPinEditor } = createMapPanel({
   ...pins, ...nearby, planMapVisit, editVisitTime, previewSkipVisit,
 });
 const { renderRepair } = createChangesPanel({
-  navigate, renderAll, selectContext, submitAcceptance, undoLastAcceptedChange,
+  navigate, selectContext, submitAcceptance, undoLastAcceptedChange,
   bindMapVisitEditor, mapVisitEditorHtml, bindDayActions, dayActionsHtml,
   previewWeatherChoice, registeredWeatherChoice, weatherChoiceHtml,
 });
@@ -200,14 +200,13 @@ const {
   originalTripAssessment, evaluatedProposalCompareContext, evidencePresentationContext, renderCompare,
 } = createComparePanel({ navigate, selectContext });
 const { ineligiblePreviewEvidence, renderEvidence, renderRepairHistory } = createTripChecks({
-  navigate, undoLastAcceptedChange, evidencePresentationContext, originalTripAssessment,
+  navigate, undoLastAcceptedChange, evidencePresentationContext, originalTripAssessment, registeredWeatherChoice,
 });
 const { renderContextPanel, renderMetrics } = createSidePanel({
-  navigate, previewDraft, undoDraft, setMapInteractionMode, renderRepair,
-  evaluatedProposalCompareContext, evidencePresentationContext, originalTripAssessment,
+  navigate, previewDraft, undoDraft, renderRepair, evidencePresentationContext, originalTripAssessment,
   ineligiblePreviewEvidence,
 });
-const { openTripBrief, bindEvents, updateActiveNav } = createControls({
+const { openTripBrief, bindEvents, updateActiveNav, focusWeatherChoice } = createControls({
   copilot, forecast, navigate, renderAll, bindWorkspaceSynchronization, selectContext,
   addDraft, previewDraft, undoDraft, refreshCandidateAdditionAvailability,
   cancelExploratoryPin, selectCustomWaypoint, setMapInteractionMode, fetchInterestRegions,
@@ -228,6 +227,8 @@ function navigate(route, showingPreview = false) {
   }
   const normalized = normalizeRoute(route);
   const enteringView = state.route !== normalized;
+  const returningToOption = normalized === "/app/itinerary" && state.tripPreviewPlanId
+    && ["/app/compare", "/app/repairs"].includes(state.route);
   if (currentAppPath() !== normalized) history.pushState({}, "", appRouteUrl(normalized));
   state.navigationRevision += 1;
   state.route = normalized;
@@ -245,10 +246,15 @@ function navigate(route, showingPreview = false) {
     }
   }
   renderAll();
-  $("#main-workspace").focus({ preventScroll: true });
+  // On phones the selected alternative sits below the entire day list.
+  if (returningToOption && $("#return-to-accepted") && window.matchMedia("(max-width: 820px)").matches) {
+    focusWeatherChoice();
+  } else {
+    $("#main-workspace").focus({ preventScroll: true });
+  }
 }
 
-function renderAll() {
+function renderAll({ statusOnly = false } = {}) {
   // Revising a checked option clears the server proposal until the next
   // road check. Keep the previous view read-only during this one transition.
   const switching = state.planningVisit?.switching;
@@ -261,7 +267,11 @@ function renderAll() {
   switching?.release();
   restoreMutationControls();
   renderTrip();
-  renderWorkspace();
+  // A save notice or draft impact does not change either comparison map.
+  // Rebuilding here would cancel in-flight tiles and reset the traveler's view.
+  if (!statusOnly || state.route !== "/app/compare" || !$("#workspace-content [data-compare-workspace]")) {
+    renderWorkspace();
+  }
   renderContextPanel();
   renderMetrics();
   copilot.update();
@@ -269,11 +279,12 @@ function renderAll() {
   $("#map-interest-button").hidden = !["/app/map", "/app/itinerary"].includes(state.route);
   syncMapModeButtons();
   const shell = $("#app-shell");
+  if (state.route === "/app/repairs" && shell.dataset.view !== "repairs") $("#toggle-checks").setAttribute("aria-expanded", "false");
   shell.dataset.view = state.route.split("/").at(-1);
   const reviewing = Boolean(state.session.draft.length || state.session.proposal);
   shell.classList.toggle("has-draft", reviewing);
   void forecast.update();
-  $("#toggle-checks").hidden = !["/app/itinerary", "/app/map"].includes(state.route);
+  $("#toggle-checks").hidden = !["/app/itinerary", "/app/map", "/app/repairs"].includes(state.route);
   const candidates = Boolean(state.poiDiscovery.response?.candidates?.length);
   const layers = $("#layers-button");
   layers.querySelector("span").textContent = candidates ? "Candidates" : "Legend";

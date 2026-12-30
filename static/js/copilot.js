@@ -1,5 +1,5 @@
-import { appendRouteCards } from "./route-options.js?v=5b28386c783a0ab3";
-import { showTripOptionComparison } from "./trip-option-comparison.js?v=5b28386c783a0ab3";
+import { appendRouteCards } from "./route-options.js?v=21e3482319634a9b";
+import { showTripOptionComparison } from "./trip-option-comparison.js?v=21e3482319634a9b";
 
 const TYPED_EDIT_INTENT_TYPES = new Set(["set_stop_duration", "set_stop_order", "set_stop_time_window", "set_stop_role"]);
 
@@ -413,6 +413,7 @@ export function createCopilotController({
   let lastConversation = null;
   let preferenceVersion = null;
   let choiceRead = 0;
+  let pendingChoices = null;
   let ephemeralTurn = null;
   const localNotes = [];
   let renderedTurnCount = 0;
@@ -487,6 +488,7 @@ export function createCopilotController({
     previewActionActive = false;
     ephemeralTurn = null;
     lastConversation = null;
+    pendingChoices = null;
     lastInterpretation = null;
     conversationSessionId = getState().session?.session_id ?? null;
     conversationId = getState().session?.conversation_id ?? null;
@@ -1002,6 +1004,24 @@ export function createCopilotController({
         + " in preview" + (routes.picked ? ", " + routes.picked + " picked in chat" : "")
         + ". I use these to balance driving, overnight changes and extra stops. Undo removes the choice.");
     }
+    for (const hint of profile?.route_evidence || []) {
+      const setting = hint.setting;
+      const weather = setting.weather === "rain" ? "rainy" : setting.weather === "sun" ? "sunny" : "";
+      const where = weather || setting.family || setting.rushed
+        ? [weather, setting.family ? "family trips" : "trips", setting.rushed && "on a tight schedule"]
+          .filter(Boolean).join(" ")
+        : "everyday trips";
+      const gain = { drive: "less driving", stays: "fewer hotel changes", visits: "more stops",
+        matches: "more stops tied to your interests" }[hint.tradeoff];
+      if (hint.confidence === "mixed" || !gain) {
+        parts.push(`For ${where}, I’m still unsure which tradeoff matters most.`);
+      } else if (hint.confidence === "early") {
+        parts.push(`For ${where}, you saved one route with ${gain}. It’s too soon to call that a pattern.`);
+      } else {
+        const wording = hint.confidence === "consistent" ? "across different routes" : "in similar comparisons";
+        parts.push(`For ${where}, your last ${hint.count} saves favored ${gain} ${wording}.`);
+      }
+    }
     const choices = profile?.trip_choices;
     if (choices?.counts) {
       const labels = { preview: "previewed", map: "picked on the map", chat: "picked in chat", save: "saved" };
@@ -1070,9 +1090,9 @@ export function createCopilotController({
     lastInterpretation = null;
     const turns = conversation?.turns || [];
     const version = conversation?.preferences
-      ? JSON.stringify([conversation.preferences.version, conversation.preferences.trip_choices, conversation.preferences.route_choices])
+      ? JSON.stringify([conversation.preferences.version, conversation.preferences.trip_choices, conversation.preferences.route_choices, conversation.preferences.route_evidence])
       : turns.findLast(turn => turn.preference_event)?.turn_id ?? null;
-    renderPreferences(conversation?.preferences);
+    renderPreferences(pendingChoices === conversation ? null : conversation?.preferences);
     if (version !== preferenceVersion) {
       preferenceVersion = version;
       // The map and forecast already requested this account's preferences
@@ -2424,6 +2444,10 @@ export function createCopilotController({
     const id = ++choiceRead;
     const matches = () => id === choiceRead && current === lastConversation && originIsCurrent(origin)
       && !requestActive && operation === getState().session.draft?.[0]?.operation_id;
+    // Saving or undoing updates the itinerary before this read returns. Do
+    // not present counts from the preceding version as the current choices.
+    pendingChoices = current;
+    renderPreferences(null);
     try {
       const payload = await api("/api/sessions/" + encodeURIComponent(origin.sessionId) + "/conversation");
       if (!matches() || !validConversation(payload) || !payload.preferences
@@ -2434,6 +2458,14 @@ export function createCopilotController({
       renderConversation({ ...current, preferences: payload.preferences });
     } catch {
       if (matches()) toast("Couldn't refresh travel preferences. Reopen your trip to check them.", true);
+    } finally {
+      if (id === choiceRead) {
+        pendingChoices = null;
+        if (current === lastConversation && originIsCurrent(origin)) {
+          renderPreferences(current.preferences);
+          $("#tastes-scope").textContent = "Showing the last available preferences. Reopen your trip to check for changes.";
+        }
+      }
     }
   }
 
@@ -2441,6 +2473,8 @@ export function createCopilotController({
     if (!available()) return toast("The selected Copilot provider is unavailable.", true);
     dockOpener = opener;
     const dock = $("#copilot-dock");
+    // Keep even a notice already on screen in the status area, clear of the reply box.
+    if (dock.hidden) $("#copilot-lifecycle").parentElement.append($("#toast-region"));
     dock.hidden = false;
     updateDockSemantics();
     const conversation = $("#conversation");
@@ -2452,6 +2486,7 @@ export function createCopilotController({
 
   function close() {
     const dock = $("#copilot-dock");
+    if (!dock.hidden) $("#app-shell").parentElement.append($("#toast-region"));
     dock.hidden = true;
     updateDockSemantics();
     dockOpener?.focus({ preventScroll: true });

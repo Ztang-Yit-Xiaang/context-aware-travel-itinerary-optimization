@@ -1,16 +1,16 @@
-import { acceptedChangeCanBeUndone, previewCanBeAccepted, previewClaimText } from "./acceptance.js?v=5b28386c783a0ab3";
-import { state } from "./client-state.js?v=5b28386c783a0ab3";
-import { $, escapeHtml, formatMetric } from "./dom.js?v=5b28386c783a0ab3";
-import { mapPreviewSummaryHtml } from "./map-inspector.js?v=5b28386c783a0ab3";
+import { acceptedChangeCanBeUndone, previewCanBeAccepted, previewClaimText } from "./acceptance.js?v=21e3482319634a9b";
+import { state } from "./client-state.js?v=21e3482319634a9b";
+import { $, escapeHtml, formatMetric } from "./dom.js?v=21e3482319634a9b";
+import { mapPreviewSummaryHtml } from "./map-inspector.js?v=21e3482319634a9b";
 import {
   acceptedPlan, activeRenderPlan, currentUnsafeStopFixes, humanLabel, planPresentationEvidence,
   unsafeStopFixLabel,
-} from "./plan-view.js?v=5b28386c783a0ab3";
-import { localEditMatchesTrip } from "./preview-validation.js?v=5b28386c783a0ab3";
-import { datedRepairDetailsHtml, evaluatedEditEvidenceHtml } from "./trip-evidence.js?v=5b28386c783a0ab3";
+} from "./plan-view.js?v=21e3482319634a9b";
+import { localEditMatchesTrip } from "./preview-validation.js?v=21e3482319634a9b";
+import { datedRepairDetailsHtml, evaluatedEditEvidenceHtml } from "./trip-evidence.js?v=21e3482319634a9b";
 
 export function createChangesPanel({
-  navigate, renderAll, selectContext, submitAcceptance, undoLastAcceptedChange, bindMapVisitEditor,
+  navigate, selectContext, submitAcceptance, undoLastAcceptedChange, bindMapVisitEditor,
   mapVisitEditorHtml, bindDayActions, dayActionsHtml, previewWeatherChoice, registeredWeatherChoice,
   weatherChoiceHtml,
 }) {
@@ -50,7 +50,15 @@ export function createChangesPanel({
         if (navigation === state.navigationRevision && state.session.selected_alternative_id === id) navigate("/app/evidence");
       });
       $("#keep-original").addEventListener("click", () => submitAcceptance("keep_original"));
-      $("#return-to-accepted")?.addEventListener("click", () => { state.tripPreviewPlanId = null; renderAll(); });
+      $("#return-to-accepted")?.addEventListener("click", async event => {
+        const button = event.currentTarget;
+        button.disabled = true;
+        try {
+          await selectContext({ selected_alternative_id: null });
+        } finally {
+          if (button.isConnected) button.disabled = false;
+        }
+      });
       return;
     }
     const hasAcceptedRepair = state.workspace.accepted_plan_pointer?.decision_id

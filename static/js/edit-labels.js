@@ -1,10 +1,10 @@
-import { state } from "./client-state.js?v=5b28386c783a0ab3";
-import { $, escapeHtml, unavailable } from "./dom.js?v=5b28386c783a0ab3";
-import { TYPED_EDIT_VOCABULARIES } from "./draft-rules.js?v=5b28386c783a0ab3";
+import { state } from "./client-state.js?v=21e3482319634a9b";
+import { $, escapeHtml, unavailable } from "./dom.js?v=21e3482319634a9b";
+import { TYPED_EDIT_VOCABULARIES } from "./draft-rules.js?v=21e3482319634a9b";
 import {
   acceptedPlan, activeGeography, confirmedMapDraftState, findRouteLeg, humanLabel, routeNamePair,
   stopNameForId,
-} from "./plan-view.js?v=5b28386c783a0ab3";
+} from "./plan-view.js?v=21e3482319634a9b";
 
 function formatDurationConstraint(value) {
   if (!value || typeof value !== "object" || Array.isArray(value)) return "Unavailable";
@@ -39,7 +39,7 @@ function operationDisplayName(type) {
     set_stop_role: "Role change",
     set_stop_day: "Day change",
     set_stop_order: "Order change",
-    set_stop_duration: "Duration rule",
+    set_stop_duration: "Visit length",
     set_stop_time_window: "Time window",
     set_stop_commitment: "Commitment",
     set_attribute_constraint: "Attribute constraint",

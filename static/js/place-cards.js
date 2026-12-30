@@ -1,9 +1,9 @@
-import { state } from "./client-state.js?v=5b28386c783a0ab3";
-import { candidateStateLabel, escapeHtml, safeExternalLink, unavailable } from "./dom.js?v=5b28386c783a0ab3";
-import { interestPlacesInRegion } from "./interest-regions.js?v=5b28386c783a0ab3";
+import { state } from "./client-state.js?v=21e3482319634a9b";
+import { candidateStateLabel, escapeHtml, safeExternalLink, unavailable } from "./dom.js?v=21e3482319634a9b";
+import { interestPlacesInRegion } from "./interest-regions.js?v=21e3482319634a9b";
 import {
   acceptedPlan, activeGeography, activeRenderPlan, humanLabel, operationEnabled, selectedPoiCandidate,
-} from "./plan-view.js?v=5b28386c783a0ab3";
+} from "./plan-view.js?v=21e3482319634a9b";
 
 function candidateCoordinates(candidate) {
   const display = candidate.place?.display_coordinate;
@@ -178,7 +178,8 @@ function interestLayerVisible() {
 function interestMapSummaryHtml(response) {
   const view = state.interestRegions;
   if (!interestLayerVisible() || ["exploratory", "custom_waypoint", "moving_waypoint"].includes(state.mapInteraction.selectionKind)) return "";
-  if (state.mapInteraction.mode === "edit" && !view.selectedId) return "";
+  // Keep retry available if the layer fails while editing a stop.
+  if (state.mapInteraction.mode === "edit" && !view.selectedId && view.status !== "failed") return "";
   if (!response) {
     if (view.status === "empty_day") {
       return `<aside class="interest-map-summary" aria-label="Interest places">

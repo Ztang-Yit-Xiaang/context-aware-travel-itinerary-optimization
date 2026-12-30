@@ -1,8 +1,8 @@
-import { state } from "./client-state.js?v=5b28386c783a0ab3";
-import { MAP_DRAFT_OPERATION_TYPES } from "./draft-rules.js?v=5b28386c783a0ab3";
-import { reduceConfirmedMapDraftOperations } from "./map.js?v=5b28386c783a0ab3";
-import { localEditMatchesTrip } from "./preview-validation.js?v=5b28386c783a0ab3";
-import { normalizeRouteValidation, validUnsafeStopFixes } from "./route-validation.js?v=5b28386c783a0ab3";
+import { state } from "./client-state.js?v=21e3482319634a9b";
+import { MAP_DRAFT_OPERATION_TYPES } from "./draft-rules.js?v=21e3482319634a9b";
+import { reduceConfirmedMapDraftOperations } from "./map.js?v=21e3482319634a9b";
+import { localEditMatchesTrip } from "./preview-validation.js?v=21e3482319634a9b";
+import { normalizeRouteValidation, validUnsafeStopFixes } from "./route-validation.js?v=21e3482319634a9b";
 
 function currentUnsafeStopFixes() {
   const proposal = state.session?.proposal;
@@ -158,6 +158,14 @@ function readableRouteAnchor(value, plan = null) {
       const name = bundle?.place_sources?.find(row => row.entity_id === value)?.name;
       if (name) return name;
       useSavedLabels = !bundle && Boolean(preview.edit_review || tripProfileForPlan(plan));
+    } else if (!useSavedLabels && saved?.accepted_plan_id && saved.accepted_plan_content_hash
+        && saved.accepted_plan_id === state.session?.accepted_plan_id
+        && (plan.role === "registered_repair" || plan.role === "alternative")) {
+      // Compare can show a route before there is a draft. Its verified parent
+      // owns the hotel names, keyed by the same overnight IDs as the itinerary.
+      const { assessment } = planPresentationEvidence(plan);
+      useSavedLabels = assessment?.parent_plan_id === saved.accepted_plan_id
+        && assessment?.parent_plan_content_hash === saved.accepted_plan_content_hash;
     }
     if (useSavedLabels) {
       const name = state.workspace.trip_place_labels?.[value];

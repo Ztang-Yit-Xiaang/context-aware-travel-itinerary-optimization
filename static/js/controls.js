@@ -1,7 +1,7 @@
-import { SKIP_HISTORY, normalizeRoute, state } from "./client-state.js?v=5b28386c783a0ab3";
-import { accountName, appRouteUrl, currentAppPath, signOutHosted } from "./deployment-client.js?v=5b28386c783a0ab3";
-import { resetInterestRegions } from "./discovery-state.js?v=5b28386c783a0ab3";
-import { $, $$, savePendingMutationInput, toast } from "./dom.js?v=5b28386c783a0ab3";
+import { SKIP_HISTORY, normalizeRoute, state } from "./client-state.js?v=21e3482319634a9b";
+import { accountName, appRouteUrl, currentAppPath, signOutHosted } from "./deployment-client.js?v=21e3482319634a9b";
+import { resetInterestRegions } from "./discovery-state.js?v=21e3482319634a9b";
+import { $, $$, savePendingMutationInput, toast } from "./dom.js?v=21e3482319634a9b";
 
 export function createControls({
   copilot, forecast, navigate, renderAll, bindWorkspaceSynchronization, selectContext, addDraft,
@@ -18,6 +18,16 @@ export function createControls({
       ? "Your text goes to OpenAI and appears in chat. Personal interests can guide future trips. For a one-time request, say “just for this trip.”"
       : "Offline demo · Only recognized places and details will appear. Check the list before previewing.";
     $("#trip-brief").showModal();
+  }
+
+  function focusWeatherChoice() {
+    const alert = $("#day-weather");
+    if (alert) alert.open = true;
+    const button = $("#preview-weather");
+    button?.focus({ preventScroll: true });
+    button?.closest(".weather-choice")?.scrollIntoView({ block: "start" });
+    // Keep the action reachable even if the whole card won't fit in landscape.
+    button?.scrollIntoView({ block: "nearest" });
   }
 
   function bindEvents() {
@@ -55,12 +65,7 @@ export function createControls({
       const button = event.currentTarget;
       button.setAttribute("aria-expanded", String(button.getAttribute("aria-expanded") !== "true"));
     });
-    $("#jump-weather").addEventListener("click", () => {
-      const alert = $("#day-weather");
-      if (alert) alert.open = true;
-      $("#preview-weather")?.focus({preventScroll: true});
-      $("#repair-panel").scrollIntoView({block: "center"});
-    });
+    $("#jump-weather").addEventListener("click", focusWeatherChoice);
     copilot.bind();
     $("#plan-own-trip").addEventListener("click", openTripBrief);
     $("#brief-cancel").addEventListener("click", () => $("#trip-brief").close());
@@ -224,5 +229,5 @@ export function createControls({
     });
   }
 
-  return { openTripBrief, bindEvents, updateActiveNav };
+  return { openTripBrief, bindEvents, updateActiveNav, focusWeatherChoice };
 }

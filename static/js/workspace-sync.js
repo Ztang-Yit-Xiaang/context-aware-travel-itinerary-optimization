@@ -1,10 +1,10 @@
-import { api } from "./client-api.js?v=5b28386c783a0ab3";
-import { state } from "./client-state.js?v=5b28386c783a0ab3";
-import { installDraftMutationSession, resetPoiDiscovery } from "./discovery-state.js?v=5b28386c783a0ab3";
-import { $, toast } from "./dom.js?v=5b28386c783a0ab3";
-import { normalizeDraftImpactPreview } from "./draft-rules.js?v=5b28386c783a0ab3";
-import { selectedDraftWaypoint } from "./plan-view.js?v=5b28386c783a0ab3";
-import { syncPreviewRuntimeFromSession } from "./preview-validation.js?v=5b28386c783a0ab3";
+import { api } from "./client-api.js?v=21e3482319634a9b";
+import { state } from "./client-state.js?v=21e3482319634a9b";
+import { installDraftMutationSession, resetPoiDiscovery } from "./discovery-state.js?v=21e3482319634a9b";
+import { $, toast } from "./dom.js?v=21e3482319634a9b";
+import { normalizeDraftImpactPreview } from "./draft-rules.js?v=21e3482319634a9b";
+import { selectedDraftWaypoint } from "./plan-view.js?v=21e3482319634a9b";
+import { syncPreviewRuntimeFromSession } from "./preview-validation.js?v=21e3482319634a9b";
 
 export function createWorkspaceSync({ copilot, renderAll }) {
   let workspaceRefreshQueued = false;
@@ -190,14 +190,14 @@ export function createWorkspaceSync({ copilot, renderAll }) {
         && state.mapInteraction.mode !== "edit" && state.session.draft[0]?.type === "replan_trip"
         && state.session.proposal?.state === "eligible" && state.session.proposal.acceptance_eligible
         && normalized.summary.can_run_evaluated_preview && $("#inline-accept");
-      if (render && !reviewingTrip) renderAll();
+      if (render && !reviewingTrip) renderAll({ statusOnly: true });
       return normalized;
     } catch (error) {
       if (!draftImpactRequestIsCurrent(request)) return null;
       state.typedImpact.status = "failed";
       state.typedImpact.response = null;
       state.typedImpact.error = error.message;
-      if (render) renderAll();
+      if (render) renderAll({ statusOnly: true });
       return null;
     } finally {
       clearTimeout(deadline);

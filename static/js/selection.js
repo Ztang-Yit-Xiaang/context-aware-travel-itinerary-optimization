@@ -1,8 +1,8 @@
-import { updateAcceptanceControl } from "./acceptance.js?v=5b28386c783a0ab3";
-import { api } from "./client-api.js?v=5b28386c783a0ab3";
-import { state } from "./client-state.js?v=5b28386c783a0ab3";
-import { toast } from "./dom.js?v=5b28386c783a0ab3";
-import { syncPreviewRuntimeFromSession } from "./preview-validation.js?v=5b28386c783a0ab3";
+import { updateAcceptanceControl } from "./acceptance.js?v=21e3482319634a9b";
+import { api } from "./client-api.js?v=21e3482319634a9b";
+import { state } from "./client-state.js?v=21e3482319634a9b";
+import { toast } from "./dom.js?v=21e3482319634a9b";
+import { syncPreviewRuntimeFromSession } from "./preview-validation.js?v=21e3482319634a9b";
 
 export function createSelection({
   copilot, mutationRecovery, renderAll, loadDraftImpactPreview, refreshStaleWorkspace,
@@ -10,6 +10,11 @@ export function createSelection({
 }) {
   async function updateSelection(patch) {
     if (state.workspaceConflict || state.workspaceSyncPending) return false;
+    // Compare against the committed choice here, after earlier taps settle.
+    // Re-selecting the same route must not reset the maps or close details.
+    if (state.route === "/app/compare" && patch.selected_alternative_id
+        && patch.selected_alternative_id === state.session.selected_alternative_id
+        && Object.keys(patch).length === 1) return true;
     const origin = { ...state.session };
     const ownsSession = (session) => session
       && ["session_id", "trip_id", "run_id"].every((field) => session[field] === origin[field])
@@ -68,6 +73,12 @@ export function createSelection({
       if (payload.workspace) state.workspace = payload.workspace;
       if (payload.registry) state.registry = payload.registry;
       state.session = payload.session;
+      // Return the map and trip checks to the same route in one render. A
+      // failed selection must leave the viewed option in place.
+      if (Object.hasOwn(patch, "selected_alternative_id")
+          && state.tripPreviewPlanId !== state.session.selected_alternative_id) {
+        state.tripPreviewPlanId = null;
+      }
       syncPreviewRuntimeFromSession();
       renderAll();
       if (patch.choice_operation_id) void copilot.refreshChoices();

@@ -1,12 +1,12 @@
-import { state } from "./client-state.js?v=5b28386c783a0ab3";
-import { resolveCompareSelection } from "./compare.js?v=5b28386c783a0ab3";
-import { savedDriveLink, skipVisitButton } from "./directions.js?v=5b28386c783a0ab3";
-import { $, $$, escapeHtml } from "./dom.js?v=5b28386c783a0ab3";
+import { state } from "./client-state.js?v=21e3482319634a9b";
+import { driveChange, resolveCompareSelection } from "./compare.js?v=21e3482319634a9b";
+import { savedDriveLink, skipVisitButton } from "./directions.js?v=21e3482319634a9b";
+import { $, $$, escapeHtml } from "./dom.js?v=21e3482319634a9b";
 import {
   acceptedPlan, activeRenderPlan, canRunEvaluatedPreview, currentUnsafeStopFixes, planPresentationEvidence,
   planRouteMinutes, readableRouteAnchor, recommendedAlternativeId,
-} from "./plan-view.js?v=5b28386c783a0ab3";
-import { dayDriving, durationLabel, stayDays, tripDifference, weatherReplacement } from "./trip-summary.js?v=5b28386c783a0ab3";
+} from "./plan-view.js?v=21e3482319634a9b";
+import { dayDriving, durationLabel, stayDays, tripDifference, weatherReplacement } from "./trip-summary.js?v=21e3482319634a9b";
 
 export function createDayActions({
   addDraft, previewDraft, openMapEdit, selectMapStop, setMapInteractionMode,
@@ -96,8 +96,7 @@ export function createDayActions({
 
   function weatherChoiceHtml({ difference }, inspecting) {
     const { added: [next], removed: [stop], minutes, weather, kept } = difference;
-    const time = minutes == null ? "Unknown" : minutes === 0 ? "Same drive time"
-      : `${minutes > 0 ? "+" : "−"}${durationLabel(Math.abs(minutes))} driving`;
+    const time = driveChange(minutes);
     return `<section class="weather-choice">
     <div class="weather-heading"><span class="eyebrow">Day ${stop.day} · Weather alert</span>
       <h2 id="repair-heading">${escapeHtml(stop.name)}</h2>
@@ -109,7 +108,7 @@ export function createDayActions({
       <div class="swap-values"><strong>${escapeHtml(time)}</strong>
         <span>${kept.preserved_stop_count} of ${kept.reference_stop_count} stops kept</span></div>
       <details class="weather-index">
-        <summary>${weather ? weather.mean < weather.reference_mean ? "Lower weather exposure" : weather.mean > weather.reference_mean ? "Higher weather exposure" : "Same weather exposure" : "Weather comparison unavailable"}</summary>
+        <summary>${weather ? "Compare weather checks" : "Weather comparison unavailable"}</summary>
         <p>${weather ? `Trip average ${weather.reference_mean.toFixed(4)} → ${weather.mean.toFixed(4)}. Lower is better. These are simulated scores, not a forecast.` : "The saved scores could not be compared."}</p>
       </details>
     </div>

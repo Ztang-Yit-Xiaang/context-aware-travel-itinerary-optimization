@@ -1,81 +1,54 @@
-import { syncInlineAccept } from "./acceptance.js?v=5b28386c783a0ab3";
-import { state } from "./client-state.js?v=5b28386c783a0ab3";
-import { resolveCompareSelection } from "./compare.js?v=5b28386c783a0ab3";
-import { $, escapeHtml, formatMetric } from "./dom.js?v=5b28386c783a0ab3";
-import { operationDisplayName } from "./edit-labels.js?v=5b28386c783a0ab3";
+import { syncInlineAccept } from "./acceptance.js?v=21e3482319634a9b";
+import { state } from "./client-state.js?v=21e3482319634a9b";
+import { resolveCompareSelection } from "./compare.js?v=21e3482319634a9b";
+import { $, escapeHtml, formatMetric } from "./dom.js?v=21e3482319634a9b";
+import { operationDisplayName } from "./edit-labels.js?v=21e3482319634a9b";
 import {
-  activeRenderPlan, canRunEvaluatedPreview, findSelectedStop, humanLabel, planPresentationEvidence,
+  activeProposalPlan, activeRenderPlan, canRunEvaluatedPreview, humanLabel, planPresentationEvidence,
   planRouteMinutes, stopNameForId,
-} from "./plan-view.js?v=5b28386c783a0ab3";
+} from "./plan-view.js?v=21e3482319634a9b";
 
 export function createSidePanel({
-  navigate, previewDraft, undoDraft, setMapInteractionMode, renderRepair, evaluatedProposalCompareContext,
+  navigate, previewDraft, undoDraft, renderRepair,
   evidencePresentationContext, originalTripAssessment, ineligiblePreviewEvidence,
 }) {
   function renderContextPanel() {
     syncInlineAccept();
     if (["/app/map", "/app/itinerary"].includes(state.route) && state.mapInteraction.mode === "edit" && $("#finish-map-edit")) return;
-    if (state.route === "/app/map") return renderMapContextPanel();
+    if (["/app/map", "/app/compare"].includes(state.route)) return $("#repair-panel").replaceChildren();
     if (state.route === "/app/repairs") return renderDraftContextPanel();
-    if (state.route === "/app/compare") return renderCompareContextPanel();
     if (state.route === "/app/evidence") return renderEvidenceContextPanel();
     return renderRepair();
   }
 
-  function renderMapContextPanel() {
-    if (state.session.draft[0]?.parameters?.map_visits) return renderRepair();
-    const stop = findSelectedStop();
-    const leg = state.mapInteraction.selectedRouteLeg;
-    const selected = stop
-      ? `<span class="status-pill success">Selected stop</span><h3>${escapeHtml(stop.name)}</h3><dl><dt>Day</dt><dd>${escapeHtml(stop.day ?? "Unavailable")}</dd><dt>Map mode</dt><dd>${escapeHtml(humanLabel(state.mapInteraction.mode))}</dd></dl>`
-      : leg
-        ? `<span class="status-pill success">Selected route</span><h3>${escapeHtml(stopNameForId(leg.origin_id))} → ${escapeHtml(stopNameForId(leg.destination_id))}</h3><dl><dt>Day</dt><dd>${escapeHtml(leg.day ?? "Unavailable")}</dd><dt>Evidence</dt><dd>Road validated</dd></dl>`
-        : '<span class="status-pill">No map selection</span><p>Select a stop or road segment. The timeline and this panel will follow the same session selection.</p>';
-    $("#repair-panel").innerHTML = `<span class="eyebrow">Map context</span><h2 id="repair-heading">Selection</h2>
-    <article class="repair-card">${selected}</article>
-    <div class="action-stack"><button id="context-select-mode" type="button">Select mode</button><button id="context-edit-mode" type="button">Edit selected item</button></div>`;
-    $("#context-select-mode").addEventListener("click", () => setMapInteractionMode("select"));
-    $("#context-edit-mode").addEventListener("click", () => setMapInteractionMode("edit"));
-  }
 
   function renderDraftContextPanel() {
     const impact = state.typedImpact.response?.summary;
-    const operations = state.session.draft.map((operation) => `<li><strong>${escapeHtml(operationDisplayName(operation.type))}</strong><span>${escapeHtml(stopNameForId(operation.target))}</span></li>`).join("");
-    $("#repair-panel").innerHTML = `<span class="eyebrow">Repair draft</span><h2 id="repair-heading">Validation</h2>
-    <span class="status-pill ${!state.session.draft.length ? "" : impact?.can_run_evaluated_preview ? "success" : "warning"}">${!state.session.draft.length ? "No pending changes" : impact?.can_run_evaluated_preview ? "Ready to preview" : "Preview blocked or unavailable"}</span>
-    <article class="repair-card"><h3>${state.session.draft.length} draft ${state.session.draft.length === 1 ? "operation" : "operations"}</h3>${operations ? `<ul class="selection-draft-list">${operations}</ul>` : "<p>No draft operations yet. Select a map item and switch to Edit.</p>"}</article>
-    <div class="action-stack" ${state.session.draft.length ? "" : "hidden"}><button id="context-undo" type="button" ${state.session.draft.length && !state.undoPending ? "" : "disabled"}>Undo latest</button><button id="context-preview" class="primary" type="button" ${canRunEvaluatedPreview() ? "" : "disabled"}>Preview repair</button></div>`;
+    const proposal = state.workspaceSyncPending || state.workspaceConflict ? null : state.session.proposal;
+    const alertRemains = proposal?.edit_review && activeProposalPlan();
+    const checked = proposal?.state === "eligible" || alertRemains;
+    const status = !state.session.draft.length ? "No pending changes"
+      : alertRemains ? "Preview ready · Weather alert remains"
+      : checked ? "Preview ready" : impact?.can_run_evaluated_preview ? "Ready to preview" : "Review your edits";
+    const tone = !state.session.draft.length ? "" : alertRemains || (!checked && !impact?.can_run_evaluated_preview) ? "warning" : "success";
+    const operations = state.session.draft.map((operation) => `<li><strong>${operation.type === "replan_trip" ? "Plan a new route" : escapeHtml(operationDisplayName(operation.type))}</strong>${operation.type !== "replan_trip" ? `<span>${escapeHtml(stopNameForId(operation.target))}</span>` : ""}</li>`).join("");
+    $("#repair-panel").innerHTML = `<span class="eyebrow">Your changes</span><h2 id="repair-heading">${state.session.draft.length ? "Before saving" : "Edit your trip"}</h2>
+    <span class="status-pill ${tone}">${status}</span>
+    <article class="repair-card"><h3>${operations ? "What you asked for" : "Start with a stop"}</h3>${operations ? `<ul class="selection-draft-list">${operations}</ul>` : "<p>Select a stop on the map and choose Edit to get started.</p>"}</article>
+    <div class="action-stack" ${state.session.draft.length ? "" : "hidden"}><button id="context-undo" type="button" ${state.session.draft.length && !state.undoPending ? "" : "disabled"}>Undo latest</button><button id="context-preview" class="primary" type="button" ${canRunEvaluatedPreview() ? "" : "disabled"}>${checked ? "Preview again" : "Preview changes"}</button></div>`;
     $("#context-undo").addEventListener("click", undoDraft);
     $("#context-preview").addEventListener("click", previewDraft);
   }
 
-  function renderCompareContextPanel() {
-    const proposal = state.workspaceSyncPending ? null : state.session.proposal;
-    if (proposal?.state === "ineligible" && proposal.runtime_execution?.official_visit_schedule) {
-      $("#repair-panel").innerHTML = `<h2 id="repair-heading">Comparison blocked</h2><p>Review the access checks for this draft in Evidence.</p>`;
-      return;
-    }
-    const context = evaluatedProposalCompareContext();
-    const resolution = resolveCompareSelection(
-      context?.workspace || state.workspace,
-      context?.session || state.session,
-    );
-    const option = resolution.state === "selected" ? resolution.option : null;
-    $("#repair-panel").innerHTML = `<span class="eyebrow">Selected alternative</span><h2 id="repair-heading">Tradeoff</h2>
-    ${option ? `<span class="status-pill success">${escapeHtml(option.display_status || option.status || "Selected")}</span><article class="repair-card"><h3>${escapeHtml(option.method_label || "Selected repair")}</h3><dl><dt>Route time</dt><dd>${escapeHtml(option.route_total_minutes == null ? "Unavailable" : `${formatMetric(option.route_total_minutes)} minutes`)}</dd><dt>Edit cost</dt><dd>${escapeHtml(formatMetric(option.weighted_edit_cost))}</dd><dt>Road route</dt><dd>${option.route_validated ? "Validated" : "Unavailable"}</dd></dl><p>The maps, metrics, changes, and Evidence button refer to this same selected repair.</p></article>` : '<article class="repair-card"><h3>Choose a repair</h3><p>Select one available option in Compare.</p></article>'}
-    <div class="action-stack"><button id="context-choose" class="primary" type="button" ${option ? "" : "disabled"} title="Selects this option for Trip preview; acceptance requires an eligible evaluated preview and confirmation">Choose option for Trip preview</button><button id="context-evidence" type="button" ${resolution.evidenceExact ? "" : "disabled"}>View advanced Evidence</button></div>`;
-    $("#context-choose").addEventListener("click", () => {
-      if (!option) return;
-      state.tripPreviewPlanId = option.plan_id;
-      navigate("/app/itinerary");
-    });
-    $("#context-evidence").addEventListener("click", () => navigate("/app/evidence"));
+
+  function hasUncheckedVisits(plan) {
+    return plan?.stops?.features?.some(stop => typeof stop.properties?.inspector_metadata?.weather_feasible !== "boolean");
   }
 
   function renderEvidenceContextPanel() {
     if (["PREVIEW_RUNNING", "PREVIEW_FAILED"].includes(state.previewRuntime?.status)) {
       const running = state.previewRuntime.status === "PREVIEW_RUNNING";
-      $("#repair-panel").innerHTML = `<span class="eyebrow">Evidence summary</span><h2 id="repair-heading">Eligibility checks</h2>
+      $("#repair-panel").innerHTML = `<span class="eyebrow">Trip review</span><h2 id="repair-heading">Can I use this route?</h2>
       <span class="status-pill warning">${running ? "Evaluation pending" : "Preview incomplete"}</span>`;
       return;
     }
@@ -87,13 +60,13 @@ export function createSidePanel({
     if (dated) {
       const eligible = state.session.proposal.state === "eligible";
       const coverage = state.session.proposal.route_validation;
-      $("#repair-panel").innerHTML = `<span class="eyebrow">Visit schedule</span><h2 id="repair-heading">Access verification</h2>
-      <span class="status-pill ${eligible ? "success" : "warning"}">${eligible ? "Eligible" : "Ineligible"}</span>
-      <article class="repair-card"><p>${escapeHtml(coverage.road_validated_leg_count)}/${escapeHtml(coverage.required_leg_count)} routed legs. ${eligible ? "Modeled visit access checked." : "See blocked visits in the schedule."}</p></article>`;
+      $("#repair-panel").innerHTML = `<span class="eyebrow">Visit schedule</span><h2 id="repair-heading">Can you visit on time?</h2>
+      <span class="status-pill ${eligible ? "success" : "warning"}">${eligible ? "Preview ready" : "Needs a change"}</span>
+      <article class="repair-card"><p>${coverage?.publication_ready === true ? "Driving routes checked." : "Road checks incomplete."} ${eligible ? "Check visit times before you leave." : "See which visits need a change below."}</p></article>`;
       return;
     }
     if (ineligible) {
-      $("#repair-panel").innerHTML = `<span class="eyebrow">Evidence summary</span><h2 id="repair-heading">Eligibility checks</h2>
+      $("#repair-panel").innerHTML = `<span class="eyebrow">Trip review</span><h2 id="repair-heading">Can I use this route?</h2>
       <span class="status-pill warning">${exactPreview && proposal.edit_review ? "Existing weather alert" : exactPreview ? "Evaluated ineligible" : "Evidence unavailable"}</span>`;
       return;
     }
@@ -111,9 +84,11 @@ export function createSidePanel({
       const reminders = (check.failures || []).filter(f => f.code === "weather_infeasible")
         .map(f => resolution.plan.stops.features.find(stop => stop.properties.stop_id === f.evidence_refs?.[0])?.properties)
         .filter(Boolean);
-      const passed = check.evaluation_status === "PASSED";
+      const unchecked = hasUncheckedVisits(resolution.plan);
+      const passed = check.evaluation_status === "PASSED" && !unchecked;
       const notes = check.evaluation_status === "PASSED_WITH_WARNINGS";
       const status = passed ? "Trip checked" : reminders.length ? "Weather alert remains"
+        : unchecked && check.evaluation_status === "PASSED" ? "Check the weather for some stops"
         : notes ? "Checked with notes" : "Trip needs review";
       tripSummary = `<span class="eyebrow">Saved trip</span><h2 id="repair-heading">Trip checks</h2>
       <span class="status-pill ${passed ? "success" : "warning"}">${status}</span>
@@ -125,18 +100,18 @@ export function createSidePanel({
       </article>`;
     } else if (!exact && !context && !state.session.selected_alternative_id
       && state.workspace.accepted_plan_pointer && originalTripAssessment()) {
-      tripSummary = `<span class="eyebrow">Current trip</span><h2 id="repair-heading">Weather check</h2>
-      <p class="truth-note">This report uses the saved trip and simulated weather. Check current conditions before you travel.</p>`;
+      tripSummary = `<span class="eyebrow">Current trip</span><h2 id="repair-heading">Planning around weather</h2>
+      <p class="truth-note">Compare how the alternatives handle the simulated weather. Preview one on your map. Nothing changes until you save.</p>`;
     }
     if (tripSummary) {
       $("#repair-panel").innerHTML = `${tripSummary}
-      <div class="action-stack"><button id="context-back-compare" type="button">Compare alternatives</button></div>`;
+      <div class="action-stack"><button id="context-back-compare" class="primary" type="button">Compare alternatives</button></div>`;
       $("#context-back-compare").addEventListener("click", () => navigate("/app/compare"));
       return;
     }
-    $("#repair-panel").innerHTML = `<span class="eyebrow">Evidence summary</span><h2 id="repair-heading">Eligibility checks</h2>
-    <span class="status-pill ${evaluated || exact ? "success" : "warning"}">${evaluated ? escapeHtml(humanLabel(proposal.state)) : exact ? "Exact selected evidence" : "Selection required"}</span>
-    <article class="repair-card"><h3>Current scope</h3><ul class="change-list"><li>Exact selected option: ${exact ? "verified" : "Unavailable"}</li><li>Road validation: ${(evaluated ? proposal.route_validation?.publication_ready : exact) ? "checked" : "Unavailable"}</li><li>Acceptance requires an eligible rendered preview and explicit confirmation in Trip.</li></ul><p>Technical plan, hash, diff, method, and certificate details are shown in the main Evidence view.</p></article>
+    $("#repair-panel").innerHTML = `<span class="eyebrow">Trip review</span><h2 id="repair-heading">Can I use this route?</h2>
+    <span class="status-pill ${evaluated || exact ? "success" : "warning"}">${evaluated ? "Preview ready" : exact ? "Reviewing this option" : "Selection required"}</span>
+    <article class="repair-card"><h3>What we checked</h3><ul class="change-list"><li>${exact ? "Details match this option" : "Choose a route to review"}</li><li>Roads · ${(evaluated ? proposal.route_validation : exact && resolution.evidence.certificate?.route_validation)?.publication_ready === true ? "checked" : "checks incomplete"}</li></ul><p>View the route on your map and confirm before saving. Open the details for the complete checks.</p></article>
     <div class="action-stack"><button id="context-back-compare" type="button">Back to Compare</button></div>`;
     $("#context-back-compare").addEventListener("click", () => navigate("/app/compare"));
   }
@@ -204,13 +179,15 @@ export function createSidePanel({
           cost.components.map(row => `${readable(row.kind)}: ${row.count} changes · ${formatMetric(row.cost)} points`))];
     }
     const strip = $("#metric-strip");
-    $("#toggle-checks").textContent = evaluationStatus === "FAILED" ? "Trip checks · Review issues" : "Route, weather and trip checks";
+    $("#toggle-checks").textContent = state.route === "/app/repairs" ? "Technical checks for the displayed route"
+      : evaluationStatus === "FAILED" ? "Trip checks · Review issues" : "Route, weather and trip checks";
     // Compare and Evidence render their own selected-artifact summaries. Keep
     // the Trip summary from appearing as an unlabeled competing plan there.
     strip.hidden = state.route === "/app/compare" || state.route === "/app/evidence";
     strip.dataset.planId = plan?.plan_id || "";
     strip.dataset.checks = facts.assessmentUnavailable ? "unknown" : evaluationStatus === "FAILED" ? "review"
-      : evaluationStatus === "PASSED_WITH_WARNINGS" || (assessment && assessment.weather.known_stop_count < assessment.weather.stop_count)
+      : evaluationStatus === "PASSED_WITH_WARNINGS" || (evaluationStatus === "PASSED" && hasUncheckedVisits(plan))
+        || (assessment && assessment.weather.known_stop_count < assessment.weather.stop_count)
         ? "notes" : evaluationStatus === "PASSED" ? "checked" : "unknown";
     strip.dataset.planContentHash = plan?.content_hash || "";
     strip.dataset.evaluationId = facts.certificateId || "";
