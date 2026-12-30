@@ -190,12 +190,14 @@ export function connectStory(root) {
   buttons.forEach((button, i) => button.addEventListener("click", () => {
     pause();
     show(i);
+    story.scrollIntoView({block: "nearest"});
   }));
   play?.addEventListener("click", () => {
     if (timer) return pause(true);
     play.textContent = "Pause";
     story.querySelector(".road-frames").setAttribute("aria-live", "off");
     if (!paused) show(0);
+    story.scrollIntoView({block: "nearest"});
     timer = setInterval(() => {
       if (!story.isConnected || document.hidden || index + 1 === cards.length) return pause(document.hidden);
       show(index + 1);
