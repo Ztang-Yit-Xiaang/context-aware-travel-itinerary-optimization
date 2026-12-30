@@ -8,6 +8,7 @@ import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 from datetime import UTC, datetime
+from threading import Barrier, Event
 
 import pytest
 
@@ -532,6 +533,98 @@ def test_all_operations_share_the_same_persisted_request_budget(tmp_path, clock)
     with pytest.raises(RuntimeRoutingError, match="routing_daily_budget_exceeded"):
         routing.nearest("c", C)
     assert len(transport.calls) == 4
+
+
+def test_distinct_legs_overlap_without_double_spending_or_mixing_evidence(tmp_path, clock):
+    # Require actual overlap rather than relying on a timing threshold.
+    barrier = Barrier(2, timeout=4)
+
+    class Concurrent(FakeTransport):
+        def fetch(self, url, **kwargs):
+            response = super().fetch(url, **kwargs)
+            barrier.wait()
+            response["features"][0]["geometry"]["coordinates"] = kwargs["json_body"]["coordinates"]
+            return response
+
+    transport = Concurrent(payload=route_payload())
+
+    def route(request):
+        return service(tmp_path, transport, clock, requests_per_day=2).route(request)
+
+    back = RouteLegRequest("b", "a", B, A)
+    same = RouteLegRequest("alias", "b", A, B)
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        outward, duplicate, returning = pool.map(route, (LEG, same, back))
+    assert len(transport.calls) == 2
+    assert outward.query_hash == duplicate.query_hash != returning.query_hash
+    assert duplicate.origin_id == "alias" and duplicate.geometry == outward.geometry
+    assert returning.geometry == tuple(reversed(outward.geometry))
+    assert len(json.loads((tmp_path / "ors-budget.json").read_text())["requests"]) == 2
+    assert route(LEG) == outward and route(back) == returning
+    with pytest.raises(RuntimeRoutingError, match="routing_daily_budget_exceeded"):
+        route(RouteLegRequest("a", "c", A, C))
+    assert len(transport.calls) == 2
+
+
+def test_inflight_direction_already_consumes_the_last_slot(tmp_path, clock):
+    started, finish = Event(), Event()
+
+    class Held(FakeTransport):
+        def fetch(self, url, **kwargs):
+            started.set()
+            assert finish.wait(6)
+            return super().fetch(url, **kwargs)
+
+    transport = Held(payload=route_payload())
+    first = service(tmp_path, transport, clock, requests_per_day=1)
+    second = service(tmp_path, transport, clock, requests_per_day=1)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        pending = pool.submit(first.route, LEG)
+        try:
+            assert started.wait(4)
+            with pytest.raises(RuntimeRoutingError, match="routing_daily_budget_exceeded"):
+                second.route(RouteLegRequest("b", "a", B, A))
+        finally:
+            finish.set()
+    assert second.route(LEG) == pending.result()
+    assert len(transport.calls) == 1
+
+
+def test_selected_leg_batches_keep_order_coalesce_and_join_on_failure(tmp_path, clock):
+    from itinerary_system.product_app.trip_replanner import _selected_road_legs
+    from itinerary_system.product_app.workspace import WorkspaceError
+
+    points = {"a": A, "b": B, "c": C}
+    pairs = [("a", "b"), ("b", "a"), ("b", "c"), ("a", "c"), ("c", "a")]
+
+    class Directions(FakeTransport):
+        def fetch(self, url, **kwargs):
+            response = super().fetch(url, **kwargs)
+            coords = kwargs["json_body"]["coordinates"]
+            if self.fail and coords == [[A[1], A[0]], [B[1], B[0]]]:
+                raise RuntimeRoutingError("routing_timeout")
+            response["features"][0]["geometry"]["coordinates"] = coords
+            return response
+
+    transport = Directions(payload=route_payload())
+    transport.fail = True
+    routing = service(tmp_path, transport, clock)
+    with pytest.raises(WorkspaceError, match="routing_timeout"):
+        list(_selected_road_legs(routing, pairs, points, False))
+    # All started work has settled, but no fifth leg was dispatched.
+    assert 1 <= len(transport.calls) <= 4
+    assert [C[::-1], A[::-1]] not in [
+        [tuple(point) for point in item["json_body"]["coordinates"]] for item in transport.calls
+    ]
+    assert len(list(tmp_path.glob("ors-" + "?" * 64 + ".json"))) == len(transport.calls) - 1
+
+    transport.fail = False
+    checked = list(_selected_road_legs(routing, pairs * 2, points, False))
+    assert len(transport.calls) == 6  # the timeout, five successes, no duplicate requests
+    assert [pair for pair, _ in checked] == pairs
+    for (u, v), leg in checked:
+        assert (leg.origin_id, leg.destination_id) == (u, v)
+        assert leg.road_validated and not leg.fallback_used and leg.geometry == (points[u], points[v])
 
 
 def test_shared_root_serializes_budget_reservations_across_service_instances(tmp_path, clock):

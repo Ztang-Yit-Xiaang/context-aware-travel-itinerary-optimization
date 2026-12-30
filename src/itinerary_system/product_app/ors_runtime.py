@@ -441,24 +441,30 @@ class ORSRuntimeRoutingService:
         query_hash = _query_hash({"provider": self.provider_id, "endpoint": endpoint, "body": body})
         cache_path = self.cache_root / f"ors-{query_hash}.json"
         try:
-            with StateFileLock(self.cache_root / "ors-provider.lock", timeout_seconds=2.0):
-                now = _nonnegative_finite(self._clock(), "routing_clock_invalid")
-                if cache_path.exists():
-                    record = self._read(cache_path, self.max_cache_bytes)
-                    if (
-                        record.get("schema_version") != "ors-response-v1"
-                        or record.get("query_hash") != query_hash
-                        or record.get("endpoint") != endpoint
-                    ):
-                        raise RuntimeRoutingError("routing_cache_invalid")
-                    fetched = _number(record.get("fetched_at"))
-                    if fetched > now:
-                        raise RuntimeRoutingError("routing_cache_invalid")
-                    if now - fetched <= self.cache_ttl_seconds:
-                        payload = record.get("payload")
-                        self._checked_payload(payload)
-                        return parse(payload), datetime.fromtimestamp(fetched, UTC), query_hash
-                self._reserve(now)
+            # All instances sharing this cache use the same stripe for a query,
+            # including retries. Keep the number of lock files bounded. Only
+            # the two short cache transactions need the shared budget lock.
+            provider_lock = self.cache_root / "ors-provider.lock"
+            stripe = self.cache_root / f"ors-query-{query_hash[0]}.lock"
+            with StateFileLock(stripe, timeout_seconds=self.timeout_seconds + 2):
+                with StateFileLock(provider_lock):
+                    now = _nonnegative_finite(self._clock(), "routing_clock_invalid")
+                    if cache_path.exists():
+                        record = self._read(cache_path, self.max_cache_bytes)
+                        if (
+                            record.get("schema_version") != "ors-response-v1"
+                            or record.get("query_hash") != query_hash
+                            or record.get("endpoint") != endpoint
+                        ):
+                            raise RuntimeRoutingError("routing_cache_invalid")
+                        fetched = _number(record.get("fetched_at"))
+                        if fetched > now:
+                            raise RuntimeRoutingError("routing_cache_invalid")
+                        if now - fetched <= self.cache_ttl_seconds:
+                            payload = record.get("payload")
+                            self._checked_payload(payload)
+                            return parse(payload), datetime.fromtimestamp(fetched, UTC), query_hash
+                    self._reserve(now)
                 try:
                     payload = self._transport.fetch(
                         endpoint,
@@ -489,8 +495,9 @@ class ORSRuntimeRoutingService:
                     "fetched_at": fetched,
                     "payload": payload,
                 }
-                self._make_room(cache_path, record)
-                LocalStateLayout._atomic_json_write(cache_path, record)
+                with StateFileLock(provider_lock):
+                    self._make_room(cache_path, record)
+                    LocalStateLayout._atomic_json_write(cache_path, record)
                 return parsed, datetime.fromtimestamp(fetched, UTC), query_hash
         except StateLockTimeoutError:
             raise RuntimeRoutingError("routing_cache_busy") from None
