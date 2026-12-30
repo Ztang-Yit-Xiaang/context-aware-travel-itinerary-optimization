@@ -1,7 +1,7 @@
 import { browserCode, declarations } from "./client-source.mjs";
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import {connectStory, tripStory} from "../../src/itinerary_system/product_app/static/js/trip-story.js";
+import {connectStory, openingHoursNote, tripStory} from "../../src/itinerary_system/product_app/static/js/trip-story.js";
 
 const source = browserCode("data-integrity", "dom", "draft-rules", "edit-labels", "plan-view", "side-panel", "trip-checks", "trip-evidence", "acceptance");
 const mapOperations = declarations("draft-rules", "MAP_DRAFT_OPERATION_TYPES");
@@ -191,7 +191,7 @@ test("an inherited alert names the affected visit and keeps the full evaluation 
   proposal.repair = {result: "Set the visit to 120 min."};
   const certificate = proposal.certificate_schedule_evidence.certificate_record;
   certificate.failures = [{code: "weather_infeasible", evidence_refs: ["cliff"]}];
-  const render = new Function("state", `${functions}\nreturn ineligiblePreviewResultHtml;`)(state);
+  const render = new Function("state", "openingHoursNote", `${functions}\nreturn ineligiblePreviewResultHtml;`)(state, openingHoursNote);
   const html = render(proposal, {parent, certificate});
   const overview = html.split("<details>")[0];
   assert.match(overview, /Weather alert remains on Day 5 · Cliff &amp; Bay/);

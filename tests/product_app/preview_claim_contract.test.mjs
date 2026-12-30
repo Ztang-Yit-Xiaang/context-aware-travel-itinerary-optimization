@@ -1,4 +1,5 @@
 import { browserCode, declarations } from "./client-source.mjs";
+import { openingHoursNote } from "../../src/itinerary_system/product_app/static/js/trip-story.js";
 // Regression for the 2026-12-03 frontend review item "preview copy says the change
 // is shown on the map before rendering is confirmed".
 import assert from "node:assert/strict";
@@ -41,6 +42,44 @@ test("a later edit keeps partial weather visible in the route preview and confir
   assert.match(notice, /Saved weather covers 8 of 9 stops/);
   assert.doesNotMatch(notice, /every check/);
   assert.match(declarations("save-trip", "submitAcceptance"), /previewCaution\(state.session.proposal\)/);
+});
+
+test("confirmation names the unchecked hours and preserves independent cautions", () => {
+  const stops = ["Gallery", "Pier"].map((name, i) => ({
+    properties: {name, stop_id: "v" + i, plan_id: "child", content_hash: "revision"},
+  }));
+  const plan = {plan_id: "child", content_hash: "revision", stops: {features: stops}};
+  const certificate = {
+    plan_id: "child", plan_content_hash: "revision", certificate_id: "cert", content_hash: "hash",
+    evaluation_status: "PASSED_WITH_WARNINGS",
+    warnings: [{code: "opening_window_evidence_missing", evidence_refs: ["v0", "v1"]}],
+  };
+  const proposal = {
+    ...eligible, evaluation_status: certificate.evaluation_status, child_plan_content_hash: "revision",
+    certificate_id: "cert", certificate_content_hash: "hash", evaluation_certificate: certificate, geography_plan: plan,
+  };
+  const caution = new Function("planPresentationEvidence", "openingHoursNote",
+    declarations("plan-view", "proposalCertificate", "stopNameForId") + browserCode("acceptance") + ";return previewCaution;")(
+    () => ({assessment:{weather:{known_stop_count:1, stop_count:2}}}), openingHoursNote);
+  assert.match(caution(proposal), /Check opening hours for both stops/);
+  assert.doesNotMatch(caution(proposal), /Passed with warnings|v0|v1/);
+  assert.doesNotMatch(caution({...proposal, certificate_content_hash:"stale"}), /opening hours/i);
+  certificate.warnings[0].evidence_refs = ["v1", "unknown"];
+  assert.match(caution(proposal), /Passed with warnings/);
+  assert.doesNotMatch(caution(proposal), /opening hours|unknown/);
+  certificate.warnings[0].evidence_refs = ["v1"];
+  for (const [extra, other] of [
+    [{repair:{plan_assessment:{}}}, /Saved weather covers 1 of 2 stops/],
+    [{edit_review:{alerts:[{day:1, stop_id:"v0"}]}}, /Weather alert remains on Day 1 · Gallery/],
+    [{runtime_execution:{planning_bundle:{parameters:{departure_date:"2027-01-20"}}}}, /Departure 2027-01-20/],
+  ]) {
+    const text = caution({...proposal, ...extra});
+    assert.match(text, other);
+    assert.match(text, /Check opening hours for Pier/);
+  }
+  certificate.warnings.push({code:"another_warning"});
+  assert.match(caution(proposal), /Passed with warnings/);
+  assert.match(caution(proposal), /Check opening hours for Pier/);
 });
 
 test("a failed or unverified map render says so instead of claiming the change is shown", () => {

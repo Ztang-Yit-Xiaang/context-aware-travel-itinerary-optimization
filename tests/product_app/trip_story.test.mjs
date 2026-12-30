@@ -17,6 +17,34 @@ function route(id, hotel = "inn") {
     coverage: {complete: true, gap_count: 0, required_leg_count: 2, road_validated_leg_count: 2}};
 }
 
+test("a visit hours reminder follows its own plan and day alongside weather", () => {
+  const plan = route("A");
+  const proof = {
+    plan_id: "A", plan_content_hash: "A-hash",
+    warnings: [{code: "opening_window_evidence_missing", evidence_refs: ["stop-2"]}],
+  };
+  const review = (certificate) => tripStory(plan, String, 1, "Preview", certificate);
+  const [day1, day2] = review(proof).split('data-story-day="2"');
+  assert.doesNotMatch(day1, /opening hours/i);
+  assert.match(day2, /Weather alert for this stop/);
+  assert.match(day2, /Check opening hours before you go/);
+  const compare = tripChanges(route("B"), plan, String, false, proof);
+  assert.match(compare, /Check opening hours for Cliff &amp; &lt;Bay&gt;/);
+  assert.doesNotMatch(compare, /<Bay>|stop-2|evidence_missing/);
+  for (const wrong of [
+    null, {...proof, plan_id: "B"}, {...proof, plan_content_hash: "old"},
+    {...proof, warnings: [{code: "another_warning", evidence_refs: ["stop-1"]}]},
+    {...proof, warnings: [{code: "opening_window_evidence_missing", evidence_refs: ["other-place"]}]},
+  ]) {
+    assert.doesNotMatch(review(wrong), /opening hours/i);
+  }
+  const garden = structuredClone(plan.stops.features[1]);
+  Object.assign(garden.properties, {stop_id:"garden", name:"Garden"});
+  plan.stops.features.push(garden);
+  assert.match(review(proof), /Check opening hours for Cliff &amp; &lt;Bay&gt;/);
+  assert.doesNotMatch(review(proof), /hours for Garden|hours for all/);
+});
+
 test("the alert day is shown first with the journey, actual roads and labels safely escaped", () => {
   const trip = route("A");
   const input = structuredClone(trip);
@@ -112,6 +140,13 @@ test("only the exact parent supplies the earlier nights, including after a secon
     comparison_parent: before,
   };
   const comparison = () => savedTripChanges(current, workspace, id => id === "new_inn" ? "Forest House" : "Old Inn");
+  workspace.plan_assessments.C.certificate = {
+    plan_id: "C", plan_content_hash: "C-hash",
+    warnings: [{code:"opening_window_evidence_missing", evidence_refs:["stop-1"]}],
+  };
+  assert.match(comparison(), /Check opening hours for Forest\./);
+  workspace.plan_assessments.C.certificate.plan_content_hash = "stale";
+  assert.doesNotMatch(comparison(), /Check opening hours/);
   assert.match(comparison(), /Bay &amp; Pine Inn[\s\S]*Forest House/);
   for (const entry of [before, current]) {
     const hash = entry.content_hash;

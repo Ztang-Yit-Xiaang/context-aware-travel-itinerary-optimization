@@ -2,8 +2,9 @@ import { state } from "./client-state.js";
 import { $ } from "./dom.js";
 import { exactKeys } from "./draft-rules.js";
 import { mapVisitImpact } from "./map-summary.js";
-import { acceptedPlan, planPresentationEvidence, planRouteMinutes, stopNameForId } from "./plan-view.js";
+import { acceptedPlan, planPresentationEvidence, planRouteMinutes, proposalCertificate, stopNameForId } from "./plan-view.js";
 import { localEditMatchesTrip } from "./preview-validation.js";
+import { openingHoursNote } from "./trip-story.js";
 import { dayDriving, durationLabel } from "./trip-summary.js";
 
 function normalizeAcceptanceAction(value, expectedDecisionType) {
@@ -132,23 +133,27 @@ function previewRouteSummary(proposal) {
 }
 
 function previewCaution(proposal) {
+  const proof = proposal?.certificate_id ? proposalCertificate(proposal) : null;
+  const hours = proof && openingHoursNote(proposal.geography_plan, proof);
+  const note = other => [other, hours].filter(Boolean).join(" ");
   if (proposal?.edit_review) {
     const stops = proposal.edit_review.alerts.map(({day, stop_id}) =>
       `Day ${day} · ${stopNameForId(stop_id, proposal.geography_plan)}`);
-    return `Weather alert remains on ${stops.join(", ")}. Saving these changes leaves that visit unchanged.`;
+    return note(`Weather alert remains on ${stops.join(", ")}. Saving these changes leaves that visit unchanged.`);
   }
   const start = proposal?.runtime_execution?.planning_bundle?.parameters?.departure_date;
-  if (start) return "Departure " + start + ". See the forecast for your travel dates. Review route warnings in Trip checks.";
+  if (start) return note("Departure " + start + ". See the forecast for your travel dates. Review route warnings in Trip checks.");
   const facts = proposal?.repair?.plan_assessment && proposal.geography_plan
     ? planPresentationEvidence(proposal.geography_plan) : null;
   const weather = facts?.assessment?.weather;
   const warnings = facts?.certificate?.evaluation_status === "PASSED_WITH_WARNINGS"
     || proposal?.evaluation_status === "PASSED_WITH_WARNINGS";
   if (weather && weather.known_stop_count < weather.stop_count) {
-    return `Saved weather covers ${weather.known_stop_count} of ${weather.stop_count} stops. Check the remaining stops before travel.`;
+    return note(`Saved weather covers ${weather.known_stop_count} of ${weather.stop_count} stops. Check the remaining stops before travel.`);
   }
-  if (facts?.assessmentUnavailable) return "The full assessment is unavailable. Review the route details before saving.";
-  return warnings ? "Passed with warnings. Review the evaluation details before saving." : "";
+  if (facts?.assessmentUnavailable) return note("The full assessment is unavailable. Review the route details before saving.");
+  const otherWarnings = warnings && (!hours || proof.warnings.some(w => w?.code !== "opening_window_evidence_missing"));
+  return note(otherWarnings ? "Passed with warnings. Review the evaluation details before saving." : "");
 }
 
 function drivingAccessNote(legs) {
