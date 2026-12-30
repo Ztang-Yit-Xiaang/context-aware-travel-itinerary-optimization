@@ -268,7 +268,7 @@ export function createDraftPreview({
       const includeContext = scopedToCopilot && !expected.replaySession && expected.conversation_id
         && expected.draft.length === 1 && expected.draft[0].type === "replan_trip"
         && expected.draft[0].parameters?.end_city;
-      const payload = await api(`/api/sessions/${state.session.session_id}/preview`, {
+      const envelope = await api(`/api/sessions/${state.session.session_id}/preview`, {
         method: "POST", body: { expected_revision: state.session.revision,
           ...(expected.replaySession ? {} : { include_edit_review: true }),
           ...(includeContext ? { include_trip_context: true } : {}) },
@@ -289,8 +289,9 @@ export function createDraftPreview({
         return false;
       }
       // Only the requested sibling may accompany the strict preview envelope.
-      const { trip_context: reads, ...evaluation } = payload || {};
-      const normalized = await normalizeEvaluatedPreviewResponse(includeContext ? evaluation : payload, expected);
+      const { trip_context: reads, ...evaluation } = envelope || {};
+      const payload = includeContext ? evaluation : envelope;
+      const normalized = await normalizeEvaluatedPreviewResponse(payload, expected);
       if (!normalized) {
         throw Object.assign(new Error(apiErrorMessage("invalid_evaluated_preview")), {
           code: "invalid_evaluated_preview", stage: "browser_response",
