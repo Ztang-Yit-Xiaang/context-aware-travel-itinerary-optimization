@@ -2473,6 +2473,8 @@ export function createCopilotController({
     if (!available()) return toast("The selected Copilot provider is unavailable.", true);
     dockOpener = opener;
     const dock = $("#copilot-dock");
+    // Keep even a notice already on screen in the status area, clear of the reply box.
+    if (dock.hidden) $("#copilot-lifecycle").parentElement.append($("#toast-region"));
     dock.hidden = false;
     updateDockSemantics();
     const conversation = $("#conversation");
@@ -2484,6 +2486,7 @@ export function createCopilotController({
 
   function close() {
     const dock = $("#copilot-dock");
+    if (!dock.hidden) $("#app-shell").parentElement.append($("#toast-region"));
     dock.hidden = true;
     updateDockSemantics();
     dockOpener?.focus({ preventScroll: true });

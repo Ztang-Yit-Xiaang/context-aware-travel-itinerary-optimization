@@ -108,6 +108,28 @@ test("return to current trip hides the alternative only after the selection is c
   }
 });
 
+test("compare drops only redundant taps after earlier writes settle", async () => {
+  const f = discoveryFixture();
+  f.runtime.route = "/app/compare";
+  f.runtime.session.selected_alternative_id = "one";
+  const select = id => f.controls.selectContext({selected_alternative_id: id});
+  const actions = [select("two"), select("two"), select("one")];
+  await flush();
+  f.writes[0].gate.resolve();
+  await flush();
+  assert.deepEqual(f.writes.map(row => row.response.session.selected_alternative_id), ["two", "one"]);
+  f.writes[1].gate.resolve();
+  assert.deepEqual(await Promise.all(actions), [true, true, true]);
+  assert.equal(f.runtime.session.selected_alternative_id, "one");
+
+  const nextDay = f.controls.selectContext({selected_alternative_id: "one", selected_day: 4});
+  await flush();
+  assert.equal(f.writes.length, 3);
+  f.writes[2].gate.resolve();
+  assert.ok(await nextDay);
+  assert.equal(f.runtime.session.selected_day, 4);
+});
+
 test("switching comparisons clears the previous map highlight without applying the new route", async () => {
   const f = discoveryFixture();
   f.runtime.tripPreviewPlanId = f.runtime.session.selected_alternative_id = "one";

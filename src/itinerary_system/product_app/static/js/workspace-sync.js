@@ -190,14 +190,14 @@ export function createWorkspaceSync({ copilot, renderAll }) {
         && state.mapInteraction.mode !== "edit" && state.session.draft[0]?.type === "replan_trip"
         && state.session.proposal?.state === "eligible" && state.session.proposal.acceptance_eligible
         && normalized.summary.can_run_evaluated_preview && $("#inline-accept");
-      if (render && !reviewingTrip) renderAll();
+      if (render && !reviewingTrip) renderAll({ statusOnly: true });
       return normalized;
     } catch (error) {
       if (!draftImpactRequestIsCurrent(request)) return null;
       state.typedImpact.status = "failed";
       state.typedImpact.response = null;
       state.typedImpact.error = error.message;
-      if (render) renderAll();
+      if (render) renderAll({ statusOnly: true });
       return null;
     } finally {
       clearTimeout(deadline);
