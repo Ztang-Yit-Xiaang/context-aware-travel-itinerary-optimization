@@ -1,16 +1,16 @@
-import { API_ERROR_COPY, api, apiErrorMessage, quietWorkspaceCheck } from "./client-api.js?v=0f0482c4adab87ea";
-import { state } from "./client-state.js?v=0f0482c4adab87ea";
+import { API_ERROR_COPY, api, apiErrorMessage, quietWorkspaceCheck } from "./client-api.js?v=1b203e5c532b477f";
+import { state } from "./client-state.js?v=1b203e5c532b477f";
 import {
   copilotOperationForIntent, sameCopilotDraftOperation,
-} from "./copilot.js?v=0f0482c4adab87ea";
-import { installDraftMutationSession, resetInterestRegions, resetPoiDiscovery } from "./discovery-state.js?v=0f0482c4adab87ea";
-import { $, toast } from "./dom.js?v=0f0482c4adab87ea";
-import { draftCombinationBlocker } from "./draft-rules.js?v=0f0482c4adab87ea";
-import { canRunEvaluatedPreview, hasRouteCheckedOnlyDraft, selectedDraftWaypoint } from "./plan-view.js?v=0f0482c4adab87ea";
+} from "./copilot.js?v=1b203e5c532b477f";
+import { installDraftMutationSession, resetInterestRegions, resetPoiDiscovery } from "./discovery-state.js?v=1b203e5c532b477f";
+import { $, toast } from "./dom.js?v=1b203e5c532b477f";
+import { draftCombinationBlocker } from "./draft-rules.js?v=1b203e5c532b477f";
+import { canRunEvaluatedPreview, hasRouteCheckedOnlyDraft, selectedDraftWaypoint } from "./plan-view.js?v=1b203e5c532b477f";
 import {
   normalizeEvaluatedPreviewResponse, previewRequestIsCurrent, previewStateForSession,
   syncPreviewRuntimeFromSession,
-} from "./preview-validation.js?v=0f0482c4adab87ea";
+} from "./preview-validation.js?v=1b203e5c532b477f";
 
 export function createDraftPreview({
   copilot, mutationRecovery, renderAll, draftImpactRequestIsCurrent, loadDraftImpactPreview,
@@ -265,9 +265,11 @@ export function createDraftPreview({
         });
       }
       expected = previewExpectedContext({ allowReplay: true });
-      const includeContext = scopedToCopilot && !expected.replaySession && expected.conversation_id
-        && expected.draft.length === 1 && expected.draft[0].type === "replan_trip"
-        && expected.draft[0].parameters?.end_city;
+      // Route comparison cards enter through the map editor, even in chat.
+      const [first] = expected.draft;
+      const includeContext = !expected.replaySession && expected.conversation_id
+        && expected.draft.length === 1 && first.type === "replan_trip" && first.parameters?.end_city
+        && (scopedToCopilot || first.parameters.route_objective === "drive");
       const envelope = await api(`/api/sessions/${state.session.session_id}/preview`, {
         method: "POST", body: { expected_revision: state.session.revision,
           ...(expected.replaySession ? {} : { include_edit_review: true }),
@@ -352,7 +354,7 @@ export function createDraftPreview({
       renderAll({ undated: context?.undated });
       copilot.previewStateChanged();
       const params = normalized.session.draft[0]?.parameters;
-      if (normalized.proposal.state === "eligible" && (params?.indoor_id || params?.timed_id)) void copilot.refreshChoices();
+      if (normalized.proposal.state === "eligible" && (params?.indoor_id || params?.timed_id)) void copilot.refreshChoices(context);
       if (state.route === "/app/map" && normalized.proposal.state === "ineligible" && !normalized.proposal.edit_review) {
         $(".draft-blocker")?.scrollIntoView({block: "nearest"});
       }

@@ -1,5 +1,5 @@
-import { appendRouteCards } from "./route-options.js?v=0f0482c4adab87ea";
-import { showTripOptionComparison } from "./trip-option-comparison.js?v=0f0482c4adab87ea";
+import { appendRouteCards } from "./route-options.js?v=1b203e5c532b477f";
+import { showTripOptionComparison } from "./trip-option-comparison.js?v=1b203e5c532b477f";
 
 const TYPED_EDIT_INTENT_TYPES = new Set(["set_stop_duration", "set_stop_order", "set_stop_time_window", "set_stop_role"]);
 
@@ -2134,6 +2134,21 @@ export function createCopilotController({
     }));
   }
 
+  function previewConversation(preview, session) {
+    // Only reuse the transcript already displayed for this exact chat. An
+    // intervening turn, a replay or a missing stamp needs a full restore.
+    const unchanged = preview?.preferences && lastConversation && session?.proposal?.state === "eligible"
+      && preview.session_id === session.session_id && preview.revision === session.revision
+      && preview.plan_id === session.proposal?.child_plan_id
+      && preview.conversation_id === session.conversation_id
+      && Number.isSafeInteger(preview.conversation_revision)
+      && preview.conversation_revision === lastConversation.revision
+      && typeof preview.conversation_updated_at === "string"
+      && preview.conversation_updated_at === lastConversation.updated_at
+      && validConversation({ conversation: lastConversation, session });
+    return unchanged ? { conversation: lastConversation, session, preferences: preview.preferences } : null;
+  }
+
   async function restoreConversation({ announce = true, signal, startup = false, preview = null } = {}) {
     const origin = conversationOrigin();
     const initialRevision = getState().session?.revision;
@@ -2141,21 +2156,8 @@ export function createCopilotController({
     updateProviderPresentation();
     let received = false;
     try {
-      // Only reuse the transcript already displayed for this exact chat. An
-      // intervening turn, a replay or a missing stamp needs a full restore.
-      const session = getState().session;
-      const unchanged = preview?.preferences && lastConversation
-        && preview.session_id === session.session_id && preview.revision === session.revision
-        && preview.plan_id === session.proposal?.child_plan_id
-        && preview.conversation_id === session.conversation_id
-        && Number.isSafeInteger(preview.conversation_revision)
-        && preview.conversation_revision === lastConversation.revision
-        && typeof preview.conversation_updated_at === "string"
-        && preview.conversation_updated_at === lastConversation.updated_at
-        && validConversation({ conversation: lastConversation, session });
-      const payload = unchanged
-        ? { conversation: lastConversation, session, preferences: preview.preferences }
-        : await api(`/api/sessions/${encodeURIComponent(origin.sessionId)}/conversation`, { signal });
+      const payload = previewConversation(preview, getState().session)
+        || await api(`/api/sessions/${encodeURIComponent(origin.sessionId)}/conversation`, { signal });
       if (epoch !== restoreEpoch || !originIsCurrent(origin)) return { status: "superseded" };
       received = true;
       if (!validConversation(payload)) throw new Error("The conversation response did not match its session owner.");
@@ -2449,7 +2451,7 @@ export function createCopilotController({
 
   // Read updated preferences without applying an older session or touching
   // the proposal while an automatic map focus is still in flight.
-  async function refreshChoices() {
+  async function refreshChoices(preview = null) {
     const origin = conversationOrigin();
     const current = lastConversation;
     if (!current || !available() || !origin.sessionId || requestActive) return;
@@ -2463,7 +2465,8 @@ export function createCopilotController({
     pendingChoices = current;
     renderPreferences(null);
     try {
-      const payload = await api("/api/sessions/" + encodeURIComponent(origin.sessionId) + "/conversation");
+      const payload = previewConversation(preview, getState().session)
+        || await api("/api/sessions/" + encodeURIComponent(origin.sessionId) + "/conversation");
       if (!matches() || !validConversation(payload) || !payload.preferences
           || !Number.isSafeInteger(payload.session.revision) || payload.session.revision < revision
           || payload.session.session_id !== origin.sessionId || payload.session.accepted_plan_id !== origin.acceptedPlanId
