@@ -80,6 +80,7 @@ class AcceptanceStore:
         self.locks_dir = self.root / "locks"
         self.lock_timeout_seconds = float(lock_timeout_seconds)
         self.failure_injector = failure_injector
+        self._snapshot_hashes: tuple[bytes, str] | None = None
         self._ensure_directories()
 
     def ensure_pointer(
@@ -390,8 +391,8 @@ class AcceptanceStore:
         path = self._snapshot_path(decision_id)
         if not path.is_file():
             raise AcceptanceError("acceptance_snapshot_not_found", 404)
-        payload = _snapshot_payload(path)
-        self._validate_snapshot(payload)
+        payload, wire_hash = _snapshot_payload(path)
+        self._validate_snapshot(payload, wire_hash=wire_hash)
         if payload["decision_id"] != decision_id:
             raise AcceptanceError("acceptance_snapshot_invalid")
         return payload
@@ -736,7 +737,7 @@ class AcceptanceStore:
             if decision[name] is not None and (not isinstance(decision[name], str) or not decision[name]):
                 raise AcceptanceError("acceptance_decision_invalid")
 
-    def _validate_snapshot(self, snapshot: Any) -> None:
+    def _validate_snapshot(self, snapshot: Any, *, wire_hash: bytes | None = None) -> None:
         fields = {
             "schema_version",
             "decision_id",
@@ -760,9 +761,16 @@ class AcceptanceStore:
             raise AcceptanceError("acceptance_snapshot_invalid")
         payload = dict(snapshot)
         content_hash = payload.pop("content_hash", None)
-        if content_hash != _content_hash(payload) or snapshot["schema_version"] != SNAPSHOT_SCHEMA_VERSION:
+        # A single edit consults the accepted route several times. Always read and
+        # digest the exact bytes we parsed. Only reuse their canonical hash, never
+        # a mutable snapshot, a file timestamp or the embedded claim itself.
+        prior = self._snapshot_hashes
+        expected = prior[1] if prior and wire_hash == prior[0] else _content_hash(payload)
+        if content_hash != expected or snapshot["schema_version"] != SNAPSHOT_SCHEMA_VERSION:
             raise AcceptanceError("acceptance_snapshot_invalid")
         self._validated_plan(snapshot["plan"])
+        if wire_hash is not None:
+            self._snapshot_hashes = (wire_hash, expected)
 
     def _validate_transaction(self, transaction: Any, trip_id: str) -> None:
         fields = {
@@ -809,7 +817,7 @@ class AcceptanceStore:
 
     def _append_only_json(self, path: Path, payload: dict[str, Any]) -> None:
         if path.exists():
-            existing = _snapshot_payload(path)
+            existing, _ = _snapshot_payload(path)
             if existing != payload:
                 raise AcceptanceError("acceptance_snapshot_conflict")
             return
@@ -862,12 +870,13 @@ class AcceptanceStore:
         return self.snapshots_dir / f"{decision_id}.json"
 
 
-def _snapshot_payload(path: Path) -> Any:
+def _snapshot_payload(path: Path) -> tuple[Any, bytes]:
     try:
-        payload = LocalStateLayout._read_json_file(path)
+        raw = path.read_bytes()
+        payload = json.loads(raw.decode("utf-8"))
         if isinstance(payload, dict) and payload.get("schema_version") == _COMPRESSED_SNAPSHOT:
-            return json.loads(_unpack_snapshot(payload).decode("utf-8"))
-        return payload
+            payload = json.loads(_unpack_snapshot(payload).decode("utf-8"))
+        return payload, hashlib.sha256(raw).digest()
     except (OSError, ValueError, TypeError, RecursionError, zlib.error):
         raise AcceptanceError("acceptance_snapshot_invalid") from None
 

@@ -46,6 +46,20 @@ async function exercise({after,options,mutateOptions,selection=true,unscoped=fal
   return {requests,messages,contextReads,state};
 }
 
+const routeCard = { type: "replan_trip", target: "trip", source: "map",
+  parameters: { end_city: "Los Angeles", route_objective: "drive", timed_id: "Point Lobos" } };
+for (const [draft, patch, included] of [
+  [[routeCard], {}, true],
+  [[routeCard], { conversation_id: null }, undefined],
+  [[routeCard], { replaySession: {} }, undefined],
+  [[routeCard, extra], {}, undefined],
+  [[{ ...routeCard, parameters: { end_city: "Los Angeles" } }], {}, undefined],
+]) {
+  const card = await exercise({ after: draft, sessionPatch: patch, unscoped: true });
+  assert.equal(card.requests.length, 1);
+  assert.equal(card.requests[0].request.body.include_trip_context, included);
+}
+
 for (const [name,after] of [
   ["additional operation",[operation,extra]],
   ["duplicate matching operations",[operation,operation]],
