@@ -1,21 +1,21 @@
-import { acceptedChangeCanBeUndone, drivingAccessNote, previewCaution } from "./acceptance.js?v=b5d8b9a5f746183e";
-import { isBuildMismatch, renderBuildRecovery } from "./client-api.js?v=b5d8b9a5f746183e";
-import { state } from "./client-state.js?v=b5d8b9a5f746183e";
-import { resolveCompareSelection } from "./compare.js?v=b5d8b9a5f746183e";
-import { draftHashRecords, sameJson } from "./data-integrity.js?v=b5d8b9a5f746183e";
-import { productFetch as fetch } from "./deployment-client.js?v=b5d8b9a5f746183e";
-import { $, escapeHtml, formatMetric, objectDl, toast } from "./dom.js?v=b5d8b9a5f746183e";
-import { exactStringArray } from "./draft-rules.js?v=b5d8b9a5f746183e";
-import { draftTargetLabel, operationDisplayName } from "./edit-labels.js?v=b5d8b9a5f746183e";
+import { acceptedChangeCanBeUndone, drivingAccessNote, previewCaution } from "./acceptance.js?v=c91c912af36d6e83";
+import { isBuildMismatch, renderBuildRecovery } from "./client-api.js?v=c91c912af36d6e83";
+import { state } from "./client-state.js?v=c91c912af36d6e83";
+import { resolveCompareSelection } from "./compare.js?v=c91c912af36d6e83";
+import { draftHashRecords, sameJson } from "./data-integrity.js?v=c91c912af36d6e83";
+import { productFetch as fetch } from "./deployment-client.js?v=c91c912af36d6e83";
+import { $, escapeHtml, formatMetric, objectDl, toast } from "./dom.js?v=c91c912af36d6e83";
+import { exactStringArray } from "./draft-rules.js?v=c91c912af36d6e83";
+import { draftTargetLabel, operationDisplayName } from "./edit-labels.js?v=c91c912af36d6e83";
 import {
   acceptedPlan, activeProposalPlan, boundPlanAssessment, currentUnsafeStopFixes, humanLabel, planRouteMinutes,
   proposalCertificate, readableRouteAnchor, routeSummaryForPlan, stopNameForId, unsafeStopFixLabel,
-} from "./plan-view.js?v=b5d8b9a5f746183e";
+} from "./plan-view.js?v=c91c912af36d6e83";
 import {
   datedRepairDetailsHtml, evaluatedEditEvidenceHtml, officialVisitScheduleHtml, scheduleClockLabel,
-} from "./trip-evidence.js?v=b5d8b9a5f746183e";
-import { dayDriving, durationLabel, stayDays } from "./trip-summary.js?v=b5d8b9a5f746183e";
-import { connectStory, savedTripChanges, tripChanges, tripStory } from "./trip-story.js?v=b5d8b9a5f746183e";
+} from "./trip-evidence.js?v=c91c912af36d6e83";
+import { dayDriving, durationLabel, stayDays } from "./trip-summary.js?v=c91c912af36d6e83";
+import { connectStory, savedTripChanges, tripChanges, tripStory } from "./trip-story.js?v=c91c912af36d6e83";
 
 export function createTripChecks({
   navigate, undoLastAcceptedChange, evidencePresentationContext, originalTripAssessment, registeredWeatherChoice,
