@@ -1,10 +1,10 @@
-import { api } from "./client-api.js?v=21e3482319634a9b";
-import { state } from "./client-state.js?v=21e3482319634a9b";
-import { installDraftMutationSession, resetPoiDiscovery } from "./discovery-state.js?v=21e3482319634a9b";
-import { $, toast } from "./dom.js?v=21e3482319634a9b";
-import { normalizeDraftImpactPreview } from "./draft-rules.js?v=21e3482319634a9b";
-import { selectedDraftWaypoint } from "./plan-view.js?v=21e3482319634a9b";
-import { syncPreviewRuntimeFromSession } from "./preview-validation.js?v=21e3482319634a9b";
+import { api } from "./client-api.js?v=171b02e35eaa9d95";
+import { state } from "./client-state.js?v=171b02e35eaa9d95";
+import { installDraftMutationSession, resetPoiDiscovery } from "./discovery-state.js?v=171b02e35eaa9d95";
+import { $, toast } from "./dom.js?v=171b02e35eaa9d95";
+import { normalizeDraftImpactPreview } from "./draft-rules.js?v=171b02e35eaa9d95";
+import { selectedDraftWaypoint } from "./plan-view.js?v=171b02e35eaa9d95";
+import { syncPreviewRuntimeFromSession } from "./preview-validation.js?v=171b02e35eaa9d95";
 
 export function createWorkspaceSync({ copilot, renderAll }) {
   let workspaceRefreshQueued = false;

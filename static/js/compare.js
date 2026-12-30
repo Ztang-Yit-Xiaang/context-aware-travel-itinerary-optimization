@@ -1,10 +1,10 @@
 import {
   createGeographicMapController,
   synchronizeMapCameras,
-} from "./map-controller-v2.js?v=21e3482319634a9b";
+} from "./map-controller-v2.js?v=171b02e35eaa9d95";
 
-import { tripDifference } from "./trip-summary.js?v=21e3482319634a9b";
-import { timeLabel, tripChanges } from "./trip-story.js?v=21e3482319634a9b";
+import { tripDifference } from "./trip-summary.js?v=171b02e35eaa9d95";
+import { timeLabel, tripChanges } from "./trip-story.js?v=171b02e35eaa9d95";
 
 let activeCompare = null;
 let compareGeneration = 0;
@@ -392,7 +392,7 @@ export function renderCompareWorkspace({
       <h3>Current accepted trip</h3>
       <p>The current trip map shows your accepted route. When no option is selected, an eligible recommended repair is selected automatically. Accepting a repair still requires an eligible evaluated preview and confirmation.</p>
     </details>
-    ${selectedDifference ? tripChanges(baseline, resolution.plan, readName) : ""}
+    ${selectedDifference ? tripChanges(baseline, resolution.plan, readName, false, resolution.evidence?.certificate) : ""}
     <details class="check-details"><summary>Detailed comparison and scores</summary>
       ${diffSummary(resolution)}
       ${selectedMetricsTable(baseline, resolution, assessments)}

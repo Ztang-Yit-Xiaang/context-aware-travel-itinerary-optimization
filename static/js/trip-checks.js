@@ -1,21 +1,21 @@
-import { acceptedChangeCanBeUndone, drivingAccessNote, previewCaution } from "./acceptance.js?v=21e3482319634a9b";
-import { isBuildMismatch, renderBuildRecovery } from "./client-api.js?v=21e3482319634a9b";
-import { state } from "./client-state.js?v=21e3482319634a9b";
-import { resolveCompareSelection } from "./compare.js?v=21e3482319634a9b";
-import { draftHashRecords, sameJson } from "./data-integrity.js?v=21e3482319634a9b";
-import { productFetch as fetch } from "./deployment-client.js?v=21e3482319634a9b";
-import { $, escapeHtml, formatMetric, objectDl, toast } from "./dom.js?v=21e3482319634a9b";
-import { exactStringArray } from "./draft-rules.js?v=21e3482319634a9b";
-import { draftTargetLabel, operationDisplayName } from "./edit-labels.js?v=21e3482319634a9b";
+import { acceptedChangeCanBeUndone, drivingAccessNote, previewCaution } from "./acceptance.js?v=171b02e35eaa9d95";
+import { isBuildMismatch, renderBuildRecovery } from "./client-api.js?v=171b02e35eaa9d95";
+import { state } from "./client-state.js?v=171b02e35eaa9d95";
+import { resolveCompareSelection } from "./compare.js?v=171b02e35eaa9d95";
+import { draftHashRecords, sameJson } from "./data-integrity.js?v=171b02e35eaa9d95";
+import { productFetch as fetch } from "./deployment-client.js?v=171b02e35eaa9d95";
+import { $, escapeHtml, formatMetric, objectDl, toast } from "./dom.js?v=171b02e35eaa9d95";
+import { exactStringArray } from "./draft-rules.js?v=171b02e35eaa9d95";
+import { draftTargetLabel, operationDisplayName } from "./edit-labels.js?v=171b02e35eaa9d95";
 import {
   acceptedPlan, activeProposalPlan, boundPlanAssessment, currentUnsafeStopFixes, humanLabel, planRouteMinutes,
   proposalCertificate, readableRouteAnchor, routeSummaryForPlan, stopNameForId, unsafeStopFixLabel,
-} from "./plan-view.js?v=21e3482319634a9b";
+} from "./plan-view.js?v=171b02e35eaa9d95";
 import {
   datedRepairDetailsHtml, evaluatedEditEvidenceHtml, officialVisitScheduleHtml, scheduleClockLabel,
-} from "./trip-evidence.js?v=21e3482319634a9b";
-import { dayDriving, durationLabel, stayDays } from "./trip-summary.js?v=21e3482319634a9b";
-import { connectStory, savedTripChanges, tripChanges, tripStory } from "./trip-story.js?v=21e3482319634a9b";
+} from "./trip-evidence.js?v=171b02e35eaa9d95";
+import { dayDriving, durationLabel, stayDays } from "./trip-summary.js?v=171b02e35eaa9d95";
+import { connectStory, savedTripChanges, tripChanges, tripStory } from "./trip-story.js?v=171b02e35eaa9d95";
 
 export function createTripChecks({
   navigate, undoLastAcceptedChange, evidencePresentationContext, originalTripAssessment, registeredWeatherChoice,
@@ -185,7 +185,7 @@ export function createTripChecks({
       $("#workspace-content").innerHTML = `<div class="route-view">
       <header class="route-heading"><div><span class="eyebrow">Evaluated preview</span><h2>Repair details and visit times</h2></div><button class="secondary" id="evidence-back">Back to trip</button></header>
       ${exactPreview ? ineligiblePreviewResultHtml(proposal, exactPreview) : ""}
-      ${tripStory(exactPreview ? proposal.geography_plan : activeProposalPlan(), readableRouteAnchor, state.session.selected_day, "Preview")}
+      ${tripStory(exactPreview ? proposal.geography_plan : activeProposalPlan(), readableRouteAnchor, state.session.selected_day, "Preview", exactPreview?.certificate || proposalCertificate(proposal))}
       ${repairDetails}${datedSchedule}
       <details class="check-details"><summary>Route calculations and sources</summary>
       ${evaluatedEditEvidenceHtml(proposal)}</details></div>`;
@@ -198,7 +198,7 @@ export function createTripChecks({
         ? ` data-evidence-scope="preview" data-evidence-plan-id="${escapeHtml(proposal.child_plan_id)}" data-plan-content-hash="${escapeHtml(proposal.child_plan_content_hash)}" data-evaluation-id="${escapeHtml(proposal.certificate_id)}"` : ""}>
       <header class="route-heading"><div><span class="eyebrow">Trip preview</span><h2>${exactPreview && proposal.edit_review ? "Changes and remaining alert" : exactPreview ? "Ineligible preview evidence" : "Evidence unavailable"}</h2></div><button class="secondary" id="evidence-back">Back to trip</button></header>
       ${exactPreview ? ineligiblePreviewResultHtml(proposal, exactPreview)
-          + tripStory(proposal.geography_plan, readableRouteAnchor, state.session.selected_day, "Preview")
+          + tripStory(proposal.geography_plan, readableRouteAnchor, state.session.selected_day, "Preview", exactPreview.certificate)
           + '<details class="check-details"><summary>Visit times and technical checks</summary>'
           + (proposal.edit_review ? visitChecksHtml(proposal.geography_plan) : "") + evaluatedEditEvidenceHtml(proposal) + "</details>"
           : '<article class="evidence-card"><p>The evidence could not be matched to the current draft and accepted itinerary.</p></article>'}</div>`;
@@ -236,7 +236,7 @@ export function createTripChecks({
             </div>
             <button type="button" id="evidence-options" class="primary">Compare alternatives</button>
           </div>
-          ${tripStory(plan, readableRouteAnchor, state.session.selected_day, "Current trip")}
+          ${tripStory(plan, readableRouteAnchor, state.session.selected_day, "Current trip", assessment.certificate)}
           <details class="check-details"><summary>Visit times and technical checks</summary>
             <article class="evidence-card"><h3>Independent evaluation · ${escapeHtml(result)}</h3>
               <p>${escapeHtml(state.workspace.issue?.summary || "")}</p>
@@ -315,7 +315,7 @@ export function createTripChecks({
     <header class="route-heading"><div><span class="eyebrow">${proposalMatches ? "Preview" : context?.scope === "accepted" ? "Saved trip" : "Trip option"}</span><h2>Your route, day by day</h2>
     <p>${proposalMatches ? "Review each day before you save." : context?.scope === "accepted" ? "This is the route you saved." : "You’re looking at an alternative. Your saved trip stays in place."} Weather reflects the saved check.</p></div>
     <button class="secondary" id="evidence-back">Back to trip</button></header>
-    ${tripStory(selectedPlan, readableRouteAnchor, state.session.selected_day, proposalMatches ? "Preview" : context?.scope === "accepted" ? "Saved trip" : "Option")}
+    ${tripStory(selectedPlan, readableRouteAnchor, state.session.selected_day, proposalMatches ? "Preview" : context?.scope === "accepted" ? "Saved trip" : "Option", certificate)}
     ${!proposalMatches && context?.scope !== "accepted" ? '<button class="download-link" id="evidence-download" type="button">Download selected-plan evidence</button>' : ""}
     <details class="check-details"><summary>Visit times, source data and technical checks</summary>
     <h3>Evidence and lineage</h3>
@@ -363,7 +363,10 @@ export function createTripChecks({
     const canUndo = !option && !proposal && !hasDraft && acceptedChangeCanBeUndone();
     const action = proposal || option ? "Review on map" : hasDraft ? "See changes on trip"
       : canUndo ? "Undo last accepted change" : "Open Copilot";
-    const comparison = preview ? tripChanges(current, preview, readableRouteAnchor)
+    const storyPlan = preview || current;
+    const certificate = preview && proposal ? proposalCertificate(proposal)
+      : state.workspace?.alternative_evidence?.[storyPlan?.plan_id]?.certificate;
+    const comparison = preview ? tripChanges(current, preview, readableRouteAnchor, false, certificate)
       : !proposal && !hasDraft && current ? savedTripChanges(current, state.workspace, readableRouteAnchor) : "";
     const fixes = currentUnsafeStopFixes();
     const heading = preview ? "What would change" : proposal ? "Check your changes" : hasDraft ? "Changes to preview"
@@ -388,7 +391,7 @@ export function createTripChecks({
       ${comparison}
       ${canUndo && current && !comparison ? "<p>We couldn’t verify the earlier route for a day-by-day comparison.</p>" : ""}
       ${hasDraft && !comparison ? `<article class="evidence-card"><h3>What you asked for</h3><ol class="draft-list">${state.session.draft.map(op => `<li>${op.type === "replan_trip" ? "Plan a new route" : `<strong>${escapeHtml(operationDisplayName(op.type))}</strong> · ${escapeHtml(draftTargetLabel(op))}`}</li>`).join("")}</ol></article>` : ""}
-      ${tripStory(preview || current, readableRouteAnchor, state.session.selected_day, option ? "Option" : preview ? "Preview" : canUndo ? "Saved trip" : "Current trip")}
+      ${tripStory(storyPlan, readableRouteAnchor, state.session.selected_day, option ? "Option" : preview ? "Preview" : canUndo ? "Saved trip" : "Current trip", certificate)}
       <details class="check-details"><summary>Saved trip reference</summary>
         ${proposal?.message ? `<p>${escapeHtml(proposal.message)}</p>` : ""}
         <p>Revision ${state.session.revision} · <code>${escapeHtml(state.session.accepted_plan_id)}</code></p>

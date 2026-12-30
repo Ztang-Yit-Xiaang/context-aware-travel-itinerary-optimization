@@ -1,7 +1,7 @@
-import { state } from "./client-state.js?v=21e3482319634a9b";
-import { productFetch as fetch } from "./deployment-client.js?v=21e3482319634a9b";
-import { $, $$ } from "./dom.js?v=21e3482319634a9b";
-import { restoreMapLines } from "./map.js?v=21e3482319634a9b";
+import { state } from "./client-state.js?v=171b02e35eaa9d95";
+import { productFetch as fetch } from "./deployment-client.js?v=171b02e35eaa9d95";
+import { $, $$ } from "./dom.js?v=171b02e35eaa9d95";
+import { restoreMapLines } from "./map.js?v=171b02e35eaa9d95";
 
 function announceWorkspaceChange(payload) {
   const session = payload?.session;

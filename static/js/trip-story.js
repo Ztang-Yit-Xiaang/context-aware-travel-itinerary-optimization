@@ -1,5 +1,5 @@
-import { escapeHtml } from "./dom.js?v=21e3482319634a9b";
-import { dayDriving, hasSeaCrossing, stayDays } from "./trip-summary.js?v=21e3482319634a9b";
+import { escapeHtml } from "./dom.js?v=171b02e35eaa9d95";
+import { dayDriving, hasSeaCrossing, stayDays } from "./trip-summary.js?v=171b02e35eaa9d95";
 
 // Read only the exact rendered route. The small overview is never used to
 // calculate distance, driving time, weather, or directions.
@@ -94,7 +94,29 @@ function roadArtwork(days) {
   </svg>`;
 }
 
-export function tripStory(plan, readName, selectedDay, scope) {
+// A road check says nothing about opening hours. Name only visits covered
+// by this plan's own warning, never interpret a missing schedule as a closure.
+export function openingHoursNote(plan, certificate, dayStops) {
+  if (!plan?.plan_id || !plan.content_hash || certificate?.plan_id !== plan.plan_id
+      || certificate.plan_content_hash !== plan.content_hash || !Array.isArray(certificate.warnings)) return "";
+  const missing = new Set(certificate.warnings.flatMap(w =>
+    w?.code === "opening_window_evidence_missing" && Array.isArray(w.evidence_refs) ? w.evidence_refs : []));
+  if (!missing.size) return "";
+  const stops = dayStops || plan.stops?.features?.map(f => f.properties) || [];
+  const affected = stops.filter(p => p?.stop_id && missing.has(p.stop_id)
+    && p.plan_id === plan.plan_id && p.content_hash === plan.content_hash);
+  if (!affected.length || (!dayStops && affected.length !== missing.size)) return "";
+  if (affected.length === stops.length) {
+    if (dayStops || stops.length === 1) return "Check opening hours before you go.";
+    return `Check opening hours for ${stops.length === 2 ? "both" : "all " + stops.length} stops.`;
+  }
+  const names = affected.map(p => p.name !== p.stop_id && p.name);
+  const places = names.every(Boolean) && (dayStops || names.length <= 2)
+    ? names.join(" and ") : `${affected.length} of ${stops.length} stops`;
+  return `Check opening hours for ${places}.`;
+}
+
+export function tripStory(plan, readName, selectedDay, scope, certificate) {
   const days = routeDays(plan);
   if (!days.length) return "";
   const focus = days.find(d => d.conflict) || days.find(d => d.day === selectedDay) || days[0];
@@ -107,12 +129,14 @@ export function tripStory(plan, readName, selectedDay, scope) {
       ? row.stops.reduce((sum, p) => sum + p.visit_duration_minutes, 0) : null;
     const title = row.stops.map(p => p.name || "Visit").join(" & ") || (row.rest ? "A day to rest" : "On the road");
     const note = row.conflict && row.stops.length === 1 ? "Weather alert for this stop" : weatherNote(row);
+    const hours = openingHoursNote(plan, certificate, row.stops);
     return `<div class="road-frame" data-story-day="${row.day}" ${row === focus ? "" : "hidden"}>
       <span>Day ${row.day} of ${days.length} · ${escapeHtml(scope)}</span>
       <h3>${escapeHtml(title)}</h3>
       <p>${drive}${visits ? ` · ${timeLabel(visits)} visiting` : ""}${row.sea ? " · Boat travel separate" : ""}</p>
       ${row.end ? `<p>${row.day === days.length ? "Finish at" : "Stay at"} ${escapeHtml(readName(row.end, plan))}</p>` : ""}
       ${note ? `<strong class="${row.conflict ? "needs-review" : ""}">${escapeHtml(note)}</strong>` : ""}
+      ${hours ? `<div><strong class="needs-review">${escapeHtml(hours)}</strong></div>` : ""}
     </div>`;
   });
   return `<section class="road-story" aria-label="Trip by day">
@@ -166,12 +190,14 @@ export function connectStory(root) {
   buttons.forEach((button, i) => button.addEventListener("click", () => {
     pause();
     show(i);
+    story.scrollIntoView({block: "nearest"});
   }));
   play?.addEventListener("click", () => {
     if (timer) return pause(true);
     play.textContent = "Pause";
     story.querySelector(".road-frames").setAttribute("aria-live", "off");
     if (!paused) show(0);
+    story.scrollIntoView({block: "nearest"});
     timer = setInterval(() => {
       if (!story.isConnected || document.hidden || index + 1 === cards.length) return pause(document.hidden);
       show(index + 1);
@@ -248,12 +274,12 @@ export function savedTripChanges(current, workspace, readName) {
   return tripChanges(previous, current, (id, plan) => {
     const name = plan === previous ? prior?.stay_names?.[id] : null;
     return typeof name === "string" && name ? name : readName(id, plan);
-  }, true);
+  }, true, facts.certificate);
 }
 
 // Callers first resolve the active parent and the exact requested child.
 // Show the observable differences, never infer a passing verdict from a map.
-export function tripChanges(parent, child, readName, saved = false) {
+export function tripChanges(parent, child, readName, saved = false, certificate) {
   const from = {plan: parent, rows: routeDays(parent)};
   const to = {plan: child, rows: routeDays(child)};
   if (!from.rows.length || !to.rows.length) return "";
@@ -270,6 +296,7 @@ export function tripChanges(parent, child, readName, saved = false) {
   const weather = alerts.length ? alerts.map(row => `Day ${row.day} · ${weatherNote(row)}`).join(" · ")
     : missing ? "Some visits still need a weather check."
     : to.rows.some(row => row.stops.length) ? "No visits flagged in the saved weather check." : "";
+  const hours = openingHoursNote(child, certificate);
   return `<section class="trip-changes" aria-label="Day by day differences">
     <div class="change-pair">
       ${driveBars(total(from.rows), total(to.rows), saved)}
@@ -277,6 +304,7 @@ export function tripChanges(parent, child, readName, saved = false) {
         <h4>${stays.length !== next.length ? `${nightLabel(stays.length)} → ${nightLabel(next.length)}`
           : !stays.length ? "No overnight stays" : same ? "Same overnight stays" : "Overnight stays change"}</h4>
         ${weather ? `<p>${escapeHtml(weather)}</p>` : ""}
+        ${hours ? `<p>${escapeHtml(hours)}</p>` : ""}
         ${from.rows.concat(to.rows).some(row => row.sea) ? "<p>Driving excludes boat travel.</p>" : ""}
       </div>
     </div>
