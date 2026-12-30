@@ -54,6 +54,10 @@ Each offer contributes at most one observation. An individual preview has weight
 
 When two saved choices point in opposite directions, they can reveal a range. A traveler might keep a hotel for 25 extra minutes but change it to save 35. The model checks the last 20 active saves for comparisons differing by one changed night with the same added places, visit days, durations and interest counts. It stores only a yes/no visit comparison alongside the differences. If the fitted overnight price falls outside a consistent two-sided range, use its midpoint within the existing coefficient limits. One-sided or conflicting evidence, previews and older records without that comparison still inform the regularized fit. Undo removes the decision from both calculations.
 
+**After the first save.** On a similar offer in the same setting, the app can put an option like the one you saved first. One save is an early signal. A switch leaves the explanation uncertain. “Just this once” stays out of future suggestions, and a rainy-day choice alone cannot become an everyday preference.
+
+The short-term estimate matches up to three recent, distinct saves by their tradeoffs, independent of card order and place names. It starts with one vote distributed by the default scores. Each save adds a vote, with half a vote for the latest option when two options split the evidence. Its share falls as more comparisons arrive and tapers quadratically to zero at a 15-minute change in relative driving time. A switch at different prices, an established overnight range, or an ambiguous match leaves ordering to the regularized model. These weights guide ranking only. They have no interpretation as confidence percentages.
+
 **Day comparisons.**
 
 When Copilot offers two or three checked routes, use **Compare options** to see driving, visit time, the day total, precipitation and overnight stops side by side. A total time limit also shows how much time is left. Open **All days & overnight stops** to see the rest of the trip. Reading or closing this view sends no chat message and carries no preference weight.

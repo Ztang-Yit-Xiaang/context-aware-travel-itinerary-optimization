@@ -17,7 +17,7 @@ from .california_places import BRIEF_ALIASES, OPEN_DAY_STOPS
 from .choice_learning import without_setting_intro
 from .copilot_answers import _DURATION, RouteInquiry
 from .copilot_place_translation import continues_place_name, registered_aliases
-from .route_learning import comparable_routes, route_evidence, route_score, route_weights, supported_tradeoff
+from .route_learning import comparable_routes, rank_routes, route_evidence, supported_tradeoff
 from .travel_preferences import _SITUATIONAL, PreferenceEvent, RouteOption, RouteOptions, TravelProfile
 from .trip_planning import (
     STOPS_PER_DAY,
@@ -373,12 +373,18 @@ def _compare(compiler, bundle, pool, target, keep, one_only):
     return cards, reason
 
 
-def evidence_note(rows, cards, setting, zh):
+def _explains_first(recent, cards):
+    if not recent or not recent[0]["tradeoff"]:
+        return False
+    pairs = [pair for card in cards[1:] if (pair := cards[0].against(card)).informative()]
+    return bool(pairs) and supported_tradeoff(pairs) == recent[0]["tradeoff"]
+
+
+def evidence_note(recent, cards, setting, zh):
     """Bound the claim to what actually differentiates this menu's first card."""
     if len(cards) < 2:
         return ""
     where = setting.label(zh)
-    recent = route_evidence(rows)
     if not recent:
         if not setting.ordinary:
             return (
@@ -394,8 +400,7 @@ def evidence_note(rows, cards, setting, zh):
             if zh
             else " I used a recurring pattern from your everyday trips until I learn what works here."
         )
-    pairs = [pair for card in cards[1:] if (pair := cards[0].against(card)).informative()]
-    if not info["tradeoff"] or not pairs or supported_tradeoff(pairs) != info["tradeoff"]:
+    if not _explains_first(recent, cards):
         return (
             " 之前的选择还不足以确定这次该优先考虑什么。"
             if zh
@@ -467,19 +472,24 @@ def suggest_routes(compiler, session, profile, request, zh):
     learned = {p["place_id"] for p in pool if p.get("choice_fit")}
     varies = len({len(learned.intersection(card.added_ids)) for card in cards}) > 1
     history = comparable_routes(profile.route_choices, setting)
-    personalized = len(cards) > 1 and (varies or bool(history))
     warning = ""
     try:
-        weights = route_weights(history if personalized else [])
+        cards = rank_routes(cards, history, setting)
     except ArithmeticError:
         # Ranking can fail independently of the road and schedule checks.
-        weights = route_weights([])
-        personalized = False
+        cards = rank_routes(cards, [], setting)
         warning = say(
             " I couldn’t apply your past route choices, so these use the default order.",
             " 暂时无法根据之前的路线选择排序，以下采用默认顺序。",
         )
-    cards.sort(key=lambda card: -route_score(card, weights))
+    # The badge is a claim about the first option, not just the existence
+    # of history. Contradictory saves must not advertise a settled priority.
+    recent = route_evidence(history)
+    personalized = bool(
+        not warning
+        and len(cards) > 1
+        and (varies and learned.intersection(cards[0].added_ids) or _explains_first(recent, cards))
+    )
     routes = RouteOptions(
         parent_id=session.accepted_plan_id,
         plan_id=bundle["plan"]["plan_id"],
@@ -495,7 +505,7 @@ def suggest_routes(compiler, session, profile, request, zh):
         f"以下方案和{basis}相比，保留原有的景点和日期，每个新景点安排一小时。",
     )
     if not temporary and not warning:
-        note += evidence_note(history, cards, setting, zh)
+        note += evidence_note(recent, cards, setting, zh)
     if temporary:
         note += say(" This comparison won’t affect future suggestions.", " 这次选择不会影响日后的建议。")
     return note + warning, PreferenceEvent(routes=routes)
