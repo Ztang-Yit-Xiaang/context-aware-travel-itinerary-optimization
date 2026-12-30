@@ -4,23 +4,29 @@ import { normalizeDirectCertificateRecord } from "./schedule-validation.js";
 import { stayDays } from "./trip-summary.js";
 
 function planningCanonicalText(value) {
-  if (value === null || typeof value === "boolean" || typeof value === "string") return JSON.stringify(value);
-  if (typeof value === "number") {
-    if (!Number.isFinite(value)) return null;
-    const buffer = new ArrayBuffer(8);
-    new DataView(buffer).setFloat64(0, value, false);
-    return "#" + [...new Uint8Array(buffer)].map(byte => byte.toString(16).padStart(2, "0")).join("");
+  // All coordinates need the exact big-endian IEEE 754 bytes. Reuse one
+  // scratch buffer per synchronous traversal, including signed zero.
+  const bits = new DataView(new ArrayBuffer(8));
+  function encode(item) {
+    if (item === null || typeof item === "boolean" || typeof item === "string") return JSON.stringify(item);
+    if (typeof item === "number") {
+      if (!Number.isFinite(item)) return null;
+      bits.setFloat64(0, item, false);
+      return "#" + bits.getUint32(0, false).toString(16).padStart(8, "0")
+        + bits.getUint32(4, false).toString(16).padStart(8, "0");
+    }
+    if (Array.isArray(item)) {
+      const parts = item.map(encode);
+      return parts.includes(null) ? null : `[${parts.join(",")}]`;
+    }
+    if (!item || typeof item !== "object") return null;
+    const parts = Object.keys(item).sort().map(key => {
+      const part = encode(item[key]);
+      return part === null ? null : `${JSON.stringify(key)}:${part}`;
+    });
+    return parts.includes(null) ? null : `{${parts.join(",")}}`;
   }
-  if (Array.isArray(value)) {
-    const parts = value.map(planningCanonicalText);
-    return parts.includes(null) ? null : `[${parts.join(",")}]`;
-  }
-  if (!value || typeof value !== "object") return null;
-  const parts = Object.keys(value).sort().map(key => {
-    const part = planningCanonicalText(value[key]);
-    return part === null ? null : `${JSON.stringify(key)}:${part}`;
-  });
-  return parts.includes(null) ? null : `{${parts.join(",")}}`;
+  return encode(value);
 }
 
 async function normalizeTripPlanningExecution(value, proposal, draft) {

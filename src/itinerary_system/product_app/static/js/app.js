@@ -254,7 +254,7 @@ function navigate(route, showingPreview = false) {
   }
 }
 
-function renderAll({ statusOnly = false } = {}) {
+function renderAll({ statusOnly = false, undated = null } = {}) {
   // Revising a checked option clears the server proposal until the next
   // road check. Keep the previous view read-only during this one transition.
   const switching = state.planningVisit?.switching;
@@ -283,7 +283,7 @@ function renderAll({ statusOnly = false } = {}) {
   shell.dataset.view = state.route.split("/").at(-1);
   const reviewing = Boolean(state.session.draft.length || state.session.proposal);
   shell.classList.toggle("has-draft", reviewing);
-  void forecast.update();
+  void forecast.update(false, undated);
   $("#toggle-checks").hidden = !["/app/itinerary", "/app/map", "/app/repairs"].includes(state.route);
   const candidates = Boolean(state.poiDiscovery.response?.candidates?.length);
   const layers = $("#layers-button");

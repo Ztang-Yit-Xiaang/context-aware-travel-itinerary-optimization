@@ -1879,6 +1879,46 @@ class ProductService(PlacesServiceMixin, CopilotServiceMixin):
             },
         }
 
+    def trip_preview_context(self, session: ProductSession) -> dict[str, Any] | None:
+        """Return optional reads for this published trip, never transcript or proposal bytes."""
+        from pydantic import ValidationError
+
+        from .trip_forecast import trip_forecast
+
+        proposal = session.proposal or {}
+        bundle = (proposal.get("runtime_execution") or {}).get("planning_bundle")
+        if (
+            not session.conversation_id
+            or proposal.get("state") != "eligible"
+            or not bundle
+            or not bundle["parameters"].get("end_city")
+            or bundle["plan"]["plan_id"] != proposal["child_plan_id"]
+        ):
+            return None
+        # No new chat, new binding, or duplicate write of the just-published session.
+        # A deleted/expired chat must use the normal restore path.
+        try:
+            chat = self.conversations.get(session.conversation_id, session.session_id)
+            if (chat.trip_id, chat.run_id) != (session.trip_id, session.run_id):
+                return None
+            context = {
+                "session_id": session.session_id,
+                "revision": session.revision,
+                "plan_id": proposal["child_plan_id"],
+                "conversation_id": chat.conversation_id,
+                "conversation_revision": chat.revision,
+                "conversation_updated_at": chat.updated_at,
+                "preferences": self._preference_summary(session, chat),
+                "draft_impact": self.draft_impact_preview(session, session.revision),
+            }
+            # A dated forecast has its own expiry, provider and user-specific options.
+            if not bundle["parameters"].get("departure_date"):
+                context["undated"] = trip_forecast(bundle, None)
+        except (ConversationError, WorkspaceError, ValidationError):
+            # The preview is already durable. Let the separate reads report the error.
+            return None
+        return context
+
     def valid_alternatives(self, run_id: str) -> set[str]:
         self._load_bundle(run_id)
         return {

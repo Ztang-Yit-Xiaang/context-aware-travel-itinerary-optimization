@@ -560,7 +560,7 @@ console.log("English trip summaries and concise actions preserve exact typed par
 
 // Hold the real controller's transcript read after Preview. Mobile handoff
 // must wait for that boundary and retain the exact evaluated child and draft.
-async function previewHandoff({ status = "PREVIEW_DATA_READY", mobile = true, change = "none" } = {}) {
+async function previewHandoff({ status = "PREVIEW_DATA_READY", mobile = true, change = "none", stamp = null } = {}) {
   const elements = new Map();
   const element = selector => {
     if (!elements.has(selector)) elements.set(selector, new Element());
@@ -600,6 +600,7 @@ async function previewHandoff({ status = "PREVIEW_DATA_READY", mobile = true, ch
     session_id: "synthetic", trip_id: "trip", run_id: "run", revision: 1, turns: [{ client_message_id: "turn-1",
       context_revision: 1, state: "completed", user_message: "Replace Bixby with Pfeiffer.", assistant_message: "Suggestion only.",
       interpretation: { state: "proposal_ready", intents: [{ type: "replace_nearby", target_stop_id: "bixby", candidate_id: "pfeiffer" }] } }] };
+  if (stamp) conversation.updated_at = "2026-12-30T10:00:00Z";
   let release, reject, finishPreview, reads = 0, previews = 0;
   const held = new Promise((resolve, fail) => { release = resolve; reject = fail; });
   const evaluating = new Promise(resolve => { finishPreview = resolve; });
@@ -628,6 +629,11 @@ async function previewHandoff({ status = "PREVIEW_DATA_READY", mobile = true, ch
         acceptance_eligible: status === "PREVIEW_RENDERED", child_plan_id: "child", child_plan_content_hash: "a".repeat(64) };
       state.previewRuntime = { epoch: 3, status };
       preview = { status, planId: "child", contentHash: "a".repeat(64), mapPlanId: status === "PREVIEW_RENDERED" ? "child" : null };
+      if (stamp) return {
+        session_id: state.session.session_id, revision: state.session.revision, plan_id: "child",
+        conversation_id: conversation.conversation_id, conversation_revision: conversation.revision,
+        conversation_updated_at: conversation.updated_at, preferences: {scope: "session"}, ...stamp,
+      };
       return true;
     }, getSelectedStop: () => null, toast() {}, renderAll() {},
     navigate: route => { state.navigationRevision++; routes.push(route); } });
@@ -648,6 +654,14 @@ async function previewHandoff({ status = "PREVIEW_DATA_READY", mobile = true, ch
     controller.previewStateChanged();
     chooseEvidence();
     finishPreview();
+  }
+  if (stamp && !Object.keys(stamp).length) {
+    await pending;
+    assert.equal(reads, 1, "Reuse only the matching chat already visible before Preview");
+    assert.equal(heldLayout, false);
+    assert.equal(state.session.accepted_plan_id, "accepted");
+    assert.equal(state.previewRuntime.status, status);
+    return { routes, dock };
   }
   for (let i = 0; reads < 2 && change !== "preview_failed" && i < 20; i++) await Promise.resolve();
   assert.deepEqual(routes, change === "evidence_while_evaluating" ? ["/app/evidence"] : [],
@@ -690,6 +704,17 @@ async function previewHandoff({ status = "PREVIEW_DATA_READY", mobile = true, ch
   return { routes, dock, background, opener, activeElement: document.activeElement };
 }
 
+const reused = await previewHandoff({stamp: {}});
+assert.deepEqual(reused.routes, ["/app/map"]);
+assert.equal(reused.dock.hidden, true);
+for (const stamp of [
+  { session_id: "elsewhere" }, { revision: 0 }, { plan_id: "other" },
+  { conversation_id: "different" }, { conversation_revision: 2 },
+  { conversation_updated_at: null }, { preferences: null },
+]) {
+  const fresh = await previewHandoff({stamp});
+  assert.deepEqual(fresh.routes, ["/app/map"]);
+}
 for (const status of ["PREVIEW_DATA_READY", "PREVIEW_RENDERED"]) {
   const result = await previewHandoff({ status });
   assert.deepEqual(result.routes, ["/app/map"]);

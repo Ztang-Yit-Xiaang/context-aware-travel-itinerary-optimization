@@ -78,6 +78,86 @@ def _sse_events(response) -> list[dict]:
     return events
 
 
+def test_requested_trip_preview_reuses_only_the_owners_current_reads(api, monkeypatch):
+    from itinerary_system.product_app import trip_replanner
+    from itinerary_system.product_app.routing_runtime import RuntimeRoutingService
+    from itinerary_system.product_app.trip_planning import PersonalTripParameters
+    from tests.product_app.test_accepted_plan_rules import _official
+    from tests.product_app.test_hosted_storage_bounds import _StraightRoads
+
+    client, service = api
+    session, headers = _session(client)
+    url = f"/api/sessions/{session['session_id']}"
+    question = "Which day has the most driving?"
+    assert _message(client, session, headers, text=question).status_code == 200
+    owner = service.workspace.get(session["session_id"])
+    monkeypatch.setattr(trip_replanner, "read_official_sources", _official)
+    compiler = service.compiler_for_session(owner)
+    router = RuntimeRoutingService(base_url="http://127.0.0.1:5000", transport=_StraightRoads())
+    monkeypatch.setattr(compiler, "planning_router", router)
+    params = PersonalTripParameters(
+        start_city="San Francisco",
+        end_city="Los Angeles",
+        total_days=3,
+        required_place_ids=["golden_gate_bridge", "stearns_wharf", "griffith_observatory"],
+        visit_days={"golden_gate_bridge": 1, "stearns_wharf": 2, "griffith_observatory": 3},
+        visit_minutes={},
+        pace="active",
+        verify_official=True,
+    )
+    op = dict(type="replan_trip", target="trip", source="copilot", evidence_refs=[], parameters=params.model_dump())
+    stage = client.post(
+        url + "/draft/operations", headers=headers, json=dict(expected_revision=owner.revision, operations=[op])
+    )
+    assert stage.status_code == 200, stage.text[:160]
+    request = {"expected_revision": stage.json()["session"]["revision"], "include_trip_context": True}
+    invalid = {**request, "include_trip_context": "yes"}
+    assert client.post(url + "/preview", headers=headers, json=invalid).status_code == 422
+    assert client.post(url + "/preview", json=request).status_code == 403
+    response = client.post(url + "/preview", headers=headers, json=request)
+    assert response.status_code == 200, response.text[:160]
+    body = response.json()
+    proposal, published = body["proposal"], body["session"]
+    context = body["trip_context"]
+    assert proposal == published["proposal"] and proposal["acceptance_eligible"]
+    assert "trip_context" not in published and "trip_context" not in proposal
+    assert published["accepted_plan_id"] == session["accepted_plan_id"]
+    assert context["plan_id"] == proposal["child_plan_id"]
+    assert context["session_id"] == session["session_id"]
+    assert context["revision"] == published["revision"]
+    assert question not in json.dumps(context) and "turns" not in context
+    chat = client.get(url + "/conversation", headers=headers).json()
+    assert context["conversation_id"] == chat["conversation"]["conversation_id"]
+    assert context["conversation_revision"] == chat["conversation"]["revision"]
+    assert context["conversation_updated_at"] == chat["conversation"]["updated_at"]
+    assert context["preferences"] == chat["preferences"]
+    revision = dict(expected_revision=published["revision"])
+    assert context["draft_impact"] == client.post(url + "/draft/impact-preview", headers=headers, json=revision).json()
+    forecast = client.get(url + "/forecast", headers=headers, params={"plan_id": context["plan_id"]})
+    assert context["undated"] == forecast.json() and context["undated"]["status"] == "undated"
+    replay = client.post(url + "/preview", headers=headers, json=revision).json()
+    assert replay == {"proposal": proposal, "session": published}
+
+    # No authority to create or rebind a conversation, or to prefetch a dated forecast.
+    stored = service.workspace.get(session["session_id"])
+    assert service.trip_preview_context(replace(stored, conversation_id=None)) is None
+    other, token = _session(client)
+    assert _message(client, other, token).status_code == 200
+    wrong = service.workspace.get(other["session_id"]).conversation_id
+    assert wrong and service.trip_preview_context(replace(stored, conversation_id=wrong)) is None
+    # Undated date-picker parameters are optional, even when rebuilding them fails.
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            "itinerary_system.product_app.trip_forecast.trip_forecast",
+            lambda *_: PersonalTripParameters.model_validate({}),
+        )
+        assert service.trip_preview_context(stored) is None
+        assert service.workspace.get(session["session_id"]).proposal == proposal
+    proposal["runtime_execution"]["planning_bundle"]["parameters"]["departure_date"] = "2030-03-15"
+    dated = service.trip_preview_context(replace(stored, proposal=proposal))
+    assert "undated" not in dated
+
+
 def test_named_swap_prefers_the_matching_registered_route_over_a_model_web_search(api, monkeypatch):
     from types import SimpleNamespace
 
