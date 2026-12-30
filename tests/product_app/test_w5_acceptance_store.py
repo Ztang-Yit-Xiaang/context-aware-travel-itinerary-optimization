@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import os
 import zlib
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
@@ -97,6 +98,45 @@ def _packed(raw, stream=None):
         "raw_bytes": len(raw),
         "raw_sha256": hashlib.sha256(raw).hexdigest(),
     }
+
+
+@pytest.mark.parametrize("packed", [False, True])
+def test_repeat_read_checks_the_file_again_but_only_serializes_identical_evidence_once(tmp_path, monkeypatch, packed):
+    from itinerary_system.product_app import acceptance
+
+    store = AcceptanceStore(tmp_path)
+    key = _commit(store, selected_plan=_plan("plan_child", parent_plan_id="plan_original")).decision["decision_id"]
+    path = store._snapshot_path(key)
+    raw = path.read_bytes()
+    if packed:
+        path.write_text(json.dumps(_packed(raw)), encoding="utf8")
+
+    calls = []
+    canonical = acceptance._content_hash
+
+    def count(payload):
+        if "geography_plan" in payload:
+            calls.append(payload["decision_id"])
+        return canonical(payload)
+
+    monkeypatch.setattr(acceptance, "_content_hash", count)
+    first = store.load_snapshot(key)
+    first["geography_plan"].clear()
+    assert store.load_snapshot(key) == json.loads(raw)
+    assert calls == [key]
+    # A separate workspace must establish its own proof.
+    assert AcceptanceStore(tmp_path).load_snapshot(key) == json.loads(raw)
+    assert calls == [key, key]
+
+    modified = raw.replace(b"diff_demo", b"diff_fake")
+    assert len(raw) == len(modified) and raw != modified
+    before = path.stat()
+    path.write_bytes(json.dumps(_packed(modified)).encode() if packed else modified)
+    os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
+    for _ in range(2):
+        with pytest.raises(AcceptanceError, match="acceptance_snapshot_invalid"):
+            store.load_snapshot(key)
+    assert calls == [key] * 4
 
 
 def test_restart_reads_both_snapshot_formats_without_rewriting_history(tmp_path):

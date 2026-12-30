@@ -120,6 +120,8 @@ VISITOR_TRIP_MARKER = "-visitor-"
 TRIAL_SESSION_TTL = timedelta(hours=24)
 TRIAL_SESSION_RETENTION = timedelta(days=2)
 
+_CheckedBaseline = tuple[dict[str, Any], dict[str, Any], dict[str, Any] | None]
+
 
 def _demo_artifacts(root: Path, run_dir: Path):
     package = load_product_demo_package(root, run_dir)
@@ -364,7 +366,7 @@ class ProductService(PlacesServiceMixin, CopilotServiceMixin):
         view["geography"] = dict(geography) if read_only_geography else deepcopy(geography)
         compiler = self._draft_compilers[run_id]
         if compiler is not None and compiler._coherent_product:
-            compiler = self._compiler_for_current_baseline(run_id, trip_id)
+            compiler = self._baseline_compiler(run_id, self._current_baseline(run_id, trip_id))
         view["draft_capabilities"] = (
             compiler.capabilities()
             if compiler
@@ -726,9 +728,7 @@ class ProductService(PlacesServiceMixin, CopilotServiceMixin):
                     return None
         return review
 
-    def _current_baseline(
-        self, run_id: str, trip_id: str | None = None
-    ) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any] | None]:
+    def _current_baseline(self, run_id: str, trip_id: str | None = None) -> _CheckedBaseline:
         """Load the authoritative accepted artifact and verify its saved evidence.
 
         This bounded continuation uses the registered immutable route matrix.
@@ -896,8 +896,8 @@ class ProductService(PlacesServiceMixin, CopilotServiceMixin):
             row.type in allowed for row in session.draft
         )
 
-    def _compiler_for_current_baseline(self, run_id: str, trip_id: str | None = None) -> FrozenDraftCompiler | None:
-        pointer, parent, snapshot = self._current_baseline(run_id, trip_id)
+    def _baseline_compiler(self, run_id: str, baseline: _CheckedBaseline) -> FrozenDraftCompiler | None:
+        pointer, parent, snapshot = baseline
         compiler = self._draft_compilers[run_id]
         if compiler is None or parent["plan_id"] == pointer["original_plan_id"]:
             return compiler
@@ -918,15 +918,22 @@ class ProductService(PlacesServiceMixin, CopilotServiceMixin):
                 self._accepted_compilers[key] = current
             return self._accepted_compilers[key]
 
-    def compiler_for_session(self, session: ProductSession) -> FrozenDraftCompiler | None:
+    def _session_inputs(self, session: ProductSession) -> tuple[FrozenDraftCompiler | None, _CheckedBaseline]:
+        """Bind the compiler and the selectable roads to the same checked decision."""
         self._load_bundle(session.run_id)
         pointer = self.acceptance.load_pointer(session.trip_id)
         if pointer["run_id"] != session.run_id or pointer["accepted_plan_id"] != session.accepted_plan_id:
             raise WorkspaceError("acceptance_pointer_conflict", 409)
-        compiler = self._compiler_for_current_baseline(session.run_id, session.trip_id)
+        baseline = self._current_baseline(session.run_id, session.trip_id)
+        if baseline[0] != pointer:
+            raise WorkspaceError("acceptance_pointer_conflict", 409)
+        compiler = self._baseline_compiler(session.run_id, baseline)
         if compiler is not None and compiler.parent_plan_id != session.accepted_plan_id:
             raise WorkspaceError("acceptance_pointer_conflict", 409)
-        return compiler
+        return compiler, baseline
+
+    def compiler_for_session(self, session: ProductSession) -> FrozenDraftCompiler | None:
+        return self._session_inputs(session)[0]
 
     def _discard_departed_visitor_trips(self) -> None:
         # Visitor trips live only as long as their session; drop the ones whose session is gone
@@ -1450,10 +1457,13 @@ class ProductService(PlacesServiceMixin, CopilotServiceMixin):
         return compiled
 
     def valid_stops(self, run_id: str, trip_id: str | None = None) -> set[str]:
-        bundle, view = self.load(run_id)
-        pointer, parent, _ = self._current_baseline(run_id, trip_id)
+        return self._stop_ids(run_id, self._current_baseline(run_id, trip_id))
+
+    def _stop_ids(self, run_id: str, baseline: _CheckedBaseline) -> set[str]:
+        pointer, parent, _ = baseline
         if parent["plan_id"] != pointer["original_plan_id"]:
             return set(parent["sequence"])
+        view = self._views[run_id]
         visible = {str(stop["id"]) for day in view["timeline"] for stop in day["stops"] if stop.get("id")}
         artifact_stops = {
             str(feature.get("properties", {}).get("stop_id") or "")
@@ -1473,9 +1483,14 @@ class ProductService(PlacesServiceMixin, CopilotServiceMixin):
 
     def valid_segments_for_plan(self, run_id: str, plan_id: str, trip_id: str | None = None) -> set[str]:
         self._load_bundle(run_id)
+        return self._segment_ids(run_id, plan_id, trip_id)
+
+    def _segment_ids(
+        self, run_id: str, plan_id: str, trip_id: str | None, *, baseline: _CheckedBaseline | None = None
+    ) -> set[str]:
         matches = [plan for plan in self._geographies[run_id].get("plans", []) if plan.get("plan_id") == plan_id]
         if not matches:
-            _, parent, snapshot = self._current_baseline(run_id, trip_id)
+            _, parent, snapshot = baseline or self._current_baseline(run_id, trip_id)
             geography = (snapshot or {}).get("geography_plan") or {}
             if (
                 parent["plan_id"] == plan_id
@@ -1621,20 +1636,20 @@ class ProductService(PlacesServiceMixin, CopilotServiceMixin):
             )
         return {target: tuple(rows) for target, rows in grouped.items()}
 
-    def draft_domain(self, session: ProductSession) -> dict[str, Any]:
+    def draft_domain(self, session: ProductSession, *, for_add: bool = False) -> dict[str, Any]:
         """Validate one edit against one accepted plan. Re-read it on every request."""
-        compiler = self.compiler_for_session(session)
+        compiler, baseline = self._session_inputs(session)
         parent = compiler.parent_plan if compiler else self._bundles[session.run_id].parent_plan
         candidates = compiler.candidate_choices() if compiler else []
-        return {
+        domain = {
             "parent_targets": set(compiler.parent_stop_ids) if compiler else set(),
             "candidate_ids": {row["candidate_id"] for row in candidates},
             "candidate_replacements": {
                 row["candidate_id"]: row["replaces_stop_id"] for row in candidates if row["replaces_stop_id"]
             },
             "day_count": self.accepted_day_count(session),
-            "route_leg_ids": self.valid_segments_for_plan(
-                session.run_id, session.accepted_plan_id, trip_id=session.trip_id
+            "route_leg_ids": self._segment_ids(
+                session.run_id, session.accepted_plan_id, session.trip_id, baseline=baseline
             ),
             "protected_stop_ids": self._protected_stop_ids(parent),
             "parent_day_by_stop": self._parent_day_by_stop(parent),
@@ -1644,6 +1659,9 @@ class ProductService(PlacesServiceMixin, CopilotServiceMixin):
             "parent_role_by_stop": self._parent_role_by_stop(parent),
             "role_constraints_by_stop": self._role_constraints_by_stop(parent),
         }
+        if for_add:
+            domain["valid_stop_ids"] = self._stop_ids(session.run_id, baseline)
+        return domain
 
     def validate_session_draft(self, session: ProductSession) -> None:
         """Fail closed when a restored draft no longer matches its registered artifacts."""

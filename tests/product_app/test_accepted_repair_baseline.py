@@ -431,6 +431,34 @@ def test_waypoint_route_context_uses_the_accepted_snapshot_geography(tmp_path, a
     assert successor[1] == (end[1], end[0])
 
 
+def test_one_draft_uses_one_checked_snapshot_for_compiler_roads_and_stops(tmp_path, accepted_state, monkeypatch):
+    service, session, _ = restored_service(tmp_path, accepted_state)
+    expected = service.draft_domain(session)
+    expected["valid_stop_ids"] = service.valid_stops(session.run_id, session.trip_id)
+    assert expected["route_leg_ids"] == service.valid_segments_for_plan(
+        session.run_id, session.accepted_plan_id, session.trip_id
+    )
+    read = service.acceptance.load_snapshot
+    calls = []
+
+    def counted(decision):
+        calls.append(decision)
+        return read(decision)
+
+    monkeypatch.setattr(service.acceptance, "load_snapshot", counted)
+    assert service.draft_domain(session, for_add=True) == expected
+    assert len(calls) == 1
+    # A second submission checks the decision again, even for the same plan ID.
+    pointer = service.acceptance.load_pointer(session.trip_id)
+    path = service.acceptance.snapshots_dir / f"{pointer['decision_id']}.json"
+    snapshot = json.loads(path.read_bytes())
+    snapshot["geography_plan"]["validated_legs"]["features"].clear()
+    path.write_text(json.dumps(snapshot), encoding="utf8")
+    with pytest.raises(AcceptanceError, match="acceptance_snapshot_invalid"):
+        service.draft_domain(session, for_add=True)
+    assert calls == [pointer["decision_id"]] * 2
+
+
 def test_stale_session_cannot_reuse_accepted_compiler(tmp_path, accepted_state):
     service, session, original_id = restored_service(tmp_path, accepted_state)
     compiler = service.compiler_for_session(session)

@@ -259,6 +259,39 @@ test("a family choice in rain stays tentative and separate from everyday trips",
   assert.match(text, /For trips on a tight schedule, I’m still unsure/);
 });
 
+test("a route card reuses only a current preview's preference read and invalidates older reads", async () => {
+  const old = deferred();
+  const chat = { ...conversation("current"), updated_at: "stamp" };
+  let calls = 0;
+  const reply = n => ({ session: h.state.session, conversation: chat,
+    preferences: { scope: "account", route_choices: { saved: n, previewed: 0 } } });
+  const h = harness(() => ++calls === 2 ? old.promise : reply(1));
+  assert.ok(await h.controller.restore({ announce: false }));
+  const s = h.state.session;
+  s.draft = [{ operation_id: "card", type: "replan_trip", parameters: { route_objective: "drive" } }];
+  s.proposal = { state: "eligible", child_plan_id: "child" };
+  const receipt = { session_id: s.session_id, revision: s.revision, plan_id: "child",
+    conversation_id: chat.conversation_id, conversation_revision: chat.revision,
+    conversation_updated_at: chat.updated_at, preferences: reply(2).preferences };
+  const pending = h.controller.refreshChoices();
+  await h.controller.refreshChoices(receipt);
+  const summary = () => h.element("#tastes-summary").textContent;
+  assert.equal(calls, 2);
+  assert.match(summary(), /2 saved/);
+  old.resolve(reply(3));
+  await pending;
+  assert.match(summary(), /2 saved/);
+  for (const changed of [{ session_id: "other" }, { revision: 10 }, { plan_id: "old" },
+    { conversation_id: "previous" }, { conversation_revision: 2 }, { conversation_updated_at: "older" },
+    { preferences: null }]) {
+    const before = calls;
+    await h.controller.refreshChoices({ ...receipt, ...changed });
+    assert.equal(calls, before + 1);
+    assert.match(summary(), /1 saved/);
+  }
+  assert.match(h.text(), /current/);
+});
+
 test("an older choice read cannot mask a save or overwrite the session and chat", async () => {
   const reads = [deferred(), deferred(), deferred()];
   const reply = (kind, label) => ({ session: session(), conversation: conversation(label),

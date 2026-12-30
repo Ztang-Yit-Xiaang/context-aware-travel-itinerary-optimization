@@ -662,7 +662,7 @@ def create_product_app(
                     from .indoor_options import require_sourced_offer
 
                     checked_card = require_sourced_offer(service, session, row["parameters"])
-            domain = service.draft_domain(session)
+            domain = service.draft_domain(session, for_add=True)
             replaced = session.draft[0] if payload.get("revise_trip_id") and len(session.draft) == 1 else None
             operation = service.workspace.add_operation(
                 session,
@@ -670,7 +670,6 @@ def create_product_app(
                 additional_operations=tuple(rows[1:]),
                 checked_card=checked_card,
                 mutation_request=payload if "mutation_id" in payload else None,
-                valid_stop_ids=service.valid_stops(session.run_id, trip_id=session.trip_id),
                 parent_stop_ids=domain.pop("parent_targets"),
                 **domain,
             )
