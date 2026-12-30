@@ -75,7 +75,18 @@ def test_phone_legend_remains_available_with_a_selected_stop(layout_browser):
 
 @pytest.mark.parametrize(
     ("width", "height", "keyboard_bottom"),
-    [(470, 586, 0), (390, 480, 0), (390, 844, 0), (390, 844, 500), (320, 568, 0), (1280, 720, 0), (1360, 960, 0)],
+    [
+        (470, 586, 0),
+        (390, 480, 0),
+        (390, 844, 0),
+        (390, 844, 500),
+        (320, 568, 0),
+        (668, 320, 0),
+        (844, 390, 0),
+        (915, 412, 0),
+        (1280, 720, 0),
+        (1360, 960, 0),
+    ],
 )
 def test_copilot_proposal_actions_fit_and_receive_input(layout_browser, width, height, keyboard_bottom):
     mobile = width <= 820
@@ -364,7 +375,14 @@ def test_copilot_notices_keep_the_message_and_reply_visible(offline_trip):
     page.locator("#open-copilot").click()
     assert notice.inner_text() == message
     assert notice.get_attribute("aria-live") == "assertive"
-    for width, height, bottom in ((1440, 920, 0), (821, 680, 0), (390, 844, 0), (390, 844, 500), (660, 320, 0)):
+    for width, height, bottom in (
+        (1440, 920, 0),
+        (821, 680, 0),
+        (844, 390, 0),
+        (390, 844, 0),
+        (390, 844, 500),
+        (660, 320, 0),
+    ):
         page.set_viewport_size({"width": width, "height": height})
         if width == 821:
             handle = page.locator("#dock-resizer")
@@ -412,6 +430,50 @@ def test_copilot_notices_keep_the_message_and_reply_visible(offline_trip):
     assert notice.is_visible() and notice.inner_text() == message
     assert page.locator("#toast-region").count() == 1
     assert notice.evaluate("el => !el.closest('#copilot-dock')")
+
+
+def test_landscape_itinerary_leaves_room_for_the_route(offline_trip):
+    page = offline_trip
+    page.set_viewport_size({"width": 844, "height": 390})
+    day = page.locator('.day-card[data-day="2"]')
+    day.wait_for()
+    # The top bar, trip summary, date controls and day picker used to leave
+    # less than a button's height for the entire route.
+    view = page.locator("#workspace-content").bounding_box()
+    assert view["height"] >= 180
+    assert view["width"] >= 320
+    for selector in ("#plan-own-trip", "#toggle-checks", ".day-card"):
+        control = page.locator(selector).first
+        control.scroll_into_view_if_needed()
+        assert control.evaluate("""el => {
+            const b = el.getBoundingClientRect();
+            return el.contains(document.elementFromPoint(b.x + b.width / 2, b.y + b.height / 2));
+        }""")
+
+
+def test_short_screen_playback_keeps_the_title_and_actions_in_view(offline_trip):
+    page = offline_trip
+    page.locator('.mobile-nav [data-route="/app/evidence"]').tap()
+    tour = page.locator(".road-story")
+    tour.wait_for()
+    for width, height in ((360, 640), (320, 568), (667, 375), (844, 390)):
+        page.set_viewport_size({"width": width, "height": height})
+        play = tour.locator("[data-story-play]")
+        for step in (play, tour.locator('[data-show-day="4"]')):
+            # Enter with just the controls showing, as after reading the checks below the route.
+            step.evaluate("el => el.scrollIntoView({block: 'center'})")
+            step.tap()
+            assert tour.evaluate("""el => {
+                const seen = node => {
+                    const r = node.getBoundingClientRect();
+                    return [r.top + 2, r.bottom - 2].every(y =>
+                        node.contains(document.elementFromPoint(r.x + r.width / 2, y)));
+                };
+                return seen(el.querySelector('.road-frame:not([hidden]) h3')) &&
+                    seen(el.querySelector('[data-story-play]')) &&
+                    seen(el.querySelector('[data-show-day][aria-pressed=true]'));
+            }"""), (width, height, step)
+        assert "Sequoia" in tour.locator(".road-frame:visible").inner_text()
 
 
 def test_offline_phone_review_keeps_text_route_and_draft_actions_reachable(offline_trip):
