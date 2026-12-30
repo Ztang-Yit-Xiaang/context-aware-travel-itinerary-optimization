@@ -9,7 +9,7 @@ import os
 import struct
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
-from dataclasses import asdict, replace
+from dataclasses import fields, replace
 from datetime import UTC, datetime
 from itertools import batched, pairwise
 from pathlib import Path
@@ -154,15 +154,24 @@ def rest_day_notice(parameters, found):
 def _hash(value):
     # Raw planning dictionaries mix integers and floats. JSON loses that distinction
     # in JavaScript, so hash each numeric value by its exact binary64 representation.
+    pack = struct.Struct(">d").pack
+
+    def number(value):
+        if not math.isfinite(value):
+            raise ValueError("non_finite_planning_hash_number")
+        return "#" + pack(value).hex()
+
     def canonical(item):
+        if isinstance(item, (list, tuple)):
+            # Road vertices dominate both hashes. Keep the exact number encoding,
+            # without another generator and two recursive dispatches per point.
+            if len(item) == 2 and type(item[0]) is float and type(item[1]) is float:
+                return f"[{number(item[0])},{number(item[1])}]"
+            return "[" + ",".join(canonical(part) for part in item) + "]"
         if item is None or isinstance(item, (bool, str)):
             return json.dumps(item, ensure_ascii=False, allow_nan=False)
         if isinstance(item, (int, float)):
-            if not math.isfinite(item):
-                raise ValueError("non_finite_planning_hash_number")
-            return "#" + struct.pack(">d", float(item)).hex()
-        if isinstance(item, (list, tuple)):
-            return "[" + ",".join(canonical(part) for part in item) + "]"
+            return number(float(item))
         return (
             "{"
             + ",".join(json.dumps(key, ensure_ascii=False) + ":" + canonical(item[key]) for key in sorted(item))
@@ -776,7 +785,10 @@ def road_table_requests(ids):
 
 
 def _matrix_record(matrix):
-    cells = [asdict(value) for _, value in sorted(matrix.cells.items())]
+    # The JSON round trip below already detaches every vertex from the frozen
+    # matrix and converts tuples to wire lists. Don't deep-copy them first.
+    names = [field.name for field in fields(RouteMatrixCell)]
+    cells = [{name: getattr(cell, name) for name in names} for _, cell in sorted(matrix.cells.items())]
     digest = _hash(cells)
     record = {
         "matrix_id": "route_matrix_" + digest[:16],
@@ -1415,7 +1427,11 @@ def compile_trip_replan(compiler, operations, *, read_only=False, refresh_expire
                 missing = (pair for day in solution["days"] for pair in _day_edges(day) if pair not in validated)
                 for pair, leg in _selected_road_legs(routing, missing, points, avoid_big_sur):
                     old = cells[pair].require_duration_s()
-                    values = {k: v for k, v in asdict(leg).items() if k in RouteMatrixCell.__dataclass_fields__}
+                    values = {
+                        field.name: getattr(leg, field.name)
+                        for field in fields(leg)
+                        if field.name in RouteMatrixCell.__dataclass_fields__
+                    }
                     cells[pair] = RouteMatrixCell(**values, context_snapshot_id=context)
                     validated.add(pair)
                     changed |= abs(old - leg.duration_s) > 1e-5

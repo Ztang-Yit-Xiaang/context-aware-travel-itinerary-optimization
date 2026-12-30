@@ -1034,6 +1034,7 @@ class ProductService(PlacesServiceMixin, CopilotServiceMixin):
         confirmation: Any,
         idempotency_key: Any,
         mutation_token: str | None,
+        read_only_geography: bool = False,
     ) -> dict[str, Any]:
         with_alert = confirmation == "save_edit_with_existing_alert"
         if not with_alert and confirmation != "accept_evaluated_repair":
@@ -1050,7 +1051,7 @@ class ProductService(PlacesServiceMixin, CopilotServiceMixin):
                 or with_alert != ("edit_review" in self.acceptance.load_snapshot(replay.decision["decision_id"]))
             ):
                 raise WorkspaceError("acceptance_idempotency_conflict", 409)
-            return self._acceptance_response(replay, session)
+            return self._acceptance_response(replay, session, read_only_geography=read_only_geography)
 
         self.workspace.expect_revision(session, expected_revision)
         self.validate_session_draft(session)
@@ -1177,7 +1178,7 @@ class ProductService(PlacesServiceMixin, CopilotServiceMixin):
             accepted_plan_id=result.pointer["accepted_plan_id"],
         )
         self.conversations.record_choice(session, "save", operation, decision=result.decision["decision_id"])
-        return self._acceptance_response(result, session)
+        return self._acceptance_response(result, session, read_only_geography=read_only_geography)
 
     def keep_original_plan(
         self,
@@ -1186,6 +1187,7 @@ class ProductService(PlacesServiceMixin, CopilotServiceMixin):
         expected_revision: Any,
         confirmation: Any,
         idempotency_key: Any,
+        read_only_geography: bool = False,
     ) -> dict[str, Any]:
         if confirmation != "keep_original_plan":
             raise WorkspaceError("acceptance_confirmation_required", 422)
@@ -1200,7 +1202,7 @@ class ProductService(PlacesServiceMixin, CopilotServiceMixin):
                 or replay.decision["decision_type"] != "keep_original"
             ):
                 raise WorkspaceError("acceptance_idempotency_conflict", 409)
-            return self._acceptance_response(replay, session)
+            return self._acceptance_response(replay, session, read_only_geography=read_only_geography)
         self.workspace.expect_revision(session, expected_revision)
         pointer = self.acceptance.load_pointer(session.trip_id)
         original = self.acceptance.plan_repository.load(pointer["original_plan_id"])
@@ -1224,7 +1226,7 @@ class ProductService(PlacesServiceMixin, CopilotServiceMixin):
             accepted_plan_id=result.pointer["accepted_plan_id"],
         )
         self.conversations.record_choice(session, "rollback", history=self.acceptance.history(session.trip_id))
-        return self._acceptance_response(result, session)
+        return self._acceptance_response(result, session, read_only_geography=read_only_geography)
 
     def rollback_acceptance(
         self,
@@ -1234,6 +1236,7 @@ class ProductService(PlacesServiceMixin, CopilotServiceMixin):
         expected_revision: Any,
         confirmation: Any,
         idempotency_key: Any,
+        read_only_geography: bool = False,
     ) -> dict[str, Any]:
         if confirmation != "rollback_to_prior_decision":
             raise WorkspaceError("acceptance_confirmation_required", 422)
@@ -1249,7 +1252,7 @@ class ProductService(PlacesServiceMixin, CopilotServiceMixin):
                 or replay.decision["proposal_id"] != target_decision_id
             ):
                 raise WorkspaceError("acceptance_idempotency_conflict", 409)
-            return self._acceptance_response(replay, session)
+            return self._acceptance_response(replay, session, read_only_geography=read_only_geography)
         self.workspace.expect_revision(session, expected_revision)
         history = self.acceptance.history(session.trip_id)
         targets = [row for row in history if row["decision_id"] == target_decision_id]
@@ -1301,7 +1304,7 @@ class ProductService(PlacesServiceMixin, CopilotServiceMixin):
             accepted_plan_id=result.pointer["accepted_plan_id"],
         )
         self.conversations.record_choice(session, "rollback", history=self.acceptance.history(session.trip_id))
-        return self._acceptance_response(result, session)
+        return self._acceptance_response(result, session, read_only_geography=read_only_geography)
 
     def acceptance_history(self, session: ProductSession) -> dict[str, Any]:
         return {
@@ -1310,12 +1313,16 @@ class ProductService(PlacesServiceMixin, CopilotServiceMixin):
             "decisions": list(self.acceptance.history(session.trip_id)),
         }
 
-    def _acceptance_response(self, result: Any, session: ProductSession) -> dict[str, Any]:
+    def _acceptance_response(
+        self, result: Any, session: ProductSession, *, read_only_geography: bool
+    ) -> dict[str, Any]:
         return {
             "schema_version": "acceptance-action-v1",
             "result": result.as_dict(),
             "session": session.public_dict(),
-            "workspace": self.workspace_view_for_session(session, include_comparison=True),
+            "workspace": self.workspace_view_for_session(
+                session, include_comparison=True, read_only_geography=read_only_geography
+            ),
         }
 
     def _accepted_geography_plan(

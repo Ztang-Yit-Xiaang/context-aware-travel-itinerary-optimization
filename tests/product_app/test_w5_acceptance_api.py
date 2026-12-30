@@ -142,6 +142,46 @@ def test_accept_survives_restart_and_idempotent_retry(tmp_path: Path) -> None:
         assert continued_edit.json()["session"]["draft"][0]["type"] == "set_stop_duration"
 
 
+def test_accept_packs_shared_roads_without_mutating_the_registry_or_sharing_with_callers(tmp_path, monkeypatch):
+    from itinerary_system.product_app import api
+    from itinerary_system.product_app.map_transport import MAP_PROFILE, pack_map_lines
+
+    with _client(tmp_path / "state") as client:
+        session, headers = _session(client)
+        preview = _eligible_preview(client, session, headers)
+        service = client.app.state.product_runtime.require_service()
+        registry = service._geographies[session["run_id"]]
+        original = registry["plans"][0]["validated_legs"]["features"][0]["geometry"]["coordinates"]
+        before = [list(point) for point in original]
+        request = {
+            "expected_revision": preview["session"]["revision"],
+            "confirmation": "accept_evaluated_repair",
+            "idempotency_key": "accept-checked-roads-0001",
+        }
+
+        def check_input(payload):
+            geography = payload["workspace"]["geography"]
+            assert geography is not registry
+            assert geography["plans"][0]["validated_legs"]["features"][0]["geometry"]["coordinates"] is original
+            return pack_map_lines(payload)
+
+        monkeypatch.setattr(api, "pack_map_lines", check_input)
+        for _ in range(2):  # First save and an idempotent retry.
+            saved = client.post(
+                f"/api/sessions/{session['session_id']}/accept",
+                headers={**headers, "Accept": MAP_PROFILE},
+                json=request,
+            )
+            assert saved.status_code == 200 and saved.json()["map_lines_v1"]
+            assert registry["plans"][0]["validated_legs"]["features"][0]["geometry"]["coordinates"] == before
+
+        token = headers["X-Session-Token"]
+        state = service.workspace.authenticate(session["session_id"], token)
+        local = service.accept_evaluated(state, mutation_token=token, **request)
+        local["workspace"]["geography"]["plans"][0]["validated_legs"]["features"][0]["geometry"]["coordinates"].clear()
+        assert original == before
+
+
 def test_accept_requires_confirmation_and_rejects_ineligible_preview(tmp_path: Path) -> None:
     with _client(tmp_path / "state") as client:
         session, headers = _session(client)
