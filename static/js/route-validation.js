@@ -1,6 +1,6 @@
-import { state } from "./client-state.js?v=171b02e35eaa9d95";
-import { sameJson } from "./data-integrity.js?v=171b02e35eaa9d95";
-import { exactKeys } from "./draft-rules.js?v=171b02e35eaa9d95";
+import { state } from "./client-state.js?v=e1cbd0ede0ec9cad";
+import { sameJson } from "./data-integrity.js?v=e1cbd0ede0ec9cad";
+import { exactKeys } from "./draft-rules.js?v=e1cbd0ede0ec9cad";
 
 function validFiniteOrNull(value) {
   return value === null || (typeof value === "number" && Number.isFinite(value));

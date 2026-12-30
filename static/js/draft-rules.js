@@ -1,4 +1,4 @@
-import { state } from "./client-state.js?v=171b02e35eaa9d95";
+import { state } from "./client-state.js?v=e1cbd0ede0ec9cad";
 
 const TYPED_EDIT_OPERATIONS = [
   "set_stop_role",
