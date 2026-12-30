@@ -658,6 +658,8 @@ def test_planning_hash_matches_actual_frontend_for_mixed_numbers_and_unicode():
         {"confidence": 1, "cost": 1.0, "text": "海岸線與Park’s"},
         {"geometry": [[-121.1, 35.0], [-0.0, 1e-20]], "gap": 1e-7},
         [True, False, None, "#3ff0000000000000", 1],
+        {"edges": [0.0, -0.0, 5e-324, -5e-324, 1.7976931348623157e308, -1.7976931348623157e308]},
+        {"road": [[-122.5 + i * 1e-6, 37.5 - i * 1e-6] for i in range(1024)]},
         {"same": 1.0000000000000002},
         {"same": 1.0},
     ]

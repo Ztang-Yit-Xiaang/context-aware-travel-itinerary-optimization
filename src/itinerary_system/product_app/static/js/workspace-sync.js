@@ -163,7 +163,8 @@ export function createWorkspaceSync({ copilot, renderAll }) {
     if (checked) {
       state.typedImpact.status = "ready";
       state.typedImpact.response = checked;
-      if (render) renderAll();
+      // A synchronous receipt is painted by its caller. On a missing or
+      // invalid receipt the asynchronous read below still owns its repaint.
       return checked;
     }
     const controller = new AbortController();

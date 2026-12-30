@@ -831,11 +831,13 @@ def create_product_app(
         # review. Full-trip eligibility and the normal save contract stay strict.
         payload = validate_envelope(
             await security.read_bounded_json(request),
-            allowed=REVISION_FIELDS | {"include_edit_review"},
+            allowed=REVISION_FIELDS | {"include_edit_review", "include_trip_context"},
             required=REVISION_FIELDS,
         )
         _validate_revision(payload)
-        if not isinstance(payload.get("include_edit_review", False), bool):
+        if any(
+            not isinstance(payload.get(key, False), bool) for key in ("include_edit_review", "include_trip_context")
+        ):
             raise HTTPException(status_code=422, detail="request_validation_failed")
         _validate_session_id(session_id)
         diagnostic.stage = "workspace_check"
@@ -907,7 +909,10 @@ def create_product_app(
                         and proposal.get("acceptance_eligible") is True
                     ):
                         service.conversations.record_choice(session, "preview", session.draft[0])
-                return {"proposal": proposal, "session": session.public_dict()}
+                result = {"proposal": proposal, "session": session.public_dict()}
+                if payload.get("include_trip_context") and (context := service.trip_preview_context(session)):
+                    result["trip_context"] = context
+                return result
 
         try:
             response = await asyncio.to_thread(publish_result)

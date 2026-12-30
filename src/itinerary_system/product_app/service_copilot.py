@@ -301,20 +301,20 @@ class CopilotServiceMixin:
         return self._conversation_for(session)
 
     def conversation_payload(self, session, conversation):
+        return {
+            "conversation": conversation.public_dict(),
+            "session": session.public_dict(),
+            "preferences": self._preference_summary(session, conversation),
+        }
+
+    def _preference_summary(self, session, conversation):
         from .choice_prediction import match_summary
 
         profile = self.conversations.travel_profile(session.session_id, conversation)
         summary = profile.summary()
         if matches := match_summary(profile.choices):
             summary["choice_matches"] = matches
-        return {
-            "conversation": conversation.public_dict(),
-            "session": session.public_dict(),
-            "preferences": {
-                **summary,
-                "scope": "account" if self.conversations.account_preferences else "session",
-            },
-        }
+        return {**summary, "scope": "account" if self.conversations.account_preferences else "session"}
 
     async def new_chat(self, session, expected_revision, conversation_id):
         async with self._copilot_locks.setdefault(session.session_id, asyncio.Lock()):
