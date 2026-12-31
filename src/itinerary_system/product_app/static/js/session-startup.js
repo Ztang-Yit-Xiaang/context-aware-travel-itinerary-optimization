@@ -13,6 +13,8 @@ export function createSessionStartup({
 }) {
   async function boot() {
     try {
+      // From here, health, sign-in and session recovery own the loading screen.
+      $(".startup-retry")?.remove();
       const health = await loadTripHealth(api, text => {
         const label = $("#loading-screen > p");
         if (label) label.textContent = text;

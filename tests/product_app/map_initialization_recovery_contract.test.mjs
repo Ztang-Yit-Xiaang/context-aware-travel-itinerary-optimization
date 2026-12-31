@@ -53,6 +53,7 @@ function fakeElement() {
       toggle: (name, enabled) => enabled ? classes.add(name) : classes.delete(name),
     },
     addEventListener: (name, callback) => listeners.set(name, callback),
+    remove() { this.removed = true; },
   };
 }
 
@@ -166,6 +167,7 @@ test("a pending or unavailable core blocks both session startup and map configur
   const recovered = [];
   const h = harness({ pendingHealth, onRecovery: health => recovered.push(health) });
   const booting = h.boot();
+  assert.equal(h.element(".startup-retry").removed, true, "the static reload link must retire before health recovery");
   const healthOnly = [{ path: "/api/health", method: "GET" }];
   assert.deepEqual(h.requests, healthOnly);
   assert.equal(h.restoreCount(), 0);
