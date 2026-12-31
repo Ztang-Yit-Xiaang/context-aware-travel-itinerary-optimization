@@ -1,6 +1,6 @@
-import { addInterestAreaLayers, addInterestPointLayers } from "./interest-regions.js?v=1b203e5c532b477f";
-import { stayDays } from "./trip-summary.js?v=1b203e5c532b477f";
-import { canonicalJson } from "./data-integrity.js?v=1b203e5c532b477f";
+import { addInterestAreaLayers, addInterestPointLayers } from "./interest-regions.js?v=3a9ea292a12fca72";
+import { stayDays } from "./trip-summary.js?v=3a9ea292a12fca72";
+import { canonicalJson } from "./data-integrity.js?v=3a9ea292a12fca72";
 
 const EXPECTED_GEOGRAPHY_SCHEMA = "product-geography-v2";
 const EXPECTED_MAP_SCHEMA = "product-map-configuration-v2";

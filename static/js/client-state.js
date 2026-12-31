@@ -1,5 +1,5 @@
-import { workspaceAccountScope } from "./deployment-client.js?v=1b203e5c532b477f";
-import { createWorkspaceStorage } from "./workspace-storage.js?v=1b203e5c532b477f";
+import { workspaceAccountScope } from "./deployment-client.js?v=3a9ea292a12fca72";
+import { createWorkspaceStorage } from "./workspace-storage.js?v=3a9ea292a12fca72";
 
 const SKIP_HISTORY = "Skip past preferences for this trip.\n";
 

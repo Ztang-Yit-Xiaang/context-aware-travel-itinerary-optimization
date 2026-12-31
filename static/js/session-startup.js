@@ -1,11 +1,11 @@
-import { api, isBuildMismatch, renderBuildRecovery } from "./client-api.js?v=1b203e5c532b477f";
-import { PENDING_MUTATION_KEY, SESSION_STORAGE_KEY, state, workspaceStorage } from "./client-state.js?v=1b203e5c532b477f";
-import { accountName, loadTripHealth, signOutHosted } from "./deployment-client.js?v=1b203e5c532b477f";
-import { interestPreferencesKey } from "./discovery-state.js?v=1b203e5c532b477f";
-import { $, escapeHtml, restorePendingMutationInput, toast } from "./dom.js?v=1b203e5c532b477f";
-import { activeProposalPlan, findSelectedStop, recommendedAlternativeId } from "./plan-view.js?v=1b203e5c532b477f";
-import { syncPreviewRuntimeFromSession } from "./preview-validation.js?v=1b203e5c532b477f";
-import { restoreInterestPreferences } from "./workspace-storage.js?v=1b203e5c532b477f";
+import { api, isBuildMismatch, renderBuildRecovery } from "./client-api.js?v=3a9ea292a12fca72";
+import { PENDING_MUTATION_KEY, SESSION_STORAGE_KEY, state, workspaceStorage } from "./client-state.js?v=3a9ea292a12fca72";
+import { accountName, loadTripHealth, signOutHosted } from "./deployment-client.js?v=3a9ea292a12fca72";
+import { interestPreferencesKey } from "./discovery-state.js?v=3a9ea292a12fca72";
+import { $, escapeHtml, restorePendingMutationInput, toast } from "./dom.js?v=3a9ea292a12fca72";
+import { activeProposalPlan, findSelectedStop, recommendedAlternativeId } from "./plan-view.js?v=3a9ea292a12fca72";
+import { syncPreviewRuntimeFromSession } from "./preview-validation.js?v=3a9ea292a12fca72";
+import { restoreInterestPreferences } from "./workspace-storage.js?v=3a9ea292a12fca72";
 
 export function createSessionStartup({
   copilot, mutationRecovery, renderAll, loadDraftImpactPreview, recoverPendingMutation, selectContext,
@@ -13,6 +13,8 @@ export function createSessionStartup({
 }) {
   async function boot() {
     try {
+      // From here, health, sign-in and session recovery own the loading screen.
+      $(".startup-retry")?.remove();
       const health = await loadTripHealth(api, text => {
         const label = $("#loading-screen > p");
         if (label) label.textContent = text;
