@@ -782,6 +782,7 @@ test("boot restores the selected child stop inspector before the first render", 
   const selected = { id: "pfeiffer", plan_id: "child", day: 5 };
   let firstRender = null;
   let startupError = null;
+  let reloadRetired = false;
   const boot = loadFunction(declarations("session-startup", "boot"), "boot", {
     state, loadTripHealth,
     api: async (path) => path === "/api/health"
@@ -798,7 +799,7 @@ test("boot restores the selected child stop inspector before the first render", 
     loadDraftImpactPreview: async () => {},
     bindEvents() {},
     applyRuntimeAvailability() {},
-    $: () => ({}),
+    $: selector => selector === ".startup-retry" ? { remove() { reloadRetired = true; } } : {},
     findSelectedStop: () => state.session?.selected_stop_id === selected.id ? selected : null,
     requestAnimationFrame: (callback) => callback(),
     renderAll: () => { firstRender = structuredClone(state.mapInteraction); },
@@ -807,6 +808,7 @@ test("boot restores the selected child stop inspector before the first render", 
   });
   await boot();
   assert.equal(startupError, null);
+  assert.equal(reloadRetired, true);
   assert.deepEqual(firstRender, { selectionKind: "stop", selectedStopPlanId: "child" });
 });
 

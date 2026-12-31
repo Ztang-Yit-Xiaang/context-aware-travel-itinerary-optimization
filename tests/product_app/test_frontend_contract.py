@@ -126,6 +126,15 @@ def test_changed_product_text_is_strict_utf8_without_mojibake() -> None:
         assert all(token not in text for token in forbidden), path
 
 
+def test_slow_start_recovery_is_available_without_the_app_module() -> None:
+    markup = INDEX.read_text(encoding="utf-8")
+    # The same document (including an auth query or a nested Pages path)
+    # must be reachable with no running script or inline event handler.
+    initial = markup.split('id="loading-screen"', 1)[1].split("direct-file-help", 1)[0]
+    assert '<a href="">Reload planner</a>' in initial
+    assert "onclick=" not in initial
+
+
 def test_direct_file_opening_explains_the_supported_launcher() -> None:
     markup = INDEX.read_text(encoding="utf-8")
     stylesheet = (STATIC / "css" / "app.css").read_text(encoding="utf-8")

@@ -314,6 +314,22 @@ def offline_trip(layout_browser, tmp_path, monkeypatch):
             page.close()
 
 
+def test_phone_can_reload_the_current_planner_when_a_module_fails(offline_trip):
+    page = offline_trip
+    page.route("**/js/route-options.js*", lambda route: route.abort(), times=1)
+    url = page.url.split("?")[0] + "?view=itinerary"
+    page.goto(url, wait_until="domcontentloaded")
+    retry = page.get_by_role("link", name="Reload planner")
+    retry.wait_for(state="visible", timeout=12000)
+
+    with page.expect_request(lambda request: request.resource_type == "document") as navigation:
+        retry.focus()
+        page.keyboard.press("Enter")
+    assert navigation.value.url == url
+    page.locator("#jump-weather").wait_for()
+    assert page.locator(".startup-retry").count() == 0
+
+
 def test_compare_replaces_the_route_pair_only_for_the_committed_option(offline_trip):
     page = offline_trip
 
