@@ -62,6 +62,9 @@ def _build_entries(repository_root: Path) -> Iterator[Path | os.DirEntry[str]]:
     candidates = [
         repository_root / "scripts" / "run_product_app.py",
         repository_root / "configs" / "product_app_registry.json",
+        repository_root / "configs/product_poi_catalogs/california_statewide/map-labels.json",
+        repository_root / "configs/product_poi_catalogs/california_statewide/map-labels.tsv.gz",
+        repository_root / "configs/product_poi_catalogs/california_statewide/park-entries.geojson",
         route_registration,
         repository_root / "src" / "itinerary_system" / "interest_model.py",
         repository_root / "src" / "itinerary_system" / "interest_surface.py",

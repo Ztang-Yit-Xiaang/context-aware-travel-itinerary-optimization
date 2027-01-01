@@ -3,6 +3,7 @@ import { state } from "./client-state.js";
 import { dayJourneyHtml, textRoutePanelHtml, textualRouteEvidence } from "./directions.js";
 import { resetInterestRegions, saveInterestPreferences } from "./discovery-state.js";
 import { $, $$, escapeHtml, toast } from "./dom.js";
+import { bindPlaceSearch, placeSearchHtml } from "./map-place-search.js";
 import { mapInspectorHtml, mapPreviewSummaryHtml } from "./map-inspector.js";
 import { yosemiteGuideHtml } from "./map-summary.js";
 import { disposeGeographicMap, renderGeographicMap } from "./map.js?v=20260817-e2e3";
@@ -245,21 +246,9 @@ export function createMapPanel({
       const inspector = mapInspectorHtml(geography, displayed);
       editor.innerHTML = `<header class="edit-header"><h2 id="repair-heading">Day ${escapeHtml(state.session.selected_day)} · Map editor</h2>
       <button type="button" id="finish-map-edit">Done</button></header>
-      ${!state.mapInteraction.exploratoryPin && state.mapConfig?.coast_visits ? `<div class="map-context-card">
-        ${pendingVisit() ? `<p role="status"><strong>${escapeHtml(pendingVisit().manual_name)}</strong> · ${pendingVisit().minutes} min<br>Click the entrance on the map to check road access.</p>` : ""}
-        <label for="coast-visit">Add or replace a visit</label>
-        <select id="coast-visit">
-          <option value="">Choose a place…</option>
-          ${Object.entries(state.mapConfig.coast_visits).map(([id, place]) =>
-              `<option value="${escapeHtml(id)}">${escapeHtml(place.name)}</option>`).join("")}
-        </select><p>Or click any point on the map. Choose a visit to replace after checking the road.</p>
-      </div>` : ""}
+      ${!state.mapInteraction.exploratoryPin ? placeSearchHtml(pendingVisit()) : ""}
       ${inspector || ""}`;
-      $("#coast-visit")?.addEventListener("change", event => {
-        if (event.target.value) void reviewVisit({
-          place_id: event.target.value, plan_id: state.session.accepted_plan_id, day: state.session.selected_day,
-        });
-      });
+      bindPlaceSearch(editor, pendingVisit(), reviewVisit);
       $("#finish-map-edit").addEventListener("click", () => setMapInteractionMode("select"));
       if (visibleEditor && visibleEditor.bottom > 0 && visibleEditor.top < window.innerHeight) {
         const card = editor.querySelector(".edit-stop");
@@ -600,7 +589,11 @@ export function createMapPanel({
     const focused = document.activeElement?.id;
     card.outerHTML = mapInspectorHtml(activeGeography(), activeRenderPlan());
     bindPinEditor(null);
-    if (["exploratory-meaning", "pin-placement", "check-road-access", "map-context-title"].includes(focused)) {
+    if (state.mapInteraction.exploratoryPin?.placeName && focused === "map-context-title") {
+      const heading = $("#map-context-title");
+      heading.tabIndex = -1;
+      heading.focus({preventScroll: true});
+    } else if (["exploratory-meaning", "pin-placement", "check-road-access", "map-context-title"].includes(focused)) {
       ($("#waypoint-name") || $("#exploratory-meaning") || $("#cancel-exploratory"))?.focus({preventScroll: true});
     }
   }

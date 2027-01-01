@@ -1,0 +1,10 @@
+{
+  "schema": "map-labels-v1",
+  "source": "https://download.geofabrik.de/north-america/us/california.html",
+  "attribution": "© OpenStreetMap contributors",
+  "license": "https://opendatacommons.org/licenses/odbl/1-0/",
+  "as_of": "2026-07-13T20:21:00Z",
+  "extract_sha256": "5a8313f8631a1ffceb837a6b3a5049f486bcbbdb0b786796ddb0df898565a85e",
+  "records": 232698,
+  "tsv_sha256": "a07dbcf25aabd0765a5f36f8702e2f0e9a68df7fb5542fef977193cbe4ea337d"
+}

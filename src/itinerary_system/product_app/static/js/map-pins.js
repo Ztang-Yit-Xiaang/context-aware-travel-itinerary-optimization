@@ -17,7 +17,11 @@ export function createMapPins({
   function setMapInteractionMode(mode) {
     if (!["select", "edit"].includes(mode)) return;
     state.mapInteraction.mode = mode;
-    if (mode !== "edit") state.mapInteraction.pendingVisit = null;
+    if (mode !== "edit") {
+      state.mapInteraction.pendingVisit = null;
+      state.mapInteraction.placeSearch?.request?.abort();
+      state.mapInteraction.placeSearch = null;
+    }
     if (mode === "edit") {
       if (!$("#copilot-dock").hidden && window.matchMedia("(max-width: 820px)").matches) copilot.close();
       const textRoute = $(".textual-map-alternative");
@@ -179,6 +183,7 @@ export function createMapPins({
     }
     setMapInteractionMode("edit");
     if (point) createExploratoryPin({...point, ...offer}, point.name);
+    else requestAnimationFrame(() => $("#place-query")?.focus());
     $("#workspace-content").scrollTop = 0;
   }
 
@@ -202,6 +207,12 @@ export function createMapPins({
     if (state.mapInteraction.selectionKind === "moving_waypoint" && !placeName) {
       beginCustomWaypointDragPreview({ longitude, latitude, waypoint_id: state.mapInteraction.selectedWaypointId });
       return;
+    }
+    const previous = state.mapInteraction.exploratoryPin;
+    if (!placeName && previous?.placeName && !previous.targetWaypointId
+        && state.mapInteraction.snapPreview?.code === "map_snap_too_far") {
+      placeName = previous.placeName;
+      raw = {...raw, minutes: previous.fields?.["waypoint-duration-preferred"], replace_id: previous.replaceId};
     }
     const visit = pendingVisit();
     if (visit && !placeName) {

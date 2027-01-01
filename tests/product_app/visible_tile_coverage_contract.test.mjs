@@ -94,6 +94,12 @@ test("camera padding scales to the actual pane instead of consuming half a narro
     closest: () => ({querySelector: selector => overlays[selector] && {getBoundingClientRect: () => overlays[selector]}}),
   });
   assert.deepEqual(pane.padding, {top:90, left:54, right:54, bottom:63});
+  const editorPane = options({...canvas,
+    getBoundingClientRect: () => ({top:0, bottom:600, height:600, left:0, right:640, width:640}),
+    closest: () => ({querySelector: () => null}),
+    ownerDocument: {querySelector: () => ({getBoundingClientRect: () => ({height:400,top:12,left:360})})},
+  });
+  assert.deepEqual(editorPane.padding, {top:54, left:54, right:296, bottom:54});
   overlays[".destination-details"] = {top:12, bottom:552, height:540, left:320};
   assert.deepEqual(pane.padding, {top:54, left:54, right:338, bottom:63});
   overlays[".destination-details"] = {top:154, bottom:694, height:540, left:16};

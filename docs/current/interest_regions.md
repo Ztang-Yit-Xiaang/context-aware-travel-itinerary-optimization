@@ -10,6 +10,45 @@ Workspace authentication now expires after 90 days without activity. Saved sessi
 
 ## Learning from a conversation
 
+### Search for a place in Edit
+
+Type a California location, choose the intended result and check its road connection.
+Choose a day or replace a visit, inspect the proposed route, then confirm to save.
+The editor also accepts a map click, including when a name is missing or ambiguous.
+A suggested map label can be a city center or an approximate point within a large area.
+Check the entrance, opening times, parking and weather before going. The route check
+only evaluates the road legs and constraints shown for this itinerary.
+
+Search runs on the trip server on submission. Queries stay out of request URLs,
+shared caches and saved preferences. The ordinary conversation retention policy
+still applies to chat. The editor and Copilot use the same lookup. Neither assigns
+a rating for a lookup, stages an edit on search or treats a search hit as a road.
+
+#### Sources and refresh
+
+* [California map labels](../../configs/product_poi_catalogs/california_statewide/map-labels.tsv.gz)
+  © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright).
+  The downloadable derived label database is licensed under
+  [ODbL 1.0](https://opendatacommons.org/licenses/odbl/1-0/).
+  [Geofabrik California](https://download.geofabrik.de/north-america/us/california.html)
+  provides the source extract. Its timestamp, digest, record count and uncompressed
+  index digest are in [map-labels.json](../../configs/product_poi_catalogs/california_statewide/map-labels.json).
+  Use `python scripts/build_map_labels.py docker/osrm/data/california.osm.pbf`
+  with the project installed and `osmium==4.4.0` in a separate build environment.
+  The hosted app only reads the compressed file. It can also match Chinese names,
+  including script variants, and Spanish names where the extract supplies them.
+  The six tab-separated columns hold
+  search text, display name, type, nearby town, longitude and latitude. Divide both
+  coordinate columns by 100,000. The nearest town is for disambiguation only.
+* [ParkEntryPoints](https://services2.arcgis.com/AhxrK3F6WM8ECvDi/arcgis/rest/services/ParkEntryPoints/FeatureServer/2)
+  © California State Parks, Enterprise GIS. The separate [park entry snapshot](../../configs/product_poi_catalogs/california_statewide/park-entries.geojson)
+  is the unmodified [GeoJSON response](https://services2.arcgis.com/AhxrK3F6WM8ECvDi/arcgis/rest/services/ParkEntryPoints/FeatureServer/2/query?where=1%3D1&outFields=PARK_NAME%2CCounty%2CCity%2CGISID%2CPARK_WEB_PG&returnGeometry=true&outSR=4326&orderByFields=GISID&f=geojson) for this free personal project.
+  See the [CSP terms and disclaimers](https://www.parks.ca.gov/?page_id=29682).
+  CSP requires prior approval for commercial use. Retain attribution and the original data.
+  To refresh, verify the response and new SHA-256 before updating the reader.
+  For supported park types, the UI expands the type abbreviation and prefers a mapped
+  entry to the matching OSM area center. A mapped entry doesn't guarantee public access.
+
 ### From a nearby pick to a route
 
 On a saved trip, open a day, choose **Explore nearby places** and try **Ask Copilot**. **Find on map** locates a suggestion. **Try in my trip** opens its visit editor. A direct follow-up such as “Add it for 90 minutes, keep night 2” or “把它加到行程里，停留90分钟，第二晚的酒店不要改” carries the visit length and overnight into **Review visit on map**. This particular shortcut recognizes a limited set of phrases and uses the immediately preceding recommendation from the same conversation.

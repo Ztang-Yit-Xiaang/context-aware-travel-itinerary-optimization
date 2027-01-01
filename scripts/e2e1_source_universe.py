@@ -21,6 +21,8 @@ def _repository_files() -> tuple[str, ...]:
         "src/itinerary_system/product_app/static/**/*",
         "configs/product_app_registry.json",
         "configs/product_poi_catalogs/**/*.json",
+        "configs/product_poi_catalogs/california_statewide/map-labels.tsv.gz",
+        "configs/product_poi_catalogs/california_statewide/park-entries.geojson",
         "configs/interest_regions/**/*",
         "runs/california-coast-coherent-demo-v1/**/*.json",
         "runs/california-coast-coherent-demo-v1/**/*.jsonl",
