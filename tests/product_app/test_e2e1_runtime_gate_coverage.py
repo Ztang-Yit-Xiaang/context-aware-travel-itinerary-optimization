@@ -313,7 +313,7 @@ def test_all_current_literal_dynamic_and_responsive_bindings_have_exact_explicit
     registry = json.loads((gates.ROOT / "configs/e2e1_interaction_coverage.json").read_text())
     rows = gates.source_controls()
     mapped, unmatched, stale = gates.binding_inventory(registry, rows)
-    assert len(rows) == len(mapped) == 170 and unmatched == stale == []
+    assert len(rows) == len(mapped) == 172 and unmatched == stale == []
     added = {
         row["binding_id"]: row["required_execution_selectors"]
         for row in mapped
@@ -327,6 +327,9 @@ def test_all_current_literal_dynamic_and_responsive_bindings_have_exact_explicit
             "interest_regions_retry",
             "interest_search_area",
             "interest_search_radius",
+            "coast_visit",
+            "place_search",
+            "place_result",
             "evidence_download",
         }
     }
@@ -339,6 +342,9 @@ def test_all_current_literal_dynamic_and_responsive_bindings_have_exact_explicit
         "interest_regions_retry": ["#retry-interest-regions"],
         "interest_search_area": ["#interest-search-area"],
         "interest_search_radius": ["#interest-radius"],
+        "coast_visit": ["#coast-visit"],
+        "place_search": ["#place-search"],
+        "place_result": [".place-result"],
         "evidence_download": ["#evidence-download"],
     }
     recovery = {
@@ -364,7 +370,7 @@ def test_all_current_literal_dynamic_and_responsive_bindings_have_exact_explicit
     }
     assert all(row["required_execution_selectors"] == [row["source_selector"]] for row in recovery.values())
     dynamic = [row for row in mapped if row["source_selector"] is None]
-    assert len(dynamic) == 27
+    assert len(dynamic) == 29
     assert {
         row["binding_id"]: row["required_execution_selectors"]
         for row in dynamic
