@@ -35,7 +35,9 @@ a rating for a lookup, stages an edit on search or treats a search hit as a road
   index digest are in [map-labels.json](../../configs/product_poi_catalogs/california_statewide/map-labels.json).
   Use `python scripts/build_map_labels.py docker/osrm/data/california.osm.pbf`
   with the project installed and `osmium==4.4.0` in a separate build environment.
-  The hosted app only reads the compressed file. The six tab-separated columns hold
+  The hosted app only reads the compressed file. It can also match Chinese names,
+  including script variants, and Spanish names where the extract supplies them.
+  The six tab-separated columns hold
   search text, display name, type, nearby town, longitude and latitude. Divide both
   coordinate columns by 100,000. The nearest town is for disambiguation only.
 * [ParkEntryPoints](https://services2.arcgis.com/AhxrK3F6WM8ECvDi/arcgis/rest/services/ParkEntryPoints/FeatureServer/2)

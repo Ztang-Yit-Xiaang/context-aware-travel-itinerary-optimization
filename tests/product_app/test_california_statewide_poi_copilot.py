@@ -227,6 +227,11 @@ def test_map_label_search_extends_past_presets_and_never_claims_driving_access(t
         for city in ("Santa Cruz", "San Diego"):
             point = search(city + ", CA")[0]
             assert point["name"] == city and point["kind"] == "city"
+        for city, simple, traditional in (
+            ("Santa Cruz", "圣塔克鲁兹", "聖塔克魯茲"),
+            ("San Diego", "圣迭戈", "聖地牙哥"),
+        ):
+            assert search(simple)[0] == search(traditional)[0] == search(city)[0]
         assert search("Mission San Juan Capistrano")[0]["source"] == "OpenStreetMap"
         park = search("Natural Bridges State Beach, Santa Cruz")[0]
         assert park["source"] == "California State Parks" and park["name"] == "Natural Bridges State Beach"

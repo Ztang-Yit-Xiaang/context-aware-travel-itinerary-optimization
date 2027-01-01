@@ -58,12 +58,18 @@ def _label(obj):
             continue
         if kind in ("no", "vacant", "closed", "yes", "disused", "abandoned", "proposed", "construction"):
             continue
-        aliases = " ".join(
-            _text(tags[k])
-            for k in ("short_name", "name:zh", "name:es", "alt_name", "name:en")
-            if tags.get(k) and tags[k] != name
+        # A place can have only a script-specific name (e.g. zh-Hant),
+        # or a generic Chinese name that differs from its zh-Hans spelling.
+        aliases = dict.fromkeys(
+            _text(value)
+            for key, value in tags.items()
+            if value != name
+            and (
+                key in ("short_name", "name:es", "alt_name", "name:en")
+                or key.partition("-")[0] in ("name:zh", "alt_name:zh")
+            )
         )
-        return name, _text(kind).replace("_", " "), aliases
+        return name, _text(kind).replace("_", " "), " ".join(aliases)
     return None
 
 
