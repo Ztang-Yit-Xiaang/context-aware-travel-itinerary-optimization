@@ -36,6 +36,7 @@ from .config import ProductRuntimeConfig
 from .conversations import ConversationError
 from .copilot import CopilotAdapter
 from .map_interactions import MapInteractionError, MapInteractionService
+from .map_search import MapIndexError, search_map
 from .map_transport import MAP_PROFILE, pack_map_lines
 from .preview_diagnostics import (
     PreviewDiagnostic,
@@ -46,6 +47,7 @@ from .runtime import PRODUCT_ID as RUNTIME_PRODUCT_ID
 from .runtime import PRODUCT_VERSION, ProductRuntime
 from .security import ProductSecurityBoundary, validate_envelope, validate_identifier
 from .service import CopilotServiceError
+from .service_places import COAST_VISITS, map_visit_key
 from .workspace import WorkspaceError, WorkspaceStore
 
 CREATE_FIELDS = frozenset({"run_id"})
@@ -446,6 +448,30 @@ def create_product_app(
             )
             return map_response(request, response)
         return map_response(request, {"session": session.public_dict()})
+
+    @app.post("/api/sessions/{session_id}/map/places")
+    async def map_places(
+        session_id: str,
+        request: Request,
+        x_session_token: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        """Read-only. Keep the traveler's search out of URLs and server access logs."""
+        fields = frozenset({"query"})
+        payload = validate_envelope(await security.read_bounded_json(request), allowed=fields, required=fields)
+        query = payload["query"]
+        if not isinstance(query, str) or not 2 <= len(query.strip()) <= 120 or len(query) > 120:
+            raise HTTPException(status_code=422, detail="poi_search_query_invalid")
+        service = runtime.require_service()
+        _validate_session_id(session_id)
+        session = service.workspace.authenticate(session_id, x_session_token)
+        revision = session.revision
+        try:
+            places = await asyncio.to_thread(search_map, service.registry.repository_root, query)
+        except MapIndexError as exc:
+            raise HTTPException(status_code=503, detail="map_search_unavailable") from exc
+        if key := map_visit_key(query):
+            places.insert(0, {"place_id": key, "name": COAST_VISITS[key]["name"], "kind": "Suggested access point"})
+        return {"session_revision": revision, "places": places[:8], "road_validated_access": False}
 
     @app.post("/api/sessions/{session_id}/map/snap-preview")
     async def snap_preview(

@@ -192,3 +192,60 @@ def test_authenticated_statewide_search_is_truthful_and_strict(tmp_path: Path, m
             path + "&unknown=x",
             headers={"X-Session-Token": created["mutation_token"]},
         ).json() == {"detail": "poi_search_query_field_unknown"}
+
+
+def test_map_label_search_extends_past_presets_and_never_claims_driving_access(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        ProductRuntime,
+        "_probe_map",
+        lambda self: ComponentHealthV1("map", "ready", False, "maplibre_ready"),
+    )
+    app = create_product_app(
+        repository_root=ROOT,
+        registry_path=REGISTRY,
+        state_root=tmp_path / "state",
+        additional_allowed_authorities=("testserver",),
+    )
+    with TestClient(app) as client:
+        created = client.post("/api/sessions", json={}).json()
+        session = created["session"]
+        path = f"/api/sessions/{session['session_id']}/map/places"
+        headers = {"X-Session-Token": created["mutation_token"]}
+        assert client.post(path, json={"query": "Big Basin"}).status_code == 403
+        for body in ({"query": False}, {"query": "X"}, {"query": "." * 121}, {"query": "test", "longitude": 20}, {}):
+            assert client.post(path, headers=headers, json=body).status_code == 422
+
+        def search(query):
+            reply = client.post(path, headers=headers, json={"query": query})
+            assert reply.status_code == 200
+            data = reply.json()
+            assert data["session_revision"] == session["revision"] == 0
+            assert data["road_validated_access"] is False
+            assert len(data["places"]) <= 8
+            return data["places"]
+
+        for city in ("Santa Cruz", "San Diego"):
+            point = search(city + ", CA")[0]
+            assert point["name"] == city and point["kind"] == "city"
+        assert search("Mission San Juan Capistrano")[0]["source"] == "OpenStreetMap"
+        park = search("Natural Bridges State Beach, Santa Cruz")[0]
+        assert park["source"] == "California State Parks" and park["name"] == "Natural Bridges State Beach"
+        assert park["longitude"] == pytest.approx(-122.057212)
+        woods = search("Redwood Forest")
+        assert len(woods) > 1 and all("redwood" in p["name"].casefold() for p in woods)
+        assert woods[0]["kind"] == "Park entry"
+        assert search("Henry Cowell Redwoods State Park")[0]["latitude"] == pytest.approx(37.040105)
+        assert search("MOXI")[0]["name"].startswith("MOXI ")
+        assert search("Hearst Castle")[0]["place_id"] == "hearst_castle"
+        assert search("Nonsense Unknown Scenic Imaginary Tea Place") == []
+
+
+def test_map_labels_fail_closed_on_corrupt_index(tmp_path):
+    from itinerary_system.product_app.map_search import MapIndexError, search_map
+
+    directory = tmp_path / CATALOG_ROOT.relative_to(ROOT)
+    directory.mkdir(parents=True)
+    (directory / "map-labels.json").write_bytes((CATALOG_ROOT / "map-labels.json").read_bytes())
+    (directory / "map-labels.tsv.gz").write_bytes(b"not an index")
+    with pytest.raises(MapIndexError):
+        search_map(tmp_path, "Santa Cruz")

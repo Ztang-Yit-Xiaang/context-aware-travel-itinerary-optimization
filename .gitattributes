@@ -6,6 +6,8 @@ results/outputs/attraction_weather_dataset.csv filter=lfs diff=lfs merge=lfs -te
 configs/interest_regions/**/*.geojson text eol=lf
 configs/interest_regions/**/*.json text eol=crlf
 configs/product_poi_catalogs/**/*.json text eol=lf
+configs/product_poi_catalogs/**/*.geojson -text
+configs/product_poi_catalogs/**/*.gz binary
 data/contexts/**/*.json text eol=lf
 data/snapshots/**/*.json text eol=lf
 data/snapshots/**/*.md text eol=lf
