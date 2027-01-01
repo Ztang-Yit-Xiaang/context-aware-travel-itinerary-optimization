@@ -1458,7 +1458,14 @@ def _private_input_universe(repository):
 def _private_build_id(repository, rows, registry_body, *, source_overrides=None):
     # Recompute the documented fingerprint bytes, without trusting reported IDs.
     suffixes = {".css", ".html", ".js", ".json", ".py", ".svg", ".webmanifest", ".woff"}
-    paths = {"scripts/run_product_app.py", "configs/product_app_registry.json", "configs/product_route_delta.json"}
+    paths = {
+        "scripts/run_product_app.py",
+        "configs/product_app_registry.json",
+        "configs/product_route_delta.json",
+        "configs/product_poi_catalogs/california_statewide/map-labels.json",
+        "configs/product_poi_catalogs/california_statewide/map-labels.tsv.gz",
+        "configs/product_poi_catalogs/california_statewide/park-entries.geojson",
+    }
     paths.add(core._load(repository / "configs/product_route_delta.json")["descriptor_path"])
     paths.update(
         path.relative_to(repository).as_posix() for path in (repository / "configs/interest_regions").glob("*.json")

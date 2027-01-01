@@ -543,6 +543,12 @@ def test_private_copy_inventory_and_fingerprints_bind_exact_production_inputs(mo
         "src/itinerary_system/product_app/static/vendor/fonts/Noto Sans Regular/0-255.pbf",
     } <= paths
     required_sources = deterministic_source_inputs("tests/product_app/browser/test_build_coherence_live.py")
+    map_sources = (
+        "configs/product_poi_catalogs/california_statewide/map-labels.json",
+        "configs/product_poi_catalogs/california_statewide/map-labels.tsv.gz",
+        "configs/product_poi_catalogs/california_statewide/park-entries.geojson",
+    )
+    assert set(map_sources) <= paths & set(required_sources)
     assert {path for path in paths if path.startswith("configs/interest_regions/")} <= set(required_sources)
     assert {path for path in paths if path.startswith("src/itinerary_system/product_app/static/")} <= set(
         required_sources
@@ -552,8 +558,12 @@ def test_private_copy_inventory_and_fingerprints_bind_exact_production_inputs(mo
     assert verifier._private_build_id(core.ROOT, rows, registry) == product_build_id(core.ROOT)
     baseline = product_build_id(core.ROOT)
     assert bootstrap.fingerprint(rows, {}) == baseline
+    for missing in map_sources:
+        with pytest.raises(core.E2E1VerificationError, match="private_build_input_missing"):
+            verifier._private_build_id(core.ROOT, [row for row in rows if row["path"] != missing], registry)
     read_bytes = Path.read_bytes
     for relative in (
+        *map_sources,
         "src/itinerary_system/product_app/static/js/app.js",
         "src/itinerary_system/interest_model.py",
     ):
@@ -589,6 +599,9 @@ def test_private_build_fingerprint_binds_interest_changes_and_rejects_omitted_in
         "src/itinerary_system/interest_surface.py": "",
         "src/itinerary_system/product_app/api.py": "version = 1\n",
         "configs/interest_regions/catalog.json": '{"version":1}',
+        "configs/product_poi_catalogs/california_statewide/map-labels.json": "{}",
+        "configs/product_poi_catalogs/california_statewide/map-labels.tsv.gz": "index",
+        "configs/product_poi_catalogs/california_statewide/park-entries.geojson": "{}",
     }
     for relative, body in files.items():
         path = tmp_path / relative
