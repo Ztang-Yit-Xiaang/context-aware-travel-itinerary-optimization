@@ -1083,3 +1083,17 @@ def test_chat_map_edits_do_not_treat_a_question_or_a_negated_edit_as_a_swap(runt
     offer = unknown["preference_event"]["visit"]
     assert offer["manual_name"] == "My Favorite Little Cafe" and not offer.get("pin")
     assert offer["day"] == 2 and offer["minutes"] == 75 and offer["replace_id"] == "stanford_university_main_quad"
+
+
+def test_map_lookup_preserves_replacement_context_and_keeps_ambiguous_names_open(runtime):
+    first = runtime.send("Replace Bixby with Natural Bridges State Beach for 75 minutes")
+    beach = first["preference_event"]["visit"]
+    assert beach["day"] == 5 and beach["minutes"] == 75 and beach["replace_id"]
+    assert beach["pin"]["name"] == "Natural Bridges State Beach"
+    assert beach["pin"]["latitude"] == pytest.approx(36.95225)
+    question = runtime.send("Replace Bixby with Redwood Forest for 90 minutes")
+    forest = question["preference_event"]["visit"]
+    assert forest["day"] == 5 and forest["minutes"] == 90
+    assert forest["manual_name"] == "Redwood Forest" and not forest.get("pin")
+    assert forest["replace_id"] == beach["replace_id"]
+    assert not runtime.session.draft and not runtime.session.proposal

@@ -850,7 +850,14 @@ class CopilotServiceMixin:
                 zh,
                 finding[0] if finding else None,
             )
-            if not search and not finding and visit and visit.manual_name and not reading.offline_only:
+            if (
+                not search
+                and not finding
+                and visit
+                and visit.place_id == "manual"
+                and visit.manual_name
+                and not reading.offline_only
+            ):
                 found = await discover(
                     self.copilot, visit.manual_name + ", California", profile, zh, context.accepted_plan_id
                 )
@@ -1067,6 +1074,28 @@ class CopilotServiceMixin:
                 matches = [p for p in inventory if p["name"].casefold() == query.casefold()]
                 if len(matches) == 1:
                     match = matches[0]
+            labels = []
+            if not match:
+                # Use an exact public label for review. Never treat a fuzzy
+                # or ambiguous hit as the user's choice of a particular pin.
+                from .map_search import MapIndexError, normalize, search_map
+
+                try:
+                    labels = search_map(self.registry.repository_root, query)
+                except MapIndexError:
+                    pass  # The existing web and manual paths still work.
+                exact = [p for p in labels if normalize(p["name"]) == normalize(query) or p["source"] == "Explore"]
+                if len(exact) == 1:
+                    label = exact[0]
+                    match = {
+                        "place_id": {
+                            "OpenStreetMap": "map_label",
+                            "California State Parks": "park_entry",
+                            "Explore": "explore_label",
+                        }[label["source"]],
+                        "name": label["name"],
+                        "display_coordinate": {k: label[k] for k in ("latitude", "longitude")},
+                    }
             if not match and (day or context.selected_day) in context.allowed_days:
                 picks = self._nearby_picks(session, view, context, profile, day or context.selected_day, 25)
                 matches = [
@@ -1079,7 +1108,7 @@ class CopilotServiceMixin:
                 pin = CatalogPin(name=match["name"], **match["display_coordinate"])
                 point = {"name": pin.name, "minutes": 60, "note": "Check the entrance on the map."}
             else:
-                key = "manual"
+                key = "map_search" if labels else "manual"
                 point = {"name": query, "minutes": 60, "note": "Select the entrance on the map."}
 
         if day is None:
@@ -1168,10 +1197,21 @@ class CopilotServiceMixin:
                 minutes=minutes,
                 replace_id=target["stop_id"] if target else None,
                 pin=pin,
-                manual_name=point["name"] if key == "manual" else None,
+                manual_name=point["name"] if key in {"manual", "map_search"} else None,
             )
         )
-        if key == "manual":
+        if key == "map_search":
+            action = (
+                (f"替換 {target['name']}" if zh else f"replace {target['name']}")
+                if target
+                else ("加一站" if zh else "add a visit")
+            )
+            text = (
+                f"「{point['name']}」有幾個可能的位置。請在地圖選一個，試排第 {day} 天{action}，停留 {minutes} 分鐘。"
+                if zh
+                else f"I found possible matches for {point['name']}. Pick a location on the map to {action} on Day {day} for {minutes} minutes."
+            )
+        elif key == "manual":
             replacing = (f"替換 {target['name']}。" if zh else f"Replacing {target['name']}. ") if target else ""
             text = replacing + (
                 f"目前找不到 {point['name']} 的唯一入口。請在第 {day} 天的地圖上點選位置，會帶入名稱和 {minutes} 分鐘的停留時間。"
@@ -1192,6 +1232,10 @@ class CopilotServiceMixin:
         else:
             action = f"replace {target['name']}" if target else "keep existing visits"
             text = f"Day {day} · {point['name']} · {minutes} min · {action}. {point['note']} Review the route before saving."
+        if key == "park_entry":
+            text += " 入口資料來自 California State Parks。" if zh else " Entry mapped by California State Parks."
+        elif key == "map_label":
+            text += " © OpenStreetMap contributors"
         return answered(context, text, day_ids=[day]), event
 
     def _nearby_picks(self, session, view, context, profile, day, radius=5, area="visitor_area"):

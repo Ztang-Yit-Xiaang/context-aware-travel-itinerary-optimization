@@ -242,6 +242,8 @@ function mapInspectorHtml(geography, displayedPlan) {
     const distance = Number.isFinite(preview?.snap_distance_m) ? ` · ${Math.round(preview.snap_distance_m)} m from pin` : "";
     const description = checking ? "Checking road access…"
       : confirmable ? `Road access checked${distance}`
+      : preview?.code === "map_snap_too_far" && pin.placeName && !isRelocation
+        ? "No road close enough. Click an entrance on the map to keep this visit, or cancel to search again."
       : preview?.code === "map_snap_too_far" ? "No road close enough. Pick a point nearer a road."
       : preview?.validation_state === "snap_only" && pin.intent === "explore_only" ? `Road found${distance}. Choose a stop or waypoint to check the route.`
       : preview?.validation_state === "route_checked" ? "This road connection cannot be used for this edit. Try a different point."
@@ -303,6 +305,7 @@ function mapInspectorHtml(geography, displayedPlan) {
     </form>` : "";
     return `<section class="map-context-card exploratory" aria-labelledby="map-context-title">
       <h3 id="map-context-title">${isRelocation ? "Move a stop" : replaced ? "Replace a stop" : routeOnly ? "Add a waypoint" : pin.intent === "explore_only" ? "Explore a point" : "Add a stop"}</h3>
+      ${pin.placeName && !isRelocation && !confirmable ? `<strong>${escapeHtml(pin.placeName)}</strong>` : ""}
       ${pin.note ? `<p>${escapeHtml(pin.note)}</p>` : ""}
       ${scope}
       ${canChooseDay && tripDraft ? "<strong>Find a day in your current draft</strong>" : ""}

@@ -35,6 +35,7 @@ function createClientState() {
       selectedRouteLeg: null,
       selectedWaypointId: null,
       exploratoryPin: null,
+      placeSearch: null,
       snapPreview: null,
       snapState: "idle",
     },
