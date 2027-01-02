@@ -253,6 +253,42 @@ def test_plan_id_collision_fails_with_stable_code_before_ledger_append(tmp_path)
     assert store.load_pointer("trip_demo") == pointer
 
 
+def test_busy_index_failure_is_bounded_and_retry_after_restart_commits_once(tmp_path, monkeypatch):
+    store = AcceptanceStore(tmp_path)
+    original = _plan("plan_original")
+    pointer = store.ensure_pointer(trip_id="trip_demo", run_id="run_demo", original_plan=_record(original))
+    child = replace(_plan("plan_child", parent_plan_id=original.plan_id), sequence=("poi_b", "poi_a"))
+    index = store.plan_repository.index_path
+    attempts = []
+    replace_file = os.replace
+
+    def sharing_violation(source, destination):
+        if destination == index:
+            attempts.append(source)
+            denied = PermissionError("busy index")
+            denied.winerror = 5
+            raise denied
+        return replace_file(source, destination)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "replace", sharing_violation)
+        with pytest.raises(AcceptanceError, match="acceptance_transaction_failed"):
+            _commit(store, selected_plan=child)
+    assert len(attempts) == 3 and len(set(attempts)) == 1
+    assert not attempts[0].exists()
+    assert store.history("trip_demo") == ()
+    assert store.load_pointer("trip_demo") == pointer
+
+    restored = AcceptanceStore(tmp_path)
+    _commit(restored, selected_plan=child)
+    assert len(restored.history("trip_demo")) == 1
+    assert restored.load_pointer("trip_demo")["accepted_plan_content_hash"] == child.content_hash
+    assert {entry["content_hash"] for entry in json.loads(index.read_text())["plans"]} == {
+        original.content_hash,
+        child.content_hash,
+    }
+
+
 def test_failure_before_prepare_leaves_pointer_and_ledger_unchanged(tmp_path):
     def fail_at(name: str) -> None:
         if name == "after_plan_save":
