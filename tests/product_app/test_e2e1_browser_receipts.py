@@ -24,7 +24,16 @@ browser_helpers = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(browser_helpers)
 
 
-def test_runtime_receipt_uses_the_journey_browser_and_is_not_reprobed_per_screenshot(captured, tmp_path, monkeypatch):
+@pytest.mark.parametrize("launch", ["installed_chrome", "playwright_chromium"])
+def test_runtime_receipt_uses_the_journey_browser_and_is_not_reprobed_per_screenshot(
+    captured, tmp_path, monkeypatch, launch
+):
+    # Exercise both choices without depending on the host's installed browsers.
+    executable = tmp_path / "chrome"
+    if launch == "installed_chrome":
+        executable.touch()
+    monkeypatch.setattr(browser_helpers, "CHROME", executable)
+    captured.browser["launch_choice"] = launch
     record = captured.capture()
     monkeypatch.setitem(sys.modules, "e2e1_runtime_environment", environment)
     monkeypatch.setenv("PRODUCT_E2E_RUN_ID", "synthetic_r24")

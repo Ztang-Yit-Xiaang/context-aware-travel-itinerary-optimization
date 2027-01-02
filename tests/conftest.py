@@ -28,15 +28,7 @@ def _configure_workspace_temp() -> Path:
         with suppress(OSError):
             probe_file.unlink()
 
-    temp_value = str(temp_root)
-    os.environ["TEMP"] = temp_value
-    os.environ["TMP"] = temp_value
-    os.environ["TMPDIR"] = temp_value
-    tempfile.tempdir = temp_value
     return temp_root
-
-
-PYTEST_WORKSPACE_TEMP = _configure_workspace_temp()
 
 
 class _WorkspaceTemporaryDirectory:
@@ -69,4 +61,12 @@ class _WorkspaceTemporaryDirectory:
         return None
 
 
-tempfile.TemporaryDirectory = _WorkspaceTemporaryDirectory
+# Only managed Windows needs the workspace override. A checkout path on
+# Linux can exceed Chrome's Unix-domain socket limit even before the profile
+# name is added. Keep native short-lived temp directories there.
+if os.name == "nt":
+    PYTEST_WORKSPACE_TEMP = _configure_workspace_temp()
+    for key in ("TEMP", "TMP", "TMPDIR"):
+        os.environ[key] = str(PYTEST_WORKSPACE_TEMP)
+    tempfile.tempdir = str(PYTEST_WORKSPACE_TEMP)
+    tempfile.TemporaryDirectory = _WorkspaceTemporaryDirectory
