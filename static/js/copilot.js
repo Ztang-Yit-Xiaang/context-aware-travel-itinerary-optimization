@@ -1,5 +1,5 @@
-import { appendRouteCards } from "./route-options.js?v=1a4cf5e8f9c6da55";
-import { showTripOptionComparison } from "./trip-option-comparison.js?v=1a4cf5e8f9c6da55";
+import { appendRouteCards } from "./route-options.js?v=13b6229ccfe60cc3";
+import { showTripOptionComparison } from "./trip-option-comparison.js?v=13b6229ccfe60cc3";
 
 const TYPED_EDIT_INTENT_TYPES = new Set(["set_stop_duration", "set_stop_order", "set_stop_time_window", "set_stop_role"]);
 
@@ -1013,7 +1013,10 @@ export function createCopilotController({
         : "everyday trips";
       const gain = { drive: "less driving", stays: "fewer hotel changes", visits: "more stops",
         matches: "more stops tied to your interests" }[hint.tradeoff];
-      if (hint.confidence === "mixed" || !gain) {
+      if (hint.overnight) {
+        const { kept, switched } = hint.overnight;
+        parts.push(`On ${where}, you’ve kept a hotel for ${kept} extra min of driving and switched to save ${switched} min. I’ll weigh the detour each time.`);
+      } else if (hint.confidence === "mixed" || !gain) {
         parts.push(`For ${where}, I’m still unsure which tradeoff matters most.`);
       } else if (hint.confidence === "early") {
         parts.push(`For ${where}, you saved one route with ${gain}. It’s too soon to call that a pattern.`);

@@ -1,6 +1,6 @@
-import { api } from "./client-api.js?v=1a4cf5e8f9c6da55";
-import { state } from "./client-state.js?v=1a4cf5e8f9c6da55";
-import { escapeHtml } from "./dom.js?v=1a4cf5e8f9c6da55";
+import { api } from "./client-api.js?v=13b6229ccfe60cc3";
+import { state } from "./client-state.js?v=13b6229ccfe60cc3";
+import { escapeHtml } from "./dom.js?v=13b6229ccfe60cc3";
 
 // A chat handoff and a search in Edit both end at reviewVisit. Neither a name
 // nor a map label carries permission to change the itinerary.

@@ -1,5 +1,5 @@
-import { escapeHtml } from "./dom.js?v=1a4cf5e8f9c6da55";
-import { dayDriving, hasSeaCrossing, stayDays } from "./trip-summary.js?v=1a4cf5e8f9c6da55";
+import { escapeHtml } from "./dom.js?v=13b6229ccfe60cc3";
+import { dayDriving, hasSeaCrossing, stayDays } from "./trip-summary.js?v=13b6229ccfe60cc3";
 
 // Read only the exact rendered route. The small overview is never used to
 // calculate distance, driving time, weather, or directions.

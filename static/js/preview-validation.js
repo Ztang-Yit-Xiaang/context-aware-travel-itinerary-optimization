@@ -1,31 +1,31 @@
-import { state } from "./client-state.js?v=1a4cf5e8f9c6da55";
+import { state } from "./client-state.js?v=13b6229ccfe60cc3";
 import {
   canonicalJson, computedDraftContentHash, computedStableContentHash, draftHashRecords,
   normalizeRoleProposalIntegrity, sameJson,
-} from "./data-integrity.js?v=1a4cf5e8f9c6da55";
+} from "./data-integrity.js?v=13b6229ccfe60cc3";
 import {
   acceptedStopOrderByDay, draftStopOrderByDay, endpointRoleEdit, normalizeDayMoves,
-} from "./day-order.js?v=1a4cf5e8f9c6da55";
-import { MAP_DRAFT_OPERATION_TYPES, exactKeys, exactStringArray, isMapDraft } from "./draft-rules.js?v=1a4cf5e8f9c6da55";
+} from "./day-order.js?v=13b6229ccfe60cc3";
+import { MAP_DRAFT_OPERATION_TYPES, exactKeys, exactStringArray, isMapDraft } from "./draft-rules.js?v=13b6229ccfe60cc3";
 import {
   normalizeCombinedAttributeOwnership, normalizeCombinedRuntimeExecution, normalizeRuntimeExecution,
   previewProposalBinding,
-} from "./execution-validation.js?v=1a4cf5e8f9c6da55";
-import { durationRouteEvidenceUnchanged, normalizePreviewGeography } from "./geography-validation.js?v=1a4cf5e8f9c6da55";
-import { normalizeTripPlanningExecution } from "./planning-validation.js?v=1a4cf5e8f9c6da55";
+} from "./execution-validation.js?v=13b6229ccfe60cc3";
+import { durationRouteEvidenceUnchanged, normalizePreviewGeography } from "./geography-validation.js?v=13b6229ccfe60cc3";
+import { normalizeTripPlanningExecution } from "./planning-validation.js?v=13b6229ccfe60cc3";
 import {
   normalizeRoleCertificateEvidence, normalizeRoleGeography, normalizeRoleImpact, normalizeRolePlanDiff,
-} from "./role-validation.js?v=1a4cf5e8f9c6da55";
+} from "./role-validation.js?v=13b6229ccfe60cc3";
 import {
   diffChangedDays, normalizePreviewRepair, normalizeRouteValidation, validUnsafeStopFixes,
-} from "./route-validation.js?v=1a4cf5e8f9c6da55";
+} from "./route-validation.js?v=13b6229ccfe60cc3";
 import {
   acceptedScheduleGeography, normalizeCertificateScheduleEvidence, normalizeDirectCertificateRecord,
   normalizeDurationPlanDiff, normalizeDurationScheduleImpact, normalizeTimeWindowPlanDiff,
-} from "./schedule-validation.js?v=1a4cf5e8f9c6da55";
+} from "./schedule-validation.js?v=13b6229ccfe60cc3";
 import {
   normalizeTimeWindowCertificateScheduleEvidence, normalizeTimeWindowScheduleImpact,
-} from "./window-validation.js?v=1a4cf5e8f9c6da55";
+} from "./window-validation.js?v=13b6229ccfe60cc3";
 
 function previewStateForSession(session = state.session) {
   const proposal = session?.proposal;
