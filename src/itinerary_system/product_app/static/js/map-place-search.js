@@ -118,6 +118,8 @@ export function bindPlaceSearch(editor, pending, reviewVisit) {
     }
     if (places.some(p => p.source === "California State Parks")) list.insertAdjacentHTML("beforeend",
       '<a href="https://www.parks.ca.gov/?page_id=29682" rel="noopener noreferrer" target="_blank">Park entries © California State Parks</a>');
+    if (places.some(p => p.source === "U.S. Census Bureau")) list.insertAdjacentHTML("beforeend",
+      '<a href="https://www.census.gov/geographies/reference-files/time-series/geo/gazetteer-files.2026.html" rel="noopener noreferrer" target="_blank">Community locations · U.S. Census Bureau</a>');
     if (places.some(p => p.source === "OpenStreetMap")) list.insertAdjacentHTML("beforeend",
       '<a href="https://www.openstreetmap.org/copyright" rel="noopener noreferrer" target="_blank">© OpenStreetMap contributors</a>');
   }

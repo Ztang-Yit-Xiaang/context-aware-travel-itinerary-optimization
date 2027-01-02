@@ -1097,3 +1097,17 @@ def test_map_lookup_preserves_replacement_context_and_keeps_ambiguous_names_open
     assert forest["manual_name"] == "Redwood Forest" and not forest.get("pin")
     assert forest["replace_id"] == beach["replace_id"]
     assert not runtime.session.draft and not runtime.session.proposal
+
+
+def test_community_search_keeps_the_requested_day_and_never_selects_a_distant_namesake(runtime):
+    reply = runtime.send("Replace Bixby with Aptos CA for 75 minutes")
+    visit = reply["preference_event"]["visit"]
+    assert visit["day"] == 5 and visit["minutes"] == 75 and visit["replace_id"]
+    assert visit["pin"]["name"] == "Aptos"
+    assert visit["pin"]["latitude"] == pytest.approx(36.99115)
+    assert "U.S. Census Bureau" in str(reply)
+    question = runtime.send("Replace Bixby with Burbank for 60 minutes")
+    offer = question["preference_event"]["visit"]
+    assert offer["manual_name"] == "Burbank" and not offer.get("pin")
+    assert offer["replace_id"] == visit["replace_id"]
+    assert not runtime.session.draft and not runtime.session.proposal

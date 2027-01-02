@@ -245,6 +245,26 @@ def test_map_label_search_extends_past_presets_and_never_claims_driving_access(t
         assert search("Nonsense Unknown Scenic Imaginary Tea Place") == []
 
 
+def test_search_keeps_cities_and_communities_ahead_of_unrelated_name_fragments():
+    from itinerary_system.product_app.map_search import search_map
+
+    for query in ("Santa Cruz", "Santa Cruz CA", "Santa Cruz, CA, USA"):
+        first = search_map(ROOT, query)[0]
+        assert first["name"] == "Santa Cruz" and first["kind"] == "city"
+    for query in ("Aptos", "Aptos CA", "Aptos, California"):
+        place = search_map(ROOT, query)[0]
+        assert place["name"] == "Aptos" and place["source"] == "U.S. Census Bureau"
+        assert place["longitude"] == pytest.approx(-121.89346)
+        assert place["latitude"] == pytest.approx(36.99115)
+    assert search_map(ROOT, "Carmel Valley Village")[0]["name"] == "Carmel Valley Village"
+    assert search_map(ROOT, "Aptos Playground")[0]["near"] == "Daly City"
+    # Preserve a mapped city and its distant namesake as separate choices.
+    same = [p for p in search_map(ROOT, "Burbank") if p["name"] == "Burbank"]
+    assert {p["kind"] for p in same} == {"city", "community"}
+    assert max(p["latitude"] for p in same) - min(p["latitude"] for p in same) > 3
+    assert sum(p["name"] == "San Francisco" for p in search_map(ROOT, "San Francisco")) == 1
+
+
 def test_map_labels_fail_closed_on_corrupt_index(tmp_path):
     from itinerary_system.product_app.map_search import MapIndexError, search_map
 

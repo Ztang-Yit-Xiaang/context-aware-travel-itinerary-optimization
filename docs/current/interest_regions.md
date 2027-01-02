@@ -33,7 +33,15 @@ a rating for a lookup, stages an edit on search or treats a search hit as a road
   [Geofabrik California](https://download.geofabrik.de/north-america/us/california.html)
   provides the source extract. Its timestamp, digest, record count and uncompressed
   index digest are in [map-labels.json](../../configs/product_poi_catalogs/california_statewide/map-labels.json).
-  Use `python scripts/build_map_labels.py docker/osrm/data/california.osm.pbf`
+  For communities missing a nearby named settlement in OpenStreetMap, the index
+  includes representative locations from the [U.S. Census Bureau's 2026 California Places Gazetteer](https://www2.census.gov/geo/docs/maps-data/data/gazetteer/2026_Gazetteer/2026_gaz_place_06.txt).
+  The build adds a census-designated place only if no same-name settlement appears
+  within about 20 km. This keeps distant namesakes available. The distance filter
+  only avoids duplicate search results. A community pin is approximate and needs
+  the same entrance review and road checks as any other pin.
+
+  To rebuild, download the linked California text file unchanged. The build checks
+  its digest. Run `python scripts/build_map_labels.py docker/osrm/data/california.osm.pbf --places 2026_gaz_place_06.txt`
   with the project installed and `osmium==4.4.0` in a separate build environment.
   The hosted app only reads the compressed file. It can also match Chinese names,
   including script variants, and Spanish names where the extract supplies them.
