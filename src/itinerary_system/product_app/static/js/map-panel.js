@@ -3,7 +3,7 @@ import { state } from "./client-state.js";
 import { dayJourneyHtml, textRoutePanelHtml, textualRouteEvidence } from "./directions.js";
 import { resetInterestRegions, saveInterestPreferences } from "./discovery-state.js";
 import { $, $$, escapeHtml, toast } from "./dom.js";
-import { bindPlaceSearch, placeSearchHtml } from "./map-place-search.js";
+import { bindPlaceSearch, canPinOnRoute, placeSearchHtml } from "./map-place-search.js";
 import { mapInspectorHtml, mapPreviewSummaryHtml } from "./map-inspector.js";
 import { yosemiteGuideHtml } from "./map-summary.js";
 import { disposeGeographicMap, renderGeographicMap } from "./map.js?v=20260817-e2e3";
@@ -476,6 +476,7 @@ export function createMapPanel({
       onSelectCandidate: (candidate) => selectPoiCandidate(candidate.candidate_id),
       onSelectCustomWaypoint: (waypoint) => selectCustomWaypoint(waypoint.waypoint_id),
       onCustomWaypointDrag: beginCustomWaypointDragPreview,
+      canPinOnRoute: () => canPinOnRoute(pendingVisit()),
       onEmptyMapClick: createExploratoryPin,
       onStatus: reportStatus,
     });

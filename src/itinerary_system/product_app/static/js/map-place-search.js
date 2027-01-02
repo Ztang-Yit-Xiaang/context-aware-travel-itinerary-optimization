@@ -14,11 +14,10 @@ export function placeSearchHtml(pending) {
         <button type="submit" class="primary">Search</button>
       </div>
     </form>
-    ${pending ? `<p><strong>${escapeHtml(pending.manual_name)}</strong> · ${pending.minutes} min
+    ${pending ? `<p><strong>${pending.minutes} min</strong>
       · ${pending.replace_id ? "Replace a visit" : "Add a visit"}</p>` : ""}
     <p id="place-status" role="status" aria-live="polite"></p>
     <div id="place-results"></div>
-    <p>Search California or click an entrance on the map.</p>
     <details>
       <summary>Quick picks</summary>
       <label class="sr-only" for="coast-visit">Choose a suggested stop</label>
@@ -45,6 +44,14 @@ export function manualPinName(pending) {
   return search.places?.length === 0 || name === pending?.manual_name ? name : null;
 }
 
+// A submitted name with no results is a request to choose its location.
+// A tap over a drawn road can place it too. Other searches still inspect roads.
+export function canPinOnRoute(pending) {
+  const { mode, placeSearch, exploratoryPin, selectionKind } = state.mapInteraction;
+  return mode === "edit" && !exploratoryPin && selectionKind !== "moving_waypoint"
+    && placeSearch?.places?.length === 0 && !!state.session && placeSearch.key === searchKey(pending);
+}
+
 export function bindPlaceSearch(editor, pending, reviewVisit) {
   const form = editor.querySelector("#place-search");
   if (!form) return;
@@ -64,13 +71,33 @@ export function bindPlaceSearch(editor, pending, reviewVisit) {
   const offer = { plan_id, day, minutes: pending?.minutes || 60, replace_id: pending?.replace_id };
   input.value = search.text;
 
+  function accessPoint(place_id) {
+    if (!current()) return;
+    const visit = {plan_id, day, place_id, replace_id: pending?.replace_id};
+    const point = state.mapConfig?.coast_visits?.[place_id];
+    if (pending && !point?.place_categories?.includes("ferry")) visit.minutes = pending.minutes;
+    void reviewVisit(visit);
+  }
+
   function draw() {
     // The panel may have been rebuilt since the request started.
     const list = editor.querySelector("#place-results");
     if (!list || !current()) return;
     const places = search.places || [];
-    editor.querySelector("#place-status").textContent = search.message || "";
+    editor.querySelector("#place-status").textContent = search.message || "Search California or choose an entrance on the map.";
     list.replaceChildren();
+    if (search.places?.length === 0 && window.matchMedia("(max-width: 820px)").matches) {
+      const locate = document.createElement("button");
+      locate.type = "button";
+      locate.id = "show-place-map";
+      locate.textContent = "Show map to place this stop";
+      locate.addEventListener("click", () => {
+        if (current() && canPinOnRoute(pending)) {
+          document.getElementById("geographic-map")?.scrollIntoView({block: "center"});
+        }
+      });
+      list.append(locate);
+    }
     for (const point of places) {
       const button = document.createElement("button");
       button.type = "button";
@@ -82,7 +109,7 @@ export function bindPlaceSearch(editor, pending, reviewVisit) {
       button.append(label, detail);
       button.addEventListener("click", () => {
         if (!current()) return;
-        if (point.place_id) void reviewVisit({plan_id, day, place_id: point.place_id, replace_id: pending?.replace_id});
+        if (point.place_id) accessPoint(point.place_id);
         else void reviewVisit({...offer, pin: {...point, note: point.source === "California State Parks"
           ? "Entry mapped by California State Parks. Check current access before visiting."
           : "Approximate map location. Check the entrance before saving."}});
@@ -118,7 +145,7 @@ export function bindPlaceSearch(editor, pending, reviewVisit) {
       if (result.session_revision !== revision || !Array.isArray(result.places)) throw new Error("place_search_changed");
       search.places = result.places;
       search.message = search.places.length ? "Choose a location to check the road."
-        : "No match. Try a shorter name, or click the map to use this name for your own stop.";
+        : "No match. Try a shorter name or tap the map to place your own stop with this name.";
     } catch {
       if (search.request === request) search.message = "Search unavailable. Try again or use the map.";
     } finally {
@@ -131,7 +158,7 @@ export function bindPlaceSearch(editor, pending, reviewVisit) {
   draw();
   form.addEventListener("submit", event => { event.preventDefault(); void submit(); });
   editor.querySelector("#coast-visit").addEventListener("change", event => {
-    if (event.target.value && current()) void reviewVisit({plan_id, day, place_id: event.target.value, replace_id: pending?.replace_id});
+    if (event.target.value) accessPoint(event.target.value);
   });
   if (pending && !search.request && !search.message && input.value.trim().length >= 2) void submit();
 }

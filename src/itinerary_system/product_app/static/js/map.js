@@ -679,6 +679,7 @@ export async function renderGeographicMap({
   onSelectInterest = () => {},
   onSelectCustomWaypoint = () => {},
   onCustomWaypointDrag = () => {},
+  canPinOnRoute,
   onEmptyMapClick = () => {},
   onStatus = () => {},
 }) {
@@ -756,6 +757,7 @@ export async function renderGeographicMap({
       gapCount: 1,
       selectedGap: gap,
     }),
+    canPinOnRoute,
     onEmptyMapClick,
     onTextFallback: () => {},
     onStatus: status => reportStatus(status),

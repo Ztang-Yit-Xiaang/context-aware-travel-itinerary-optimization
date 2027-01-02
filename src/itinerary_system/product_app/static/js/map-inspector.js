@@ -277,6 +277,7 @@ function mapInspectorHtml(geography, displayedPlan) {
         ${[15,30,60,90].map(minutes => `<button type="button" data-visit-minutes="${minutes}">${minutes} min</button>`).join("")}
       </div>` : "";
     const confirmForm = confirmable && !blocked ? `<form id="confirm-map-waypoint-form" data-preview="${escapeHtml(preview.snap_preview_id)}">
+      ${preview.confirmation_required ? `<label class="snap-warning-ack"><input id="snap-warning-ack" type="checkbox" required> Use the road ${escapeHtml(Math.round(Number(preview.snap_distance_m)))} m from my pin.</label>` : ""}
       ${isRelocation ? `<p>Moving ${escapeHtml(pin.retainedName || pin.targetWaypointId)} keeps its name, role, duration and day.</p>`
         : `<label for="waypoint-name">${routeOnly ? "Waypoint label" : "Stop name"}</label>
         <input id="waypoint-name" name="waypoint-name" type="text" placeholder="${routeOnly ? "e.g. Coast Road" : "e.g. Scenic overlook"}" value="${escapeHtml(pin.placeName || "")}" minlength="1" maxlength="120" required>
@@ -301,7 +302,6 @@ function mapInspectorHtml(geography, displayedPlan) {
         </select>
       </label></div>
         </details>` : ""}`}
-      ${preview.confirmation_required ? `<label class="snap-warning-ack"><input id="snap-warning-ack" type="checkbox" required> Use the road ${escapeHtml(Math.round(Number(preview.snap_distance_m)))} m from my pin.</label>` : ""}
     </form>` : "";
     return `<section class="map-context-card exploratory" aria-labelledby="map-context-title">
       <h3 id="map-context-title">${isRelocation ? "Move a stop" : replaced ? "Replace a stop" : routeOnly ? "Add a waypoint" : pin.intent === "explore_only" ? "Explore a point" : "Add a stop"}</h3>
