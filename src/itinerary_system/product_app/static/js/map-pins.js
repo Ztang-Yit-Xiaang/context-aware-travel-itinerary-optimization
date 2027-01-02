@@ -5,6 +5,7 @@ import { $, syncMapModeButtons, toast } from "./dom.js";
 import { draftCombinationBlocker } from "./draft-rules.js";
 import { durationFromConfirmationForm, snapOperationIntent } from "./edit-labels.js";
 import { mapPlanBase } from "./map-summary.js";
+import { manualPinName } from "./map-place-search.js";
 import {
   canRunEvaluatedPreview, confirmedMapDraftState, mapEditCapability, roadCheckedPreviewCanConfirm,
 } from "./plan-view.js";
@@ -215,9 +216,9 @@ export function createMapPins({
       raw = {...raw, minutes: previous.fields?.["waypoint-duration-preferred"], replace_id: previous.replaceId};
     }
     const visit = pendingVisit();
-    if (visit && !placeName) {
-      placeName = visit.manual_name;
-      raw = {...raw, minutes: visit.minutes, replace_id: visit.replace_id};
+    if (!placeName) {
+      placeName = manualPinName(visit);
+      if (visit) raw = {...raw, minutes: visit.minutes, replace_id: visit.replace_id};
     }
     if (!visit || placeName !== visit.manual_name) state.mapInteraction.pendingVisit = null;
     state.mapInteraction.selectionKind = "exploratory";

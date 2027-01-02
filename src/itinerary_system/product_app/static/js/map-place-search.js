@@ -31,6 +31,20 @@ export function placeSearchHtml(pending) {
   </section>`;
 }
 
+function searchKey(pending) {
+  const { session_id, revision, accepted_plan_id, selected_day } = state.session;
+  return JSON.stringify([session_id, revision, accepted_plan_id, selected_day, pending]);
+}
+
+// A search term becomes a custom label only when the traveler submits it,
+// finds no matches and chooses the location. Never apply a stale chat name.
+export function manualPinName(pending) {
+  const search = state.mapInteraction.placeSearch;
+  if (!search || search.key !== searchKey(pending)) return pending?.manual_name;
+  const name = search.text.trim();
+  return search.places?.length === 0 || name === pending?.manual_name ? name : null;
+}
+
 export function bindPlaceSearch(editor, pending, reviewVisit) {
   const form = editor.querySelector("#place-search");
   if (!form) return;
@@ -38,7 +52,7 @@ export function bindPlaceSearch(editor, pending, reviewVisit) {
   const status = editor.querySelector("#place-status");
   const { session_id, revision, accepted_plan_id: plan_id, selected_day: day } = state.session;
   const interaction = state.mapInteraction;
-  const key = JSON.stringify([session_id, revision, plan_id, day, pending]);
+  const key = searchKey(pending);
   if (interaction.placeSearch?.key !== key) {
     interaction.placeSearch?.request?.abort();
     interaction.placeSearch = {key, text: pending?.manual_name || ""};
@@ -104,7 +118,7 @@ export function bindPlaceSearch(editor, pending, reviewVisit) {
       if (result.session_revision !== revision || !Array.isArray(result.places)) throw new Error("place_search_changed");
       search.places = result.places;
       search.message = search.places.length ? "Choose a location to check the road."
-        : "No match. Try a shorter name or include the town.";
+        : "No match. Try a shorter name, or click the map to use this name for your own stop.";
     } catch {
       if (search.request === request) search.message = "Search unavailable. Try again or use the map.";
     } finally {

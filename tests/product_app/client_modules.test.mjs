@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test, { afterEach } from "node:test";
 import { createClientState, state, normalizeRoute } from "../../src/itinerary_system/product_app/static/js/client-state.js";
 import { quietWorkspaceCheck } from "../../src/itinerary_system/product_app/static/js/client-api.js";
+import { bindPlaceSearch, manualPinName } from "../../src/itinerary_system/product_app/static/js/map-place-search.js";
 import { activeRenderPlan } from "../../src/itinerary_system/product_app/static/js/plan-view.js";
 import { previewCanBeAccepted } from "../../src/itinerary_system/product_app/static/js/acceptance.js";
 import {
@@ -10,6 +11,38 @@ import {
 
 // Exercise actual ES module links: no concatenated source or global state shim here.
 afterEach(() => Object.assign(state, createClientState()));
+
+test("only a submitted empty search can name a map click in the current day", () => {
+  state.session = {session_id: "a", revision: 5, accepted_plan_id: "trip", selected_day: 5};
+  const input = {addEventListener() {}};
+  const field = {querySelector: () => input, addEventListener() {}};
+  const editor = {querySelector: () => field};
+  bindPlaceSearch(editor, null);
+  const search = state.mapInteraction.placeSearch;
+  search.text = "  Trail meetup  ";
+  assert.equal(manualPinName(null), null);
+  search.places = [{name: "Nearby trail"}];
+  assert.equal(manualPinName(null), null);
+  search.places = [];
+  assert.equal(manualPinName(null), "Trail meetup");
+  for (const [key, next] of Object.entries({session_id: "b", revision: 6, accepted_plan_id: "other", selected_day: 1})) {
+    const before = state.session[key];
+    state.session[key] = next;
+    assert.ok(!manualPinName(null));
+    state.session[key] = before;
+  }
+
+  const chat = {manual_name: "Santa Cruz", minutes: 75, replace_id: "bixby"};
+  // The editor rebinds after receiving a chat suggestion.
+  bindPlaceSearch(editor, chat);
+  assert.equal(manualPinName(chat), "Santa Cruz");
+  const handoff = state.mapInteraction.placeSearch;
+  handoff.text = "Trail meetup";
+  assert.ok(!manualPinName(chat));
+  handoff.places = [];
+  assert.equal(manualPinName(chat), "Trail meetup");
+  assert.equal(chat.manual_name, "Santa Cruz");
+});
 
 test("one route, session and preview generation are shared across browser modules", () => {
   const original = { plan_id: "a", role: "original" }, saved = { plan_id: "b" };
