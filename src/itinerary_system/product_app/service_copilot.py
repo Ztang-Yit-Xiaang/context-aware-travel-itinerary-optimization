@@ -687,6 +687,8 @@ class CopilotServiceMixin:
                     "explore_label",
                     "community_label",
                 }:
+                    if named.answer:
+                        reply = replace(reply, assistant_message=f"{named.answer} {reply.assistant_message}")
                     return reply, PreferenceEvent(visit=visit)
         reading = await read_travel_turn(self.copilot, context, history, instruction, facts, profile)
         if reading and getattr(reading, "routes", None) and not clarification and not question:

@@ -149,7 +149,10 @@ def _catalog_matches(root: Path, text: str) -> list[dict]:
 
 
 def map_query(query: str) -> str:
-    """Keep the state suffix out of substring matching (e.g. CA in Camp)."""
+    """Share query normalization between the editor and Copilot."""
+    # A generic redwood forest query is a category, not a single park.
+    if re.fullmatch(r"[红紅][木杉]森?林", query.strip()):
+        return "redwood forest"
     return normalize(re.sub(r"(?:,\s*(?:ca|california)|\s+ca)(?:,\s*usa)?\s*$", "", query, flags=re.I))
 
 

@@ -239,6 +239,8 @@ def test_map_label_search_extends_past_presets_and_never_claims_driving_access(t
         woods = search("Redwood Forest")
         assert len(woods) > 1 and all("redwood" in p["name"].casefold() for p in woods)
         assert woods[0]["kind"] == "Park entry"
+        for label in ("红杉林", "紅杉林", "红木森林"):
+            assert search(label) == woods
         assert search("Henry Cowell Redwoods State Park")[0]["latitude"] == pytest.approx(37.040105)
         assert search("MOXI")[0]["name"].startswith("MOXI ")
         assert search("Hearst Castle")[0]["place_id"] == "hearst_castle"
