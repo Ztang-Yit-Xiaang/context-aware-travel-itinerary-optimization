@@ -152,9 +152,19 @@ def rest_day_notice(parameters, found):
 
 
 def _hash(value):
+    return _planning_hashes(value)[0]
+
+
+def _planning_hashes(value, *, cells=None):
+    """Digest both the enclosing record and its actual matrix during one traversal.
+
+    Nothing survives this call. Even immediately after creation, validation
+    encodes every vertex afresh and compares both stored digests.
+    """
     # Raw planning dictionaries mix integers and floats. JSON loses that distinction
     # in JavaScript, so hash each numeric value by its exact binary64 representation.
     pack = struct.Struct(">d").pack
+    cell_digest = None
 
     def number(value):
         if not math.isfinite(value):
@@ -162,23 +172,30 @@ def _hash(value):
         return "#" + pack(value).hex()
 
     def canonical(item):
+        nonlocal cell_digest
         if isinstance(item, (list, tuple)):
             # Road vertices dominate both hashes. Keep the exact number encoding,
             # without another generator and two recursive dispatches per point.
             if len(item) == 2 and type(item[0]) is float and type(item[1]) is float:
                 return f"[{number(item[0])},{number(item[1])}]"
-            return "[" + ",".join(canonical(part) for part in item) + "]"
-        if item is None or isinstance(item, (bool, str)):
-            return json.dumps(item, ensure_ascii=False, allow_nan=False)
+            text = "[" + ",".join(canonical(part) for part in item) + "]"
+            if item is cells:
+                cell_digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
+            return text
+        if isinstance(item, str):
+            return json.encoder.encode_basestring(item)
+        if item is None or isinstance(item, bool):
+            return json.dumps(item, allow_nan=False)
         if isinstance(item, (int, float)):
             return number(float(item))
         return (
             "{"
-            + ",".join(json.dumps(key, ensure_ascii=False) + ":" + canonical(item[key]) for key in sorted(item))
+            + ",".join(json.encoder.encode_basestring(key) + ":" + canonical(item[key]) for key in sorted(item))
             + "}"
         )
 
-    return hashlib.sha256(canonical(value).encode("utf-8")).hexdigest()
+    digest = hashlib.sha256(canonical(value).encode("utf-8")).hexdigest()
+    return digest, cell_digest
 
 
 def _crosses_big_sur(geometry):
@@ -188,7 +205,11 @@ def _crosses_big_sur(geometry):
         lat, lon = point
         return lat - 35.7, 36.45 - lat, lon + 122.1, -lon - 121.2 - 0.8 * (lat - 35.7)
 
-    for a, b in zip(geometry, geometry[1:], strict=False):
+    for a, b in pairwise(geometry):
+        # A segment wholly outside any one half-plane cannot intersect.
+        # A segment with both endpoints outside on opposite sides still can.
+        if (a[0] < 35.7 and b[0] < 35.7) or (a[0] > 36.45 and b[0] > 36.45) or (a[1] < -122.1 and b[1] < -122.1):
+            continue
         low, high = 0.0, 1.0
         for first, last in zip(inequalities(a), inequalities(b), strict=True):
             delta = last - first
@@ -729,13 +750,22 @@ def _road_leg(routing, origin, destination, points, avoid_big_sur):
     )
 
 
-def _selected_road_legs(routing, edges, points, avoid_big_sur):
+def _selected_road_legs(routing, edges, points, avoid_big_sur, *, batch=None):
     # Only route selected, not-yet-verified pairs. Keep the solver and matrix
     # single-threaded, including when routes complete out of order.
     pairs = tuple(dict.fromkeys(edges))
 
     def check(pair):
-        return pair, _road_leg(routing, *pair, points, avoid_big_sur)
+        if batch is None:
+            return pair, _road_leg(routing, *pair, points, avoid_big_sur)
+        # One comparison, one router. Pairs are distinct in each pool and
+        # workers finish before the next alternative is compiled. Only a
+        # successful frozen leg can be shared. Its context belongs to the cell.
+        u, v = pair
+        key = (u, v, tuple(points[u]), tuple(points[v]), avoid_big_sur)
+        if key not in batch:
+            batch[key] = _road_leg(routing, u, v, points, avoid_big_sur)
+        return pair, batch[key]
 
     if len(pairs) < 2 or not isinstance(routing, ORSRuntimeRoutingService):
         yield from map(check, pairs)
@@ -785,12 +815,14 @@ def road_table_requests(ids):
 
 
 def _matrix_record(matrix):
-    # The JSON round trip below already detaches every vertex from the frozen
-    # matrix and converts tuples to wire lists. Don't deep-copy them first.
+    # Only geometry is nested. Detach it as wire lists without formatting
+    # and parsing every coordinate as decimal text.
     names = [field.name for field in fields(RouteMatrixCell)]
     cells = [{name: getattr(cell, name) for name in names} for _, cell in sorted(matrix.cells.items())]
+    for cell in cells:
+        cell["geometry"] = [list(point) for point in cell["geometry"]]
     digest = _hash(cells)
-    record = {
+    return {
         "matrix_id": "route_matrix_" + digest[:16],
         "context_snapshot_id": matrix.context_snapshot_id,
         "entity_ids": list(matrix.entity_ids),
@@ -798,7 +830,6 @@ def _matrix_record(matrix):
         "source_bundle_id": "route_bundle_" + digest[:16],
         "source_content_sha256": digest,
     }
-    return json.loads(json.dumps(record, allow_nan=False))
 
 
 def _verify_map_visits(requested, parameters, plan, bundle, *, restoring_accepted=False):
@@ -972,8 +1003,13 @@ def validate_planning_bundle(parent, bundle, *, check_age=True, restoring_accept
     from .draft_compiler import _plan_artifact, _route_matrix
 
     payload = {k: v for k, v in bundle.items() if k != "content_hash"}
+    matrix_record = bundle.get("route_matrix")
+    if not isinstance(matrix_record, dict) or not isinstance(matrix_record.get("cells"), list):
+        raise WorkspaceError("trip_planning_evidence_mismatch", 409)
+    cells = matrix_record["cells"]
+    content_hash, matrix_hash = _planning_hashes(payload, cells=cells)
     if (
-        bundle.get("content_hash") != _hash(payload)
+        bundle.get("content_hash") != content_hash
         or bundle["parent_plan_id"] != parent["plan_id"]
         or bundle["parent_content_hash"] != parent["content_hash"]
     ):
@@ -1111,7 +1147,7 @@ def validate_planning_bundle(parent, bundle, *, check_age=True, restoring_accept
     if getattr(parameters, "additional_yosemite_days", 0):
         _require_yosemite_access(sources)
     matrix = _route_matrix(bundle["route_matrix"])
-    if _hash(bundle["route_matrix"]["cells"]) != matrix.source_content_sha256:
+    if not matrix_hash or matrix_hash != matrix.source_content_sha256:
         raise WorkspaceError("trip_planning_route_evidence_mismatch", 409)
     config = PlanEvaluatorConfig(
         strict_routes=True,
@@ -1425,7 +1461,9 @@ def compile_trip_replan(compiler, operations, *, read_only=False, refresh_expire
                     solution = extend_yosemite_solution(solution, matrix, parameters.max_daily_drive_minutes)
                 changed = False
                 missing = (pair for day in solution["days"] for pair in _day_edges(day) if pair not in validated)
-                for pair, leg in _selected_road_legs(routing, missing, points, avoid_big_sur):
+                for pair, leg in _selected_road_legs(
+                    routing, missing, points, avoid_big_sur, batch=getattr(compiler, "comparison_legs", None)
+                ):
                     old = cells[pair].require_duration_s()
                     values = {
                         field.name: getattr(leg, field.name)
@@ -1608,8 +1646,11 @@ def compile_trip_replan(compiler, operations, *, read_only=False, refresh_expire
             }
             bundle["content_hash"] = _hash(bundle)
             checked = validate_planning_bundle(compiler.parent_plan, bundle)
-            cache.parent.mkdir(parents=True, exist_ok=True)
-            LocalStateLayout._atomic_json_write(cache, bundle)
+            # The temporary comparison cannot be accepted or restored. A
+            # traveler-requested preview always checks and persists its own evidence.
+            if getattr(compiler, "comparison_legs", None) is None:
+                cache.parent.mkdir(parents=True, exist_ok=True)
+                LocalStateLayout._atomic_json_write(cache, bundle)
     if bundle["parameters"] != record or bundle["request_id"] != "trip_request_" + identity:
         raise WorkspaceError("trip_planning_request_identity_mismatch", 409)
     # Reuse only this invocation's check of the same immutable payload. A subsequent

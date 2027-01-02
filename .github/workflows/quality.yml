@@ -40,7 +40,9 @@ jobs:
       - name: Install package and dev tools
         run: |
           python -m pip install --upgrade pip
-          pip install -e .
+          # The response fault verifier imports browser capture helpers. Install
+          # the test extra so collection cannot skip it. No Chrome download.
+          pip install -e ".[product-test]"
           pip install ruff==0.15.21 pytest coverage==7.17.0 vulture
 
       - name: Ruff format check
@@ -74,6 +76,8 @@ jobs:
             tests/product_app/test_stop_inspector_projection.py::test_real_accepted_stop_retains_canonical_inspector_data_after_restart \
             tests/product_app/test_e2e1_aggregate_runner.py \
             tests/product_app/test_e2e1_runtime_gate_coverage.py \
+            tests/product_app/test_e2e1_preview_geography_fault_verifier.py \
+            tests/product_app/test_chat_closure_session_wire.py \
             tests/product_app/test_copilot_dispatch_safety.py \
             tests/product_app/test_map_trip_planning.py \
             tests/product_app/test_trip_forecast.py \

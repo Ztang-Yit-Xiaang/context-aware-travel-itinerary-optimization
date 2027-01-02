@@ -33,6 +33,7 @@ from .copilot_answers import (
     following_visit_request,
     local_answer,
     looks_like_plan_question,
+    named_map_visit,
     preview_save_answer,
     read_travel_turn,
     recorded_question,
@@ -419,6 +420,7 @@ class CopilotServiceMixin:
                 direct = explicit_visit_change(context, message) or replacement_question(context, message)
                 brief = personal_brief(message)
                 from .choice_learning import trip_setting
+                from .openai_copilot import direct_map_reply
                 from .route_options import route_pick, route_request, suggest_routes
                 from .worship import asks_about_worship, worship_reply
 
@@ -451,6 +453,12 @@ class CopilotServiceMixin:
                     or matched_known_place(context, message, route_status="accepted_stop")
                 ):
                     interpretation, preference_event = direct, None
+                elif (
+                    direct is None
+                    and isinstance(context, CopilotContextV2)
+                    and (local := direct_map_reply(context, message))
+                ):
+                    interpretation, preference_event = local, None
                 elif self.copilot.provider_name == "openai":
                     public_stops = None
                     if asks_about_worship(message):
@@ -657,6 +665,23 @@ class CopilotServiceMixin:
                 return self._with_recorded_answer(question, lead, relative), None
             instruction = request
             facts["answered_trip_question"] = lead.assistant_message
+        if isinstance(context, CopilotContextV2) and not batch and not question and clarification is None:
+            # A traveler can choose an entrance in the editor. Only a label
+            # grounded on the local map can avoid the general dialogue reader.
+            if named := named_map_visit(context, history, message):
+                reply, visit = await run_blocking_to_completion(
+                    self._dialogue_visit,
+                    session,
+                    view,
+                    context,
+                    profile,
+                    facts,
+                    named,
+                    bool(re.search(r"[一-鿿]", message)),
+                    map_only=True,
+                )
+                if visit and visit.place_id in {"map_label", "park_entry", "map_search", "explore_label"}:
+                    return reply, PreferenceEvent(visit=visit)
         reading = await read_travel_turn(self.copilot, context, history, instruction, facts, profile)
         if reading and getattr(reading, "routes", None) and not clarification and not question:
             from .route_options import grounded_request, suggest_routes
@@ -990,7 +1015,7 @@ class CopilotServiceMixin:
         )
         return answer, PreferenceEvent(visit=offer) if offer else None
 
-    def _dialogue_visit(self, session, view, context, profile, facts, reading, zh, discovery=None):
+    def _dialogue_visit(self, session, view, context, profile, facts, reading, zh, discovery=None, *, map_only=False):
         """Resolve model-supplied names only to points from a trusted map source."""
         from .service_places import COAST_VISITS, map_visit_key, map_visit_minutes
 
@@ -1057,12 +1082,12 @@ class CopilotServiceMixin:
                 )
                 if day is None:
                     day = last.day
-            if not match:
+            if not match and not map_only:
                 places = self.statewide_poi_search(session, query=query, limit=12)["places"]
                 exact = [p for p in places if query.casefold() in {v.casefold() for v in [p["name"], *p["aliases"]]}]
                 if len(exact) == 1:
                     match = exact[0]
-            if not match:
+            if not match and not map_only:
                 # A named destination may be far from the selected stop. Consult
                 # the same trusted inventory as Explore before asking for a pin.
                 from .interest_regions import load_exploration_catalog
@@ -1085,6 +1110,10 @@ class CopilotServiceMixin:
                 except MapIndexError:
                     pass  # The existing web and manual paths still work.
                 exact = [p for p in labels if normalize(p["name"]) == normalize(query) or p["source"] == "Explore"]
+                # A partial name (e.g. "a museum") still needs intent resolution.
+                # The map also supports translated labels and named forests.
+                if map_only and not exact and not re.search(r"[一-鿿]| forests?$", query, re.I):
+                    labels = []
                 if len(exact) == 1:
                     label = exact[0]
                     match = {
@@ -1096,7 +1125,7 @@ class CopilotServiceMixin:
                         "name": label["name"],
                         "display_coordinate": {k: label[k] for k in ("latitude", "longitude")},
                     }
-            if not match and (day or context.selected_day) in context.allowed_days:
+            if not match and not map_only and (day or context.selected_day) in context.allowed_days:
                 picks = self._nearby_picks(session, view, context, profile, day or context.selected_day, 25)
                 matches = [
                     p for p in (picks or {}).get("poi_predictions", []) if p["name"].casefold() == query.casefold()

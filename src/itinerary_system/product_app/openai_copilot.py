@@ -426,7 +426,7 @@ class OpenAICopilotAdapter:
             return validate_copilot_interpretation(
                 context=context, interpretation=guard_contextual_output(context, contextual)
             )
-        draft_guidance = _draft_point_removal_guidance(context, message)
+        draft_guidance = _waypoint_instructions(context) if _DRAFT_POINT_REMOVAL_REQUEST.search(message) else None
         if draft_guidance is not None:
             return validate_copilot_interpretation(
                 context=context,
@@ -829,9 +829,24 @@ def _canonical_assistant_copy(interpretation: CopilotInterpretationV1) -> str:
     return "Copilot could not prepare a safe typed suggestion. No application state changed."
 
 
-def _draft_point_removal_guidance(context: CopilotContextV1, message: str) -> CopilotInterpretationV1 | None:
-    if not _DRAFT_POINT_REMOVAL_REQUEST.search(message):
+def direct_map_reply(context: CopilotContextV2, message: str) -> CopilotInterpretationV1 | None:
+    """Ground a complete request in the current map before the travel reader runs."""
+    text = " ".join(message.casefold().split()).rstrip("。.!！")
+    if context.draft_operations:
+        if re.fullmatch(
+            r"(?:please )?(?:remove|delete|undo) (?:the |my |this )?(?:added|draft|staged|custom|route) (?:point|stop|waypoint)"
+            r"|[请請]?(?:帮我|幫我)?(?:[删刪]除|[删刪]掉|移除|去掉)(?:[刚剛]才?添?加|新加|草稿[里裡])的(?:地[点點]|[点點]|途[经經][点點])",
+            text,
+        ):
+            return _waypoint_instructions(context, zh=bool(re.search(r"[一-鿿]", text)))
         return None
+    match = re.fullmatch(r"(?:i|we) want to (?:go to|visit) (.+)", text)
+    if match is not None:
+        return _accepted_stop_inclusion(context, text, exact_name=match[1])
+    return None
+
+
+def _waypoint_instructions(context: CopilotContextV1, *, zh: bool = False) -> CopilotInterpretationV1 | None:
     if not any(
         isinstance(operation, dict) and operation.get("type") in _MAP_DRAFT_OPERATION_TYPES
         for operation in context.draft_operations
@@ -840,7 +855,9 @@ def _draft_point_removal_guidance(context: CopilotContextV1, message: str) -> Co
     return CopilotInterpretationV1(
         state="unsupported",
         assistant_message=(
-            "The added point is still a staged draft. Select it and choose Remove this draft waypoint. "
+            "這個地點還沒儲存。請在地圖上點選它，再按 Remove this draft waypoint。如果移動過，請先按 Undo move。原行程沒有改動。"
+            if zh
+            else "The added point is still a staged draft. Select it and choose Remove this draft waypoint. "
             "If you moved it, choose Undo move first. Undo latest draft in the map bar also "
             "reverses one step at a time. Your accepted trip is unchanged."
         ),
@@ -872,7 +889,9 @@ def _named_days(message: str) -> set[int]:
     return days
 
 
-def _accepted_stop_inclusion(context: CopilotContextV1, message: str) -> CopilotInterpretationV1 | None:
+def _accepted_stop_inclusion(
+    context: CopilotContextV1, message: str, *, exact_name: str | None = None
+) -> CopilotInterpretationV1 | None:
     if (
         is_stop_removal_request(message)
         or is_stop_replacement_request(message)
@@ -881,6 +900,10 @@ def _accepted_stop_inclusion(context: CopilotContextV1, message: str) -> Copilot
         return None
     place = matched_known_place(context, message)
     if place is None or place.get("route_status") != "accepted_stop":
+        return None
+    if exact_name is not None and not any(
+        exact_name == " ".join(name.casefold().split()) for name in (place["name"], *place["aliases"])
+    ):
         return None
     stop_id = str(place["place_id"])
     if stop_id not in context.allowed_stop_ids:

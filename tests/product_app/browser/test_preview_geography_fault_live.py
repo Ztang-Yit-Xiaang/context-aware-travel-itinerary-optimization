@@ -33,10 +33,8 @@ from itinerary_system.product_app.map_transport import pack_map_lines
 
 BASE_URL = os.environ.get("PRODUCT_E2E_BASE_URL")
 RELATIVE = "src/itinerary_system/product_app/api.py"
-ANCHOR = """                return {"proposal": proposal, "session": session.public_dict()}
-
-        try:
-            response = await asyncio.to_thread(publish_result)"""
+ANCHOR = """            response = await asyncio.to_thread(publish_result)
+        except asyncio.CancelledError:"""
 
 
 def fault_source(before, kind):
@@ -44,10 +42,7 @@ def fault_source(before, kind):
     newline = "\r\n" if "\r\n" in before else "\n"
     anchor = ANCHOR.replace("\n", newline)
     assert kind in {"missing", "foreign"} and before.count(anchor) == 1
-    replacement = """                return {"proposal": proposal, "session": session.public_dict()}
-
-        try:
-            canonical = await asyncio.to_thread(publish_result)
+    replacement = """            canonical = await asyncio.to_thread(publish_result)
             # Declared disposable response-only fault AFTER real publication.
             from pathlib import Path as FaultPath
             wire = json.loads(json.dumps(canonical, allow_nan=False))
@@ -59,7 +54,8 @@ def fault_source(before, kind):
             FaultPath(__file__).resolve().parents[3].joinpath("geography_fault_boundary.json").write_text(
                 json.dumps({"canonical": canonical, "wire": wire}, ensure_ascii=False, allow_nan=False, sort_keys=True),
                 encoding="utf-8")
-            response = wire"""
+            response = wire
+        except asyncio.CancelledError:"""
     geometry = (
         "None"
         if kind == "missing"

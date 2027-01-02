@@ -16,10 +16,8 @@ CASES = ("missing", "foreign")
 TEST = "test_real_eligible_child_with_bad_geography_is_blocked_without_parent_or_draft_loss"
 BASE_URL = "http://127.0.0.1:8127"
 RELATIVE = "src/itinerary_system/product_app/api.py"
-ANCHOR = """                return {"proposal": proposal, "session": session.public_dict()}
-
-        try:
-            response = await asyncio.to_thread(publish_result)"""
+ANCHOR = """            response = await asyncio.to_thread(publish_result)
+        except asyncio.CancelledError:"""
 
 
 def require(condition, reason):
@@ -45,10 +43,7 @@ def patch_contract(value, original):
         ),
         "patch_scope_invalid",
     )
-    replacement = """                return {"proposal": proposal, "session": session.public_dict()}
-
-        try:
-            canonical = await asyncio.to_thread(publish_result)
+    replacement = """            canonical = await asyncio.to_thread(publish_result)
             # Declared disposable response-only fault AFTER real publication.
             from pathlib import Path as FaultPath
             wire = json.loads(json.dumps(canonical, allow_nan=False))
@@ -60,7 +55,8 @@ def patch_contract(value, original):
             FaultPath(__file__).resolve().parents[3].joinpath("geography_fault_boundary.json").write_text(
                 json.dumps({"canonical": canonical, "wire": wire}, ensure_ascii=False, allow_nan=False, sort_keys=True),
                 encoding="utf-8")
-            response = wire"""
+            response = wire
+        except asyncio.CancelledError:"""
     expression = (
         "None"
         if kind == "missing"

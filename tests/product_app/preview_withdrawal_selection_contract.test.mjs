@@ -225,6 +225,8 @@ test("the pin editor offers draft confirmation only for a road-checked position"
   assert.match(html, /id="waypoint-name"/);
   assert.match(html, /data-visit-minutes="30"/);
   assert.match(html, /id="snap-warning-ack" type="checkbox" required/);
+  assert.ok(html.indexOf('id="snap-warning-ack"') < html.indexOf('id="waypoint-name"'),
+    "the required road confirmation must appear before the long, scrollable visit fields");
   assert.match(html, /form="confirm-map-waypoint-form">Add to draft/);
   assert.doesNotMatch(html, /name="pin-scope"/, "a road warning cannot be bypassed by replanning");
   preview.selected_access_point.source = "openrouteservice";

@@ -902,6 +902,7 @@ def _compare(compiler, bundle, old, request, pool, stamp, readings, explore=Fals
         probe.planning_state_root = Path(scratch)
         # The versions compared here read the same official pages; they share one read.
         probe.official_source_batch = {}
+        probe.comparison_legs = {}
         options = []
         nearby = 0
         reason = None

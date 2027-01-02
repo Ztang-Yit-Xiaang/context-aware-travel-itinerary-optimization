@@ -126,8 +126,9 @@ def retry_app(tmp_path_factory):
             app,
             host="127.0.0.1",
             port=port,
-            log_level="error",
-            access_log=False,
+            # This server shares the pytest process. Preserve the handlers
+            # and level of uvicorn.error for subsequent preview diagnostics.
+            log_config=None,
             timeout_keep_alive=1,
             timeout_graceful_shutdown=5,
         )
@@ -158,6 +159,7 @@ def chromium():
             browser = runtime.chromium.launch(
                 headless=True,
                 executable_path=str(installed) if installed else None,
+                channel=None if installed or Path(runtime.chromium.executable_path).is_file() else "chrome",
                 args=["--disable-background-networking", "--disable-component-update"],
             )
         except Error as error:

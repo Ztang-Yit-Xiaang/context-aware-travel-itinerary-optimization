@@ -17,6 +17,8 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
+from pydantic_core import from_json
+
 from ..plans.repository import PlanRepository, PlanRepositoryConflict, _plan_from_record
 from .models import utc_now
 from .persistence import LocalStateLayout, StateFileLock, StateLockTimeoutError
@@ -873,9 +875,12 @@ class AcceptanceStore:
 def _snapshot_payload(path: Path) -> tuple[Any, bytes]:
     try:
         raw = path.read_bytes()
-        payload = json.loads(raw.decode("utf-8"))
+        # The accepted route can contain the same road in a matrix and in
+        # GeoJSON. Decode the original bytes directly. Each reader still gets
+        # its own full-precision tree and verifies the digest of those bytes.
+        payload = from_json(raw, allow_inf_nan=False, cache_strings="keys")
         if isinstance(payload, dict) and payload.get("schema_version") == _COMPRESSED_SNAPSHOT:
-            payload = json.loads(_unpack_snapshot(payload).decode("utf-8"))
+            payload = from_json(_unpack_snapshot(payload), allow_inf_nan=False, cache_strings="keys")
         return payload, hashlib.sha256(raw).digest()
     except (OSError, ValueError, TypeError, RecursionError, zlib.error):
         raise AcceptanceError("acceptance_snapshot_invalid") from None

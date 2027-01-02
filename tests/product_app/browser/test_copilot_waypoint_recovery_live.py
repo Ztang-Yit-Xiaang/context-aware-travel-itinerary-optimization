@@ -193,7 +193,7 @@ def test_latest_map_waypoint_can_be_removed_and_short_stop_name_is_canonicalized
         page.locator(".textual-map-alternative summary").click()
         waypoint = page.locator(f'[data-draft-waypoint="{waypoint_id}"]')
         expect(waypoint).to_be_visible(timeout=30_000)
-        expect(page.locator(".draft-bar strong")).to_have_text("1 draft change")
+        expect(page.locator(".draft-bar strong")).to_have_text("1 unsaved change")
         expect(page.locator(".map-stage")).to_have_attribute(
             "data-rendered-map-plan-id", accepted_plan_id, timeout=30_000
         )
@@ -225,7 +225,7 @@ def test_latest_map_waypoint_can_be_removed_and_short_stop_name_is_canonicalized
         undo_payload = undo_response.json()
         assert undo_payload["undone"]["operation_id"] == operation["operation_id"]
         assert undo_payload["session"]["draft"] == []
-        expect(page.locator(".draft-bar strong")).to_have_text("0 draft changes")
+        expect(page.locator(".draft-bar strong")).to_have_text("0 unsaved changes")
         expect(page.locator(f'[data-draft-waypoint="{waypoint_id}"]')).to_have_count(0)
         expect(page.locator(".map-stage")).to_have_attribute(
             "data-rendered-map-plan-id", accepted_plan_id, timeout=30_000
@@ -265,15 +265,16 @@ def test_latest_map_waypoint_can_be_removed_and_short_stop_name_is_canonicalized
         _write_json(
             evidence_dir / "llm_io.json",
             {
-                "provider_call_count": 0,
+                "expected_provider_call_count": 0,
                 "llm_input": None,
                 "llm_output": None,
                 "reason": (
-                    "Both prompts are handled by deterministic server guards before the OpenAI provider boundary."
+                    "Browser checks UI and session responses. The API test below separately checks zero dispatches."
                 ),
                 "verification_tests": [
-                    "test_draft_point_removal_guidance_runs_before_provider_call",
-                    "test_shortened_accepted_stop_name_is_canonicalized_before_provider_call",
+                    "test_live_map_requests_consult_the_current_waypoint_and_stop_before_dispatch",
+                    "test_staged_point_removal_returns_specific_undo_guidance_without_provider_call",
+                    "test_human_bixby_inclusion_resolves_to_exact_accepted_stop_without_provider_call",
                 ],
             },
         )

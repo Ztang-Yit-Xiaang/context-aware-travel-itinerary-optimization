@@ -209,6 +209,37 @@ for (const [name, stops, days, expected] of [
   });
 }
 
+test("Show on map opens the stop without a background Explore that can race Compare", async () => {
+  for (const [route, action, saved, enabled] of [
+    ["/app/itinerary", "Show on map", true, false],
+    ["/app/itinerary", "Show on map", false, true],
+    ["/app/map", "Show on map", true, true],
+    ["/app/itinerary", "Explore nearby", true, true],
+  ]) {
+    const reply = conversation("Keep Stearns Wharf.");
+    reply.turns[0].interpretation = {state:"answered", intents:[], highlights:{stop_ids:["stearns"],day_ids:[6]}};
+    const actions = [];
+    const h = harness(state => ({session:structuredClone(state.session), conversation:reply}), undefined, {
+      selectContext: async patch => {
+        if (saved) Object.assign(h.state.session, patch);
+        return saved;
+      },
+      navigate: url => actions.push([url,h.state.interestRegions.enabled]),
+      exploreAnswer: () => actions.push("nearby"),
+    });
+    Object.assign(h.state, {route, interestRegions:{enabled:true, radiusKm:12},
+      acceptedTimeline:[{day:6, stops:[{id:"stearns"}]}]});
+    h.state.workspace.timeline = h.state.acceptedTimeline;
+    Object.assign(h.state.session, {selected_day:1, selected_stop_id:"bridge", draft:[]});
+    assert.ok(await h.controller.restore({announce:false}));
+    const button = descendants(h.element("#conversation")).find(node => node.textContent === action);
+    assert.ok(button && !button.disabled);
+    await button.listeners.click();
+    assert.deepEqual(actions, saved ? [["/app/map",enabled], ...(action === "Explore nearby" ? ["nearby"] : [])] : []);
+    assert.deepEqual(h.state.interestRegions, {enabled,radiusKm:12});
+  }
+});
+
 test("Show on map follows the visible preview when the saved stop is on a different day", async () => {
   const reply = conversation("Forecast in the preview");
   reply.turns[0].interpretation = { state: "answered", intents: [], highlights: { stop_ids: ["observatory"], day_ids: [3] } };

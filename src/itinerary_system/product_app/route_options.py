@@ -323,20 +323,23 @@ def _compare(compiler, bundle, pool, target, keep, one_only):
         probe = copy(compiler)
         probe.planning_state_root = Path(scratch)
         probe.official_source_batch = {}
+        probe.comparison_legs = {}
         reason = None
+        paused = False
 
         def check(visits, lock):
-            nonlocal reason
+            nonlocal reason, paused
             identity = tuple((v["day"], v["place_id"]) for v in visits), lock
-            if identity in seen or len(seen) >= 6 or time.monotonic() - start > 40:
+            if paused or identity in seen or len(seen) >= 6 or time.monotonic() - start > 40:
                 return None
             seen.add(identity)
             params = _parameters(bundle, visits, lock)
             try:
                 result = checked._evaluate(probe, params)
             except WorkspaceError as exc:
-                if checked.routing_paused(exc):
-                    raise
+                # Don't erase earlier verified choices when the next road
+                # request hits a provider limit. Stop issuing probes.
+                paused = checked.routing_paused(exc)
                 reason = exc.code
                 return None
             if result.state != "eligible":
@@ -370,7 +373,7 @@ def _compare(compiler, bundle, pool, target, keep, one_only):
                         break
                     if len(seen) >= 4:
                         break
-    return cards, reason
+    return cards, reason if paused or not cards else None
 
 
 def _explains_first(recent, cards):
@@ -458,7 +461,10 @@ def suggest_routes(compiler, session, profile, request, zh):
         cards, reason = _compare(compiler, bundle, pool, target, keep, bool(request.only_quote))
     except WorkspaceError as exc:
         cards, reason = [], exc.code
+    notice = checked.unavailable_checks(reason or "", zh)
     if not cards:
+        if notice:
+            return notice, None
         if reason and ("routing" in reason or "unavailable" in reason):
             return say(
                 "I couldn’t check the roads or access just now. Please try again later. Your trip is unchanged.",
@@ -508,4 +514,6 @@ def suggest_routes(compiler, session, profile, request, zh):
         note += evidence_note(recent, cards, setting, zh)
     if temporary:
         note += say(" This comparison won’t affect future suggestions.", " 这次选择不会影响日后的建议。")
+    if notice:
+        note += say(" I couldn’t finish checking other options. ", " 其他方案未能全部核实。") + notice
     return note + warning, PreferenceEvent(routes=routes)

@@ -807,18 +807,13 @@ def test_keep_and_chat_families_preserve_runtime_truth(tmp_path, plan_context):
                 assert held["application_json_read_at"] is None and held["release_count"] == 0
                 from scripts.verify_e2e1_vertical_slice import expanded_geography
 
-                persisted = late_conversation_race["before_undo"]["persisted_session"]
+                # Check the untouched response first. Resolve line indices against
+                # each response's own dictionary before comparing the full session.
                 held_proposal = held_payload["session"]["proposal"]
-                assert persisted == {
-                    **held_payload["session"],
-                    "proposal": {
-                        **held_proposal,
-                        "geography_plan": expanded_geography(held_proposal["geography_plan"], held_payload),
-                    },
-                }
-                assert (
-                    held_payload["session"]["draft"] == operations and held_payload["session"]["proposal"] == proposal
-                )
+                assert held_payload["session"]["draft"] == operations and held_proposal == proposal
+                held_proposal["geography_plan"] = expanded_geography(held_proposal["geography_plan"], held_payload)
+                assert held_proposal["geography_plan"] == expanded_geography(proposal["geography_plan"], payload)
+                assert held_payload["session"] == late_conversation_race["before_undo"]["persisted_session"]
             _write_json(case / "evaluation_summary.json", certificate)
             _write_json(case / "plan_diff.json", diff)
             _write_json(case / "map_render_ack.json", rendered)
