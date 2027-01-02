@@ -70,9 +70,11 @@ function mapVisitImpact(proposal, displayed, parent) {
   const longest = Number.isFinite(after) && [...dayDriving(displayed)]
     .filter(([, minutes]) => Number.isFinite(minutes))
     .sort((a, b) => b[1] - a[1] || a[0] - b[0])[0];
+  const about = delta !== null && Math.round(after) - Math.round(before) !== delta ? "About " : "";
   return {
-    driving: delta === null ? "Driving time unavailable." : delta === 0 ? "Same total driving time."
-      : `${durationLabel(Math.abs(delta))} ${delta > 0 ? "more" : "less"} driving than your saved trip.`,
+    driving: delta === null ? "Driving time unavailable." : before === after ? "Same total driving time."
+      : delta === 0 ? "About the same driving time."
+      : `${about}${durationLabel(Math.abs(delta))} ${delta > 0 ? "more" : "less"} driving than your saved trip.`,
     moreDriving: delta > 0,
     longest: longest ? `Most driving on Day ${longest[0]} · ${durationLabel(Math.round(longest[1]))} total.` : "",
     removed: skipped.length ? `No longer visiting ${skipped.join(", ")}.` : "",

@@ -24,6 +24,7 @@ from types import TracebackType
 from typing import Any, Literal
 from uuid import uuid4
 
+from ..plans.repository import replace_with_transient_retry
 from .models import DraftOperationV1, ProductSession, utc_now
 
 STATE_SCHEMA_VERSION = "product-app-state-v1"
@@ -360,16 +361,7 @@ class LocalStateLayout:
             if temporary.exists():
                 temporary.unlink()
 
-    @staticmethod
-    def _replace_with_transient_retry(source: Path, destination: Path) -> None:
-        for attempt in range(3):
-            try:
-                os.replace(source, destination)
-                return
-            except OSError as exc:
-                if getattr(exc, "winerror", None) not in {5, 32, 33} or attempt == 2:
-                    raise
-                time.sleep(0.025 * (attempt + 1))
+    _replace_with_transient_retry = staticmethod(replace_with_transient_retry)
 
     @staticmethod
     def _json_text(payload: dict[str, Any]) -> str:

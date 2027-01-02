@@ -21,8 +21,8 @@ export function appendRouteCards(group, offer, selected, chosen, zh, line, durat
     stops.forEach(stop => line(card, "strong", stop));
     const delta = item.drive - offer.drive;
     const diff = !delta ? say("Same drive time", "车程不变") : zh
-      ? (delta > 0 ? "多开 " : "少开 ") + duration(Math.abs(delta))
-      : duration(Math.abs(delta)) + (delta > 0 ? " more" : " less");
+      ? (delta > 0 ? "比当前行程多开 " : "比当前行程少开 ") + duration(Math.abs(delta))
+      : duration(Math.abs(delta)) + (delta > 0 ? " more" : " less") + " than your current trip";
     line(card, "p", duration(item.drive) + say(" driving in total · ", " 总车程 · ") + diff);
     if (item.days.length > 1 && !item.changed_nights.length) line(card, "p", say("Same overnight stays", "住宿不变"));
     for (const night of item.changed_nights) line(card, "p", say("Night ", "住宿第 ") + (zh ? night.replace(" · ", " 晚 · ") : night));

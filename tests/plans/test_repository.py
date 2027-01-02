@@ -1,7 +1,10 @@
+import json
+import os
 import tempfile
 import unittest
 from dataclasses import replace
 from pathlib import Path
+from unittest.mock import patch
 
 from itinerary_system.plans import (
     PlanNotFound,
@@ -65,6 +68,50 @@ class PlanRepositoryTests(unittest.TestCase):
 
             with self.assertRaises(PlanRepositoryConflict):
                 repository.save(changed)
+
+    def test_a_short_index_sharing_violation_retries_only_the_replace(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            repository = PlanRepository(temp_dir)
+            plan = demo_plan()
+            replace_file = os.replace
+            pending = []
+
+            def busy_once(source, target):
+                self.assertEqual(target, repository.index_path)
+                pending.append(source)
+                if len(pending) == 1:
+                    blocked = PermissionError("index open in another process")
+                    blocked.winerror = 32
+                    raise blocked
+                replace_file(source, target)
+
+            with patch.object(os, "replace", busy_once):
+                path = repository.save(plan)
+            self.assertEqual(len(pending), 2)
+            self.assertEqual(pending[0], pending[1])
+            self.assertTrue(repository.verify_hash(plan.plan_id))
+            self.assertEqual(json.loads(repository.index_path.read_text())["plans"][0]["path"], path.name)
+
+    def test_retry_after_interrupted_save_repairs_the_index_without_rewriting_the_plan(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            repository = PlanRepository(temp_dir)
+            first = demo_plan("first")
+            second = demo_plan("second")
+            repository.save(first)
+            with patch.object(os, "replace", side_effect=OSError("write failed")) as failed:
+                with self.assertRaisesRegex(OSError, "write failed"):
+                    repository.save(second)
+                failed.assert_called_once()
+            self.assertTrue(repository.verify_hash(second.plan_id))
+            with patch.object(os, "link", side_effect=AssertionError("rewrote immutable plan")):
+                repository.save(second)
+                with patch.object(os, "replace", side_effect=AssertionError("rewrote valid index")):
+                    repository.save(second)
+            rows = json.loads(repository.index_path.read_text())["plans"]
+            self.assertEqual(
+                [(r["plan_id"], r["content_hash"]) for r in rows],
+                [(p.plan_id, p.content_hash) for p in (first, second)],
+            )
 
     def test_missing_plan_raises(self):
         with tempfile.TemporaryDirectory() as temp_dir:

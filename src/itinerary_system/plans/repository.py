@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import time
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
@@ -55,6 +56,10 @@ class PlanRepository:
             existing = json.loads(path.read_text(encoding="utf-8"))
             if existing != record:
                 raise PlanRepositoryConflict(f"plan_id {plan.plan_id!r} already exists with different content")
+            # The immutable plan is linked before index publication. A retry
+            # after interruption must complete that second step too.
+            if not self._indexed(path, record["content_hash"]):
+                self._write_index()
             return path
         try:
             _write_append_only(path, _stable_json(record))
@@ -75,6 +80,17 @@ class PlanRepository:
     def _plan_path(self, plan_id: str) -> Path:
         safe_plan_id = str(plan_id).replace("/", "_").replace("\\", "_")
         return self.root / f"{safe_plan_id}.json"
+
+    def _indexed(self, path: Path, content_hash: str) -> bool:
+        try:
+            index = json.loads(self.index_path.read_text(encoding="utf-8"))
+        except (FileNotFoundError, json.JSONDecodeError):
+            return False
+        entries = index.get("plans") if isinstance(index, dict) else None
+        return isinstance(entries, list) and any(
+            isinstance(item, dict) and item.get("path") == path.name and item.get("content_hash") == content_hash
+            for item in entries
+        )
 
     def _write_index(self) -> None:
         entries: list[dict[str, Any]] = []
@@ -109,6 +125,18 @@ def _write_append_only(path: Path, content: str) -> None:
         temporary.unlink(missing_ok=True)
 
 
+def replace_with_transient_retry(source: Path, destination: Path) -> None:
+    """Retry only a brief Windows sharing violation on the same temporary file."""
+    for attempt in range(3):
+        try:
+            os.replace(source, destination)
+            return
+        except OSError as exc:
+            if getattr(exc, "winerror", None) not in {5, 32, 33} or attempt == 2:
+                raise
+            time.sleep(0.025 * (attempt + 1))
+
+
 def _atomic_replace(path: Path, content: str) -> None:
     temporary = path.parent / f".{path.name}.{uuid4().hex}.tmp"
     try:
@@ -116,7 +144,7 @@ def _atomic_replace(path: Path, content: str) -> None:
             handle.write(content)
             handle.flush()
             os.fsync(handle.fileno())
-        os.replace(temporary, path)
+        replace_with_transient_retry(temporary, path)
     finally:
         temporary.unlink(missing_ok=True)
 
