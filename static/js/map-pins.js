@@ -1,14 +1,14 @@
-import { api, apiErrorMessage } from "./client-api.js?v=3a9ea292a12fca72";
-import { state } from "./client-state.js?v=3a9ea292a12fca72";
-import { installDraftMutationSession, resetPoiDiscovery } from "./discovery-state.js?v=3a9ea292a12fca72";
-import { $, syncMapModeButtons, toast } from "./dom.js?v=3a9ea292a12fca72";
-import { draftCombinationBlocker } from "./draft-rules.js?v=3a9ea292a12fca72";
-import { durationFromConfirmationForm, snapOperationIntent } from "./edit-labels.js?v=3a9ea292a12fca72";
-import { mapPlanBase } from "./map-summary.js?v=3a9ea292a12fca72";
+import { api, apiErrorMessage } from "./client-api.js?v=d2846dd442663407";
+import { state } from "./client-state.js?v=d2846dd442663407";
+import { installDraftMutationSession, resetPoiDiscovery } from "./discovery-state.js?v=d2846dd442663407";
+import { $, syncMapModeButtons, toast } from "./dom.js?v=d2846dd442663407";
+import { draftCombinationBlocker } from "./draft-rules.js?v=d2846dd442663407";
+import { durationFromConfirmationForm, snapOperationIntent } from "./edit-labels.js?v=d2846dd442663407";
+import { mapPlanBase } from "./map-summary.js?v=d2846dd442663407";
 import {
   canRunEvaluatedPreview, confirmedMapDraftState, mapEditCapability, roadCheckedPreviewCanConfirm,
-} from "./plan-view.js?v=3a9ea292a12fca72";
-import { syncPreviewRuntimeFromSession } from "./preview-validation.js?v=3a9ea292a12fca72";
+} from "./plan-view.js?v=d2846dd442663407";
+import { syncPreviewRuntimeFromSession } from "./preview-validation.js?v=d2846dd442663407";
 
 export function createMapPins({
   copilot, navigate, renderAll, draftImpactRequestIsCurrent, loadDraftImpactPreview, selectContext,
@@ -17,7 +17,11 @@ export function createMapPins({
   function setMapInteractionMode(mode) {
     if (!["select", "edit"].includes(mode)) return;
     state.mapInteraction.mode = mode;
-    if (mode !== "edit") state.mapInteraction.pendingVisit = null;
+    if (mode !== "edit") {
+      state.mapInteraction.pendingVisit = null;
+      state.mapInteraction.placeSearch?.request?.abort();
+      state.mapInteraction.placeSearch = null;
+    }
     if (mode === "edit") {
       if (!$("#copilot-dock").hidden && window.matchMedia("(max-width: 820px)").matches) copilot.close();
       const textRoute = $(".textual-map-alternative");
@@ -179,6 +183,7 @@ export function createMapPins({
     }
     setMapInteractionMode("edit");
     if (point) createExploratoryPin({...point, ...offer}, point.name);
+    else requestAnimationFrame(() => $("#place-query")?.focus());
     $("#workspace-content").scrollTop = 0;
   }
 
@@ -202,6 +207,12 @@ export function createMapPins({
     if (state.mapInteraction.selectionKind === "moving_waypoint" && !placeName) {
       beginCustomWaypointDragPreview({ longitude, latitude, waypoint_id: state.mapInteraction.selectedWaypointId });
       return;
+    }
+    const previous = state.mapInteraction.exploratoryPin;
+    if (!placeName && previous?.placeName && !previous.targetWaypointId
+        && state.mapInteraction.snapPreview?.code === "map_snap_too_far") {
+      placeName = previous.placeName;
+      raw = {...raw, minutes: previous.fields?.["waypoint-duration-preferred"], replace_id: previous.replaceId};
     }
     const visit = pendingVisit();
     if (visit && !placeName) {

@@ -1,6 +1,6 @@
-import { addInterestAreaLayers, addInterestPointLayers } from "./interest-regions.js?v=3a9ea292a12fca72";
-import { stayDays } from "./trip-summary.js?v=3a9ea292a12fca72";
-import { canonicalJson } from "./data-integrity.js?v=3a9ea292a12fca72";
+import { addInterestAreaLayers, addInterestPointLayers } from "./interest-regions.js?v=d2846dd442663407";
+import { stayDays } from "./trip-summary.js?v=d2846dd442663407";
+import { canonicalJson } from "./data-integrity.js?v=d2846dd442663407";
 
 const EXPECTED_GEOGRAPHY_SCHEMA = "product-geography-v2";
 const EXPECTED_MAP_SCHEMA = "product-map-configuration-v2";
@@ -1563,7 +1563,7 @@ export function createGeographicMapController({
         Math.max(...interestPositions.map(point => point[0])), Math.max(...interestPositions.map(point => point[1])),
       ] : null;
       const focusedInterest = currentInterest?.poi_predictions.find(point => point.place_id === selectedInterestId);
-      const focusCoordinate = focusedInterest
+      const focusCoordinate = exploratoryPin?.placeName ? [exploratoryPin.longitude, exploratoryPin.latitude] : focusedInterest
         ? [focusedInterest.display_coordinate.longitude, focusedInterest.display_coordinate.latitude]
         : currentInterest?.required_points.find(point => point.place_id === selectedInterestId)?.coordinate;
       const focusBounds = focusCoordinate ? [focusCoordinate[0] - 0.015, focusCoordinate[1] - 0.01,
@@ -1594,6 +1594,10 @@ export function createGeographicMapController({
             } else if (card.left > canvas.left + canvas.width / 3) {
               right = Math.max(pad, Math.min(canvas.width * .65, canvas.right - card.left + 18));
             }
+          }
+          const panel = container.ownerDocument?.querySelector?.("#repair-panel:has(.exploratory)")?.getBoundingClientRect();
+          if (panel?.height && panel.left > canvas.left && panel.left < canvas.right && panel.top < canvas.bottom) {
+            right = Math.max(right, Math.min(canvas.width * .65, canvas.right - panel.left + 16));
           }
           const actions = stage.querySelector(".draft-bar:not(.is-idle)")?.getBoundingClientRect();
           const legend = stage.querySelector(".map-legend")?.getBoundingClientRect();

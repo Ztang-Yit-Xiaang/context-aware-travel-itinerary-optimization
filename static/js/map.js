@@ -1,4 +1,4 @@
-import { createGeographicMapController } from "./map-controller-v2.js?v=3a9ea292a12fca72";
+import { createGeographicMapController } from "./map-controller-v2.js?v=d2846dd442663407";
 
 // Expand this response's road table before selection, comparison or export.
 // Never share mutable GeoJSON between the original, accepted and preview plans.
@@ -694,7 +694,8 @@ export async function renderGeographicMap({
       ? {...interestViewContext, stop_id: selectedStopId || drawnView?.focusStopId}
       : interestViewContext;
   const contextKey = context => JSON.stringify([planId, plan?.content_hash, selectedDay, context !== null, selectedInterestId,
-    context?.stop_id, context?.radius_km, context?.area_mode]);
+    context?.stop_id, context?.radius_km, context?.area_mode,
+    exploratoryPin?.placeName ? [exploratoryPin.longitude, exploratoryPin.latitude] : null]);
   const requestedKey = contextKey(cameraContext);
   // A refresh hides stale estimates, but is not a new camera context. A first
   // result or changed search still gets its own bounds once evidence arrives.

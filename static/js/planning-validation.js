@@ -1,7 +1,7 @@
-import { computedStableContentHash, sameJson } from "./data-integrity.js?v=3a9ea292a12fca72";
-import { exactStringArray } from "./draft-rules.js?v=3a9ea292a12fca72";
-import { normalizeDirectCertificateRecord } from "./schedule-validation.js?v=3a9ea292a12fca72";
-import { stayDays } from "./trip-summary.js?v=3a9ea292a12fca72";
+import { computedStableContentHash, sameJson } from "./data-integrity.js?v=d2846dd442663407";
+import { exactStringArray } from "./draft-rules.js?v=d2846dd442663407";
+import { normalizeDirectCertificateRecord } from "./schedule-validation.js?v=d2846dd442663407";
+import { stayDays } from "./trip-summary.js?v=d2846dd442663407";
 
 function planningCanonicalText(value) {
   // All coordinates need the exact big-endian IEEE 754 bytes. Reuse one

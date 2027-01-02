@@ -1,5 +1,5 @@
-import { workspaceAccountScope } from "./deployment-client.js?v=3a9ea292a12fca72";
-import { createWorkspaceStorage } from "./workspace-storage.js?v=3a9ea292a12fca72";
+import { workspaceAccountScope } from "./deployment-client.js?v=d2846dd442663407";
+import { createWorkspaceStorage } from "./workspace-storage.js?v=d2846dd442663407";
 
 const SKIP_HISTORY = "Skip past preferences for this trip.\n";
 
@@ -35,6 +35,7 @@ function createClientState() {
       selectedRouteLeg: null,
       selectedWaypointId: null,
       exploratoryPin: null,
+      placeSearch: null,
       snapPreview: null,
       snapState: "idle",
     },
