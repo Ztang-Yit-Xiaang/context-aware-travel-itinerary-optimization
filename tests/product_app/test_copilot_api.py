@@ -912,6 +912,24 @@ def test_live_map_requests_consult_the_current_waypoint_and_stop_before_dispatch
     assert calls
 
 
+def test_demo_reads_the_same_map_state_before_suggesting_a_change(api) -> None:
+    from tests.product_app.test_confirmed_waypoint_api import _confirm, _preview
+
+    client, _ = api
+    session, headers = _session(client)
+    result = _message(client, session, headers, text="I want to go to Bixby Creek Bridge").json()
+    assert result["session"] == session
+    (intent,) = result["turn"]["interpretation"]["intents"]
+    assert (intent["type"], intent["target_stop_id"]) == ("keep_stop", "bixby_creek_bridge_viewpoint")
+
+    snap = _preview(client, client.app.state.product_runtime, session, headers)
+    session = _confirm(client, session, headers, snap).json()["session"]
+    result = _message(client, session, headers, text="remove the added point").json()
+    assert result["session"] == session and len(session["draft"]) == 1
+    assert "Remove this draft waypoint" in result["turn"]["assistant_message"]
+    assert not result["turn"].get("preference_event")
+
+
 def test_openai_answers_complete_trip_facts_without_sending_or_learning(api) -> None:
     from types import SimpleNamespace
 

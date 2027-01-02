@@ -1598,16 +1598,14 @@ def _visit_question_target(context, text):
     )
     if match:
         return _visit_target(context, resolve_registered_names(context, match[1] or match[2]))
-    if context.draft_operations or context.evaluated_proposal:
-        return None  # The stop could be on a different day in the preview.
     when = re.fullmatch(
         r"(?:which|what) day (?:(?:do|will) (?:we|i) (?:visit|go to)|(?:are we|am i) (?:visiting|going to)) (.+)"
         r"|(?:我[们們]?)?(?:第[几幾]|哪一?)天(?:要|[会會])?(?:去|[参參][观觀])\s*(.+)"
         r"|(.+?)(?:是|安排在|排在)(?:第[几幾]|哪一?)天",
         text,
     )
-    if not when:
-        return None
+    if not when or context.draft_operations or context.evaluated_proposal:
+        return None  # The stop could be on a different day in the preview.
     label = resolve_registered_names(context, when[1] or when[2] or when[3])
     return _visit_target(context, label, allow_selection=False)
 

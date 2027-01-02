@@ -420,6 +420,7 @@ class CopilotServiceMixin:
                 direct = explicit_visit_change(context, message) or replacement_question(context, message)
                 brief = personal_brief(message)
                 from .choice_learning import trip_setting
+                from .openai_copilot import direct_map_reply
                 from .route_options import route_pick, route_request, suggest_routes
                 from .worship import asks_about_worship, worship_reply
 
@@ -452,6 +453,12 @@ class CopilotServiceMixin:
                     or matched_known_place(context, message, route_status="accepted_stop")
                 ):
                     interpretation, preference_event = direct, None
+                elif (
+                    direct is None
+                    and isinstance(context, CopilotContextV2)
+                    and (local := direct_map_reply(context, message))
+                ):
+                    interpretation, preference_event = local, None
                 elif self.copilot.provider_name == "openai":
                     public_stops = None
                     if asks_about_worship(message):
@@ -573,11 +580,6 @@ class CopilotServiceMixin:
             keep = keep_original_request(message)
             if keep:
                 return keep, None
-            if isinstance(context, CopilotContextV2):
-                from .openai_copilot import direct_map_reply
-
-                if local := direct_map_reply(context, message):
-                    return local, None
             # The existing length parser needs no provider classification.
             # Leave follow-ups in dialogue since a prior turn may name a destination.
             if not history and (resize := duration_only_trip_request(context, message)):
