@@ -143,10 +143,14 @@ class RouteMatrixTests(unittest.TestCase):
             matrix_path = Path(temp_dir) / "production_validated_route_matrix.csv"
             report_path = Path(temp_dir) / "production_validated_route_matrix_report.json"
 
-        self.assertTrue(report.publication_ready)
-        self.assertEqual(report.road_validated_leg_count, 2)
-        self.assertTrue(matrix_path.exists())
-        self.assertTrue(report_path.exists())
+            self.assertTrue(report.publication_ready)
+            self.assertEqual(report.road_validated_leg_count, 2)
+            self.assertTrue(matrix_path.is_file())
+            self.assertTrue(report_path.is_file())
+            self.assertEqual(json.loads(report_path.read_text(encoding="utf-8")), report.to_record())
+            routes = pd.read_csv(matrix_path).set_index(["origin_id", "destination_id"])
+            self.assertEqual(len(routes), 2)
+            self.assertEqual(routes["duration_s"].to_dict(), {("start", "poi_a"): 600, ("poi_a", "end"): 1200})
 
     def test_load_route_matrix_from_cache_reads_validated_rows(self):
         with tempfile.TemporaryDirectory() as temp_dir:
