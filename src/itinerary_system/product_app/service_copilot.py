@@ -680,7 +680,15 @@ class CopilotServiceMixin:
                     bool(re.search(r"[一-鿿]", message)),
                     map_only=True,
                 )
-                if visit and visit.place_id in {"map_label", "park_entry", "map_search", "explore_label"}:
+                if visit and visit.place_id in {
+                    "map_label",
+                    "park_entry",
+                    "map_search",
+                    "explore_label",
+                    "community_label",
+                }:
+                    if named.answer:
+                        reply = replace(reply, assistant_message=f"{named.answer} {reply.assistant_message}")
                     return reply, PreferenceEvent(visit=visit)
         reading = await read_travel_turn(self.copilot, context, history, instruction, facts, profile)
         if reading and getattr(reading, "routes", None) and not clarification and not question:
@@ -1103,13 +1111,14 @@ class CopilotServiceMixin:
             if not match:
                 # Use an exact public label for review. Never treat a fuzzy
                 # or ambiguous hit as the user's choice of a particular pin.
-                from .map_search import MapIndexError, normalize, search_map
+                from .map_search import MapIndexError, map_query, normalize, search_map
 
                 try:
                     labels = search_map(self.registry.repository_root, query)
                 except MapIndexError:
                     pass  # The existing web and manual paths still work.
-                exact = [p for p in labels if normalize(p["name"]) == normalize(query) or p["source"] == "Explore"]
+                requested_name = map_query(query)
+                exact = [p for p in labels if normalize(p["name"]) == requested_name or p["source"] == "Explore"]
                 # A partial name (e.g. "a museum") still needs intent resolution.
                 # The map also supports translated labels and named forests.
                 if map_only and not exact and not re.search(r"[一-鿿]| forests?$", query, re.I):
@@ -1119,6 +1128,7 @@ class CopilotServiceMixin:
                     match = {
                         "place_id": {
                             "OpenStreetMap": "map_label",
+                            "U.S. Census Bureau": "community_label",
                             "California State Parks": "park_entry",
                             "Explore": "explore_label",
                         }[label["source"]],
@@ -1263,6 +1273,12 @@ class CopilotServiceMixin:
             text = f"Day {day} · {point['name']} · {minutes} min · {action}. {point['note']} Review the route before saving."
         if key == "park_entry":
             text += " 入口資料來自 California State Parks。" if zh else " Entry mapped by California State Parks."
+        elif key == "community_label":
+            text += (
+                " 這是美國人口普查局提供的社區參考點。"
+                if zh
+                else " Approximate community location from the U.S. Census Bureau."
+            )
         elif key == "map_label":
             text += " © OpenStreetMap contributors"
         return answered(context, text, day_ids=[day]), event

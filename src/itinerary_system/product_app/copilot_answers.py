@@ -2048,30 +2048,54 @@ def named_map_visit(context, history, message):
     if context.draft_operations or context.evaluated_proposal:
         return None
     text = " ".join(message.strip().rstrip("。.!！").split())
-    if re.search(r"[?？]|\b(?:if|unless|before|after|avoid|keep|not|don't)\b|如果|假如|不要|[吗嗎]", text, re.I):
-        return None
     day = _question_day(context, text)
     text, count = re.subn(rf"\b(?:(?:on|to) )?{_DAY}\b|{_ZH_DAY}的?", " ", text, flags=re.I)
     if count and (count > 1 or day not in context.allowed_days):
         return None
     text = " ".join(text.strip(",，:： ").split())
+    # Only a request to try a visit can use a map offer. Advice, conditions
+    # and compound questions still need the full dialogue reader.
+    question = re.fullmatch(
+        r"(?:(?:can|could) (?:we|i|you) (?:please )?|(?:我[们們]?)?(?:可以|能不能|能)\s*)"
+        r"(.+?)\s*[吗嗎]?[?？]?",
+        text,
+        re.I,
+    )
+    if question:
+        text = question[1]
+    if re.search(r"[?？]|\b(?:if|unless|before|after|avoid|keep|not|don't)\b|如果|假如|不要|[吗嗎]", text, re.I):
+        return None
     add = re.fullmatch(
-        r"(?:(?:please |(?:i|we) want to )?(?:add |visit |go to |stop at )|"
+        r"(?:(?:please |(?:i|we)(?: want| would like|['’]d like) to )?"
+        r"(?:add (?:a stop (?:in|at) )?|fit in |visit |go to |stop at )|"
         r"(?:[请請]|我想|帮我|幫我)?(?:加一站|加上|添加|增加|想去|去)\s*)(.+)",
         text,
         re.I,
     )
     if add and (not replacement_focus(context, history) or re.search(r"\badd\b|加", text, re.I)):
         name, minutes = _visit_length(add[1].strip())
+        name, walk = re.subn(r"\s*(?:走一?走|散散?步| for a walk)$", "", name, flags=re.I)
         if not 2 <= len(name) <= 120 or _visit_target(context, name):
             return None
+        lead = ""
+        zh = re.search(r"[一-鿿]", message)
+        if walk:
+            lead = (
+                "地圖會檢查開車路線，請把步行時間算進停留時間。"
+                if zh
+                else "Include walking time in your stop. The map checks the drive."
+            )
+        elif question:
+            lead = (
+                "可以先在地圖上檢查時間是否足夠。" if zh else "Let's check whether it fits before changing your trip."
+            )
         request = TravelTurn(
             action="add_visit",
             place_name=name,
             minutes=minutes,
             destination_day=day,
             target_stop_id=None,
-            answer="",
+            answer=lead,
             stop_ids=[],
             day_ids=[],
             tastes=[],
@@ -2080,6 +2104,8 @@ def named_map_visit(context, history, message):
             another=False,
         )
     else:
+        if question:
+            return None
         request = demo_visit_turn(context, history, text)
         if not request or request.action != "replace_visit":
             return None

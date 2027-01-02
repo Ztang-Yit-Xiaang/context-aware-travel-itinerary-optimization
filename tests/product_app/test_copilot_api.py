@@ -821,6 +821,20 @@ def test_a_named_city_or_park_uses_the_editor_without_an_entrance_round_trip(api
     session, headers = _session(client)
     for text, day, minutes, replace_id, name in (
         ("I want to go to Santa Cruz.", session["selected_day"], 60, None, "Santa Cruz"),
+        ("Could we go to San Diego?", session["selected_day"], 60, None, "San Diego"),
+        (
+            "Can we fit in Natural Bridges State Beach?",
+            session["selected_day"],
+            60,
+            None,
+            "Natural Bridges State Beach",
+        ),
+        ("Can we visit Santa Cruz on day 5 for 75 minutes?", 5, 75, None, "Santa Cruz"),
+        ("第七天可以去聖地牙哥嗎？", 7, 60, None, "聖地牙哥"),
+        ("想去红杉林走一走", session["selected_day"], 60, None, "红杉林"),
+        ("我想去 Aptos, CA 散散步", session["selected_day"], 60, None, "Aptos"),
+        ("I'd like to go to Redwood Forest.", session["selected_day"], 60, None, "Redwood Forest"),
+        ("Add a stop in Capitola.", session["selected_day"], 60, None, "Capitola"),
         ("第五天别去 Bixby 了，改去 Santa Cruz，想停留 75 分钟。", 5, 75, target, "Santa Cruz"),
         ("Replace Bixby on Day 5 with Redwood Forest for 90 minutes.", 5, 90, target, "Redwood Forest"),
         ("Visit Santa Cruz instead for 90 minutes.", 5, 90, target, "Santa Cruz"),
@@ -839,9 +853,21 @@ def test_a_named_city_or_park_uses_the_editor_without_an_entrance_round_trip(api
         if name in {"Redwood Forest", "Santa Cruz", "San Diego"}:
             assert visit["place_id"] == "map_search" and not visit.get("pin")
         assert not any(event.get(k) for k in ("signals", "interests", "reaction"))
+        if name == "红杉林":
+            assert visit["place_id"] == "map_search" and not visit.get("pin")
+        if text.endswith(("散散步", "走一走")):
+            assert "步行" in result["turn"]["assistant_message"]
+        if text.startswith(("Can we", "Could we")):
+            assert "check" in result["turn"]["assistant_message"].lower()
 
     for text in (
         "Should I visit Santa Cruz on Day 5?",
+        "Could we go to Santa Cruz without changing the hotel?",
+        "Can we visit Santa Cruz and skip Stanford?",
+        "Can we visit Santa Cruz if it rains?",
+        "能不能去圣塔克鲁兹，还要省下两个小时？",
+        "可以去紅杉林嗎？如果下雨就不要去了。",
+        "可以去圣迭戈还是该去圣塔克鲁兹？",
         "Add Santa Cruz to Day 5 if we have time.",
         "Add San Diego on Day 6 and skip Stearns Wharf.",
         "第四天别去 Bixby 了，改去 Santa Cruz",  # wrong day

@@ -22,7 +22,7 @@ def normalize(text: str) -> str:
 _INDEX_DIR = "configs/product_poi_catalogs/california_statewide"
 _GUARD = Lock()
 _MAX_BYTES = 40 * 1024 * 1024
-_TOWNS = {"city", "town", "village"}
+_TOWNS = {"city", "town", "village", "census community"}
 _PARKS = {"park", "national park", "protected area", "nature reserve"}
 _WOODS = {"wood", "forest"} | _PARKS
 
@@ -119,10 +119,14 @@ def _matches(data: bytes, entries: tuple, text: str):
             not label.startswith(text),
             not all(word in label for word in terms),
             kind not in _TOWNS | _PARKS,
+            kind == "census community",
             len(label),
             name,
         )
-        yield rank, name, kind, near, int(lon) / 100000, int(lat) / 100000, "OpenStreetMap"
+        source = "OpenStreetMap"
+        if kind == "census community":
+            kind, source = "community", "U.S. Census Bureau"
+        yield rank, name, kind, near, int(lon) / 100000, int(lat) / 100000, source
 
 
 def _catalog_matches(root: Path, text: str) -> list[dict]:
@@ -144,9 +148,17 @@ def _catalog_matches(root: Path, text: str) -> list[dict]:
     ]
 
 
+def map_query(query: str) -> str:
+    """Share query normalization between the editor and Copilot."""
+    # A generic redwood forest query is a category, not a single park.
+    if re.fullmatch(r"[红紅][木杉]森?林", query.strip()):
+        return "redwood forest"
+    return normalize(re.sub(r"(?:,\s*(?:ca|california)|\s+ca)(?:,\s*usa)?\s*$", "", query, flags=re.I))
+
+
 def search_map(root: Path, query: str) -> list[dict]:
     """Return label locations only. The snap and draft APIs still evaluate the pin."""
-    text = normalize(re.sub(r",\s*(?:ca|california)(?:,\s*usa)?\s*$", "", query, flags=re.I))
+    text = map_query(query)
     if len(text.replace(" ", "")) < 2:
         return []
     try:

@@ -7,6 +7,7 @@ No address/person metadata, tags or geometry are shipped with the labels.
 from __future__ import annotations
 
 import argparse
+import csv
 import gzip
 import hashlib
 import json
@@ -127,6 +128,30 @@ def _extract(pbf):
                 yield *label, lon, lat
 
 
+_PLACES = "https://www2.census.gov/geo/docs/maps-data/data/gazetteer/2026_Gazetteer/2026_gaz_place_06.txt"
+_PLACES_SHA256 = "5b6b6d1c6c4be364b22b583e18157dc2a338bead635f6a5cd6627ca058b446cd"
+
+
+def _communities(points, gazetteer):
+    """Fill gaps for census-designated places without replacing mapped towns."""
+    data = gazetteer.read_bytes()
+    if hashlib.sha256(data).hexdigest() != _PLACES_SHA256:
+        raise ValueError(f"Expected the California Places file from {_PLACES}")
+    locations = defaultdict(list)
+    for name, kind, _, x, y in points:
+        if kind in {"city", "town", "village", "hamlet", "suburb", "neighbourhood", "locality", "quarter"}:
+            locations[normalize(name)].append((x, y))
+    for row in csv.DictReader(data.decode("utf-8").splitlines(), delimiter="|"):
+        if not row["NAME"].endswith(" CDP"):
+            continue
+        name = row["NAME"].removesuffix(" CDP")
+        x, y = float(row["INTPTLONG"]), float(row["INTPTLAT"])
+        # A named town and its statistical area can have different centers.
+        # Merge within ~20 km for label discovery only, never for road checks.
+        if not any(math.hypot(0.8 * (lon - x), lat - y) < 0.18 for lon, lat in locations[normalize(name)]):
+            yield name, "census community", "", x, y
+
+
 def _index(points):
     # A nearby town distinguishes identically named places. It is not an address.
     towns = [(name, (0.8 * x, y)) for name, kind, _, x, y in points if kind in ("city", "town", "village")]
@@ -141,6 +166,7 @@ def _index(points):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("extract", type=Path)
+    parser.add_argument("--places", required=True, type=Path, help=_PLACES)
     parser.add_argument("--output", type=Path, default=Path("configs/product_poi_catalogs/california_statewide"))
     args = parser.parse_args()
     header = osm.FileProcessor(args.extract).header
@@ -149,7 +175,9 @@ def main():
         parser.error("Expected the Geofabrik California extract")
     with args.extract.open("rb") as f:
         digest = hashlib.file_digest(f, "sha256").hexdigest()
-    rows = sorted(set(_index(list(_extract(args.extract)))))
+    points = list(_extract(args.extract))
+    communities = list(_communities(points, args.places))
+    rows = sorted(set(_index(points + communities)))
     data = "".join(rows).encode()
     args.output.mkdir(parents=True, exist_ok=True)
     with (
@@ -164,6 +192,12 @@ def main():
         "license": "https://opendatacommons.org/licenses/odbl/1-0/",
         "as_of": header.get("osmosis_replication_timestamp"),
         "extract_sha256": digest,
+        "communities": {
+            "source": _PLACES,
+            "attribution": "U.S. Census Bureau, 2026 Gazetteer Files",
+            "sha256": _PLACES_SHA256,
+            "records": len(communities),
+        },
         "records": len(rows),
         "tsv_sha256": hashlib.sha256(data).hexdigest(),
     }
