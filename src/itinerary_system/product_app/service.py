@@ -465,7 +465,8 @@ class ProductService(PlacesServiceMixin, CopilotServiceMixin):
             if not isinstance(decision_id, str):
                 raise WorkspaceError("acceptance_snapshot_not_found", 409)
             snapshot = snapshot or self.acceptance.load_snapshot(decision_id)
-            accepted_geography = deepcopy(snapshot.get("geography_plan"))
+            # load_snapshot decodes a private copy for this read, including every road vertex.
+            accepted_geography = snapshot.get("geography_plan")
             if (
                 not isinstance(accepted_geography, dict)
                 or accepted_geography.get("plan_id") != session.accepted_plan_id
@@ -1638,7 +1639,9 @@ class ProductService(PlacesServiceMixin, CopilotServiceMixin):
 
     def draft_domain(self, session: ProductSession, *, for_add: bool = False) -> dict[str, Any]:
         """Validate one edit against one accepted plan. Re-read it on every request."""
-        compiler, baseline = self._session_inputs(session)
+        return self._draft_domain(session, *self._session_inputs(session), for_add=for_add)
+
+    def _draft_domain(self, session, compiler, baseline, *, for_add=False):
         parent = compiler.parent_plan if compiler else self._bundles[session.run_id].parent_plan
         candidates = compiler.candidate_choices() if compiler else []
         domain = {
@@ -1663,8 +1666,8 @@ class ProductService(PlacesServiceMixin, CopilotServiceMixin):
             domain["valid_stop_ids"] = self._stop_ids(session.run_id, baseline)
         return domain
 
-    def validate_session_draft(self, session: ProductSession) -> None:
-        """Fail closed when a restored draft no longer matches its registered artifacts."""
+    def validate_session_draft(self, session: ProductSession) -> FrozenDraftCompiler | None:
+        """Validate against the current baseline and return the compiler for that exact draft."""
 
         self._load_bundle(session.run_id)
         # Accepted runtime children have no staged draft and their geography is
@@ -1673,7 +1676,9 @@ class ProductService(PlacesServiceMixin, CopilotServiceMixin):
         # boundary; there are no draft-domain route requirements to validate.
         if not session.draft:
             return
-        self.workspace.validate_draft_domain(session.draft, **self.draft_domain(session))
+        compiler, baseline = self._session_inputs(session)
+        self.workspace.validate_draft_domain(session.draft, **self._draft_domain(session, compiler, baseline))
+        return compiler
 
     def select(
         self,
@@ -1777,14 +1782,13 @@ class ProductService(PlacesServiceMixin, CopilotServiceMixin):
         """Describe persisted draft effects without evaluating or certifying them."""
 
         self.workspace.expect_revision(session, expected_revision)
-        self.validate_session_draft(session)
+        compiler = self.validate_session_draft(session) if session.draft else self.compiler_for_session(session)
         bundle = self._load_bundle(session.run_id)
         impact_parent = (
             self.acceptance.plan_repository.load(session.accepted_plan_id).to_record(include_content_hash=True)
             if session.accepted_plan_id != bundle.parent_plan.get("plan_id")
             else bundle.parent_plan
         )
-        compiler = self.compiler_for_session(session)
         executable_legacy = (
             {name for name in CANONICAL_OPERATIONS if not compiler._unsupported_product_operation(name)}
             if compiler is not None
@@ -1965,7 +1969,7 @@ class ProductService(PlacesServiceMixin, CopilotServiceMixin):
             session = self.workspace.get(session_id)
             if not publish:
                 session = deepcopy(session)
-        self.validate_session_draft(session)
+        compiler = self.validate_session_draft(session)
         draft_content_hash = _draft_content_hash(session.draft)
         existing = session.proposal or {}
         existing_revision = existing.get("expected_revision")
@@ -2008,10 +2012,8 @@ class ProductService(PlacesServiceMixin, CopilotServiceMixin):
                 return deepcopy(existing)
         if not revalidate_cached_role:
             self.workspace.expect_revision(session, expected_revision)
-        self._load_bundle(session.run_id)
         if not session.draft:
             raise WorkspaceError("draft_is_empty")
-        compiler = self.compiler_for_session(session)
         if compiler is None:
             raise WorkspaceError("draft_preview_not_supported", 409)
         if trip_replan:
@@ -2091,7 +2093,7 @@ class ProductService(PlacesServiceMixin, CopilotServiceMixin):
                 )
                 geography_plan = next(
                     (
-                        deepcopy(plan)
+                        plan
                         for plan in runtime_geography.get("plans") or ()
                         if plan.get("plan_id") == child.get("plan_id")
                         and plan.get("content_hash") == child.get("content_hash")

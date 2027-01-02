@@ -197,3 +197,16 @@ def test_route_path_accounts_for_selected_stops_in_their_exact_sequence() -> Non
         ]
         assert selected_nodes == source_plans[plan["plan_id"]]["sequence"]
         assert plan["coverage"]["itinerary_sequence_accounted"] is True
+
+
+def test_road_coordinates_remain_exact_and_fail_closed():
+    import pytest
+
+    from itinerary_system.product_app.geography_v2 import GeographyV2Error, _latlon_to_geojson
+
+    assert _latlon_to_geojson([36.1234567891, -121.8765432123]) == [-121.8765432123, 36.1234567891]
+    assert _latlon_to_geojson([90.0, -180.0]) == [-180.0, 90.0]
+    assert _latlon_to_geojson([34, -120]) == [-120.0, 34.0]
+    for point in ([True, 0.0], [float("nan"), 0.0], [90.01, 0.0], [0.0, float("inf")], [1.0, -181.0]):
+        with pytest.raises(GeographyV2Error, match="coordinate_invalid"):
+            _latlon_to_geojson(point)

@@ -1137,6 +1137,39 @@ def _personal_trip(tmp_path, monkeypatch, length):
     return current, bundle, pins
 
 
+@pytest.mark.parametrize("completed", [0, 1, 2])
+def test_a_routing_pause_keeps_only_completed_routes_and_stops_probing(tmp_path, monkeypatch, completed):
+    current, bundle, _ = _personal_trip(tmp_path, monkeypatch, 1)
+    owner = replace(session(), accepted_plan_id=current.parent_plan_id)
+    query = route_options.route_request("Compare routes with more stops")
+    evaluate = indoor_options._evaluate
+    checked = []
+    paused = False
+
+    def interrupted(compiler, params):
+        nonlocal paused
+        assert not paused, "Do not spend another request after a provider-wide pause"
+        if len(checked) == completed:
+            paused = True
+            raise WorkspaceError("routing_minute_budget_exceeded", 429)
+        result = evaluate(compiler, params)
+        if result.state == "eligible":
+            checked.append(route_options.route_signature(result.runtime_execution["planning_bundle"]))
+        return result
+
+    monkeypatch.setattr(indoor_options, "_evaluate", interrupted)
+    zh = completed == 1
+    note, event = route_options.suggest_routes(current, owner, TravelProfile(), query, zh)
+    assert paused and ("等一分钟" if zh else "Wait a minute") in note
+    assert len(set(checked)) == completed
+    if completed:
+        assert {card.signature for card in event.routes.alternatives} == set(checked)
+        assert not event.routes.personalized
+    else:
+        assert event is None
+    assert not owner.draft and owner.proposal is None and owner.accepted_plan_id == bundle["plan"]["plan_id"]
+
+
 @pytest.mark.parametrize("length", [1, 3])
 def test_every_whole_route_card_replays_with_the_real_evaluator(tmp_path, monkeypatch, length):
     from itinerary_system.product_app import trip_replanner

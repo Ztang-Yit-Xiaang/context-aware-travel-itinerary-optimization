@@ -459,6 +459,36 @@ def test_one_draft_uses_one_checked_snapshot_for_compiler_roads_and_stops(tmp_pa
     assert calls == [pointer["decision_id"]] * 2
 
 
+def test_impact_and_preview_validate_one_snapshot_each_and_notice_changes(tmp_path, accepted_state, monkeypatch):
+    service, session, _ = restored_service(tmp_path, accepted_state)
+    domain = service.draft_domain(session, for_add=True)
+    service.workspace.add_operation(
+        session,
+        {**duration(), "expected_revision": session.revision},
+        parent_stop_ids=domain.pop("parent_targets"),
+        **domain,
+    )
+    load = service.acceptance.load_snapshot
+    reads = []
+
+    def counted(decision):
+        reads.append(decision)
+        return load(decision)
+
+    monkeypatch.setattr(service.acceptance, "load_snapshot", counted)
+    service.draft_impact_preview(session, session.revision)
+    assert len(reads) == 1
+    result = service.preview(session.session_id, session.revision, publish=False)
+    assert result["parent_plan_id"] == session.accepted_plan_id
+    assert reads == [reads[0], reads[0]]
+    path = service.acceptance.snapshots_dir / f"{reads[0]}.json"
+    data = json.loads(path.read_bytes())
+    data["content_hash"] = "0" * 64
+    path.write_text(json.dumps(data))
+    with pytest.raises(AcceptanceError, match="acceptance_snapshot_invalid"):
+        service.preview(session.session_id, session.revision, publish=False)
+
+
 def test_stale_session_cannot_reuse_accepted_compiler(tmp_path, accepted_state):
     service, session, original_id = restored_service(tmp_path, accepted_state)
     compiler = service.compiler_for_session(session)
@@ -602,3 +632,34 @@ def test_other_direct_edit_families_accept_exact_preview_certificate_after_resta
             ),
             encoding="utf-8",
         )
+
+
+@pytest.mark.parametrize("compressed", [False, True])
+def test_accepted_reader_preserves_exact_wire_digest_numbers_and_private_trees(tmp_path, compressed):
+    import base64
+    import hashlib
+    import zlib
+
+    from itinerary_system.product_app.acceptance import _snapshot_payload
+
+    original = {"geometry": [[-0.0, 1e-19], [37.75543210987654, -121.12345678912345]], "name": "海边"}
+    raw = json.dumps(original, ensure_ascii=False).encode()
+    if compressed:
+        raw = json.dumps(
+            {
+                "schema_version": "compressed-acceptance-snapshot-v1",
+                "raw_bytes": len(raw),
+                "raw_sha256": hashlib.sha256(raw).hexdigest(),
+                "zlib_base64": base64.b64encode(zlib.compress(raw)).decode(),
+            }
+        ).encode()
+    path = tmp_path / "snapshot.json"
+    path.write_bytes(raw)
+    payload, digest = _snapshot_payload(path)
+    assert digest == hashlib.sha256(raw).digest()
+    assert json.dumps(payload) == json.dumps(original)
+    payload["geometry"][1].clear()
+    assert _snapshot_payload(path) == (original, digest)
+    path.write_bytes(raw + b"{}")
+    with pytest.raises(AcceptanceError, match="acceptance_snapshot_invalid"):
+        _snapshot_payload(path)

@@ -400,11 +400,71 @@ def test_fresh_matrix_geometry_has_the_same_wire_types_and_hash_as_reloaded_geom
     assert _matrix_record(matrix) == restored
 
 
+def test_enclosing_and_matrix_hashes_are_rebuilt_from_every_exact_vertex():
+    from itinerary_system.product_app.trip_replanner import _hash, _planning_hashes
+
+    cells = [{"geometry": [[-0.0, 1.75], [36.1, -121.234567891]], "provider": '路"線'}]
+    record = {"route_matrix": {"cells": cells}, "copy": json.loads(json.dumps(cells))}
+    before = _planning_hashes(record, cells=cells)
+    # Cross-check against the independent two-pass encoder at c9d801ac8.
+    assert before == (
+        "83c23b12f0ac1455b135679e4bf62d0d36830da121e0ce6fbf5f128084a310a2",
+        "82bf54bc3c6c693beb276826700df4231052ead19c5650d7f8240aab118740f1",
+    )
+    cells[0]["geometry"][0][0] = 0.0
+    after = _planning_hashes(record, cells=cells)
+    assert all(a != b for a, b in zip(before, after, strict=True))
+    assert after == (_hash(record), _hash(cells))
+    cells[0]["geometry"][-1][1] = float("nan")
+    with pytest.raises(ValueError, match="non_finite_planning_hash_number"):
+        _planning_hashes(record, cells=cells)
+
+
+def test_checked_legs_are_shared_only_inside_one_comparison_for_identical_drives(monkeypatch):
+    from itinerary_system.product_app import trip_replanner
+
+    checked = []
+
+    def route(router, u, v, locations, avoid):
+        if not checked:
+            checked.append(None)
+            raise WorkspaceError("trip_planning_road_connection_unavailable", 409)
+        leg = object()
+        checked.append(leg)
+        return leg
+
+    monkeypatch.setattr(trip_replanner, "_road_leg", route)
+    router, batch = object(), {}
+    points = {"a": (36.9, -122.0), "b": (36.1, -121.5), "c": (36.4, -121.8)}
+
+    def run(*pairs, avoid=False, shared=batch):
+        return dict(trip_replanner._selected_road_legs(router, pairs, points, avoid, batch=shared))
+
+    ab, bc = ("a", "b"), ("b", "c")
+    with pytest.raises(WorkspaceError, match="road_connection_unavailable"):
+        run(ab)
+    assert not batch
+    first = run(ab, bc)
+    assert run(bc, ab, ab) == first and len(checked) == 3
+    assert run(ab, avoid=True) != {ab: first[ab]}
+    assert run(ab[::-1])[ab[::-1]] is not first[ab]
+    points["a"] = (36.91, -122.0)
+    second = run(ab, bc)
+    assert first[ab] is not second[ab] and first[bc] is second[bc]
+    # A new chat comparison and a real preview each make their own call.
+    assert run(ab, shared={})[ab] is not second[ab]
+    assert run(ab, shared=None)[ab] is not second[ab]
+    assert len(checked) == 8
+
+
 @pytest.mark.parametrize(
     "path,expected",
     (
         (((36.371, -121.90), (36.25, -121.78)), True),
         (((36.6, -122.0), (35.5, -121.0)), True),
+        (((37.2, -122.4), (36.45, -122.0)), True),
+        (((35.7, -122.1), (35.7, -122.1)), True),
+        (((37.7, -122.2), (37.5, -122.0), (37.1, -122.4)), False),
         (((36.6777, -121.6555), (35.6369, -120.6545)), False),
         (((35.65082726, -121.186034), (35.64, -121.18)), False),
     ),
@@ -1756,3 +1816,11 @@ def test_new_duration_inherits_only_accepted_profile_and_allows_explicit_updates
     assert (corrected.pace, corrected.interests, corrected.max_daily_drive_minutes) == ("active", ["culture"], 180)
     assert resolve_trip_profile(requested, {}).pace == "balanced"
     assert requested.pace == "balanced"  # The reviewable request remains immutable.
+
+
+@pytest.mark.parametrize("matrix", [None, ["cells"], {"cells": False}])
+def test_malformed_road_matrix_rejects_the_bundle_before_hashing(matrix):
+    from itinerary_system.product_app.trip_replanner import validate_planning_bundle
+
+    with pytest.raises(WorkspaceError, match="trip_planning_evidence_mismatch"):
+        validate_planning_bundle({}, {"route_matrix": matrix})

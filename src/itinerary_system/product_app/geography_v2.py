@@ -501,10 +501,12 @@ def _stop_coordinate(stop: Mapping[str, Any]) -> list[float]:
 def _latlon_to_geojson(value: Any) -> list[float]:
     if not isinstance(value, list) or len(value) != 2:
         raise GeographyV2Error("route_coordinate_invalid")
-    return [
-        _coordinate(value[1], longitude=True),
-        _coordinate(value[0], longitude=False),
-    ]
+    lat, lon = value
+    # Most roads have thousands of float pairs. Both bounded comparisons
+    # also reject NaN and infinities. Other input follows the strict path.
+    if type(lat) is float and type(lon) is float and -90 <= lat <= 90 and -180 <= lon <= 180:
+        return [lon, lat]
+    return [_coordinate(lon, longitude=True), _coordinate(lat, longitude=False)]
 
 
 def _coordinate(value: Any, *, longitude: bool) -> float:
