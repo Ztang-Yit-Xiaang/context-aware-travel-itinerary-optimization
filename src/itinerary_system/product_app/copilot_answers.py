@@ -651,7 +651,9 @@ Choose ONE action. Use null for irrelevant parameters, false for another unless 
   Do not name a pick yourself.
 - Only when asked to make or prepare a specific change (including polite questions or accepting a previous idea):
   Except for indoor previews above, use add_visit or replace_visit for one new stop in this itinerary. Use place_name as an English search name
-  or exact key from map_visits. Preserve the specific landmark, never substitute a city. If referring to a
+  or exact key from map_visits. Preserve the specific landmark, never substitute a city. When the traveler
+  requests a city or a forest by name, pass that name to the map. They can choose among locations and
+  entrances there. A missing street address alone does not need a separate question. If referring to a
   nearby pick use its exact name. Include destination_day and total minutes if specified or agreed.
   A traveler rejecting a visit is different from asking to keep it ("don't remove it"). If they haven't
   chosen a substitute, ask where they would rather go or offer to skip it. Don't infer a lifelong dislike.
@@ -1567,9 +1569,15 @@ def preview_save_answer(context, message, preview, proposal):
 
 
 def _saved_time_text(context, text):
-    # "Now" can mean the preview when there are unsaved edits. Normalize
-    # only for recorded drive and visit times, never for live conditions.
-    current = re.sub(r"^(?:now,? |(?:[现現]在|目前)[，,]?\s*)| now$", "", text)
+    # "Now" and "this trip" can refer to the preview when there are
+    # unsaved edits. Strip only neutral qualifiers. The entire remaining
+    # question must still match a recorded drive or visit time.
+    current = re.sub(
+        r"^(?:(?:now|on this trip),? |(?:[现現]在|目前|[这這][趟次](?:行程|旅行)(?:中|[里裡])?)[，,]?\s*)"
+        r"| (?:now|on this trip)$",
+        "",
+        text,
+    )
     if current != text and (context.draft_operations or context.evaluated_proposal):
         return text
     return current
@@ -2005,12 +2013,82 @@ def replacement_focus(context, history):
     return target if target in context.allowed_stop_ids else None
 
 
+def _visit_length(text: str):
+    """Strip only the trailing stay length, leaving the name in the traveler's words."""
+    duration = re.search(
+        r"(?<![\d.])\s*(?:for\s+|(?:想|要)?(?:停留|待)\s*)?"
+        r"(\d{1,3}(?:\.\d+)?|one|two|three|four|[一二两兩三四五六七八九]?十[一二三四五六七八九]?|[一二两兩三四五六七八九])\s*[个個]?"
+        r"(minutes?|mins?|hours?|hrs?|分[钟鐘]|小[时時])$",
+        text,
+        re.I,
+    )
+    if duration:
+        amount = float(duration[1]) if duration[1][0].isdecimal() else _trip_number(duration[1])
+        if amount is not None:
+            return text[: duration.start()].rstrip(",， "), round(
+                amount * (60 if duration[2].lower().startswith(("h", "小")) else 1)
+            )
+    return text, None
+
+
+def named_map_visit(context, history, message):
+    """Extract one destination, not conditions, advice, or a change to a draft."""
+    if context.draft_operations or context.evaluated_proposal:
+        return None
+    text = " ".join(message.strip().rstrip("。.!！").split())
+    if re.search(r"[?？]|\b(?:if|unless|before|after|avoid|keep|not|don't)\b|如果|假如|不要|[吗嗎]", text, re.I):
+        return None
+    day = _question_day(context, text)
+    text, count = re.subn(rf"\b(?:(?:on|to) )?{_DAY}\b|{_ZH_DAY}的?", " ", text, flags=re.I)
+    if count and (count > 1 or day not in context.allowed_days):
+        return None
+    text = " ".join(text.strip(",，:： ").split())
+    add = re.fullmatch(
+        r"(?:(?:please |(?:i|we) want to )?(?:add |visit |go to |stop at )|"
+        r"(?:[请請]|我想|帮我|幫我)?(?:加一站|加上|添加|增加|想去|去)\s*)(.+)",
+        text,
+        re.I,
+    )
+    if add and (not replacement_focus(context, history) or re.search(r"\badd\b|加", text, re.I)):
+        name, minutes = _visit_length(add[1].strip())
+        if not 2 <= len(name) <= 120 or _visit_target(context, name):
+            return None
+        request = TravelTurn(
+            action="add_visit",
+            place_name=name,
+            minutes=minutes,
+            destination_day=day,
+            target_stop_id=None,
+            answer="",
+            stop_ids=[],
+            day_ids=[],
+            tastes=[],
+            radius_km=None,
+            requested_topic=None,
+            another=False,
+        )
+    else:
+        request = demo_visit_turn(context, history, text)
+        if not request or request.action != "replace_visit":
+            return None
+        request = request.model_copy(update={"destination_day": day})
+
+    # A saved stop or registered candidate has its own exact operation
+    # and route-readiness check. A map label cannot substitute for it.
+    from .copilot_place_translation import editable_places, registered_aliases
+
+    aliases = registered_aliases(context)
+    if any(request.place_name.casefold() in aliases[key] for key in editable_places(context)):
+        return None
+    return request
+
+
 def demo_visit_turn(context, history, message):
     """Bind one complete substitution to this trip or leave it for map review."""
     focus = replacement_focus(context, history)
     text = " ".join(message.strip().rstrip("。.!！").split())
     parts = re.split(r"\s*[,，。;；]\s*", text, maxsplit=1)
-    if len(parts) == 2 and (declined := _declined_visit(parts[0])):
+    if len(parts) == 2 and (declined := _declined_visit(re.sub(r"^我?[别別]去", "不想去", parts[0]))):
         focus = _visit_target(context, declined)
         if not focus:
             return None
@@ -2024,17 +2102,10 @@ def demo_visit_turn(context, history, message):
         trailing_instead = bool(re.search(r"\s+instead$", text, re.I))
         if trailing_instead:
             text = text.rsplit(" ", 1)[0]
-        duration = re.search(
-            r"\s*(?:for\s+|停留\s*|待\s*)?(\d+(?:\.\d+)?)\s*(minutes?|mins?|hours?|hrs?|分鐘|分钟|小時|小时)$",
-            text,
-            re.I,
-        )
-        if duration:
-            minutes = round(float(duration[1]) * (60 if duration[2].lower().startswith(("h", "小")) else 1))
-            text = text[: duration.start()].rstrip(",， ")
-            if re.search(r"\s+instead$", text, re.I):
-                text = text.rsplit(" ", 1)[0]
-                trailing_instead = True
+        text, minutes = _visit_length(text)
+        if minutes is not None and re.search(r"\s+instead$", text, re.I):
+            text = text.rsplit(" ", 1)[0]
+            trailing_instead = True
         if not focus and (trailing_instead or re.match(r"^(?:改去|[换換]成)", text)):
             focus = _visit_target(context, "this stop")
         swap = re.fullmatch(

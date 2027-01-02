@@ -800,6 +800,118 @@ def test_a_fact_with_a_situation_answers_only_the_question_and_keeps_the_next_ch
         assert settings.pop() == situation
 
 
+def test_a_named_city_or_park_uses_the_editor_without_an_entrance_round_trip(api) -> None:
+    from types import SimpleNamespace
+
+    from copilot_fixture import travel_turn
+
+    from itinerary_system.product_app.openai_copilot import OpenAICopilotAdapter
+
+    client, service = api
+    calls = []
+
+    async def parse(**kwargs):
+        calls.append(kwargs["text_format"].__name__)
+        return SimpleNamespace(output_parsed=travel_turn("discuss", "Which entrance?"))
+
+    service.copilot = OpenAICopilotAdapter(
+        model="test", api_key="unused", client=SimpleNamespace(responses=SimpleNamespace(parse=parse))
+    )
+    target = "bixby_creek_bridge_viewpoint"
+    session, headers = _session(client)
+    for text, day, minutes, replace_id, name in (
+        ("I want to go to Santa Cruz.", session["selected_day"], 60, None, "Santa Cruz"),
+        ("第五天别去 Bixby 了，改去 Santa Cruz，想停留 75 分钟。", 5, 75, target, "Santa Cruz"),
+        ("Replace Bixby on Day 5 with Redwood Forest for 90 minutes.", 5, 90, target, "Redwood Forest"),
+        ("Visit Santa Cruz instead for 90 minutes.", 5, 90, target, "Santa Cruz"),
+        ("Add San Diego to Day 7 for 2 hours.", 7, 120, None, "San Diego"),
+        ("第 6 天加一站聖地牙哥，停留一小時。", 6, 60, None, "聖地牙哥"),
+        ("On day 2, visit Monterey Bay Aquarium for 90 minutes.", 2, 90, None, "Monterey Bay Aquarium"),
+        ("Replace Bixby with Natural Bridges State Beach for 75 minutes", 5, 75, target, "Natural Bridges State Beach"),
+    ):
+        result = _message(client, session, headers, text=text).json()
+        assert not calls, text
+        assert result["session"] == session
+        event = result["turn"]["preference_event"]
+        visit = event["visit"]
+        assert (visit["day"], visit["minutes"], visit.get("replace_id")) == (day, minutes, replace_id)
+        assert (visit.get("manual_name") or visit["pin"]["name"]) == name
+        if name in {"Redwood Forest", "Santa Cruz", "San Diego"}:
+            assert visit["place_id"] == "map_search" and not visit.get("pin")
+        assert not any(event.get(k) for k in ("signals", "interests", "reaction"))
+
+    for text in (
+        "Should I visit Santa Cruz on Day 5?",
+        "Add Santa Cruz to Day 5 if we have time.",
+        "Add San Diego on Day 6 and skip Stearns Wharf.",
+        "第四天别去 Bixby 了，改去 Santa Cruz",  # wrong day
+        "第五天不要换成 Santa Cruz。",
+        "第5天去 Santa Cruz 还是 San Diego 比较好？",
+        "Add a good restaurant near Santa Cruz.",
+        "Visit a museum on Day 4.",
+        "Visit Santa Cruz on Day 2 or Day 3.",
+        "第五天去 Santa Cruz，別換飯店。",
+    ):
+        before = len(calls)
+        result = _message(client, session, headers, text=text).json()
+        assert len(calls) > before, text
+        assert not (result["turn"].get("preference_event") or {}).get("visit")
+        assert result["session"] == session
+
+
+def test_live_map_requests_consult_the_current_waypoint_and_stop_before_dispatch(api) -> None:
+    from types import SimpleNamespace
+
+    from copilot_fixture import travel_turn
+
+    from itinerary_system.product_app.openai_copilot import OpenAICopilotAdapter
+    from tests.product_app.test_confirmed_waypoint_api import _confirm, _preview
+
+    client, service = api
+    calls = []
+
+    async def parse(**kwargs):
+        calls.append(kwargs["text_format"].__name__)
+        return SimpleNamespace(output_parsed=travel_turn("discuss", "Please confirm the whole request."))
+
+    service.copilot = OpenAICopilotAdapter(
+        model="test", api_key="unused", client=SimpleNamespace(responses=SimpleNamespace(parse=parse))
+    )
+    session, headers = _session(client)
+
+    def ask(text):
+        result = _message(client, session, headers, text=text).json()
+        assert result["session"] == session
+        return result["turn"]
+
+    keep = ask("I want to go to Bixby Creek Bridge")
+    assert not calls and keep["interpretation"]["state"] == "proposal_ready"
+    (intent,) = keep["interpretation"]["intents"]
+    assert (intent["type"], intent["target_stop_id"]) == ("keep_stop", "bixby_creek_bridge_viewpoint")
+    assert not keep.get("preference_event")
+    for text in (
+        "I want to visit Yosemite on day 5.",
+        "I want to go to Santa Cruz after noon.",
+        "Remove the added point",  # no waypoint in the draft yet
+    ):
+        before = len(calls)
+        ask(text)
+        assert len(calls) > before, text
+
+    preview = _preview(client, client.app.state.product_runtime, session, headers)
+    session = _confirm(client, session, headers, preview).json()["session"]
+    assert session["draft"][0]["type"] == "add_custom_waypoint"
+    calls.clear()
+    for message in ("remove the added point", "请删除刚加的点", "移除剛加的地點"):
+        reply = ask(message)
+        assert not calls
+        assert reply["interpretation"]["state"] == "unsupported"
+        assert "Remove this draft waypoint" in reply["assistant_message"]
+        assert not reply.get("preference_event")
+    ask("Remove the added point and make the Yosemite visit two hours.")
+    assert calls
+
+
 def test_openai_answers_complete_trip_facts_without_sending_or_learning(api) -> None:
     from types import SimpleNamespace
 
@@ -829,6 +941,10 @@ def test_openai_answers_complete_trip_facts_without_sending_or_learning(api) -> 
         ("我们带着孩子，时间紧。优胜美地计划停留多长时间？", "45 分鐘", [3]),
         ("下雨了，哪天开车最久？", "10 小時 4 分鐘", [4]),
         ("Which day has the most driving now?", "Next: Day 5 5 h 26 min", [4]),
+        ("On this trip, which day has the most driving?", "10 h 04 min", [4]),
+        ("Which day has the least driving on this trip?", "48 min", [1]),
+        ("这趟行程哪天开车最久？", "10 小時 4 分鐘", [4]),
+        ("請問這次旅行裡，哪一天車程最短？", "48 分鐘", [1]),
         ("Now, which day do we drive the least?", "48 min", [1]),
         ("How long is the drive on Day 4 now?", "10 h 04 min", [4]),
         ("How long am I driving on day four now?", "10 h 04 min", [4]),
@@ -906,6 +1022,7 @@ def test_openai_answers_complete_trip_facts_without_sending_or_learning(api) -> 
         "第四天景点一共停留多久？把红杉国家公园换掉好吗？",
         "Which day has the most driving in the preview?",
         "Which day has the most driving now if we take a detour?",
+        "这趟行程哪天开车最久？能帮我换个酒店吗？",
         "How long is the drive on Day 4 with traffic right now?",
         "How long is the drive now?",
         "现在第四天要开多久，路上堵车吗？",
@@ -928,6 +1045,7 @@ def test_openai_answers_complete_trip_facts_without_sending_or_learning(api) -> 
     # driving time as an answer about a hypothetical route.
     for text in (
         "How long are we driving on Day 4 if we skip Sequoia?",
+        "On this trip, which day has the most driving if we skip Yosemite?",
         "It's raining here. Which day has the most driving if we skip Sequoia?",
     ):
         sent.clear()
