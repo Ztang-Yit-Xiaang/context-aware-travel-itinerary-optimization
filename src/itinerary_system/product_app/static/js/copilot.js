@@ -1013,7 +1013,10 @@ export function createCopilotController({
         : "everyday trips";
       const gain = { drive: "less driving", stays: "fewer hotel changes", visits: "more stops",
         matches: "more stops tied to your interests" }[hint.tradeoff];
-      if (hint.confidence === "mixed" || !gain) {
+      if (hint.overnight) {
+        const { kept, switched } = hint.overnight;
+        parts.push(`On ${where}, you’ve kept a hotel for ${kept} extra min of driving and switched to save ${switched} min. I’ll weigh the detour each time.`);
+      } else if (hint.confidence === "mixed" || !gain) {
         parts.push(`For ${where}, I’m still unsure which tradeoff matters most.`);
       } else if (hint.confidence === "early") {
         parts.push(`For ${where}, you saved one route with ${gain}. It’s too soon to call that a pattern.`);

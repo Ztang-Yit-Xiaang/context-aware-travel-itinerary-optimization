@@ -7,6 +7,7 @@ pairwise logistic model so Undo can remove exactly one decision.
 
 from __future__ import annotations
 
+from collections import Counter
 from itertools import pairwise
 
 import numpy as np
@@ -84,28 +85,90 @@ class RouteChoice(ScopedChoice):
 _PRIOR = np.array([1.0, 1.0, -1 / 3, 1.0])
 
 
-def _overnight_range(live):
-    """Find comparable saves on both sides of a one-night tradeoff."""
-    low, high = 0, None
-    saves = [row for row in live if row.decision]
-    for row in saves[-HALF_LIFE:]:
-        for pair in row.pairs:
-            if not pair.same_visits or pair.extra_visits or pair.extra_matches:
-                continue
-            if pair.nights_kept == 1:
-                low = max(low, -pair.minutes_saved)
-            elif pair.nights_kept == -1:
-                high = pair.minutes_saved if high is None else min(high, pair.minutes_saved)
+def hotel_detour(pair):
+    # Signed cost of preserving one night. The traveler either accepted
+    # extra driving (+) or changed a hotel to avoid it (-).
+    if (
+        pair.same_visits
+        and not pair.extra_visits
+        and not pair.extra_matches
+        and abs(pair.nights_kept) == 1
+        and pair.nights_kept * pair.minutes_saved < 0
+    ):
+        return -pair.minutes_saved
+    return None
 
-    return (low, high) if high is not None and 0 < low < high else None
+
+def saved_hotel_detours(live):
+    """At most one unambiguous observation per saved decision and offer."""
+    seen = set()
+    prices = []
+    saves = [row for row in live if row.active and row.decision]
+    for row in reversed(saves[-HALF_LIFE:]):
+        if row.decision in seen or row.source in seen:
+            continue
+        seen.update((row.decision, row.source))
+        amounts = {n for pair in row.pairs if (n := hotel_detour(pair)) is not None}
+        if len(amounts) == 1:
+            prices.append(amounts.pop())
+    return prices
+
+
+def _bounds(prices):
+    return max((p for p in prices if p > 0), default=0), min((-p for p in prices if p < 0), default=0)
+
+
+def _overnight_range(live):
+    low, high = _bounds(saved_hotel_detours(live))
+    return (low, high) if 0 < low < high else None
+
+
+def _hotel_minutes(prices):
+    """Posterior median for a one-night tradeoff, in driving minutes.
+
+    A save gives noisy directional evidence about a threshold. Start
+    at 45 minutes, with one standard deviation covering a halving or
+    doubling. Integrate the log-normal prior in minute buckets. Allow
+    a 5% exception rate so no price is ruled out by an isolated choice.
+    These are modeling assumptions, not measured traveler frequencies.
+    """
+    thresholds = np.arange(0.5, 7 * 720)  # Same seven-day horizon as RouteContrast.
+    log_mass = -0.5 * np.log2(thresholds / _DRIVE_UNIT) ** 2 - np.log(thresholds)
+    # When a traveler reverses at the same price, give the latest
+    # answer one vote for ranking, even if another menu came in between.
+    # The raw conflict remains visible to route_evidence.
+    counts = Counter(prices)
+    for age, minutes in enumerate(prices):
+        if counts[minutes] == counts[-minutes] and any(abs(p) == abs(minutes) for p in prices[:age]):
+            continue
+        consistent = (thresholds > abs(minutes)) == (minutes > 0)
+        log_mass += consistent * np.log(0.95 / 0.05) * np.exp2(-age / HALF_LIFE)
+    return float(thresholds[np.searchsorted(softmax(log_mass).cumsum(), 0.5)])
 
 
 def _overnight_price(weights, live):
-    # Keep the fit for one-sided, contradictory or already explained choices.
-    bounds = _overnight_range(live)
-    if not bounds:
+    prices = saved_hotel_detours(live)
+    low, high = _bounds(prices)
+    if not prices:
         return weights[0]
-    low, high = bounds
+    if live[0].setting is not None and all(row.setting == live[0].setting for row in live):
+        # Two reversed prices alone cannot tell us which choice was an
+        # exception. With more saves, let the noise model weigh the whole
+        # history, without claiming a range or imposing contradictory bounds.
+        inverted_pair = len(prices) == 2 and 0 < high < low
+        minutes = _DRIVE_UNIT if inverted_pair else _hotel_minutes(prices)
+        # Keep the ranking consistent with one-sided evidence too. If the
+        # traveler switched hotels at a small detour, a second switch at a
+        # larger price should not put keeping the hotel back on top between
+        # them. A split at exactly the same price has no clear bound.
+        if not high or low < high:
+            minutes = np.clip(minutes, low + 0.5, high - 0.5 if high else None)
+        return np.clip(minutes * weights[1] / _DRIVE_UNIT, *_NIGHT_BOUNDS)
+
+    # Unscoped history can still bracket a tradeoff, without treating it
+    # as evidence in any particular circumstances.
+    if not 0 < low < high:
+        return weights[0]
     minutes = _DRIVE_UNIT * weights[0] / weights[1]
     if low < minutes < high:
         return weights[0]
@@ -191,7 +254,11 @@ def route_evidence(history):
         else:
             menus = {tuple(sorted(p.features() for p in c.pairs)) for c in choices}
             confidence = "consistent" if count >= 4 and len(menus) >= 2 else "repeated"
-        evidence.append({"setting": setting.model_dump(), "count": count, "confidence": confidence, "tradeoff": lead})
+        info = {"setting": setting.model_dump(), "count": count, "confidence": confidence, "tradeoff": lead}
+        if span := _overnight_range(reversed(choices)):
+            # Observed examples, not an inferred maximum or a permanent rule.
+            info["overnight"] = {"kept": span[0], "switched": span[1]}
+        evidence.append(info)
     return evidence
 
 
@@ -257,6 +324,11 @@ def _local_prediction(cards, history, setting):
     if not all(votes):
         return None
     gap = max(delta for _, delta in votes)
+    # Keep the tie-break for equivalent menus (allow one minute for
+    # rounding). For a new hotel price use the estimated tradeoff, not
+    # a nearest-neighbor vote for either side of it.
+    if gap > 1 and all(saved_hotel_detours([row]) for row in recent):
+        return None
     # A switch at different historical prices may be a real threshold.
     # A small change only in the new estimate cannot explain that switch.
     distinct = len({i for i, _ in votes})
@@ -277,7 +349,9 @@ def _local_prediction(cards, history, setting):
         mass[index] += 1
     if distinct > 1:
         mass[votes[0][0]] += 0.5
-    return mass / mass.sum(), similarity * min(1, 2 / len(history))
+    # Let up to three matching menus distinguish a change of mind from a
+    # single exception. Older observations contribute via the general fit.
+    return mass / mass.sum(), similarity * len(recent) / len(history)
 
 
 def rank_routes(cards, history, setting):

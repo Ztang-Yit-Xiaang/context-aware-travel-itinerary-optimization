@@ -17,7 +17,14 @@ from .california_places import BRIEF_ALIASES, OPEN_DAY_STOPS
 from .choice_learning import without_setting_intro
 from .copilot_answers import _DURATION, RouteInquiry
 from .copilot_place_translation import continues_place_name, registered_aliases
-from .route_learning import comparable_routes, rank_routes, route_evidence, supported_tradeoff
+from .route_learning import (
+    comparable_routes,
+    hotel_detour,
+    rank_routes,
+    route_evidence,
+    saved_hotel_detours,
+    supported_tradeoff,
+)
 from .travel_preferences import _SITUATIONAL, PreferenceEvent, RouteOption, RouteOptions, TravelProfile
 from .trip_planning import (
     STOPS_PER_DAY,
@@ -383,6 +390,73 @@ def _explains_first(recent, cards):
     return bool(pairs) and supported_tradeoff(pairs) == recent[0]["tradeoff"]
 
 
+def _detour_note(recent, cards, setting, zh, history) -> tuple[str, bool]:
+    """Return the actual comparison and whether the first card has price support."""
+    if len(cards) < 2:
+        return "", False
+    prices = [
+        (index, n)
+        for index, other in enumerate(cards[1:], 2)
+        if (n := hotel_detour(cards[0].against(other))) is not None
+    ]
+    if len(prices) != 1:
+        return "", False
+    other, price = prices[0]
+    keep, change = (1, other) if price > 0 else (other, 1)
+    extra = abs(price)
+    # Show the difference between the two offers even on a first trip.
+    # The driving changes on the cards are relative to the current trip.
+    comparison = (
+        f" 同样的景点，方案 {keep} 保留酒店，比方案 {change} 多开 {extra} 分钟。"
+        if zh
+        else f" For the same stops, keeping the hotel (Route {keep}) adds {extra} min compared with Route {change}."
+    )
+    if setting is None:
+        return comparison, False
+    if not recent:
+        return evidence_note(recent, cards, setting, zh) + comparison, False
+    info = recent[0]
+    if info["setting"] != setting.model_dump():
+        return "", False
+    where = setting.label(zh)
+    previous = saved_hotel_detours(history)
+    supported = False
+    if span := info.get("overnight"):
+        kept, switched = span["kept"], span["switched"]
+        # The saves support a side of the comparison only outside the uncertain interval.
+        supported = price > 0 and extra <= kept or price < 0 and extra >= switched
+        lead = (
+            f"{where}，你曾为保留酒店多开 {kept} 分钟，也曾换酒店省下 {switched} 分钟。"
+            if zh
+            else f"You’ve kept a hotel for {kept} extra min and switched to save {switched} min {where}."
+        )
+    elif previous and -previous[0] in previous:
+        gap = abs(previous[0])
+        if zh:
+            latest = "保留了酒店" if previous[0] > 0 else "换了酒店"
+            lead = f"{where}，相差 {gap} 分钟时你两种都选过，最近一次{latest}。"
+        else:
+            latest = "kept your hotel" if previous[0] > 0 else "switched hotels"
+            lead = f"With a {gap}-minute difference {where}, you’ve chosen both. Last time you {latest}."
+    elif info["tradeoff"] == "stays" and price < 0 and (kept := max(previous, default=0)) > 0:
+        # Applying repeated choices to a much longer detour can favor
+        # switching this time. Don't label a single example as a pattern.
+        supported = len(previous) >= 2 and min(previous) > 0 and extra > kept
+        lead = (
+            f"{where}，你曾为保留酒店多开 {kept} 分钟。"
+            if zh
+            else f"You’ve chosen {kept} extra min to keep a hotel {where}."
+        )
+    elif info["tradeoff"] == "drive" and price > 0 and (saved := -max(previous, default=0)) > 0:
+        supported = len(previous) >= 2 and extra < saved
+        lead = (
+            f"{where}，你曾换酒店省下 {saved} 分钟。" if zh else f"You’ve switched hotels to save {saved} min {where}."
+        )
+    else:
+        return evidence_note(recent, cards, setting, zh) + comparison, False
+    return f" {lead}{comparison}", supported
+
+
 def evidence_note(recent, cards, setting, zh):
     """Bound the claim to what actually differentiates this menu's first card."""
     if len(cards) < 2:
@@ -491,10 +565,12 @@ def suggest_routes(compiler, session, profile, request, zh):
     # The badge is a claim about the first option, not just the existence
     # of history. Contradictory saves must not advertise a settled priority.
     recent = route_evidence(history)
+    detour, price_supported = _detour_note(recent, cards, None if temporary or warning else setting, zh, history)
     personalized = bool(
         not warning
+        and not temporary
         and len(cards) > 1
-        and (varies and learned.intersection(cards[0].added_ids) or _explains_first(recent, cards))
+        and (price_supported or varies and learned.intersection(cards[0].added_ids) or _explains_first(recent, cards))
     )
     routes = RouteOptions(
         parent_id=session.accepted_plan_id,
@@ -510,7 +586,9 @@ def suggest_routes(compiler, session, profile, request, zh):
         f"I compared these routes with {basis}. Your stops stay on their original days. Each new visit gets an hour.",
         f"以下方案和{basis}相比，保留原有的景点和日期，每个新景点安排一小时。",
     )
-    if not temporary and not warning:
+    if detour:
+        note += detour
+    elif not temporary and not warning:
         note += evidence_note(recent, cards, setting, zh)
     if temporary:
         note += say(" This comparison won’t affect future suggestions.", " 这次选择不会影响日后的建议。")

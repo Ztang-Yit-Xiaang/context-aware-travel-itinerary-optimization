@@ -321,6 +321,163 @@ def test_recent_saves_cannot_erase_an_earlier_driving_threshold(picks):
     assert rank_routes(cards, history, setting) == rank_routes(cards, history[1:], setting)
 
 
+@pytest.mark.parametrize("zh", [False, True])
+def test_observed_detours_are_examples_not_a_claim_of_a_fixed_preference(zh):
+    setting = TripSetting()
+    keep = _save_card(_early_cards(15), 1)
+    switch = _save_card(_early_cards(90), 0)
+    choices = [keep, switch]
+    evidence = route_evidence(choices)
+    assert evidence[0]["overnight"] == {"kept": 15, "switched": 90}
+    assert evidence[0]["confidence"] == "mixed" and evidence[0]["tradeoff"] is None
+    for gap, winner in [(15, 1), (30, 1), (60, 0), (90, 0)]:
+        cards = _early_cards(gap)
+        order = rank_routes(cards, choices, setting)
+        assert order[0] == cards[winner]
+        note, supported = route_options._detour_note(evidence, order, setting, zh, choices)
+        assert supported == (gap <= 15 or gap >= 90)
+        assert ("省下 90 分钟" if zh else "switched to save 90") in note
+        assert ("多开 15 分钟" if zh else "15 extra") in note
+        assert (f"多开 {gap} 分钟" if zh else f"adds {gap}") in note
+        stay, move = order.index(cards[1]) + 1, order.index(cards[0]) + 1
+        assert (f"方案 {stay} 保留酒店" if zh else f"keeping the hotel (Route {stay})") in note
+        assert (f"比方案 {move}" if zh else f"compared with Route {move}") in note
+    # A top pick that adds a different attraction cannot justify a hotel claim.
+    move, stay, extra = _early_cards()
+    for menu in ([extra, stay, move], [move, extra]):
+        assert route_options._detour_note(evidence, menu, setting, zh, choices) == ("", False)
+    assert route_options._detour_note(evidence, order, TripSetting(family=True), zh, choices) == ("", False)
+    switch.undone = True
+    assert "overnight" not in route_evidence(choices)[0]
+    assert rank_routes(order, choices, setting) == rank_routes(order, [keep], setting)
+
+
+@pytest.mark.parametrize(
+    "then,choice,now,top,example",
+    [(15, 1, 90, 0, "15 extra"), (90, 1, 203, 0, "90 extra"), (15, 0, 8, 1, "save 15")],
+)
+def test_detour_explanation_can_distinguish_a_new_price_after_one_save(then, choice, now, top, example):
+    setting = TripSetting()
+    history = [_save_card(_early_cards(then), choice)]
+    cards = _early_cards(now)
+    ranked = rank_routes(cards, history, setting)
+    assert ranked[0] == cards[top]
+    note, supported = route_options._detour_note(route_evidence(history), ranked, setting, False, history)
+    assert not supported
+    assert example in note and f"adds {now} min" in note
+    assert "always" not in note and "limit" not in note
+
+
+def test_saving_a_long_detour_twice_does_not_license_unlimited_driving():
+    setting = TripSetting()
+    history = [_save_card(_early_cards(90), 1) for _ in range(2)]
+    # These are different offers, with one moving just a single night.
+    for gap, preferred in ((15, 1), (90, 1), (128, 0), (203, 0)):
+        cards = _early_cards(gap)
+        assert rank_routes(cards[::-1], history, setting)[0] == cards[preferred]
+    history.append(_save_card(_early_cards(128), 0))
+    assert route_evidence(history)[0]["overnight"] == {"kept": 90, "switched": 128}
+    for gap, preferred in ((90, 1), (128, 0)):
+        cards = _early_cards(gap)
+        assert rank_routes(cards, history, setting)[0] == cards[preferred]
+    # Refusing a 15-minute detour once need not rule out an 8-minute one.
+    history = [_save_card(_early_cards(15), 0)]
+    for gap, preferred in ((8, 1), (15, 0), (90, 0)):
+        cards = _early_cards(gap)
+        assert rank_routes(cards, history, setting)[0] == cards[preferred]
+
+
+def test_intervening_other_price_does_not_cancel_a_change_of_mind_at_the_original_price():
+    cards = _early_cards(15)
+    setting = TripSetting()
+    keep, switch = (_save_card(cards, i) for i in (1, 0))
+    previous = [keep, _save_card(_early_cards(90), 0)]
+    changed = [*previous, switch]
+    assert rank_routes(cards, previous, setting)[0] == cards[1]
+    assert rank_routes(cards, changed, setting)[0] == cards[0]
+    assert "overnight" not in route_evidence(changed)[0]
+    assert route_evidence(changed)[0]["confidence"] == "mixed"
+    ranked = rank_routes(cards, changed, setting)
+    for zh in (False, True):
+        note, supported = route_options._detour_note(route_evidence(changed), ranked, setting, zh, changed)
+        assert not supported
+        assert ("两种都选过，最近一次换了酒店" if zh else "chosen both. Last time you switched hotels") in note
+        assert "15" in note
+    switch.undone = True
+    assert rank_routes(cards, changed, setting) == rank_routes(cards, previous, setting)
+    assert route_evidence(changed) == route_evidence(previous)
+
+
+@pytest.mark.parametrize("prices, gaps, winner", [((8, 30), (8, 15, 30, 90), 0), ((128, 90), (15, 90, 128), 1)])
+def test_a_second_consistent_save_does_not_reverse_the_first(prices, gaps, winner):
+    setting = TripSetting()
+    history = []
+    for price in prices:
+        history.append(_save_card(_early_cards(price), winner))
+        for gap in gaps:
+            cards = _early_cards(gap)
+            assert rank_routes(cards[::-1], history, setting)[0] == cards[winner]
+        assert "overnight" not in route_evidence(history)[0]
+
+
+@pytest.mark.parametrize("wins, exception, probe, winner", [([15, 45, 90], -8, 75, 1), ([-90, -30, -15], 128, 25, 0)])
+def test_one_out_of_order_save_does_not_reset_repeated_choices(wins, exception, probe, winner):
+    def choice(price):
+        return _save_card(_early_cards(abs(price)), int(price > 0))
+
+    setting = TripSetting()
+    consistent = [choice(p) for p in wins]
+    cards = _early_cards(probe)
+    preferred = cards[winner]
+    assert rank_routes(cards, consistent, setting)[0] == preferred
+    prior = route_weights(consistent)
+    mixed = [*consistent, choice(exception)]
+    assert route_evidence(mixed)[0]["confidence"] == "mixed"
+    assert "overnight" not in route_evidence(mixed)[0]
+    assert rank_routes(cards, mixed, setting)[0] == preferred
+    mixed[-1].undone = True
+    assert np.array_equal(route_weights(mixed), prior)
+
+
+@pytest.mark.parametrize("first, second", [(90, -15), (-15, 90)])
+def test_two_reversed_prices_alone_are_not_evidence_of_an_extreme(first, second):
+    history = [_save_card(_early_cards(abs(p)), int(p > 0)) for p in (first, second)]
+    assert "overnight" not in route_evidence(history)[0]
+    for gap, expected in [(15, 1), (90, 0)]:
+        cards = _early_cards(gap)
+        assert rank_routes(cards, history, TripSetting())[0] == cards[expected]
+
+
+def test_hotel_prices_exclude_weak_duplicate_and_ambiguous_choices():
+    from itinerary_system.product_app.route_learning import saved_hotel_detours
+
+    cards = _early_cards(15)
+    keep = _save_card(cards, 1)
+    move = _save_card(_early_cards(90), 0)
+    assert saved_hotel_detours([keep, move]) == [-90, 15]
+    assert saved_hotel_detours([keep, keep.model_copy(update={"source": move.source})]) == [15]
+    assert saved_hotel_detours([keep, keep.model_copy(update={"decision": move.decision})]) == [15]
+    for row in (
+        _save_card(cards, 2),
+        move.model_copy(update={"decision": None, "pick": 0}),
+        move.model_copy(update={"decision": None, "operation": "operation_" + uuid4().hex}),
+        move.model_copy(update={"undone": True}),
+        move.model_copy(update={"pairs": [move.pairs[0], keep.pairs[0]]}),
+        move.model_copy(update={"pairs": [move.pairs[0].model_copy(update={"same_visits": False})]}),
+        move.model_copy(update={"pairs": [move.pairs[0].model_copy(update={"nights_kept": -2})]}),
+        move.model_copy(update={"pairs": [move.pairs[0].model_copy(update={"extra_matches": 1})]}),
+    ):
+        assert saved_hotel_detours([keep, row]) == [15]
+    for row in (
+        move.model_copy(update={"setting": TripSetting(weather="rain")}),
+        move.model_copy(update={"setting": TripSetting(rushed=True)}),
+        move.model_copy(update={"setting": TripSetting(family=True)}),
+        _save_card(_early_cards(15), 0),
+        _save_card(_early_cards(10), 0),
+    ):
+        assert all("overnight" not in summary for summary in route_evidence([keep, row]))
+
+
 def test_repeated_offers_still_transfer_after_a_small_road_time_change():
     setting = TripSetting()
     cards = _early_cards()
@@ -363,6 +520,37 @@ def test_sparse_update_needs_an_unambiguous_save_at_a_similar_price():
         chosen = sorted(other, key=lambda c: -route_score(c, route_weights(history)))
         assert rank_routes(other, history, setting) == chosen
     assert rank_routes(cards, [save.model_copy(update={"undone": True})], setting) == rank_routes(cards, [], setting)
+
+
+@pytest.mark.parametrize("zh", [False, True])
+def test_detour_change_can_explain_the_first_card_without_claiming_an_unlimited_preference(monkeypatch, zh):
+    cards = _early_cards(206)
+    bundle = {"plan": {"sequence": [], "plan_id": "trip"}, "parameters": {}}
+    monkeypatch.setattr(route_options.checked, "displayed_trip", lambda *_: bundle)
+    monkeypatch.setattr(route_options, "_pool", lambda *_: [])
+    monkeypatch.setattr(route_options, "_compare", lambda *_: (list(cards), None))
+    monkeypatch.setattr(route_options, "_drive", lambda _: 90)
+    request = SimpleNamespace(place_quote="", temporary=False, stay_quote="", only_quote=None)
+    profile = TravelProfile()
+    initial, event = route_options.suggest_routes(None, session(), profile, request, zh)
+    assert not event.routes.personalized
+    assert ("多开 206 分钟" if zh else "adds 206 min") in initial
+    assert ("保留酒店" if zh else "keeping the hotel") in initial
+    first, second = (_save_card(_early_cards(price), 1) for price in (69, 75))
+    profile.route_choices = [first]
+    _, early = route_options.suggest_routes(None, session(), profile, request, zh)
+    assert not early.routes.personalized
+
+    profile.route_choices.append(second)
+    note, event = route_options.suggest_routes(None, session(), profile, request, zh)
+    assert event.routes.personalized and event.routes.alternatives[0] == cards[0]
+    assert "75" in note and "206" in note
+    assert ("多开 75 分钟" if zh else "75 extra min") in note
+    assert ("少开车" if zh else "favored less driving") not in note
+    request.temporary = True
+    once, event = route_options.suggest_routes(None, session(), profile, request, zh)
+    assert not event.routes.personalized and "75" not in once
+    assert ("多开 206 分钟" if zh else "adds 206 min") in once
 
 
 @pytest.mark.parametrize("zh", [False, True])

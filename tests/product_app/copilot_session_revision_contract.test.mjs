@@ -281,6 +281,7 @@ test("a family choice in rain stays tentative and separate from everyday trips",
       { setting: {weather: "rain", family: true}, count: 1, confidence: "early", tradeoff: "stays" },
       { setting: {}, count: 2, confidence: "repeated", tradeoff: "visits" },
       { setting: {rushed: true}, count: 3, confidence: "mixed", tradeoff: null },
+      { setting: {weather: "sun"}, count: 2, confidence: "mixed", tradeoff: null, overnight: {kept: 15, switched: 90} },
     ],
   } }));
   assert.ok(await h.controller.restore({announce: false}));
@@ -288,6 +289,8 @@ test("a family choice in rain stays tentative and separate from everyday trips",
   assert.match(text, /For rainy family trips, you saved one route with fewer hotel changes\. It’s too soon/);
   assert.match(text, /For everyday trips, your last 2 saves favored more stops/);
   assert.match(text, /For trips on a tight schedule, I’m still unsure/);
+  assert.match(text, /On sunny trips, you’ve kept a hotel for 15 extra min.*switched to save 90 min/);
+  assert.doesNotMatch(text, /sunny trips, I’m still unsure/);
 });
 
 test("a route card reuses only a current preview's preference read and invalidates older reads", async () => {
@@ -441,7 +444,7 @@ async function compareRoutes(alternatives, { text = "Compare", preview, picked, 
     current.draft = [{ type: "replan_trip", operation_id: "replace-this", parameters: alternatives[preview].parameters }];
     current.proposal = {state: "eligible", child_plan_id: "child"};
   }
-  const offer = { parent_id: "parent", plan_id: "parent", original: "Bridge", alternatives };
+  const offer = { parent_id: "parent", plan_id: "parent", original: "Bridge", drive: 65, alternatives };
   const thread = conversation(text);
   const turn = { ...thread.turns[0], turn_id: "offer", preference_event: whole ? {routes: offer} : {indoor: offer},
     interpretation: {state: "answered", intents: []} };
@@ -529,6 +532,8 @@ test("a numbered route answer survives a map redraw but retires when the trip ch
   const container = h.element("#conversation");
   container.querySelector = selector => selector === ".indoor-choices" ? container : null;
   assert.match(h.text(), /Route 2 · Your pick · Least driving/);
+  assert.match(h.text(), /10 min more than your current trip/);
+  assert.match(h.text(), /5 min less than your current trip/);
   const label = "Preview trip · Route 2 · Wharf";
   const button = h.find(label);
   assert.ok(button);
