@@ -260,6 +260,16 @@ test("a saved stop replacement carries the same driving and night comparison thr
     + declarations("acceptance", "previewRouteSummary") + "\nreturn previewRouteSummary;")(
     {workspace: {}}, () => parent, p => p.minutes, () => new Map([[1, 85], [2, 5]]), n => n + " min");
   assert.equal(summarize(proposal), "41 min more driving than your saved trip. Same overnight stays.");
+  // The route totals straddle a rounding boundary. Don't tell the traveler
+  // two different displayed totals are identical.
+  const compare = (before, after) => {
+    parent.minutes = before;
+    return summarize({...proposal, geography_plan: {...child, minutes: after}});
+  };
+  assert.match(compare(1951.65, 1951.4), /^About the same driving time\./);
+  assert.match(compare(1951.4, 1951.65), /^About the same driving time\./);
+  assert.match(compare(1951.6, 1950.4), /^About 1 min less driving/);
+  assert.match(compare(85, 85), /^Same total driving time\./);
   for (const key of ["parent_plan_id", "parent_plan_content_hash", "child_plan_id", "child_plan_content_hash", "diff_id"]) {
     assert.equal(summarize({...proposal, [key]: "stale"}), "");
   }
