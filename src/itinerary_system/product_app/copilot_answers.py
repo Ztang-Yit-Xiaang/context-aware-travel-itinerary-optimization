@@ -1588,14 +1588,28 @@ def _visit_question_target(context, text):
 
     # Keep the whole place phrase. Advice, conditions or another stop inside
     # it cannot match a single accepted visit and must stay in the dialogue.
+    text = _saved_time_text(context, text)
     match = re.fullmatch(
         r"how (?:(?:long|much time) (?:do|will) (?:we|i) (?:have|spend) at"
         r"|long is (?:our|my|the) (?:planned )?visit (?:to|at)|much time is (?:planned|scheduled) (?:at|for)) (.+)"
         r"|(?:(?:我[们們]?)?在)?(.+?)(?:(?:[计計][划劃]|[预預][计計])?(?:停留?|待|逗留)|安排了|[预預]留了?)"
         r"(?:多久|多[长長](?:[时時][间間])?|(?:[几幾]|多少)(?:分[钟鐘]|小[时時]))",
-        _saved_time_text(context, text),
+        text,
     )
-    return _visit_target(context, resolve_registered_names(context, match[1] or match[2])) if match else None
+    if match:
+        return _visit_target(context, resolve_registered_names(context, match[1] or match[2]))
+    if context.draft_operations or context.evaluated_proposal:
+        return None  # The stop could be on a different day in the preview.
+    when = re.fullmatch(
+        r"(?:which|what) day (?:(?:do|will) (?:we|i) (?:visit|go to)|(?:are we|am i) (?:visiting|going to)) (.+)"
+        r"|(?:我[们們]?)?(?:第[几幾]|哪一?)天(?:要|[会會])?(?:去|[参參][观觀])\s*(.+)"
+        r"|(.+?)(?:是|安排在|排在)(?:第[几幾]|哪一?)天",
+        text,
+    )
+    if not when:
+        return None
+    label = resolve_registered_names(context, when[1] or when[2] or when[3])
+    return _visit_target(context, label, allow_selection=False)
 
 
 def following_visit_request(context, question, request):
@@ -1945,10 +1959,10 @@ async def match_nearby(adapter, profile, criteria, focus, points, *, zh):
     )
 
 
-def _visit_target(context, label: str) -> str | None:
+def _visit_target(context, label: str, *, allow_selection: bool = True) -> str | None:
     """Resolve one current stop, never a discovery result or an ambiguous city."""
     label = " ".join(label.casefold().split())
-    if label in {"it", "this stop", "this visit", "here", "这一站", "這一站", "这里", "這裡"}:
+    if allow_selection and label in {"it", "this stop", "this visit", "here", "这一站", "這一站", "这里", "這裡"}:
         return context.selected_stop_id if context.selected_stop_id in context.allowed_stop_ids else None
     matches = {
         p["place_id"]
