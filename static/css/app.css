@@ -1500,6 +1500,7 @@ body { background: var(--wash); }
   .mobile-nav button { font-size: 11px; }
 }
 @media (max-width: 360px) {
+  .top-actions:has(#hosted-sign-out:not([hidden])) #open-copilot::before,
   #hosted-sign-out::before { display: none; }
   #hosted-sign-out { padding-inline: 10px; }
 }

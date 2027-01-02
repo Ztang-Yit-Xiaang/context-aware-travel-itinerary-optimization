@@ -1,12 +1,12 @@
-import { updateAcceptanceControl } from "./acceptance.js?v=d2846dd442663407";
-import { state } from "./client-state.js?v=d2846dd442663407";
-import { sameJson } from "./data-integrity.js?v=d2846dd442663407";
-import { $, escapeHtml, toast } from "./dom.js?v=d2846dd442663407";
-import { durationFromConfirmationForm } from "./edit-labels.js?v=d2846dd442663407";
-import { mapPlanBase, overnightOptions } from "./map-summary.js?v=d2846dd442663407";
-import { activeRenderPlan, roadCheckedPreviewCanConfirm } from "./plan-view.js?v=d2846dd442663407";
-import { routeTransition } from "./route-options.js?v=d2846dd442663407";
-import { durationLabel } from "./trip-summary.js?v=d2846dd442663407";
+import { updateAcceptanceControl } from "./acceptance.js?v=1a4cf5e8f9c6da55";
+import { state } from "./client-state.js?v=1a4cf5e8f9c6da55";
+import { sameJson } from "./data-integrity.js?v=1a4cf5e8f9c6da55";
+import { $, escapeHtml, toast } from "./dom.js?v=1a4cf5e8f9c6da55";
+import { durationFromConfirmationForm } from "./edit-labels.js?v=1a4cf5e8f9c6da55";
+import { mapPlanBase, overnightOptions } from "./map-summary.js?v=1a4cf5e8f9c6da55";
+import { activeRenderPlan, roadCheckedPreviewCanConfirm } from "./plan-view.js?v=1a4cf5e8f9c6da55";
+import { routeTransition } from "./route-options.js?v=1a4cf5e8f9c6da55";
+import { durationLabel } from "./trip-summary.js?v=1a4cf5e8f9c6da55";
 
 export function createMapVisits({
   navigate, addDraft, previewDraft, selectMapStop, setMapInteractionMode, renderAll,

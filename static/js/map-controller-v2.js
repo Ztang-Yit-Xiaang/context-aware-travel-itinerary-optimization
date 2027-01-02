@@ -1,6 +1,6 @@
-import { addInterestAreaLayers, addInterestPointLayers } from "./interest-regions.js?v=d2846dd442663407";
-import { stayDays } from "./trip-summary.js?v=d2846dd442663407";
-import { canonicalJson } from "./data-integrity.js?v=d2846dd442663407";
+import { addInterestAreaLayers, addInterestPointLayers } from "./interest-regions.js?v=1a4cf5e8f9c6da55";
+import { stayDays } from "./trip-summary.js?v=1a4cf5e8f9c6da55";
+import { canonicalJson } from "./data-integrity.js?v=1a4cf5e8f9c6da55";
 
 const EXPECTED_GEOGRAPHY_SCHEMA = "product-geography-v2";
 const EXPECTED_MAP_SCHEMA = "product-map-configuration-v2";
@@ -1191,6 +1191,7 @@ export function createGeographicMapController({
   onCandidateSelect = () => {},
   onInterestSelect = () => {},
   onGapSelect = () => {},
+  canPinOnRoute = () => false,
   onEmptyMapClick = () => {},
   onCustomWaypointSelect = () => {},
   onCustomWaypointDrag = () => {},
@@ -1783,8 +1784,9 @@ export function createGeographicMapController({
           layers: interestHitLayers,
         }).length > 0;
         const hitsPoint = event => hitsStop(event) || hitsInterestPoint(event);
+        const placingPin = () => interactionMode === "edit" && canPinOnRoute();
         ["v2-route-active", "v2-route-original"].forEach((layerId) => {
-          track(nextMap.on("click", layerId, (event) => { if (!hitsPoint(event)) exactRouteLegSelection(event, onRouteLegSelect); }));
+          track(nextMap.on("click", layerId, (event) => { if (!placingPin() && !hitsPoint(event)) exactRouteLegSelection(event, onRouteLegSelect); }));
         });
         if (interactionMode !== "edit") ["v2-stops-active", "v2-stops-original"].forEach((layerId) => {
           track(nextMap.on("click", layerId, (event) => exactStopSelection(event, onStopSelect)));
@@ -1798,10 +1800,7 @@ export function createGeographicMapController({
           if (interactionMode !== "edit") return;
           const occupied = nextMap.queryRenderedFeatures(event.point, {
             layers: [
-              "v2-route-original",
-              "v2-route-active",
-              "v2-route-selected",
-              "v2-route-selected-day",
+              ...(placingPin() ? [] : ["v2-route-original", "v2-route-active", "v2-route-selected", "v2-route-selected-day"]),
               "v2-draft-route",
               ...stopLayers,
               "v2-route-anchors",

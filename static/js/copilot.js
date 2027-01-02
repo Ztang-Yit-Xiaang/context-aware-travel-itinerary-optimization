@@ -1,5 +1,5 @@
-import { appendRouteCards } from "./route-options.js?v=d2846dd442663407";
-import { showTripOptionComparison } from "./trip-option-comparison.js?v=d2846dd442663407";
+import { appendRouteCards } from "./route-options.js?v=1a4cf5e8f9c6da55";
+import { showTripOptionComparison } from "./trip-option-comparison.js?v=1a4cf5e8f9c6da55";
 
 const TYPED_EDIT_INTENT_TYPES = new Set(["set_stop_duration", "set_stop_order", "set_stop_time_window", "set_stop_role"]);
 
@@ -1813,9 +1813,17 @@ export function createCopilotController({
     if (answer && (!stop || acceptedDayForStop(stop) !== day)) return toast("Choose a stop on your current trip.", true);
     const previewId = session.proposal?.child_plan_id;
     if (await selectContext(patch)) {
-      const current = getState().session;
+      const state = getState();
+      const current = state.session;
       if (current?.proposal?.child_plan_id !== previewId) return;
       if (current?.session_id !== session?.session_id || current?.accepted_plan_id !== session?.accepted_plan_id) return;
+      // Opening a specific stop is distinct from asking for nearby suggestions.
+      // Keep the pin clear and avoid a background lookup on a soon-stale revision.
+      // Leave an open Explore layer and the stored settings alone.
+      if (!answer && stop && current.selected_stop_id === stop && current.selected_day === day
+          && state.route !== "/app/map" && state.interestRegions?.enabled) {
+        state.interestRegions.enabled = false;
+      }
       navigate("/app/map");
       close();
       if (answer && current.selected_stop_id === stop && current.selected_day === day) exploreAnswer(answer);

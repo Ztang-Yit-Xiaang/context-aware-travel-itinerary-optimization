@@ -1,14 +1,15 @@
-import { api, apiErrorMessage } from "./client-api.js?v=d2846dd442663407";
-import { state } from "./client-state.js?v=d2846dd442663407";
-import { installDraftMutationSession, resetPoiDiscovery } from "./discovery-state.js?v=d2846dd442663407";
-import { $, syncMapModeButtons, toast } from "./dom.js?v=d2846dd442663407";
-import { draftCombinationBlocker } from "./draft-rules.js?v=d2846dd442663407";
-import { durationFromConfirmationForm, snapOperationIntent } from "./edit-labels.js?v=d2846dd442663407";
-import { mapPlanBase } from "./map-summary.js?v=d2846dd442663407";
+import { api, apiErrorMessage } from "./client-api.js?v=1a4cf5e8f9c6da55";
+import { state } from "./client-state.js?v=1a4cf5e8f9c6da55";
+import { installDraftMutationSession, resetPoiDiscovery } from "./discovery-state.js?v=1a4cf5e8f9c6da55";
+import { $, syncMapModeButtons, toast } from "./dom.js?v=1a4cf5e8f9c6da55";
+import { draftCombinationBlocker } from "./draft-rules.js?v=1a4cf5e8f9c6da55";
+import { durationFromConfirmationForm, snapOperationIntent } from "./edit-labels.js?v=1a4cf5e8f9c6da55";
+import { mapPlanBase } from "./map-summary.js?v=1a4cf5e8f9c6da55";
+import { manualPinName } from "./map-place-search.js?v=1a4cf5e8f9c6da55";
 import {
   canRunEvaluatedPreview, confirmedMapDraftState, mapEditCapability, roadCheckedPreviewCanConfirm,
-} from "./plan-view.js?v=d2846dd442663407";
-import { syncPreviewRuntimeFromSession } from "./preview-validation.js?v=d2846dd442663407";
+} from "./plan-view.js?v=1a4cf5e8f9c6da55";
+import { syncPreviewRuntimeFromSession } from "./preview-validation.js?v=1a4cf5e8f9c6da55";
 
 export function createMapPins({
   copilot, navigate, renderAll, draftImpactRequestIsCurrent, loadDraftImpactPreview, selectContext,
@@ -215,9 +216,9 @@ export function createMapPins({
       raw = {...raw, minutes: previous.fields?.["waypoint-duration-preferred"], replace_id: previous.replaceId};
     }
     const visit = pendingVisit();
-    if (visit && !placeName) {
-      placeName = visit.manual_name;
-      raw = {...raw, minutes: visit.minutes, replace_id: visit.replace_id};
+    if (!placeName) {
+      placeName = manualPinName(visit);
+      if (visit) raw = {...raw, minutes: visit.minutes, replace_id: visit.replace_id};
     }
     if (!visit || placeName !== visit.manual_name) state.mapInteraction.pendingVisit = null;
     state.mapInteraction.selectionKind = "exploratory";

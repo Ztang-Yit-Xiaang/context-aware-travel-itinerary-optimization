@@ -1,4 +1,4 @@
-import { createGeographicMapController } from "./map-controller-v2.js?v=d2846dd442663407";
+import { createGeographicMapController } from "./map-controller-v2.js?v=1a4cf5e8f9c6da55";
 
 // Expand this response's road table before selection, comparison or export.
 // Never share mutable GeoJSON between the original, accepted and preview plans.
@@ -679,6 +679,7 @@ export async function renderGeographicMap({
   onSelectInterest = () => {},
   onSelectCustomWaypoint = () => {},
   onCustomWaypointDrag = () => {},
+  canPinOnRoute,
   onEmptyMapClick = () => {},
   onStatus = () => {},
 }) {
@@ -756,6 +757,7 @@ export async function renderGeographicMap({
       gapCount: 1,
       selectedGap: gap,
     }),
+    canPinOnRoute,
     onEmptyMapClick,
     onTextFallback: () => {},
     onStatus: status => reportStatus(status),

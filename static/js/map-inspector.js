@@ -1,26 +1,26 @@
-import { previewRouteSummary } from "./acceptance.js?v=d2846dd442663407";
-import { state } from "./client-state.js?v=d2846dd442663407";
-import { appRouteUrl } from "./deployment-client.js?v=d2846dd442663407";
-import { skipVisitButton } from "./directions.js?v=d2846dd442663407";
-import { escapeHtml, formatMetric, safeExternalLink, unavailable } from "./dom.js?v=d2846dd442663407";
-import { MAP_DRAFT_OPERATION_TYPES, typedEditCapability } from "./draft-rules.js?v=d2846dd442663407";
+import { previewRouteSummary } from "./acceptance.js?v=1a4cf5e8f9c6da55";
+import { state } from "./client-state.js?v=1a4cf5e8f9c6da55";
+import { appRouteUrl } from "./deployment-client.js?v=1a4cf5e8f9c6da55";
+import { skipVisitButton } from "./directions.js?v=1a4cf5e8f9c6da55";
+import { escapeHtml, formatMetric, safeExternalLink, unavailable } from "./dom.js?v=1a4cf5e8f9c6da55";
+import { MAP_DRAFT_OPERATION_TYPES, typedEditCapability } from "./draft-rules.js?v=1a4cf5e8f9c6da55";
 import {
   draftStateHtml, formatDurationConstraint, operationDisplayName, routeDistanceLabel, routeDraftOperations,
   routeDurationLabel, snapOperationIntent, sourceFreshnessHtml, stopDraftOperations,
-} from "./edit-labels.js?v=d2846dd442663407";
+} from "./edit-labels.js?v=1a4cf5e8f9c6da55";
 import {
   destinationInformationHtml, mapPlanBase, mapVisitImpact, overnightOptions, personalDays, plannedVisits,
-} from "./map-summary.js?v=d2846dd442663407";
+} from "./map-summary.js?v=1a4cf5e8f9c6da55";
 import {
   acceptedPlan, durationInputRows, findRouteLeg, findSelectedStop, humanLabel, insertionSlotLabel,
   mapEditCapability, roadCheckedPreviewCanConfirm, routeNamePair, selectedAcceptedRouteFeature,
   selectedDraftWaypoint, stopNameForId,
-} from "./plan-view.js?v=d2846dd442663407";
-import { interestLayerVisible } from "./place-cards.js?v=d2846dd442663407";
-import { diffChangedDays } from "./route-validation.js?v=d2846dd442663407";
-import { datedRepairDetailsHtml, timeWindowLabel } from "./trip-evidence.js?v=d2846dd442663407";
-import { checkedDayBudget } from "./trip-forecast.js?v=d2846dd442663407";
-import { dayDriving, durationLabel } from "./trip-summary.js?v=d2846dd442663407";
+} from "./plan-view.js?v=1a4cf5e8f9c6da55";
+import { interestLayerVisible } from "./place-cards.js?v=1a4cf5e8f9c6da55";
+import { diffChangedDays } from "./route-validation.js?v=1a4cf5e8f9c6da55";
+import { datedRepairDetailsHtml, timeWindowLabel } from "./trip-evidence.js?v=1a4cf5e8f9c6da55";
+import { checkedDayBudget } from "./trip-forecast.js?v=1a4cf5e8f9c6da55";
+import { dayDriving, durationLabel } from "./trip-summary.js?v=1a4cf5e8f9c6da55";
 
 function mapInspectorHtml(geography, displayedPlan) {
   const interaction = state.mapInteraction;
@@ -277,6 +277,7 @@ function mapInspectorHtml(geography, displayedPlan) {
         ${[15,30,60,90].map(minutes => `<button type="button" data-visit-minutes="${minutes}">${minutes} min</button>`).join("")}
       </div>` : "";
     const confirmForm = confirmable && !blocked ? `<form id="confirm-map-waypoint-form" data-preview="${escapeHtml(preview.snap_preview_id)}">
+      ${preview.confirmation_required ? `<label class="snap-warning-ack"><input id="snap-warning-ack" type="checkbox" required> Use the road ${escapeHtml(Math.round(Number(preview.snap_distance_m)))} m from my pin.</label>` : ""}
       ${isRelocation ? `<p>Moving ${escapeHtml(pin.retainedName || pin.targetWaypointId)} keeps its name, role, duration and day.</p>`
         : `<label for="waypoint-name">${routeOnly ? "Waypoint label" : "Stop name"}</label>
         <input id="waypoint-name" name="waypoint-name" type="text" placeholder="${routeOnly ? "e.g. Coast Road" : "e.g. Scenic overlook"}" value="${escapeHtml(pin.placeName || "")}" minlength="1" maxlength="120" required>
@@ -301,7 +302,6 @@ function mapInspectorHtml(geography, displayedPlan) {
         </select>
       </label></div>
         </details>` : ""}`}
-      ${preview.confirmation_required ? `<label class="snap-warning-ack"><input id="snap-warning-ack" type="checkbox" required> Use the road ${escapeHtml(Math.round(Number(preview.snap_distance_m)))} m from my pin.</label>` : ""}
     </form>` : "";
     return `<section class="map-context-card exploratory" aria-labelledby="map-context-title">
       <h3 id="map-context-title">${isRelocation ? "Move a stop" : replaced ? "Replace a stop" : routeOnly ? "Add a waypoint" : pin.intent === "explore_only" ? "Explore a point" : "Add a stop"}</h3>
